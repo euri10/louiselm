@@ -83,6 +83,7 @@ internal class PhoneOfflineUnlockStore(
     preferencesName: String = "phone-offline-key-v1",
     private val draft: Boolean = false,
     private val removeWrappingKey: () -> Unit = ::removePhoneDraftWrappingKey,
+    private val newCipher: () -> Cipher = { Cipher.getInstance("AES/GCM/NoPadding") },
     private val wrappingKey: (Boolean) -> SecretKey = if (draft) ::phoneDraftWrappingKey else ::phoneOfflineWrappingKey,
 ) {
     private val preferences = context.applicationContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
@@ -94,11 +95,10 @@ internal class PhoneOfflineUnlockStore(
     fun prepare(): PreparedPhoneOfflineUnlock = try {
         withKeyLock {
             val encoded = preferences.getString(WRAPPED, null)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            val cipher = newCipher()
             if (encoded == null) {
                 if (hasDownloads()) throw KeyStoreException("download key is missing")
                 cipher.init(Cipher.ENCRYPT_MODE, wrappingKey(true))
-                cipher.updateAAD(if (draft) DRAFT_AAD else DOWNLOAD_AAD)
                 return@withKeyLock PreparedPhoneOfflineUnlock(cipher, true, ByteArray(32).also { SecureRandom().nextBytes(it) })
             }
             val wrapped = try { Base64.decode(encoded, Base64.NO_WRAP) } catch (error: IllegalArgumentException) {
@@ -106,7 +106,6 @@ internal class PhoneOfflineUnlockStore(
             }
             if (wrapped.size != WRAPPED_BYTES) throw GeneralSecurityException("download key is unreadable")
             cipher.init(Cipher.DECRYPT_MODE, wrappingKey(false), GCMParameterSpec(128, wrapped, 0, NONCE_BYTES))
-            cipher.updateAAD(if (draft) DRAFT_AAD else DOWNLOAD_AAD)
             PreparedPhoneOfflineUnlock(cipher, false, wrapped.copyOfRange(NONCE_BYTES, wrapped.size))
         }
     } catch (error: KeyPermanentlyInvalidatedException) {
@@ -122,6 +121,8 @@ internal class PhoneOfflineUnlockStore(
         val payload = prepared.take(cipher)
         var material: ByteArray? = null
         try {
+            // Keystore requires per-operation authentication for AAD too.
+            cipher.updateAAD(if (draft) DRAFT_AAD else DOWNLOAD_AAD)
             if (prepared.creating) {
                 val wrapped = cipher.iv + cipher.doFinal(payload)
                 if (wrapped.size != WRAPPED_BYTES) throw GeneralSecurityException("invalid wrapped download key")

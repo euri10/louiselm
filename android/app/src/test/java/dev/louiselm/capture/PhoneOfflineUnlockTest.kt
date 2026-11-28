@@ -1,8 +1,18 @@
 package dev.louiselm.capture
 
 import java.io.File
+import java.security.AlgorithmParameters
 import java.security.GeneralSecurityException
+import java.security.Key
+import java.security.Provider
+import java.security.SecureRandom
+import java.security.spec.AlgorithmParameterSpec
+import android.content.Context
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.CipherSpi
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,9 +26,111 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
+// KeyMint requires authentication for updateAad as well as doFinal. Android's
+// CipherSpi defers a rejected update until doFinal; use a real AES delegate for
+// the ciphertext while modeling that operation-bound authorization boundary.
+private class AuthBoundCipherSpi : CipherSpi() {
+    private val delegate = Cipher.getInstance("AES/GCM/NoPadding")
+    var authenticated = false
+    private var rejected = false
+
+    override fun engineSetMode(mode: String) = Unit
+    override fun engineSetPadding(padding: String) = Unit
+    override fun engineGetBlockSize(): Int = delegate.blockSize
+    override fun engineGetOutputSize(inputLen: Int): Int = delegate.getOutputSize(inputLen)
+    override fun engineGetIV(): ByteArray = delegate.iv
+    override fun engineGetParameters(): AlgorithmParameters? = delegate.parameters
+    override fun engineInit(opmode: Int, key: Key, random: SecureRandom) = delegate.init(opmode, key, random)
+    override fun engineInit(opmode: Int, key: Key, params: AlgorithmParameterSpec, random: SecureRandom) =
+        delegate.init(opmode, key, params, random)
+    override fun engineInit(opmode: Int, key: Key, params: AlgorithmParameters, random: SecureRandom) =
+        delegate.init(opmode, key, params, random)
+    override fun engineUpdate(input: ByteArray, offset: Int, length: Int): ByteArray? = delegate.update(input, offset, length)
+    override fun engineUpdate(input: ByteArray, offset: Int, length: Int, output: ByteArray, outputOffset: Int): Int =
+        delegate.update(input, offset, length, output, outputOffset)
+    override fun engineUpdateAAD(input: ByteArray, offset: Int, length: Int) {
+        if (!authenticated) rejected = true else delegate.updateAAD(input, offset, length)
+    }
+    override fun engineDoFinal(input: ByteArray, offset: Int, length: Int): ByteArray {
+        if (!authenticated || rejected) throw IllegalBlockSizeException("authentication required")
+        return delegate.doFinal(input, offset, length)
+    }
+    override fun engineDoFinal(input: ByteArray, offset: Int, length: Int, output: ByteArray, outputOffset: Int): Int {
+        if (!authenticated || rejected) throw IllegalBlockSizeException("authentication required")
+        return delegate.doFinal(input, offset, length, output, outputOffset)
+    }
+}
+
+private class AuthBoundCipher(spi: AuthBoundCipherSpi) :
+    Cipher(spi, object : Provider("auth-bound-test", 1.0, "test") {}, "AES/GCM/NoPadding")
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30])
 class PhoneOfflineUnlockTest {
+    @Test
+    fun authenticatedCipherCreatesAndReopensDraftAndDownloadKeys() {
+        val context = RuntimeEnvironment.getApplication()
+        for (draft in listOf(true, false)) {
+            val name = if (draft) "auth-bound-drafts" else "auth-bound-downloads"
+            val root = File(context.filesDir, name)
+            val wrapping = SecretKeySpec(ByteArray(32) { 12 }, "AES")
+            var operation: AuthBoundCipherSpi? = null
+            val store = PhoneOfflineUnlockStore(context, root, name, draft = draft, newCipher = {
+                AuthBoundCipherSpi().also { operation = it }.let(::AuthBoundCipher)
+            }) { wrapping }
+
+            val denied = store.prepare()
+            val failure = assertThrows(IllegalBlockSizeException::class.java) { store.finish(denied, denied.operation, 0) }
+            assertEquals("authentication required", failure.message)
+            assertFalse(store.hasWrappedKey())
+
+            val creation = store.prepare()
+            requireNotNull(operation).authenticated = true // BiometricPrompt authorized this operation.
+            val created = store.finish(creation, creation.operation, 0)
+            val key = requireNotNull(created.key(1))
+            if (draft) {
+                val source = PhoneOfflineSource("aa".repeat(32), PhoneControlTarget("11".repeat(16), "22".repeat(16)), "session", "agent", "project")
+                assertEquals(PhoneDraftSave.SAVED, PhoneDraftStore(root).save(PhoneDraft(source, "saved", emptyList()), key) { true })
+            }
+            created.lock()
+            val reopen = store.prepare()
+            requireNotNull(operation).authenticated = true
+            val restored = requireNotNull(store.finish(reopen, reopen.operation, 2).key(3))
+            assertTrue(key.encoded.contentEquals(restored.encoded))
+            if (draft) assertEquals("saved", PhoneDraftStore(root).list(restored).drafts.single().text)
+        }
+    }
+
+    @Test
+    fun existingWrappedKeysAndDraftsRemainReadable() {
+        val context = RuntimeEnvironment.getApplication()
+        for (draft in listOf(true, false)) {
+            val name = if (draft) "existing-draft-key" else "existing-download-key"
+            val root = File(context.filesDir, name)
+            val material = ByteArray(32) { 13 }
+            val key = SecretKeySpec(material, "AES")
+            val wrapping = SecretKeySpec(ByteArray(32) { 14 }, "AES")
+            val source = PhoneOfflineSource("aa".repeat(32), PhoneControlTarget("11".repeat(16), "22".repeat(16)), "session", "agent", "project")
+            if (draft) {
+                assertEquals(PhoneDraftSave.SAVED, PhoneDraftStore(root).save(PhoneDraft(source, "existing", emptyList()), key) { true })
+            }
+            // Create the pre-fix on-disk format using its original AAD and key order.
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, wrapping)
+            val aad = if (draft) "louiselm-offline-draft-key-v1" else "louiselm-offline-download-key-v1"
+            cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+            val wrapped = cipher.iv + cipher.doFinal(material)
+            assertTrue(context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+                .putString("wrapped", Base64.encodeToString(wrapped, Base64.NO_WRAP)).commit())
+
+            val store = PhoneOfflineUnlockStore(context, root, name, draft = draft) { wrapping }
+            val prepared = store.prepare()
+            val restored = requireNotNull(store.finish(prepared, prepared.operation, 0).key(1))
+            assertTrue(material.contentEquals(restored.encoded))
+            if (draft) assertEquals("existing", PhoneDraftStore(root).list(restored).drafts.single().text)
+        }
+    }
+
     @Test
     fun localDeadlinesRequireInteractionAndAreIndependentOfOnlineAuthority() {
         val period = PhoneOfflinePeriod(ByteArray(32) { 1 }, 1_000)
