@@ -223,8 +223,8 @@ class PhoneControlActivity : Activity() {
             if (busy) scheduleRefresh()
             else if (hasReceiverNetworkAccess(this)) refreshSelection(interaction = false)
             else showFailure(PhoneControlOutcome.UNAVAILABLE)
-        } else if (foreground && !busy && !showingActionHistory && period != null && target != null && hasReceiverNetworkAccess(this)) {
-            readTarget(interaction = false)
+        } else if (foreground && !showingActionHistory && period != null && target != null && hasReceiverNetworkAccess(this)) {
+            if (busy) scheduleRefresh() else readTarget(interaction = false)
         }
     }
     private val screenOff = object : BroadcastReceiver() {
@@ -2320,11 +2320,14 @@ class PhoneControlActivity : Activity() {
         operation: (() -> Boolean) -> PhoneControlResult<T>,
         failure: ((PhoneControlOutcome) -> Unit)? = null,
         stale: ((PhoneControlResult<T>) -> Unit)? = null,
+        showBusy: Boolean = true,
         complete: (T, Long) -> Unit,
     ) {
         val token = generation.incrementAndGet()
-        busy = true
-        render()
+        if (showBusy) {
+            busy = true
+            render()
+        }
         networkExecutor.execute {
             val result = operation { active(token) }
             val preparation = (result as? PhoneControlResult.Value)?.value as? PreparedPhoneControlUnlock
@@ -3175,6 +3178,9 @@ class PhoneControlActivity : Activity() {
         val current = period ?: return
         val requested = target ?: return
         val linked = linkedRunSession
+        fun stillViewingTarget() = target == requested && linkedRunSession == linked && !showingSelection &&
+            !showingDrafts && !showingOffline && !showingActionHistory && !showingPrepared && !showingRuns && !showingVoice
+        if (!interaction && !stillViewingTarget()) return
         if (linked != null && linked.session != requested) {
             showFailure(PhoneControlOutcome.STALE_SUBJECT)
             return
@@ -3250,7 +3256,7 @@ class PhoneControlActivity : Activity() {
                 }
             }
         }, { outcome ->
-            if (!foreground) return@task
+            if (!foreground || (!interaction && !stillViewingTarget())) return@task
             if (older && outcome == PhoneControlOutcome.STALE_SUBJECT) {
                 historyChanged = true
                 readTarget(interaction = false)
@@ -3258,9 +3264,11 @@ class PhoneControlActivity : Activity() {
                 showFailure(outcome)
                 if (outcome == PhoneControlOutcome.UNAVAILABLE) scheduleRefresh()
             }
-        }) { result, _ ->
+        }, stale = {
+            if (!interaction && foreground && !isDestroyed && !isFinishing && stillViewingTarget()) scheduleRefresh()
+        }, showBusy = interaction) { result, _ ->
             busy = false
-            if (!foreground) return@task
+            if (!foreground || (!interaction && !stillViewingTarget())) return@task
             if (pairing.binding() != binding) {
                 lockWorkspace()
                 render(R.string.phone_unavailable)

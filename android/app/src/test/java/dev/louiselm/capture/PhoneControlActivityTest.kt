@@ -1767,6 +1767,110 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun passiveSessionRefreshKeepsControlsUsableAndDoesNotUndoNavigation() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "QA A", "agent", "project", "ready", false))
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<EditText>().single().setText("saved draft")
+        repeat(5) { drainBackground() }
+        assertTrue(hasText(R.string.phone_draft_saved))
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertTrue(button(R.string.phone_sessions).isEnabled)
+
+        // Run the timer, but leave its background read queued until navigation.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        assertTrue("Send must not flash disabled during passive refresh", button(R.string.phone_send).isEnabled)
+        assertTrue("Sessions must remain usable during passive refresh", button(R.string.phone_sessions).isEnabled)
+        button(R.string.phone_sessions).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().contains("QA A") })
+        assertEquals("saved draft", PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+            .list(SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")).drafts.single().text)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun completedPassiveRefreshDoesNotReplaceTheOpenedDraftList() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<EditText>().single().setText("saved draft")
+        repeat(5) { drainBackground() }
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "new update", false))
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        val work = java.util.concurrent.FutureTask<Unit> { executor.runAll() }
+        Thread(work).start()
+        work.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        button(R.string.phone_draft_list).performClick()
+        val row = views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.text.toString().contains(activity.getString(R.string.phone_open_session)) }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertSame(row, views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.text.toString().contains(activity.getString(R.string.phone_open_session)) })
+        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("new update") })
+    }
+
+    @Test
+    fun sendDuringPassiveRefreshUsesTheSavedDraftOnce() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        var initialized = false
+        ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(activity, { create ->
+            if (create) initialized = true
+            if (initialized) secret else null
+        }))
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<EditText>().single().setText("one saved instruction")
+        repeat(5) { drainBackground() }
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        assertTrue(button(R.string.phone_send).isEnabled)
+        button(R.string.phone_send).performClick()
+        // Deliver the cancelled refresh while Send is still queued, then let its
+        // next timer expire before Send completes.
+        val cancelledRead = java.util.concurrent.FutureTask<Boolean> { executor.runNext() }
+        Thread(cancelledRead).start()
+        assertTrue(cancelledRead.get(5, java.util.concurrent.TimeUnit.SECONDS))
+        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        repeat(5) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals("one saved instruction", PhoneScreenFixture.sentText)
+        assertEquals(PhoneControlTarget("aa".repeat(16), "bb".repeat(16)), PhoneScreenFixture.lastTarget)
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "later update", false))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        repeat(5) { drainBackground() }
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("later update") })
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
     fun historyPagingAndPassiveRefreshKeepOneOrderedSnapshot() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(3, "user", "third", false),
