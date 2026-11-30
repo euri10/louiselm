@@ -155,6 +155,7 @@ local nvim = vim
 ---@field set_name fun(self: louiselm.session.Session, name: string): boolean, string? Rename the session.
 ---@field prompt fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string): string?, string?
 ---@field prompt_phone fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string)): string?, string? Admit phone text through the registered one-use gate.
+---@field answer_phone fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: integer, gate: table): string, string? Answer one exact displayed question through the registered gate. Success means local transport acceptance only.
 ---@field queue_inspect fun(self: louiselm.session.Session): louiselm.session.QueueState
 ---@field enqueue fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback: fun(id: string?, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]): boolean, string?
 ---@field queue_cancel fun(self: louiselm.session.Session, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
@@ -1008,6 +1009,34 @@ local function cancel_permissions(self)
 end
 
 ---@param self louiselm.session.Session
+---@param entry louiselm.session.InteractionEntry
+---@param result louiselm.session.InteractionResponse
+---@return boolean sent
+---@return string? error_message
+local function answer_interaction(self, entry, result)
+  if entry.answered then
+    return false, "interaction request was already answered"
+  end
+  local response, validation_error = Interactions.response(entry.data, result)
+  if response == nil then
+    return false, validation_error
+  end
+  entry.answered = true
+  for index, pending in ipairs(self.interactions) do
+    if pending == entry then
+      table.remove(self.interactions, index)
+      break
+    end
+  end
+  local sent, err = entry.respond(response)
+  emit(self, "interaction_retired", { request_ids = { entry.data.request_id } })
+  if not sent then
+    fail(self, err or "could not answer xAI interaction")
+  end
+  return sent, err
+end
+
+---@param self louiselm.session.Session
 ---@param request louiselm.acp.JsonRpcRequest
 ---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
 local function handle_request(self, request, respond)
@@ -1034,33 +1063,13 @@ local function handle_request(self, request, respond)
     end
     local entry = { data = data, respond = respond, answered = false, claimed = false }
     self.interactions[#self.interactions + 1] = entry
-    local function answer(result)
-      if entry.answered then
-        return false, "interaction request was already answered"
-      end
-      local response, validation_error = Interactions.response(entry.data, result)
-      if response == nil then
-        return false, validation_error
-      end
-      entry.answered = true
-      for index, pending in ipairs(self.interactions) do
-        if pending == entry then
-          table.remove(self.interactions, index)
-          break
-        end
-      end
-      local sent, err = entry.respond(response)
-      emit(self, "interaction_retired", { request_ids = { entry.data.request_id } })
-      if not sent then
-        fail(self, err or "could not answer xAI interaction")
-      end
-      return sent, err
-    end
     local event = {
       type = "interaction_requested",
       session_id = self.state.id,
       data = nvim.deepcopy(data),
-      respond = answer,
+      respond = function(result)
+        return answer_interaction(self, entry, result)
+      end,
       claim = function(owner)
         if entry.answered or (entry.claimed and not (owner == "chat" and entry.claim_owner == "chat")) then
           return false
@@ -1073,7 +1082,7 @@ local function handle_request(self, request, respond)
     entry.event = event
     self.emitter:emit(event)
     if not entry.claimed and not entry.answered then
-      answer({ outcome = "cancelled" })
+      answer_interaction(self, entry, { outcome = "cancelled" })
     end
     return
   end
@@ -1920,6 +1929,57 @@ end
 ---@return fun() cancel Suppress a queued callback.
 function Session:read_history(request, callback)
   return self.history:read(request, callback)
+end
+
+---Answer one complete current single-choice question at its original ACP responder.
+---The gate checks the registered receiver and signed choice without yielding.
+---Local transport acceptance is not evidence of peer receipt or turn completion.
+---@param subject string Native Session incarnation from the history page.
+---@param revision integer Exact nonzero page revision.
+---@param sequence integer History sequence of the displayed question.
+---@param option_index integer One-based offered option from the signed choice.
+---@param gate table Registered one-use admission gate.
+---@return "sent"|"not_sent"|"unknown" outcome Local transport acceptance, pre-write refusal, or attempted write failure.
+---@return string? error_code Closed refusal code, never proof of peer outcome.
+function Session:answer_phone(subject, revision, sequence, option_index, gate)
+  if nvim.in_fast_event() then
+    return "not_sent", "unavailable"
+  end
+  if
+    self.disposal_callbacks ~= nil
+    or self.state.status == "disposed"
+    or self.state.status == "disposing"
+    or self.state.status == "error"
+    or self.state.status == "cancelling"
+    or self.owner.sessions[self.state.id] ~= self
+  then
+    return "not_sent", "stale_subject"
+  end
+  local pending = self.history:current_question(subject, revision, sequence)
+  if pending == nil or type(option_index) ~= "number" or option_index < 1 or option_index % 1 ~= 0 then
+    return "not_sent", "stale_subject"
+  end
+  local question = pending.data.questions[1]
+  local selected = question.options[option_index]
+  if selected == nil then
+    return "not_sent", "stale_subject"
+  end
+  local result = { outcome = "accepted", answers = { [question.question] = { selected.label } } }
+  if selected.preview ~= nil then
+    result.annotations = { [question.question] = { preview = selected.preview } }
+  end
+  local response = Interactions.response(pending.data, result)
+  if response == nil then
+    return "not_sent", "unavailable"
+  end
+  if not PhoneAdmissionGate.check_answer(gate, self, subject, revision, sequence, option_index) then
+    return "not_sent", "unavailable"
+  end
+  local sent = answer_interaction(self, pending, response)
+  if not sent then
+    return "unknown", "unavailable"
+  end
+  return "sent"
 end
 
 ---Read committed usage associations for this Session, even before load completes.

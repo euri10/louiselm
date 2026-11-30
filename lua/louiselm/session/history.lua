@@ -95,6 +95,7 @@ local MAX_BYTES = 245760
 ---@field redacted boolean
 ---@field record fun(self: louiselm.session.History, event: louiselm.session.Event)
 ---@field read fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: louiselm.session.HistoryCallback): fun()
+---@field current_question fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer): louiselm.session.InteractionEntry?
 
 local relevant = {
   queue_changed = true,
@@ -383,6 +384,52 @@ local function page(self, request)
       truncated = truncated,
     },
   }
+end
+
+---Find the exact complete question shown on a current page, without yielding.
+---@param subject string Session incarnation from the page.
+---@param revision integer Exact nonzero page revision.
+---@param sequence integer Question history sequence.
+---@return louiselm.session.InteractionEntry? pending The original Chat-owned request.
+function History:current_question(subject, revision, sequence)
+  if
+    type(subject) ~= "string"
+    or subject == ""
+    or not integer(revision, 1, MAX_INTEGER)
+    or not integer(sequence, 1, MAX_INTEGER)
+  then
+    return nil
+  end
+  local snapshot = page(self, { subject = subject, revision = revision, before = 0, limit = 1 })
+  local current = snapshot and snapshot.current_interactions
+  if current == nil or current.incomplete then
+    return nil
+  end
+  local displayed
+  for _, entry in ipairs(current.entries) do
+    if entry.seq == sequence and entry.kind == "question" and not entry.multi_select and not entry.truncated then
+      displayed = true
+      break
+    end
+  end
+  if not displayed then
+    return nil
+  end
+  for _, pending in ipairs(self.session.interactions) do
+    if
+      pending.claim_owner == "chat"
+      and not pending.answered
+      and pending.history_first == sequence
+      and pending.history_last == sequence
+      and not pending.history_incomplete
+      and pending.data.kind == "question"
+      and #pending.data.questions == 1
+      and not pending.data.questions[1].multi_select
+    then
+      return pending
+    end
+  end
+  return nil
 end
 
 ---Schedule one bounded read; cancellation suppresses its callback.

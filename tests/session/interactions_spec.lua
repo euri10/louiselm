@@ -452,4 +452,43 @@ T["history reads do not claim headless interactions"] = function()
   MiniTest.expect.equality(page.entries[1].question, "Which database?")
 end
 
+T["a reused ACP request id cannot revive an old phone question"] = function()
+  local session, _, request, replies = harness()
+  local held = {}
+  session:on(function(event)
+    if event.type == "interaction_requested" then
+      assert(event.claim("chat"))
+      held[#held + 1] = event
+    end
+  end)
+  local function read()
+    local page
+    session:read_history({ before = 0, limit = 50, revision = 0 }, function(result)
+      page = result
+    end)
+    assert(nvim.wait(6000, function()
+      return page ~= nil
+    end))
+    return page
+  end
+  local params = nvim.deepcopy(Fixtures.question)
+  params.questions = { params.questions[1] }
+  request(71, "question", false, params)
+  local old = read()
+  local old_seq = old.current_interactions.entries[1].seq
+  assert(held[1].respond({ outcome = "cancelled" }))
+  request(71, "question", false, params)
+  local current = read()
+  MiniTest.expect.equality(current.current_interactions.entries[1].seq ~= old_seq, true)
+  for _, target in ipairs({ old, current }) do
+    MiniTest.expect.equality({ session:answer_phone(target.subject, target.revision, old_seq, 1, {}) }, {
+      "not_sent",
+      "stale_subject",
+    })
+  end
+  MiniTest.expect.equality(#replies(71), 1)
+  assert(held[2].respond({ outcome = "cancelled" }))
+  MiniTest.expect.equality(#replies(71), 2)
+end
+
 return T
