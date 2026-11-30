@@ -291,7 +291,7 @@ string|table
 - `permission_policy: louiselm.permission.Policy` -- Policy for agent-requested operations.
 - `permission_queue: louiselm.session.PermissionEntry[]` -- Permission requests waiting for the active one.
 - `permission_store: louiselm.permission.Store` -- Remembered-permission owner.
-- `phone_queue_authorizer: (fun(entry: table, deliver: fun(gate?: table, done?: fun(sent: boolean))):boolean)?` -- Live receiver check for an admitted phone queue entry.
+- `phone_queue_authorizers: table<table, fun(entry: table, deliver: fun(gate?: table, done?: fun(sent: boolean))):boolean>?` -- Live receiver checks for an admitted phone queue entry.
 - `prompt: fun(self: louiselm.session.Session, prompt: string|table, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string):string?, string?`
 - `prompt_callback: fun(result: unknown, error?: string)?` -- Current prompt completion callback.
 - `prompt_phone: fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string), identity?: table):string?, string?` -- Admit phone text through the registered one-use gate.

@@ -117,10 +117,15 @@ T["another Session progresses while phone queue authority is pending"] = functio
   end)
   first.queue = assert(require("louiselm.session.queue").new(first, first.owner.queue_store))
   local pending, accepted
-  first.phone_queue_authorizer = function(_, deliver)
-    pending = deliver
-    return true
-  end
+  first.phone_queue_authorizers = {
+    [{}] = function()
+      return false
+    end,
+    [{}] = function(_, deliver)
+      pending = deliver
+      return true
+    end,
+  }
   local origin = { grant_id = string.rep("01", 16), grant_revision = 1, receiver_identity = string.rep("02", 32) }
   assert(first.queue:enqueue("phone text", nil, "phone text", {}, function(id)
     accepted = id
@@ -138,6 +143,41 @@ T["another Session progresses while phone queue authority is pending"] = functio
     return first:queue_inspect().paused
   end)
   MiniTest.expect.equality(first:queue_inspect().entries[1].display_text, "phone text")
+end
+
+T["a refused phone owner cannot mask another current owner"] = function()
+  local _, session = fixture()
+  session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))
+  local owners = { [{}] = function() end, [{}] = function() end }
+  local ordered = {}
+  for owner in pairs(owners) do
+    ordered[#ordered + 1] = owner
+  end
+  local calls, pending = 0, nil
+  owners[ordered[1]] = function(_, deliver)
+    calls = calls + 1
+    nvim.schedule(function()
+      deliver(nil)
+    end)
+    return true
+  end
+  owners[ordered[2]] = function(_, deliver)
+    calls, pending = calls + 1, deliver
+    return true
+  end
+  session.phone_queue_authorizers = owners
+  local origin = { grant_id = string.rep("01", 16), grant_revision = 1, receiver_identity = string.rep("02", 32) }
+  assert(session.queue:enqueue("reviewable phone text", nil, "reviewable phone text", {}, function() end, origin))
+  wait_for(function()
+    return pending ~= nil
+  end)
+  MiniTest.expect.equality(calls, 2)
+  MiniTest.expect.equality(session:inspect().current_turn, 0)
+  assert(pending)(nil)
+  wait_for(function()
+    return session:queue_inspect().paused
+  end)
+  MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "reviewable phone text")
 end
 
 local function crash_editor(directory, settled, graceful, replacement_phase)

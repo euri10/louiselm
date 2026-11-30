@@ -975,9 +975,6 @@ function Controller:attach(controller_id, registration)
     return false, refresh_error
   end
   for _, subject in pairs(self.sessions) do
-    if subject.session.phone_queue_authorizer == nil then
-      subject.session.phone_queue_authorizer = subject.queue_authorizer
-    end
     local id, err = allocate(self, subject)
     if id == nil then
       self:detach()
@@ -1014,9 +1011,8 @@ function Controller:track(session)
     subject.queue_authorizer = function(entry, deliver)
       return authorize_queued(self, subject, entry, deliver)
     end
-    if session.phone_queue_authorizer == nil then
-      session.phone_queue_authorizer = subject.queue_authorizer
-    end
+    session.phone_queue_authorizers = session.phone_queue_authorizers or {}
+    session.phone_queue_authorizers[self] = subject.queue_authorizer
     if type(session.on) == "function" then
       subject.unsubscribe = session:on(function(event)
         if event.type == "config_options_changed" and session:inspect().status == "configuring" then
@@ -1066,8 +1062,11 @@ function Controller:untrack(session)
   if subject.unsubscribe ~= nil then
     subject.unsubscribe()
   end
-  if session.phone_queue_authorizer == subject.queue_authorizer then
-    session.phone_queue_authorizer = nil
+  if session.phone_queue_authorizers ~= nil then
+    session.phone_queue_authorizers[self] = nil
+    if next(session.phone_queue_authorizers) == nil then
+      session.phone_queue_authorizers = nil
+    end
   end
   for _, id in ipairs(subject.identities or {}) do
     self.seen_subjects[id].session = nil
@@ -1845,8 +1844,12 @@ function Controller:dispose()
     end
   end
   for _, subject in pairs(self.sessions) do
-    if subject.session.phone_queue_authorizer == subject.queue_authorizer then
-      subject.session.phone_queue_authorizer = nil
+    local authorizers = subject.session.phone_queue_authorizers
+    if authorizers ~= nil then
+      authorizers[self] = nil
+      if next(authorizers) == nil then
+        subject.session.phone_queue_authorizers = nil
+      end
     end
     if subject.unsubscribe ~= nil then
       subject.unsubscribe()

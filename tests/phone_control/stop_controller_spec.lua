@@ -474,14 +474,28 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
     return moved ~= nil
   end))
   assert(moved)
-  local continued
-  assert(session:queue_continue(session:queue_inspect().revision, function(changed)
-    continued = changed
+  local continued, continue_error
+  assert(session:queue_continue(session:queue_inspect().revision, function(changed, err)
+    continued, continue_error = changed, err
   end))
   assert(nvim.wait(6000, function()
-    return continued ~= nil and nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
+    return continued ~= nil
   end))
-  assert(continued)
+  assert(continued, continue_error)
+  assert(
+    nvim.wait(6000, function()
+      return nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
+    end),
+    nvim.inspect({
+      queue = session:queue_inspect(),
+      status = session:inspect().status,
+      controller_error = controller.last_error,
+      attached = controller.registration ~= nil,
+      subject_current = controller.sessions[session] == controller.subjects[subject],
+      authorizer_matches = session.phone_queue_authorizers[controller] == controller.sessions[session].queue_authorizer,
+      uncertain = controller.uncertain_sessions[session],
+    })
+  )
   MiniTest.expect.equality(dispatched, veto_target)
   local queued_commit = {
     v = 2,

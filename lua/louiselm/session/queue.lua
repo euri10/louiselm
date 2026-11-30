@@ -1421,10 +1421,28 @@ pump = function(self)
       end
     end
     if entry.phone_origin ~= nil then
-      local authorize = session.phone_queue_authorizer
-      if type(authorize) ~= "function" or not authorize(entry, dispatch) then
-        dispatch(nil)
+      local authorizers = {}
+      for _, authorize in pairs(session.phone_queue_authorizers or {}) do
+        authorizers[#authorizers + 1] = authorize
       end
+      local function attempt(index)
+        local authorize = authorizers[index]
+        if authorize == nil then
+          dispatch(nil)
+          return
+        end
+        local started = authorize(entry, function(gate, done)
+          if gate == nil and done == nil then
+            attempt(index + 1)
+          else
+            dispatch(gate, done)
+          end
+        end)
+        if not started then
+          attempt(index + 1)
+        end
+      end
+      attempt(1)
     else
       dispatch()
     end
