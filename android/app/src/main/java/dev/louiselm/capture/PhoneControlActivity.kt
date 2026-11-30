@@ -3128,10 +3128,33 @@ class PhoneControlActivity : Activity() {
                 setOnClickListener { selectionAgent = agent; displaySelection(page) }
             })
         }
+        if (page.operateSessions && selectedProject != null && selectedAgent != null) conversation.addView(Button(this).apply {
+            setText(R.string.phone_selection_create)
+            setOnClickListener { createSelectedSession(page.controllerId, selectedProject, selectedAgent) }
+        })
         if (page.nextAfter.isNotEmpty()) conversation.addView(Button(this).apply {
             setText(R.string.phone_selection_more)
             setOnClickListener { withNetwork { readSelectionProjects(page.controllerId, page.nextAfter) } }
         })
+    }
+
+    private fun createSelectedSession(controller: String, project: PhoneSelectionProject, agent: String) {
+        val current = period ?: return
+        val binding = PairingStore(applicationContext).binding() ?: run { lockWorkspace(); return }
+        busy = true
+        task({ maySend -> client.createSession(current, controller, project.path, agent, SystemClock.elapsedRealtime()) {
+            foreground && maySend() && PairingStore(applicationContext).binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+        } }, { outcome -> busy = false; if (foreground) showFailure(outcome) }) { created, _ ->
+            busy = false
+            if (!foreground || period !== current) return@task
+            clearSelection()
+            val createdTarget = PhoneControlTarget(created.controllerId, created.subjectId)
+            target = createdTarget
+            selectedSource = PhoneOfflineSource(current.grant.receiverIdentity, createdTarget, getString(R.string.phone_open_session), created.agent, created.project)
+            sessionPage = null
+            openedPages = emptyList()
+            readTarget()
+        }
     }
 
     private fun clearPrepared() {

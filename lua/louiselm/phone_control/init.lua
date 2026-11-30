@@ -63,15 +63,16 @@ end
 
 ---Start the controller for ordinary setup unless explicitly disabled.
 ---@param config? table Validated LouiseLM setup configuration.
+---@param registry? louiselm.session.Api|fun(): louiselm.session.Api? The same registry used by the chat owner.
 ---@return table? owner Nil when disabled or unavailable.
 ---@return string? error_message Setup failure, if enabled.
-function M.start(config)
+function M.start(config, registry)
   if config == nil or not Config.enabled(config, "phone_control") then
     return nil
   end
   local service = config.capture and config.capture.service or Config.schema.fields.capture.fields.service.default
   ---@cast service string[] -- The validated capture schema defines this default as an argv array.
-  local controller = Controller.new({ service = service, agents = config.agents })
+  local controller = Controller.new({ service = service, agents = config.agents, registry = registry })
   local unsubscribe = Registry.observe_sessions(function(session, present)
     if present then
       controller:track(session)

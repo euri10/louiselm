@@ -398,7 +398,11 @@ function M.register()
   local view_cancel ---@type fun()?
   local markdown_cancel ---@type fun()?
   local disposed = false
-  local phone, phone_error = require("louiselm.phone_control").start(configured)
+  local ensure_chat
+  local phone, phone_error = require("louiselm.phone_control").start(configured, function()
+    local current = ensure_chat()
+    return current and current.sessions
+  end)
   if phone_error ~= nil then
     nvim.notify("louiselm: phone-control setup unavailable", nvim.log.levels.WARN)
   end
@@ -514,7 +518,7 @@ function M.register()
   end
 
   ---@return louiselm.ui.Chat? value
-  local function ensure_chat()
+  ensure_chat = function()
     if chat ~= nil then
       return chat
     end
