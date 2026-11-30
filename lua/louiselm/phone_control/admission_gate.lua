@@ -25,24 +25,7 @@ local function write(self, stream, bytes)
   return true
 end
 
----Consume the one-use gate and check the original peer and boot deadline.
----@return boolean valid
-local function check(self, session, text)
-  if self.used then
-    return false
-  end
-  self.used = true
-  if
-    self.session ~= session
-    or rawget(self.projection, "revision") ~= self.expected_revision
-    or type(text) ~= "string"
-    or #text < 1
-    or #text > 4095
-    or text:find("\0", 1, true) ~= nil
-    or nvim.fn.sha256(string.char(1) .. text) ~= self.payload_hash
-  then
-    return false
-  end
+local function consume(self)
   if
     self.gate ~= nil
     and (not write(self, self.gate, self.gate_witness) or not ProcessIdentity.alive(self.guard_process))
@@ -54,6 +37,36 @@ local function check(self, session, text)
   end
   local now = BootClock.sample(self.clock)
   return now ~= nil and BootClock.within(self.started, now, self.remaining_ms)
+end
+
+local function answer_binding(answer, digest)
+  if
+    type(answer) ~= "table"
+    or type(answer.subject) ~= "string"
+    or answer.subject == ""
+    or type(answer.sequence) ~= "number"
+    or answer.sequence < 1
+    or answer.sequence > 9007199254740991
+    or answer.sequence % 1 ~= 0
+    or type(answer.option_index) ~= "number"
+    or type(answer.payload) ~= "string"
+    or #answer.payload ~= 10
+    or answer.payload:byte(1) ~= 1
+    or answer.payload:byte(10) < 1
+    or answer.payload:byte(10) > 50
+    or answer.option_index ~= answer.payload:byte(10)
+    or nvim.fn.sha256(answer.payload) ~= digest
+  then
+    return nil
+  end
+  local sequence = 0
+  for index = 2, 9 do
+    sequence = sequence * 256 + answer.payload:byte(index)
+  end
+  if sequence ~= answer.sequence then
+    return nil
+  end
+  return { subject = answer.subject, sequence = sequence, option_index = answer.option_index }
 end
 
 ---Bind a one-use gate to the registered receiver connection itself.
@@ -88,6 +101,10 @@ function M.registered(options)
   then
     return nil, "unavailable"
   end
+  local answer = options.answer and answer_binding(options.answer, options.payload_hash) or nil
+  if options.answer ~= nil and answer == nil then
+    return nil, "unavailable"
+  end
   local witness = nvim.json.encode({
     v = 2,
     type = "gate_use",
@@ -102,6 +119,7 @@ function M.registered(options)
     projection = options.projection,
     expected_revision = options.expected_revision,
     payload_hash = options.payload_hash,
+    answer = answer,
     clock = options.clock,
     started = { namespace = options.started.namespace, centiseconds = options.started.centiseconds },
     remaining_ms = options.remaining_ms,
@@ -117,7 +135,43 @@ end
 ---@param text string Exact phone text bound to the signed payload.
 ---@return boolean valid
 function M.check(gate, session, text)
-  return type(gate) == "table" and getmetatable(gate) == Gate and check(gate, session, text)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  return gate.answer == nil
+    and gate.session == session
+    and rawget(gate.projection, "revision") == gate.expected_revision
+    and type(text) == "string"
+    and #text >= 1
+    and #text <= 4095
+    and text:find("\0", 1, true) == nil
+    and nvim.fn.sha256(string.char(1) .. text) == gate.payload_hash
+    and consume(gate)
+end
+
+---Consume the signed Answer gate at the native response boundary.
+---@param gate table
+---@param session table
+---@param subject string
+---@param revision integer
+---@param sequence integer
+---@param option_index integer
+---@return boolean valid
+function M.check_answer(gate, session, subject, revision, sequence, option_index)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  local answer = gate.answer
+  return answer ~= nil
+    and gate.session == session
+    and rawget(gate.projection, "revision") == gate.expected_revision
+    and revision == gate.expected_revision
+    and answer.subject == subject
+    and answer.sequence == sequence
+    and answer.option_index == option_index
+    and consume(gate)
 end
 
 ---Create a one-use check for the exact registered gate and original connection.

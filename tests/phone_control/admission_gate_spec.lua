@@ -147,6 +147,49 @@ T["the registered receiver socket is a one-use, operation-bound gate"] = functio
   })
 end
 
+T["an Answer gate binds the current question, offered index and signed bytes"] = function()
+  local options = fixture()
+  local payload = string.char(1, 0, 0, 0, 0, 0, 0, 0, 12, 2)
+  options.payload_hash = nvim.fn.sha256(payload)
+  options.answer = { subject = "history-subject", sequence = 12, option_index = 2, payload = payload }
+  local gate = assert(Gate.registered(options))
+  options.answer.option_index = 1
+  MiniTest.expect.equality(Gate.check_answer(gate, options.session, "history-subject", 1, 12, 2), true)
+  MiniTest.expect.equality(Gate.check_answer(gate, options.session, "history-subject", 1, 12, 2), false)
+
+  ---@type {subject:string, revision:integer, sequence:integer, option_index:integer}[]
+  local changes = {
+    { subject = "other", revision = 1, sequence = 12, option_index = 2 },
+    { subject = "history-subject", revision = 2, sequence = 12, option_index = 2 },
+    { subject = "history-subject", revision = 1, sequence = 13, option_index = 2 },
+    { subject = "history-subject", revision = 1, sequence = 12, option_index = 1 },
+  }
+  for _, changed in ipairs(changes) do
+    options.answer.option_index = 2
+    local other = assert(Gate.registered(options))
+    MiniTest.expect.equality(
+      Gate.check_answer(
+        other,
+        options.session,
+        changed.subject,
+        changed.revision,
+        changed.sequence,
+        changed.option_index
+      ),
+      false
+    )
+    MiniTest.expect.equality(Gate.check_answer(other, options.session, "history-subject", 1, 12, 2), false)
+  end
+  options.answer.sequence = 13
+  MiniTest.expect.equality(Gate.registered(options), nil)
+  options.answer.sequence = 12
+  options.answer.option_index = 1
+  MiniTest.expect.equality(Gate.registered(options), nil)
+  options.answer.option_index = 2
+  options.payload_hash = string.rep("00", 32)
+  MiniTest.expect.equality(Gate.registered(options), nil)
+end
+
 T["cutting the registered receiver socket prevents a later gate check"] = function()
   local options, _, peer = fixture()
   local gate = assert(Gate.registered(options))
