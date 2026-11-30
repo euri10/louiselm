@@ -307,6 +307,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a disposable mount namespace with replaced proc clock sources"]
+    fn replaced_proc_clock_sources_are_rejected() {
+        assert!(sample().is_err());
+    }
+
+    #[test]
     fn truncated_samples_expire_conservatively_at_the_boundary() {
         let first = Sample {
             centiseconds: 0,
