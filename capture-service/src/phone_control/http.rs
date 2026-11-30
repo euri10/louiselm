@@ -33,6 +33,9 @@ mod voice_upload;
 #[path = "http_cleanup_tests.rs"]
 mod cleanup_tests;
 #[cfg(test)]
+#[path = "http_create_tests.rs"]
+mod create_tests;
+#[cfg(test)]
 #[path = "http_installed_saved_review.rs"]
 mod installed_saved_review;
 #[cfg(test)]
