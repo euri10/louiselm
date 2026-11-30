@@ -104,8 +104,10 @@
     <string name="phone_action_row">Action %1$d · %2$s\nOperation: %3$s</string>
     <string name="phone_action_unknown">Unknown: delivery is not proven</string>
     <string name="phone_action_accepted">Accepted; completion is not proven</string>
+    <string name="phone_action_queued">Accepted into the Session queue; check the queue for its current state</string>
     <string name="phone_action_dispatched">Dispatched; completion is not proven</string>
     <string name="phone_action_completed">Completed</string>
+    <string name="phone_replacement_cancel_acknowledged">Cancellation acknowledged; replacement delivery is reported separately</string>
     <string name="phone_action_accepted_unknown">Accepted; later outcome unknown</string>
     <string name="phone_action_dispatched_unknown">Dispatched; later outcome unknown</string>
     <string name="phone_action_rejected">Rejected</string>
@@ -363,7 +365,10 @@
     <string name="phone_queue_entry">%1$s: %2$s</string>
     <string name="phone_queue_cancellation">Target cancellation: %1$s</string>
     <string name="phone_stop">Stop Session</string>
+    <string name="phone_stop_and_send">Stop and send</string>
+    <string name="phone_stop_and_send_review">Stop this turn, then send the following instruction only after cancellation is acknowledged? Waiting instructions remain paused. Changes already made are not undone.\n\n%1$s</string>
     <string name="phone_stop_review">Stop this turn? Waiting instructions remain paused until you continue. Changes already made are not undone.</string>
+    <string name="phone_stop_replacement_review">Stop the pending replacement? Waiting instructions remain paused until you continue.</string>
     <string name="phone_stop_ready">Stop the currently displayed turn.</string>
     <string name="phone_stop_requested">Stop requested; cancellation is not yet confirmed.</string>
     <string name="phone_stop_unknown">Stop outcome unknown; check this Session before another attempt.</string>

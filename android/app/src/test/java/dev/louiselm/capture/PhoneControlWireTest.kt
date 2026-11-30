@@ -181,4 +181,22 @@ class PhoneControlWireTest {
         assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(1), 1) }
         assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(1) + phoneControlHex(turn, 16), 0) }
     }
+
+    @Test
+    fun stopAndSendBindsBothStepsToTheExactReplacement() {
+        val source = fixture.getJSONObject("request")
+        fun request(action: Int, payload: ByteArray) = PhoneControlRequest(
+            source.getString("grant_id"), source.getLong("grant_revision"), source.getString("period_id"),
+            source.getString("receiver_identity"), "11".repeat(16), "22".repeat(16), payload,
+            source.getString("operation_id"), 1, action != 11, action = action,
+        )
+        val target = "ab".repeat(16)
+        val first = request(10, phoneControlReplacementPayload(target, "reviewed text"))
+        val second = request(11, phoneControlReplacementDispatchPayload(target, "cd".repeat(16), "ef".repeat(16)))
+        assertFalse(first.transcript().contentEquals(second.transcript()))
+        assertThrows(IllegalArgumentException::class.java) { phoneControlReplacementPayload(target, "") }
+        assertThrows(IllegalArgumentException::class.java) { phoneControlReplacementPayload(target, "x".repeat(4080)) }
+        assertThrows(IllegalArgumentException::class.java) { request(11, byteArrayOf(1) + ByteArray(48)) }
+        assertThrows(IllegalArgumentException::class.java) { request(10, byteArrayOf(1) + phoneControlHex(target, 16)) }
+    }
 }

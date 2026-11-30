@@ -73,4 +73,21 @@ class PhoneControlReplyTest {
         assertEquals(PhoneQueueStop("ab".repeat(16), "unknown"), queue?.stop)
         assertTrue(parse(page.replace("\"unknown\"}", "\"done\"}")) is PhoneControlReply.Failure)
     }
+
+    @Test
+    fun phoneReplacementCarriesBothExactOwnerIdentities() {
+        val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","queue":{"revision":2,"paused":true,"uncertain":false,"entries":[],"replacement":{"entry":{"id":"${"04".repeat(16)}","text":"replacement","truncated":false},"status":"acknowledged","cancellation":"acknowledged","target_turn_id":"${"ab".repeat(16)}","phone_operation_id":"${"cd".repeat(16)}"}},"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val replacement = requireNotNull((parse(page) as PhoneControlReply.SessionPage).queue?.replacement)
+        assertEquals("ab".repeat(16), replacement.targetTurnId)
+        assertEquals("cd".repeat(16), replacement.phoneOperationId)
+        assertTrue(parse(page.replace(",\"phone_operation_id\":\"${"cd".repeat(16)}\"", "")) is PhoneControlReply.Failure)
+    }
+
+    @Test
+    fun queueAdmissionIsDistinctFromAgentCompletion() {
+        val evidence = "05".repeat(32)
+        val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"06".repeat(32)}","grant_id":"${"07".repeat(16)}","grant_revision":1,"expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"queued","evidence":"$evidence","accepted_evidence":"$evidence","dispatched_evidence":"","completed_evidence":""}}"""
+        assertEquals(PhoneActionState.QUEUED, (parse(response) as PhoneControlReply.ActionHistory).record.state)
+        assertTrue(parse(response.replace("\"action\":3", "\"action\":10")) is PhoneControlReply.Failure)
+    }
 }

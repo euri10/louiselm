@@ -18,6 +18,63 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], shadows = [PhoneControlPairingFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
 class PhoneControlSendClientTest {
     @Test
+    fun replacementStepsPersistAndSignTheirExactIdentities() {
+        val context = RuntimeEnvironment.getApplication()
+        val snapshot = File(context.noBackupFilesDir, "phone-action-pending-v1")
+        assertTrue(!snapshot.exists() || snapshot.delete())
+        context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
+        val enrolled = phoneControlWorkingKey()
+        val working = phoneControlWorkingKey()
+        val keys = object : PhoneControlKeyAccess {
+            override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
+            override fun publicKey() = phoneControlPublicKey(enrolled.public)
+            override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
+        }
+        val config = requireNotNull(PairingStore(context).load())
+        val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+        PhoneControlStore(context).saveGrant(grant)
+        val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0, sendSupported = true)
+        val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        var initialized = false
+        val store = PendingPhoneActionStore(context, { create ->
+            if (create) initialized = true
+            if (initialized) secret else null
+        })
+        val target = PhoneControlTarget("33".repeat(16), "44".repeat(16))
+        val turn = "55".repeat(16)
+        val entry = "66".repeat(16)
+        val original = "77".repeat(16)
+        val actions = mutableListOf<Int>()
+        val client = PhoneControlClient(context, keys) { _, path, body, maySend ->
+            assertTrue(maySend())
+            assertEquals("request", path)
+            val wire = body.getJSONObject("request")
+            val action = wire.getInt("action")
+            actions.add(action)
+            val payload = if (action == 10) phoneControlReplacementPayload(turn, "reviewed text")
+                else phoneControlReplacementDispatchPayload(turn, entry, original)
+            assertEquals(phoneControlHex(payload), wire.getString("payload"))
+            assertEquals(if (action == 10) 1 else 0, wire.getInt("interaction"))
+            val retained = store.pending().single { it.operationId == wire.getString("operation_id") }
+            val request = PhoneControlRequest(grant.grantId, grant.revision, period.periodId, grant.receiverIdentity,
+                target.controllerId, target.subjectId, payload, retained.operationId, 7, action == 10, action)
+            assertTrue(Signature.getInstance("SHA256withECDSA").run {
+                initVerify(working.public); update(request.transcript()); verify(phoneControlHex(wire.getString("signature")))
+            })
+            PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+        }
+        assertTrue(client.stopAndSend(period, target, 7, turn, "reviewed text", store, 100) { true } is PhoneControlResult.Value)
+        assertTrue(client.dispatchReplacement(period, target, 7, turn, entry, original, store, 100) { true } is PhoneControlResult.Value)
+        assertEquals(listOf(10, 11), actions)
+        period.lock()
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED),
+            client.dispatchReplacement(period, target, 7, turn, entry, original, store, 100) { true })
+        assertEquals(2, actions.size)
+    }
+
+    @Test
     fun sendPersistsSignedIdentityBeforeTransportAndKeepsUnsupportedUncertain() {
         val context = RuntimeEnvironment.getApplication()
         val snapshot = File(context.noBackupFilesDir, "phone-action-pending-v1")

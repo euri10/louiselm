@@ -88,6 +88,19 @@ internal fun phoneControlSendPayload(text: String): ByteArray {
     return byteArrayOf(1) + ByteArray(encoded.remaining()).also { encoded.get(it) }
 }
 
+internal fun phoneControlReplacementPayload(target: String, text: String): ByteArray {
+    val turn = phoneControlHex(target, 16)
+    val encoded = phoneControlSendPayload(text)
+    require(turn.any { it != 0.toByte() } && encoded.size <= 4080) { "invalid replacement" }
+    return byteArrayOf(1) + turn + encoded.copyOfRange(1, encoded.size)
+}
+
+internal fun phoneControlReplacementDispatchPayload(target: String, entry: String, operation: String): ByteArray {
+    val ids = listOf(target, entry, operation).map { phoneControlHex(it, 16) }
+    require(ids.all { id -> id.any { it != 0.toByte() } }) { "invalid replacement identity" }
+    return byteArrayOf(1) + ids[0] + ids[1] + ids[2]
+}
+
 internal fun phoneControlQueuePayload(action: Int, entryId: String = "00".repeat(16), position: Int = 0, text: String = ""): ByteArray {
     require(action in 5..8) { "invalid queue action" }
     val id = phoneControlHex(entryId, 16)
@@ -252,6 +265,26 @@ internal class PhoneControlRequest(
             9 -> require(interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&
                 subjectId != "00".repeat(16) && this.payload.size == 17 && this.payload[0].toInt() == 1 &&
                 this.payload.drop(1).any { it != 0.toByte() }) { "invalid Stop request" }
+            10, 11 -> {
+                require(interaction == (action == 10) && expectedRevision > 0 && controllerId != "00".repeat(16) &&
+                    subjectId != "00".repeat(16) && this.payload.size in 18..4096 && this.payload[0].toInt() == 1 &&
+                    this.payload.copyOfRange(1, 17).any { it != 0.toByte() }) { "invalid replacement request" }
+                val target = phoneControlHex(this.payload.copyOfRange(1, 17))
+                if (action == 10) {
+                    val text = try {
+                        Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(CodingErrorAction.REPORT)
+                            .decode(ByteBuffer.wrap(this.payload, 17, this.payload.size - 17)).toString()
+                    } catch (_: CharacterCodingException) {
+                        throw IllegalArgumentException("invalid replacement text")
+                    }
+                    require(phoneControlReplacementPayload(target, text).contentEquals(this.payload))
+                } else {
+                    require(this.payload.size == 49)
+                    require(phoneControlReplacementDispatchPayload(target, phoneControlHex(this.payload.copyOfRange(17, 33)),
+                        phoneControlHex(this.payload.copyOfRange(33, 49))).contentEquals(this.payload))
+                }
+            }
             48, 49, 50 -> require(this.payload.size == 17 && this.payload.last().toInt() in 1..50 &&
                 expectedRevision == 0L && subjectId == "00".repeat(16) &&
                 ((action == 48 && controllerId == "00".repeat(16)) ||

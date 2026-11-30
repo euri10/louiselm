@@ -524,6 +524,24 @@ internal class PhoneControlClient(
             9, pendingStore, nowMs, null, maySend)
     }
 
+    fun stopAndSend(
+        period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, turnId: String, text: String,
+        pendingStore: PendingPhoneActionStore, nowMs: Long, maySend: () -> Boolean,
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, expectedRevision, { phoneControlReplacementPayload(turnId, text) },
+            10, pendingStore, nowMs, null, maySend)
+    }
+
+    fun dispatchReplacement(
+        period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, turnId: String,
+        entryId: String, originalOperationId: String, pendingStore: PendingPhoneActionStore, nowMs: Long,
+        maySend: () -> Boolean,
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, expectedRevision,
+            { phoneControlReplacementDispatchPayload(turnId, entryId, originalOperationId) },
+            11, pendingStore, nowMs, null, maySend)
+    }
+
     fun queueAction(
         period: PhoneControlPeriod,
         target: PhoneControlTarget,
@@ -580,7 +598,7 @@ internal class PhoneControlClient(
         if (!maySend()) return unavailable()
         val config = pairingStore.load() ?: return unavailable()
         if (currentGrant(config) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (action == 3 || action == 9 || action == 51) when (period.sendSupported) {
+        if (action in setOf(3, 9, 10, 11, 51)) when (period.sendSupported) {
             false -> return PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
             null -> return unavailable()
             true -> Unit
@@ -588,7 +606,7 @@ internal class PhoneControlClient(
         val operationId = phoneControlHex(ByteArray(16).also { SecureRandom().nextBytes(it) })
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId, payload(),
-            operationId, expectedRevision, true, action = action)
+            operationId, expectedRevision, action != 11, action = action)
         val signature = period.sign(request, nowMs) ?: return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
         if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return unavailable()
         if (pendingStore.reserve(request, draft) != PendingReservation.NEW) return unavailable()

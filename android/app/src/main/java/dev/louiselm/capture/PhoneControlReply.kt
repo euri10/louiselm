@@ -68,7 +68,7 @@ internal data class PhoneControlSessionSummary(
 
 internal data class PhoneSelectionProject(val id: String, val path: String)
 
-internal enum class PhoneActionState { UNKNOWN, ACCEPTED, DISPATCHED, COMPLETED, REJECTED, FENCED_NO_EFFECT, DETAILS_REMOVED }
+internal enum class PhoneActionState { UNKNOWN, ACCEPTED, QUEUED, DISPATCHED, COMPLETED, REJECTED, FENCED_NO_EFFECT, DETAILS_REMOVED }
 
 internal data class PhoneActionRecord(
     val operationId: String, val receiverIdentity: String, val controllerId: String, val subjectId: String,
@@ -92,7 +92,8 @@ internal data class PhoneSessionSettings(val model: String = "", val effort: Str
 
 internal data class PhoneQueueEntry(val id: String, val text: String, val truncated: Boolean)
 internal data class PhoneQueueActive(val entry: PhoneQueueEntry, val status: String)
-internal data class PhoneQueueReplacement(val entry: PhoneQueueEntry, val status: String, val cancellation: String)
+internal data class PhoneQueueReplacement(val entry: PhoneQueueEntry, val status: String, val cancellation: String,
+    val targetTurnId: String? = null, val phoneOperationId: String? = null)
 internal data class PhoneQueueStop(val targetTurnId: String, val status: String)
 internal data class PhoneSessionQueue(val revision: Long, val paused: Boolean, val uncertain: Boolean,
     val entries: List<PhoneQueueEntry>, val active: PhoneQueueActive?, val replacement: PhoneQueueReplacement?,
@@ -171,7 +172,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     listOf(accepted, dispatched, completed).filter { it.isNotEmpty() }.forEach { phoneControlHex(it, 32) }
     when (state) {
         PhoneActionState.UNKNOWN -> require(completed.isEmpty())
-        PhoneActionState.ACCEPTED -> require(evidence == accepted && dispatched.isEmpty() && completed.isEmpty())
+        PhoneActionState.ACCEPTED, PhoneActionState.QUEUED -> require(evidence == accepted && dispatched.isEmpty() && completed.isEmpty())
         PhoneActionState.DISPATCHED -> require(evidence == dispatched && completed.isEmpty())
         PhoneActionState.COMPLETED -> require(evidence == completed)
         PhoneActionState.REJECTED, PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.DETAILS_REMOVED ->
@@ -181,7 +182,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     val grantRevision = record.wireNumber("grant_revision")
     val recorded = record.wireNumber("recorded_at_ms")
     val updated = record.wireNumber("updated_at_ms")
-    require(action in 3..255 && grantRevision > 0 && updated >= recorded &&
+    require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state != PhoneActionState.QUEUED || action == 3L) &&
         (state != PhoneActionState.DETAILS_REMOVED || action == 3L))
     return PhoneActionRecord(record.wireHex("operation_id", 16), record.wireHex("receiver_identity", 32),
         record.wireHex("controller_id", 16), record.wireHex("subject_id", 16), action.toInt(),
@@ -209,12 +210,16 @@ private fun parseQueue(value: Any): PhoneSessionQueue {
     }
     val replacement = queue["replacement"]?.let {
         val fields = it.wireObject()
-        fields.wireKeys("entry", "status", "cancellation")
+        require(fields.keys == setOf("entry", "status", "cancellation") ||
+            fields.keys == setOf("entry", "status", "cancellation", "target_turn_id", "phone_operation_id"))
         val status = fields.wireString("status")
         val cancellation = fields.wireString("cancellation")
         require(status in setOf("cancelling", "acknowledged", "admitting", "dispatched", "unsent", "uncertain"))
         require(cancellation in setOf("requesting", "requested", "acknowledged", "completed", "not_sent", "unknown"))
-        PhoneQueueReplacement(entry(requireNotNull(fields["entry"])), status, cancellation)
+        val target = if ("target_turn_id" in fields) fields.wireHex("target_turn_id", 16) else null
+        val operation = if ("phone_operation_id" in fields) fields.wireHex("phone_operation_id", 16) else null
+        require(target != "00".repeat(16) && operation != "00".repeat(16))
+        PhoneQueueReplacement(entry(requireNotNull(fields["entry"])), status, cancellation, target, operation)
     }
     val stop = queue["stop"]?.let {
         val fields = it.wireObject()

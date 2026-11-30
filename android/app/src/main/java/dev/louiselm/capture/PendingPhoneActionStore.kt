@@ -66,7 +66,7 @@ internal class PendingPhoneActionStore(
      */
     fun reserve(request: PhoneControlRequest, draft: PhoneSubmittedDraft? = null): PendingReservation = synchronized(lock) {
         val action = try {
-            require(request.action in setOf(3, 4, 9, 51) && (request.action == 3 || draft == null))
+            require(request.action in setOf(3, 4, 9, 10, 11, 51) && (request.action == 3 || draft == null))
             PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId, request.subjectId,
                 request.action, request.payloadHash, request.grantId, request.grantRevision, request.periodId,
                 request.expectedRevision, draft).also(::validate)
