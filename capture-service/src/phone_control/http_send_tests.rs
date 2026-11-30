@@ -239,6 +239,7 @@ fn archive_keeps_proven_owner_phases_and_rejects_conflicting_evidence() {
     };
     let owner = ActionEvidence {
         identity: identity.clone(),
+        replacement: None,
         outcome: ActionOutcome::Unknown,
         phases: vec![accepted.clone(), dispatched.clone()],
         updated_at_ms: 2,
@@ -1878,6 +1879,14 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             "accepted"
         };
         assert_eq!(history["record"]["state"], expected_state);
+        if let Some(action) = replacement_action {
+            let replacement_data = &history["record"]["replacement"];
+            assert_eq!(replacement_data["target_turn_id"], "44".repeat(16));
+            if action == 11 {
+                assert_eq!(replacement_data["entry_id"], "55".repeat(16));
+                assert_eq!(replacement_data["original_operation_id"], "66".repeat(16));
+            }
+        }
         assert_eq!(
             archive.lookup(&request.operation_id).unwrap().outcome,
             if scenario == "answer_unknown" {

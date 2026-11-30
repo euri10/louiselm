@@ -3728,7 +3728,16 @@ class PhoneControlActivity : Activity() {
                     PhoneActionState.DETAILS_REMOVED -> R.string.phone_action_removed
                 }
                 conversation.addView(TextView(this).apply {
-                    text = getString(R.string.phone_action_row, record.action, getString(state), record.operationId)
+                    val link = record.replacement
+                    text = when {
+                        link?.entryId != null && link.originalOperationId != null -> getString(
+                            R.string.phone_action_replacement_dispatch_row, record.action, getString(state), record.operationId,
+                            link.targetTurnId, link.entryId, link.originalOperationId,
+                        )
+                        link != null -> getString(R.string.phone_action_replacement_start_row,
+                            record.action, getString(state), record.operationId, link.targetTurnId)
+                        else -> getString(R.string.phone_action_row, record.action, getString(state), record.operationId)
+                    }
                     textSize = 16f
                 })
             }

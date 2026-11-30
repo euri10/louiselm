@@ -421,6 +421,10 @@ receiver, controller and Session; a fresh one-use gate is consumed at the
 replacement's transport boundary. A lost reply is reconciled, never replayed.
 The second action reports dispatched only after the replacement reaches that
 boundary; this does not claim that the Agent completed it.
+Action history retains the reviewed target turn with action `10`; action `11`
+also retains the reservation entry and original operation IDs. These opaque
+identifiers contain no instruction text, remain after the queue entry settles,
+and the dispatch linkage must match the signed payload digest.
 Older waiting entries stay paused and a Stop can veto the replacement before
 dispatch. Both actions require `operate_sessions` and a current page revision.
 

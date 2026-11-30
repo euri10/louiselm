@@ -7,6 +7,7 @@ import java.io.StringReader
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
 
 internal enum class PhoneControlOutcome {
     UNAUTHENTICATED, EXPIRED, REVOKED, OUT_OF_SCOPE, STALE_SUBJECT, UNAVAILABLE, MALFORMED, UNSUPPORTED,
@@ -70,12 +71,15 @@ internal data class PhoneSelectionProject(val id: String, val path: String)
 
 internal enum class PhoneActionState { UNKNOWN, ACCEPTED, QUEUED, DISPATCHED, COMPLETED, REJECTED, FENCED_NO_EFFECT, DETAILS_REMOVED }
 
+internal data class PhoneReplacementLink(val targetTurnId: String, val entryId: String?, val originalOperationId: String?)
+
 internal data class PhoneActionRecord(
     val operationId: String, val receiverIdentity: String, val controllerId: String, val subjectId: String,
     val action: Int, val payloadHash: String, val grantId: String, val grantRevision: Long,
     val expectedRevision: Long, val recordedAtMs: Long, val updatedAtMs: Long,
     val state: PhoneActionState, val evidence: String,
     val acceptedEvidence: String, val dispatchedEvidence: String, val completedEvidence: String,
+    val replacement: PhoneReplacementLink? = null,
 )
 
 internal data class PhoneControlOption(val label: String, val description: String, val preview: String)
@@ -159,9 +163,10 @@ internal fun Map<String, Any>.wireHex(name: String, size: Int): String = wireStr
 
 private fun parseActionRecord(value: Any): PhoneActionRecord {
     val record = value.wireObject()
-    record.wireKeys("operation_id", "receiver_identity", "controller_id", "subject_id", "action", "payload_hash",
+    val fields = arrayOf("operation_id", "receiver_identity", "controller_id", "subject_id", "action", "payload_hash",
         "grant_id", "grant_revision", "expected_revision", "recorded_at_ms", "updated_at_ms", "state", "evidence",
         "accepted_evidence", "dispatched_evidence", "completed_evidence")
+    if (record.containsKey("replacement")) record.wireKeys(*(fields + "replacement")) else record.wireKeys(*fields)
     val state = PhoneActionState.entries.firstOrNull { it.name.lowercase() == record.wireString("state") }
         ?: throw UnsupportedReply()
     val evidence = record.wireString("evidence")
@@ -184,10 +189,28 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     val updated = record.wireNumber("updated_at_ms")
     require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state != PhoneActionState.QUEUED || action == 3L) &&
         (state != PhoneActionState.DETAILS_REMOVED || action == 3L))
+    val replacement = record["replacement"]?.let { value ->
+        val link = value.wireObject()
+        if (action == 10L) link.wireKeys("target_turn_id")
+        else {
+            require(action == 11L)
+            link.wireKeys("target_turn_id", "entry_id", "original_operation_id")
+        }
+        val target = link.wireHex("target_turn_id", 16)
+        require(phoneControlHex(target, 16).any { it != 0.toByte() })
+        val entry = if (action == 11L) link.wireHex("entry_id", 16) else null
+        val original = if (action == 11L) link.wireHex("original_operation_id", 16) else null
+        if (entry != null && original != null) {
+            val payload = phoneControlReplacementDispatchPayload(target, entry, original)
+            require(phoneControlHex(MessageDigest.getInstance("SHA-256").digest(payload)) == record.wireHex("payload_hash", 32))
+        }
+        PhoneReplacementLink(target, entry, original)
+    }
+    require((action == 10L || action == 11L) == (replacement != null))
     return PhoneActionRecord(record.wireHex("operation_id", 16), record.wireHex("receiver_identity", 32),
         record.wireHex("controller_id", 16), record.wireHex("subject_id", 16), action.toInt(),
         record.wireHex("payload_hash", 32), record.wireHex("grant_id", 16), grantRevision,
-        record.wireNumber("expected_revision"), recorded, updated, state, evidence, accepted, dispatched, completed)
+        record.wireNumber("expected_revision"), recorded, updated, state, evidence, accepted, dispatched, completed, replacement)
 }
 
 private fun parseQueue(value: Any): PhoneSessionQueue {

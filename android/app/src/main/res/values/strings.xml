@@ -102,6 +102,8 @@
     <string name="phone_more_actions">More actions</string>
     <string name="phone_no_actions">No retained actions on this page.</string>
     <string name="phone_action_row">Action %1$d · %2$s\nOperation: %3$s</string>
+    <string name="phone_action_replacement_start_row">Action %1$d · %2$s\nOperation: %3$s\nTarget turn: %4$s</string>
+    <string name="phone_action_replacement_dispatch_row">Action %1$d · %2$s\nOperation: %3$s\nTarget turn: %4$s\nReservation: %5$s\nOriginal operation: %6$s</string>
     <string name="phone_action_unknown">Unknown: delivery is not proven</string>
     <string name="phone_action_accepted">Accepted; completion is not proven</string>
     <string name="phone_action_queued">Accepted into the Session queue; check the queue for its current state</string>

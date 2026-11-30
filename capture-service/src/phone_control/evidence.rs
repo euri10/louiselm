@@ -76,6 +76,20 @@ pub struct ActionIdentity {
     pub recorded_at_ms: u64,
 }
 
+/// Payload-free linkage between a replacement dispatch and its original Stop.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplacementLink {
+    /// Exact turn reviewed for cancellation.
+    pub target_turn_id: String,
+    /// Frozen replacement entry named by the dispatch action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
+    /// Original Stop-and-send operation named by the dispatch action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_operation_id: Option<String>,
+}
+
 /// The owner's last proven outcome or an explicit archive-only removal marker.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -122,6 +136,9 @@ pub enum ActionOutcome {
 pub struct ActionEvidence {
     /// Immutable request bindings and locally established scope.
     pub identity: ActionIdentity,
+    /// Reviewed replacement identities, never the replacement text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<ReplacementLink>,
     /// The last proven outcome, never inferred from a missing response.
     pub outcome: ActionOutcome,
     /// Proven admission, dispatch, and completion evidence in owner order.
@@ -491,7 +508,7 @@ impl ActionEvidenceStore {
         {
             return Err(ActionEvidenceError::Unavailable);
         }
-        self.reserve_inner(identity, None)
+        self.reserve_inner(identity, None, None)
     }
 
     /// Reserve an authenticated action before forwarding or effect.
@@ -509,7 +526,7 @@ impl ActionEvidenceStore {
         generation: &str,
         identity: &ActionIdentity,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        self.with_archive_generation(generation, || self.reserve_inner(identity, None))
+        self.with_archive_generation(generation, || self.reserve_inner(identity, None, None))
     }
 
     #[cfg(test)]
@@ -517,7 +534,7 @@ impl ActionEvidenceStore {
         &self,
         identity: &ActionIdentity,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        self.reserve_inner(identity, None)
+        self.reserve_inner(identity, None, None)
     }
 
     /// Reserve a Session prompt or Answer only after conflicting actions are accounted for.
@@ -543,6 +560,21 @@ impl ActionEvidenceStore {
         })
     }
 
+    pub(super) fn reserve_replacement_prompt(
+        &self,
+        generation: &str,
+        identity: &ActionIdentity,
+        independent: &[String],
+        replacement: &ReplacementLink,
+    ) -> Result<ActionReservation, ActionEvidenceError> {
+        if !valid_replacement(identity, Some(replacement)) {
+            return Err(ActionEvidenceError::Malformed);
+        }
+        self.with_archive_generation(generation, || {
+            self.reserve_session_prompt_linked(identity, independent, Some(replacement))
+        })
+    }
+
     /// Reserve a creation without allowing an uncertain attempt for the same choice to be bypassed.
     ///
     /// # Errors
@@ -562,7 +594,7 @@ impl ActionEvidenceStore {
         if identity.action != 51 {
             return Err(ActionEvidenceError::Malformed);
         }
-        self.reserve_inner(identity, None)
+        self.reserve_inner(identity, None, None)
     }
 
     fn with_archive_generation<T>(
@@ -596,25 +628,37 @@ impl ActionEvidenceStore {
         identity: &ActionIdentity,
         independent: &[String],
     ) -> Result<ActionReservation, ActionEvidenceError> {
+        self.reserve_session_prompt_linked(identity, independent, None)
+    }
+
+    fn reserve_session_prompt_linked(
+        &self,
+        identity: &ActionIdentity,
+        independent: &[String],
+        replacement: Option<&ReplacementLink>,
+    ) -> Result<ActionReservation, ActionEvidenceError> {
         if !matches!(identity.action, 3 | 4 | 9..=11) {
             return Err(ActionEvidenceError::Malformed);
         }
         for operation in independent {
             fixed::<16>(operation).map_err(|_| ActionEvidenceError::Malformed)?;
         }
-        self.reserve_inner(identity, Some(independent))
+        self.reserve_inner(identity, Some(independent), replacement)
     }
 
     fn reserve_inner(
         &self,
         identity: &ActionIdentity,
         independent: Option<&[String]>,
+        replacement: Option<&ReplacementLink>,
     ) -> Result<ActionReservation, ActionEvidenceError> {
         validate_identity(identity)?;
         self.check_receiver(&identity.receiver_identity)?;
         self.access(|snapshot| {
             if let Some(existing) = snapshot.actions.get(&identity.operation_id) {
-                return if same_identity(&existing.identity, identity) {
+                return if same_identity(&existing.identity, identity)
+                    && existing.replacement.as_ref() == replacement
+                {
                     Ok((ActionReservation::Existing, false))
                 } else {
                     Err(ActionEvidenceError::Conflict)
@@ -648,6 +692,7 @@ impl ActionEvidenceStore {
                 identity.operation_id.clone(),
                 ActionEvidence {
                     identity: identity.clone(),
+                    replacement: replacement.cloned(),
                     outcome: ActionOutcome::Unknown,
                     phases: Vec::new(),
                     updated_at_ms: identity.recorded_at_ms,
@@ -1175,7 +1220,10 @@ fn preserves_evidence(
         let Some(new) = after.actions.get(id) else {
             return false;
         };
-        if old.identity != new.identity || old.updated_at_ms > new.updated_at_ms {
+        if old.identity != new.identity
+            || old.replacement != new.replacement
+            || old.updated_at_ms > new.updated_at_ms
+        {
             return false;
         }
         if new.outcome == ActionOutcome::DetailsRemoved {
@@ -1355,6 +1403,9 @@ pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {
 }
 
 fn valid_phases(record: &ActionEvidence) -> bool {
+    if !valid_replacement(&record.identity, record.replacement.as_ref()) {
+        return false;
+    }
     if record.identity.action != 3
         && (matches!(record.outcome, ActionOutcome::Queued { .. })
             || record
@@ -1379,6 +1430,47 @@ fn valid_phases(record: &ActionEvidence) -> bool {
         ActionOutcome::DetailsRemoved => record.identity.action == 3 && record.phases.is_empty(),
         ActionOutcome::Rejected { .. } | ActionOutcome::FencedNoEffect { .. } => previous == 0,
         outcome => record.phases.is_empty() || record.phases.last() == Some(outcome),
+    }
+}
+
+fn valid_replacement(identity: &ActionIdentity, replacement: Option<&ReplacementLink>) -> bool {
+    let Some(replacement) = replacement else {
+        return true;
+    };
+    let Ok(target) = fixed::<16>(&replacement.target_turn_id) else {
+        return false;
+    };
+    if target == [0; 16] {
+        return false;
+    }
+    match identity.action {
+        10 => replacement.entry_id.is_none() && replacement.original_operation_id.is_none(),
+        11 => {
+            let Some(entry) = replacement
+                .entry_id
+                .as_deref()
+                .and_then(|value| fixed::<16>(value).ok())
+            else {
+                return false;
+            };
+            let Some(original) = replacement
+                .original_operation_id
+                .as_deref()
+                .and_then(|value| fixed::<16>(value).ok())
+            else {
+                return false;
+            };
+            if entry == [0; 16] || original == [0; 16] {
+                return false;
+            }
+            let mut payload = Vec::with_capacity(49);
+            payload.push(1);
+            payload.extend(target);
+            payload.extend(entry);
+            payload.extend(original);
+            lower_hex(&Sha256::digest(payload)) == identity.payload_hash
+        }
+        _ => false,
     }
 }
 
@@ -1483,8 +1575,69 @@ fn unavailable(_: io::Error) -> ActionEvidenceError {
 mod tests {
     use super::{
         ActionEvidence, ActionEvidenceError, ActionEvidenceStore, ActionIdentity, ActionOutcome,
-        ActionReservation,
+        ActionReservation, ReplacementLink,
     };
+
+    #[test]
+    fn replacement_link_survives_archive_reopen_and_rejects_changed_identity() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("actions");
+        let target = "11".repeat(16);
+        let entry = "22".repeat(16);
+        let original = "33".repeat(16);
+        let mut payload = vec![1];
+        payload.extend([0x11; 16]);
+        payload.extend([0x22; 16]);
+        payload.extend([0x33; 16]);
+        let identity = ActionIdentity {
+            operation_id: "01".repeat(16),
+            receiver_identity: "02".repeat(32),
+            controller_id: "03".repeat(16),
+            subject_id: "04".repeat(16),
+            action: 11,
+            payload_hash: crate::hex::lower_hex(&Sha256::digest(payload)),
+            grant_id: "06".repeat(16),
+            grant_revision: 1,
+            period_id: "07".repeat(16),
+            expected_revision: 1,
+            project: root.path().to_str().unwrap().into(),
+            agent: "codex".into(),
+            recorded_at_ms: 1,
+        };
+        let link = ReplacementLink {
+            target_turn_id: target,
+            entry_id: Some(entry),
+            original_operation_id: Some(original),
+        };
+        let store = ActionEvidenceStore::open(&directory).unwrap();
+        assert_eq!(
+            store.reserve_session_prompt_linked(&identity, &[], Some(&link)),
+            Ok(ActionReservation::New)
+        );
+        store
+            .report_fixture(
+                &identity,
+                &ActionOutcome::Dispatched {
+                    evidence: "08".repeat(32),
+                },
+                2,
+            )
+            .unwrap();
+        drop(store);
+        let reopened = ActionEvidenceStore::open(&directory).unwrap();
+        assert_eq!(
+            reopened.lookup(&identity.operation_id).unwrap().replacement,
+            Some(link.clone())
+        );
+        let mut altered = link;
+        altered.original_operation_id = Some("44".repeat(16));
+        assert!(!super::valid_replacement(&identity, Some(&altered)));
+        assert_eq!(
+            reopened.reserve_session_prompt_linked(&identity, &[], Some(&altered)),
+            Err(ActionEvidenceError::Conflict)
+        );
+    }
 
     #[test]
     #[expect(
@@ -1685,6 +1838,7 @@ mod tests {
                     identity.operation_id.clone(),
                     ActionEvidence {
                         identity,
+                        replacement: None,
                         outcome: ActionOutcome::Unknown,
                         phases: Vec::new(),
                         updated_at_ms: 1,

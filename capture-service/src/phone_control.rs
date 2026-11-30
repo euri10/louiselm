@@ -35,7 +35,7 @@ pub use managed_registration::run_managed_registration_writer;
 
 pub use evidence::{
     ActionEvidence, ActionEvidenceError, ActionEvidenceKind, ActionEvidenceStore, ActionIdentity,
-    ActionOutcome, ActionReservation,
+    ActionOutcome, ActionReservation, ReplacementLink,
 };
 
 use std::{

@@ -452,16 +452,34 @@ pub(super) fn reserve_send(
         return Err(Refusal::Unavailable);
     }
     let generation = store.bound_generation().ok_or(Refusal::Unavailable)?;
-    let reserved = store
-        .reserve_session_prompt(generation, &identity, independent)
-        .map_err(|error| match error {
-            ActionEvidenceError::Malformed => Refusal::Malformed,
-            ActionEvidenceError::Conflict => Refusal::Unauthenticated,
-            ActionEvidenceError::Unresolved | ActionEvidenceError::Unavailable => {
-                Refusal::Unavailable
-            }
-        })?;
+    let replacement = replacement_link(request)?;
+    let reserved = match replacement.as_ref() {
+        Some(link) => store.reserve_replacement_prompt(generation, &identity, independent, link),
+        None => store.reserve_session_prompt(generation, &identity, independent),
+    }
+    .map_err(|error| match error {
+        ActionEvidenceError::Malformed => Refusal::Malformed,
+        ActionEvidenceError::Conflict => Refusal::Unauthenticated,
+        ActionEvidenceError::Unresolved | ActionEvidenceError::Unavailable => Refusal::Unavailable,
+    })?;
     Ok((identity, reserved))
+}
+
+fn replacement_link(request: &Request) -> Result<Option<super::super::ReplacementLink>, Refusal> {
+    if !matches!(request.action, 10 | 11) {
+        return Ok(None);
+    }
+    let bytes = super::super::decode_hex(&request.payload).map_err(|_| Refusal::Malformed)?;
+    if bytes.first() != Some(&1) || bytes.len() < 18 || (request.action == 11 && bytes.len() != 49)
+    {
+        return Err(Refusal::Malformed);
+    }
+    Ok(Some(super::super::ReplacementLink {
+        target_turn_id: crate::hex::lower_hex(&bytes[1..17]),
+        entry_id: (request.action == 11).then(|| crate::hex::lower_hex(&bytes[17..33])),
+        original_operation_id: (request.action == 11)
+            .then(|| crate::hex::lower_hex(&bytes[33..49])),
+    }))
 }
 
 #[derive(Deserialize)]

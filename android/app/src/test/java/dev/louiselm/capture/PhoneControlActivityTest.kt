@@ -361,6 +361,7 @@ class PhoneScreenClientFixture {
         val record = if (PhoneScreenFixture.replacementCancellationHistory) original.copy(
             action = 10, state = PhoneActionState.COMPLETED, evidence = "56".repeat(32),
             acceptedEvidence = "78".repeat(32), completedEvidence = "56".repeat(32),
+            replacement = PhoneReplacementLink("9a".repeat(16), null, null),
         ) else original
         val next = if (after == null && PhoneScreenFixture.moreActionHistory) record.operationId else ""
         return PhoneControlResult.Value(PhoneControlReply.ActionHistoryPage("88".repeat(16), listOf(record), next))
@@ -2425,6 +2426,8 @@ class PhoneControlActivityTest {
         drain()
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains(activity.getString(R.string.phone_replacement_cancel_acknowledged)) })
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text.toString().contains("9a".repeat(16)) })
     }
 
     @Test
