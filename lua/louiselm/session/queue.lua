@@ -17,6 +17,10 @@ local Routing = require("louiselm.routing.routing")
 ---@field turn_id? string Replacement admission identity, when known.
 ---@field reason? string Why the replacement is unavailable.
 
+---@class louiselm.session.QueueStop
+---@field target_turn_id string Exact reviewed turn.
+---@field status "requesting"|"requested"|"acknowledged"|"completed"|"failed"|"not_sent"|"unknown"|"vetoed" Cancellation evidence, not an undo claim.
+
 ---@class louiselm.session.QueueState
 ---@field revision integer Revision of the committed queue.
 ---@field pending? boolean A local admission or edit awaits acknowledgement.
@@ -25,6 +29,7 @@ local Routing = require("louiselm.routing.routing")
 ---@field active_status? "admitting"|"dispatched"|"not_sent"|"uncertain" Distinct local dispatch evidence for the active entry.
 ---@field active_turn_id? string Stable admission identity, not proof of peer receipt.
 ---@field replacement? louiselm.session.QueueReplacement Reserved Stop-and-send instruction, separate from ordinary waiting places.
+---@field stop? louiselm.session.QueueStop Latest exact Stop and its observed outcome.
 ---@field paused boolean Explicit review is needed before draining.
 ---@field reason? string Why draining is unavailable or paused.
 ---@field uncertain boolean A storage or delivery outcome is unresolved.
@@ -49,6 +54,8 @@ local Routing = require("louiselm.routing.routing")
 ---@field replacement_dispatched? boolean Local transport accepted the replacement prompt.
 ---@field replacement_cancel_requested? boolean The target's cancellation was requested by this operation.
 ---@field replacement_vetoed? boolean A plain Stop won before replacement dispatch.
+---@field stop_target? string Exact live turn for the latest cancellation request.
+---@field stop_pending? boolean A peer cancellation outcome is still outstanding.
 ---@field disposal_callback? fun(error_message?: string)
 ---@field inspect fun(self: louiselm.session.Queue): louiselm.session.QueueState
 ---@field enqueue fun(self: louiselm.session.Queue, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string)): boolean, string?
@@ -64,8 +71,9 @@ local Routing = require("louiselm.routing.routing")
 ---@field entry_for_turn fun(self: louiselm.session.Queue, turn_id: string): louiselm.session.QueueEntry?
 ---@field stop_and_send fun(self: louiselm.session.Queue, target: string, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), cancel: fun(): boolean, string?): boolean, string?
 ---@field veto_replacement fun(self: louiselm.session.Queue, target: string): boolean
----@field target_result fun(self: louiselm.session.Queue, target: string, cancelled: boolean)
+---@field target_result fun(self: louiselm.session.Queue, target: string, cancelled: boolean, failed?: boolean)
 ---@field replacement_authorized fun(self: louiselm.session.Queue, turn_id: string): boolean
+---@field record_stop fun(self: louiselm.session.Queue, target: string, status: string)
 
 local M = {}
 local Queue = {}
@@ -184,10 +192,30 @@ function M.restore(session, store, records, error_message)
         })[replacement.status]
         and (replacement.turn_id == nil or type(replacement.turn_id) == "string")
     end
+    if state.stop ~= nil then
+      valid = valid
+        and type(state.stop) == "table"
+        and type(state.stop.target_turn_id) == "string"
+        and state.stop.target_turn_id ~= ""
+        and ({
+          requesting = true,
+          requested = true,
+          acknowledged = true,
+          completed = true,
+          failed = true,
+          not_sent = true,
+          unknown = true,
+          vetoed = true,
+        })[state.stop.status]
+    end
     if valid then
       queue.id = saved.queue_id
       queue.state = nvim.deepcopy(state)
       local replacement = queue.state.replacement
+      local stop = queue.state.stop
+      if stop ~= nil and (stop.status == "requesting" or stop.status == "requested") then
+        stop.status = "unknown"
+      end
       if replacement ~= nil then
         if replacement.cancellation == "requesting" or replacement.cancellation == "requested" then
           replacement.cancellation = "unknown"
@@ -273,11 +301,17 @@ function Queue:reconcile(snapshot, callback)
       callback()
       return
     end
+    local unresolved_stop = state.stop ~= nil and state.stop.status == "unknown" and state.stop.target_turn_id or nil
+    if unresolved_stop ~= nil and state.active_turn_id ~= nil and state.active_turn_id ~= unresolved_stop then
+      self.state.reason = "multiple turn outcomes require reconciliation"
+      callback()
+      return
+    end
     local session = self.session:inspect()
     self.session.owner.recording:queue_reconciliation(
       session.agent,
       session.acp_session_id,
-      state.active_turn_id,
+      state.active_turn_id or unresolved_stop,
       function(unresolved, outcome, err)
         if self.stopped then
           callback()
@@ -287,6 +321,7 @@ function Queue:reconcile(snapshot, callback)
           err ~= nil
           or unresolved ~= false
           or (state.active ~= nil and state.active_status ~= "not_sent" and outcome == nil)
+          or (unresolved_stop ~= nil and outcome == nil)
         then
           self.state.reason = "saved queue has unresolved turn outcomes"
           callback()
@@ -309,6 +344,10 @@ function Queue:reconcile(snapshot, callback)
           else
             state.active, state.active_status, state.active_turn_id = nil, nil, nil
           end
+        end
+        if unresolved_stop ~= nil then
+          state.stop.status = outcome == "cancelled" and "acknowledged"
+            or (outcome == "not_sent" and "not_sent" or (outcome == "failed" and "failed" or "completed"))
         end
         state.paused, state.uncertain = true, false
         state.reason = "restored queue requires review and Continue"
@@ -446,6 +485,9 @@ persist_disposal = function(self)
   end
   local state = self:inspect()
   state.disposed, state.paused = true, true
+  if state.stop ~= nil and (state.stop.status == "requesting" or state.stop.status == "requested") then
+    state.stop.status = "unknown"
+  end
   if state.replacement ~= nil then
     local replacement = state.replacement
     if replacement.cancellation == "requesting" or replacement.cancellation == "requested" then
@@ -488,6 +530,43 @@ local function enqueue_operation(self, operation, cancel)
   self.operations[#self.operations + 1] = { run = operation, cancel = cancel }
   nvim.schedule(function()
     next_operation(self)
+  end)
+end
+
+---Persist the latest exact cancellation state in Session owner order.
+---@param self louiselm.session.Queue
+---@param target string
+---@param status string
+function Queue:record_stop(target, status)
+  if self.stopped or self.state.uncertain then
+    return
+  end
+  if status == "requesting" or status == "vetoed" then
+    self.stop_target = target
+  elseif self.stop_target ~= target then
+    return
+  end
+  self.stop_pending = status == "requesting" or status == "requested"
+  self.pause_requested = true
+  enqueue_operation(self, function()
+    if self.stop_target ~= target then
+      next_operation(self)
+      return
+    end
+    local state = self:inspect()
+    if
+      state.stop ~= nil
+      and state.stop.target_turn_id == target
+      and (status == "requesting" or status == "requested")
+      and (state.stop.status == "acknowledged" or state.stop.status == "completed" or state.stop.status == "failed")
+    then
+      next_operation(self)
+      return
+    end
+    state.stop = { target_turn_id = target, status = status }
+    state.paused = true
+    state.revision = state.revision + 1
+    commit(self, state)
   end)
 end
 
@@ -705,7 +784,11 @@ end
 ---@param self louiselm.session.Queue
 ---@param target string
 ---@param cancelled boolean
-function Queue:target_result(target, cancelled)
+---@param failed? boolean
+function Queue:target_result(target, cancelled, failed)
+  if self.stop_target == target then
+    self:record_stop(target, cancelled and "acknowledged" or (failed and "failed" or "completed"))
+  end
   if self.replacement_target ~= target then
     return
   end
@@ -933,6 +1016,12 @@ function Queue:continue(revision, callback)
     if state.replacement ~= nil then
       return false, "replacement requires review"
     end
+    if
+      state.stop ~= nil
+      and (state.stop.status == "requesting" or state.stop.status == "requested" or state.stop.status == "unknown")
+    then
+      return false, "cancellation outcome requires reconciliation"
+    end
     state.paused, state.reason = false, nil
     self.pause_requested = false
     return true
@@ -1127,6 +1216,9 @@ end
 function Queue:observe(event)
   if event.type == "error" or event.type == "prompt_rejected" then
     self:pause("turn failed; review the queue")
+    if self.stop_pending and self.stop_target ~= nil then
+      self:record_stop(self.stop_target, "unknown")
+    end
     if self.replacement_target ~= nil and self.replacement_turn_id == nil then
       replacement_unsent(
         self,

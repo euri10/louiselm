@@ -1631,7 +1631,11 @@ local function handle_prompt_result(self, result, rpc_error)
   })
   complete_turn(self, result, turn_error)
   if self.queue ~= nil and completed_turn_id ~= nil then
-    self.queue:target_result(completed_turn_id, turn_error == nil and result.stopReason == "cancelled")
+    self.queue:target_result(
+      completed_turn_id,
+      turn_error == nil and result.stopReason == "cancelled",
+      turn_error ~= nil
+    )
   end
 end
 
@@ -2833,6 +2837,24 @@ local function cancel_turn(self)
   return true
 end
 
+local function tracked_cancel(self, target)
+  if self.queue == nil then
+    local queue, err = Queue.new(self, self.owner.queue_store)
+    if queue == nil then
+      return false, err
+    end
+    self.queue = queue
+  end
+  local queue = self.queue
+  local local_only = self.state.status == "admitting"
+    or self.state.status == "preparing"
+    or (self.state.status == "prompting" and self.recording_turn ~= nil and not self.recording_turn.dispatched)
+  queue:record_stop(target, "requesting")
+  local sent, err = cancel_turn(self)
+  queue:record_stop(target, sent and (local_only and "not_sent" or "requested") or "unknown")
+  return sent, err
+end
+
 ---Request cancellation of the active prompt or autonomous agent processing.
 ---@param self louiselm.session.Session
 ---@return boolean sent
@@ -2843,7 +2865,13 @@ function Session:cancel()
     vetoed = self.queue:veto_replacement(self.state.turn_id)
   end
   if vetoed and self.state.status == "cancelling" then
+    if not self.queue.stop_pending then
+      self.queue:record_stop(self.state.turn_id, "vetoed")
+    end
     return true
+  end
+  if self.state.turn_id ~= nil and self.turn_done_turn ~= self.state.current_turn then
+    return tracked_cancel(self, self.state.turn_id)
   end
   return cancel_turn(self)
 end
@@ -2865,12 +2893,16 @@ function Session:stop(turn_id)
     return false, "turn already completed"
   end
   if vetoed and self.state.status == "ready" then
+    self.queue:record_stop(turn_id, "vetoed")
     return true
   end
   if vetoed and self.state.status == "cancelling" then
+    if not self.queue.stop_pending then
+      self.queue:record_stop(turn_id, "vetoed")
+    end
     return true
   end
-  return cancel_turn(self)
+  return tracked_cancel(self, turn_id)
 end
 
 ---Reserve a frozen replacement and request cancellation of the exact active turn.
@@ -2917,7 +2949,7 @@ function Session:stop_and_send(turn_id, prompt, callback, correlation, display_t
     contexts or {},
     callback,
     function()
-      return cancel_turn(self)
+      return tracked_cancel(self, turn_id)
     end
   )
 end

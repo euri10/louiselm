@@ -61,7 +61,13 @@ session:on(function(event)
   then
     assert(session:enqueue("saved for review", function(id, err)
       assert(id, err)
-      if replacement_phase == "cancelling" then
+      if replacement_phase == "plain_stop" then
+        session.client.cancel = function()
+          return true
+        end
+        assert(session:stop(event.data.turn_id))
+        return
+      elseif replacement_phase == "cancelling" then
         session.client.cancel = function()
           return true
         end
@@ -87,10 +93,9 @@ session:on(function(event)
       end))
     end))
   elseif
-    replacement_phase == "dispatched"
+    (replacement_phase == "dispatched" or replacement_phase == "plain_stop")
     and event.type == "queue_changed"
-    and event.data.replacement ~= nil
-    and event.data.replacement.status == "dispatched"
+    and ((event.data.replacement ~= nil and event.data.replacement.status == "dispatched") or (event.data.stop ~= nil and event.data.stop.status == "requested"))
     and not event.data.pending
   then
     publish_ready()

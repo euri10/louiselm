@@ -767,6 +767,50 @@ T["Stop also pauses a queue created after cancellation begins"] = function()
   end)
 end
 
+T["Stop records its request and the exact peer acknowledgement without dropping waiting work"] = function()
+  local _, session = fixture(nil, nil, "hold")
+  local dispatched
+  session:on(function(event)
+    if event.type == "prompt_dispatched" then
+      dispatched = true
+    end
+  end)
+  local target = assert(session:prompt("active"))
+  wait_for(function()
+    return dispatched
+  end)
+  assert(admit(session, "waiting"))
+  local client = assert(session.client)
+  local original, held = client.cancel, nil
+  client.cancel = function(_, params)
+    held = params
+    return true
+  end
+  MiniTest.finally(function()
+    client.cancel = original
+  end)
+  assert(session:stop(target))
+  wait_for(function()
+    local stop = session:queue_inspect().stop
+    return held ~= nil and stop ~= nil and stop.status == "requested"
+  end)
+  local pending = session:queue_inspect()
+  MiniTest.expect.equality(pending.stop.target_turn_id, target)
+  MiniTest.expect.equality(pending.paused, true)
+  MiniTest.expect.equality(pending.entries[1].display_text, "waiting")
+  local continued, reason = change(function(callback)
+    return session:queue_continue(pending.revision, callback)
+  end)
+  MiniTest.expect.equality({ continued, reason }, { false, "cancellation outcome requires reconciliation" })
+  client.cancel = original
+  assert(original(client, assert(held)))
+  wait_for(function()
+    local stop = session:queue_inspect().stop
+    return stop ~= nil and stop.status == "acknowledged"
+  end)
+  MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "waiting")
+end
+
 T["Stop pauses an idle Session while a queued dispatch is committing"] = function()
   local release, released
   MiniTest.finally(function()
@@ -815,6 +859,19 @@ T["a crashed editor recovers its waiting payload paused without replaying an unc
   local resumed = restored:queue_continue(recovered.revision, function() end)
   MiniTest.expect.equality(resumed, false)
   nvim.wait(100)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+end
+
+T["restart preserves an unacknowledged Stop as unknown and keeps waiting work paused"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, false, "plain_stop")
+  local _, restored = fixture(directory, acp_id)
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality(queue.paused, true)
+  MiniTest.expect.equality(queue.uncertain, true)
+  MiniTest.expect.equality(queue.stop.status, "unknown")
+  MiniTest.expect.equality(queue.entries[1].display_text, "saved for review")
+  MiniTest.expect.equality(restored:queue_continue(queue.revision, function() end), false)
   MiniTest.expect.equality(restored:inspect().current_turn, 0)
 end
 
@@ -1085,6 +1142,10 @@ T["ordinary completion after a cancellation request leaves the replacement unsen
   MiniTest.expect.equality(dispatched, 1)
   MiniTest.expect.equality(session:queue_inspect().replacement.reason, "target did not acknowledge cancellation")
   MiniTest.expect.equality(session:queue_inspect().replacement.cancellation, "completed")
+  wait_for(function()
+    local stop = session:queue_inspect().stop
+    return stop ~= nil and stop.status == "completed"
+  end)
   MiniTest.expect.equality(session:queue_inspect().paused, true)
   local queue = session:queue_inspect()
   assert(change(function(callback)
@@ -1119,6 +1180,10 @@ T["local cancellation before prompt dispatch is not an Agent acknowledgement"] =
   nvim.wait(50)
   MiniTest.expect.equality(dispatched, 0)
   MiniTest.expect.equality(session:queue_inspect().replacement.cancellation, "not_sent")
+  wait_for(function()
+    local stop = session:queue_inspect().stop
+    return stop ~= nil and stop.status == "not_sent"
+  end)
   MiniTest.expect.equality(
     session:queue_inspect().replacement.reason,
     "target was not sent; cancellation was not acknowledged"
@@ -1156,6 +1221,10 @@ T["lost Agent response leaves cancellation unknown and the replacement unsent"] 
   end)
   MiniTest.expect.equality(dispatched, 1)
   MiniTest.expect.equality(session:queue_inspect().paused, true)
+  wait_for(function()
+    local stop = session:queue_inspect().stop
+    return stop ~= nil and stop.status == "unknown"
+  end)
 end
 
 T["Disposal retains the reserved replacement as unsent with unknown cancellation"] = function()
