@@ -65,4 +65,12 @@ class PhoneControlReplyTest {
         assertTrue(parse(page.replace("\"status\":\"running\"", "\"status\":\"ready\"")) is PhoneControlReply.Failure)
         assertTrue(parse(page.replace("ab".repeat(16), "bad")) is PhoneControlReply.Failure)
     }
+
+    @Test
+    fun queueRetainsAnExactUnknownStopWithoutTreatingItAsAcknowledged() {
+        val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","queue":{"revision":2,"paused":true,"uncertain":false,"entries":[],"stop":{"target_turn_id":"${"ab".repeat(16)}","status":"unknown"}},"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val queue = (parse(page) as PhoneControlReply.SessionPage).queue
+        assertEquals(PhoneQueueStop("ab".repeat(16), "unknown"), queue?.stop)
+        assertTrue(parse(page.replace("\"unknown\"}", "\"done\"}")) is PhoneControlReply.Failure)
+    }
 }

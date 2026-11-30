@@ -95,6 +95,21 @@ class PendingPhoneActionStoreTest {
     }
 
     @Test
+    fun stopReservationRetainsItsSignedIdentityAcrossRestart() {
+        val request = PhoneControlRequest(
+            grantId = "06".repeat(16), grantRevision = 1, periodId = "07".repeat(16),
+            receiverIdentity = "02".repeat(32), controllerId = "03".repeat(16), subjectId = "04".repeat(16),
+            payload = byteArrayOf(1) + phoneControlHex("ab".repeat(16), 16), operationId = "01".repeat(16),
+            expectedRevision = 2, interaction = true, action = 9,
+        )
+        val store = PendingPhoneActionStore(context, keys)
+        assertEquals(PendingReservation.NEW, store.reserve(request))
+        assertEquals(PendingReservation.EXISTING, PendingPhoneActionStore(context, keys).reserve(request))
+        assertEquals(9, store.pending().single().action)
+        assertEquals(request.payloadHash, store.pending().single().payloadHash)
+    }
+
+    @Test
     fun submittedDraftReferenceSurvivesRestartAndCannotBeRebound() {
         val draft = PhoneSubmittedDraft("aa".repeat(32), "bb".repeat(32))
         val store = PendingPhoneActionStore(context, keys)

@@ -510,6 +510,20 @@ internal class PhoneControlClient(
         submitAction(period, target, expectedRevision, { phoneControlSendPayload(text) }, 3, pendingStore, nowMs, draft, maySend)
     }
 
+    /** Reserve one reviewed Stop before transport; acceptance is not cancellation acknowledgement. */
+    fun stopTurn(
+        period: PhoneControlPeriod,
+        target: PhoneControlTarget,
+        expectedRevision: Long,
+        turnId: String,
+        pendingStore: PendingPhoneActionStore,
+        nowMs: Long,
+        maySend: () -> Boolean,
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, expectedRevision, { byteArrayOf(1) + phoneControlHex(turnId, 16) },
+            9, pendingStore, nowMs, null, maySend)
+    }
+
     fun queueAction(
         period: PhoneControlPeriod,
         target: PhoneControlTarget,
@@ -566,7 +580,7 @@ internal class PhoneControlClient(
         if (!maySend()) return unavailable()
         val config = pairingStore.load() ?: return unavailable()
         if (currentGrant(config) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (action == 3 || action == 51) when (period.sendSupported) {
+        if (action == 3 || action == 9 || action == 51) when (period.sendSupported) {
             false -> return PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
             null -> return unavailable()
             true -> Unit

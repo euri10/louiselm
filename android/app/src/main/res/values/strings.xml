@@ -360,6 +360,14 @@
     <string name="phone_queue_replacement">Reserved replacement · %1$s</string>
     <string name="phone_queue_entry">%1$s: %2$s</string>
     <string name="phone_queue_cancellation">Target cancellation: %1$s</string>
+    <string name="phone_stop">Stop Session</string>
+    <string name="phone_stop_review">Stop this turn? Waiting instructions remain paused until you continue. Changes already made are not undone.</string>
+    <string name="phone_stop_ready">Stop the currently displayed turn.</string>
+    <string name="phone_stop_requested">Stop requested; cancellation is not yet confirmed.</string>
+    <string name="phone_stop_unknown">Stop outcome unknown; check this Session before another attempt.</string>
+    <string name="phone_stop_outcome">Stop: %1$s</string>
+    <string name="phone_stop_failed">target failed</string>
+    <string name="phone_stop_vetoed">replacement stopped</string>
     <string name="phone_queue_state_admitting">admission in progress</string>
     <string name="phone_queue_state_dispatched">dispatched</string>
     <string name="phone_queue_state_not_sent">not sent</string>

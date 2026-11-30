@@ -74,6 +74,11 @@ private object PhoneScreenFixture {
     var latest = listOf<PhoneControlEntry>(PhoneControlEntry.Message(1, "assistant", "private session text", false))
     var currentInteractions: PhoneCurrentInteractions? = null
     var sessionStatus = "ready"
+    var stopTurnId: String? = null
+    var stoppedTurnId: String? = null
+    var stopCalls = 0
+    var stopOnMain = false
+    var sendSupported: Boolean? = null
     var older = emptyList<PhoneControlEntry>()
     var latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false)
     var olderSource = latestSource
@@ -138,7 +143,7 @@ private object PhoneScreenFixture {
         savedReadOnMain = false; savedFailure = null; savedState = null
         actionHistoryReads = 0; moreActionHistory = false; actionHistoryCursors.clear()
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
-        currentInteractions = null; sessionStatus = "ready"
+        currentInteractions = null; sessionStatus = "ready"; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
         older = emptyList(); nextBefore = 0; olderNextBefore = 0; staleOlder = false; olderOutcome = null; readRequests.clear()
         latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false); olderSource = latestSource
     }
@@ -276,7 +281,7 @@ class PhoneScreenClientFixture {
         })
         PhoneScreenFixture.sends++
         val key = prepared.takeWorkingKey() ?: return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        val period = PhoneControlPeriod(prepared.grant, "77".repeat(16), key, startedAtMs)
+        val period = PhoneControlPeriod(prepared.grant, "77".repeat(16), key, startedAtMs, PhoneScreenFixture.sendSupported)
         PhoneScreenFixture.lastPeriod = period
         return PhoneControlResult.Value(period)
     }
@@ -296,7 +301,8 @@ class PhoneScreenClientFixture {
         return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "88".repeat(16),
             PhoneScreenFixture.revision, PhoneScreenFixture.sessionStatus, if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
             if (before == 0L) PhoneScreenFixture.nextBefore else PhoneScreenFixture.olderNextBefore, complete, source,
-            settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions))
+            settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions,
+            stopTurnId = PhoneScreenFixture.stopTurnId))
     }
 
     @Implementation(methodName = "readRunSession")
@@ -361,6 +367,20 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.sendCalls++
         PhoneScreenFixture.sentText = text
         return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneScreenFixture.sendOutcome))
+    }
+
+    @Implementation(methodName = "stopTurn")
+    internal fun stopTurn(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, turnId: String,
+        store: PendingPhoneActionStore, now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
+            period.grant.receiverIdentity, target.controllerId, target.subjectId, byteArrayOf(1) + phoneControlHex(turnId, 16),
+            "97".repeat(16), revision, true, 9)
+        assertEquals(PendingReservation.NEW, store.reserve(request))
+        PhoneScreenFixture.stopOnMain = Looper.myLooper() == Looper.getMainLooper()
+        PhoneScreenFixture.stopCalls++
+        PhoneScreenFixture.stoppedTurnId = turnId
+        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneControlOutcome.UNAVAILABLE))
     }
 
     @Implementation(methodName = "readActionHistory")
@@ -1439,6 +1459,44 @@ class PhoneControlActivityTest {
         assertEquals("cancelled", JSONObject(json).getString("outcome"))
         assertEquals("Please revise step two", JSONObject(json).getString("feedback"))
         assertFalse(store.pending().toString().contains("Please revise"))
+    }
+
+    @Test
+    fun stopRequiresReviewAndLostReplyDoesNotResend() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.stopTurnId = "ab".repeat(16)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        buttonText("Stop Session").performClick()
+        assertEquals(0, PhoneScreenFixture.stopCalls)
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.stopCalls)
+        assertEquals(PhoneScreenFixture.stopTurnId, PhoneScreenFixture.stoppedTurnId)
+        assertFalse(PhoneScreenFixture.stopOnMain)
+        assertEquals(9, store.pending().single().action)
+        assertFalse(buttonText("Stop Session").isEnabled)
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.stopCalls)
+        assertTrue(PhoneScreenFixture.evidenceOperationIds.contains(store.pending().single().operationId))
+        assertFalse(buttonText("Stop Session").isEnabled)
     }
 
     @Test

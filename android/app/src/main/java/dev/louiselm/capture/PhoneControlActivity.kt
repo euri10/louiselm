@@ -81,6 +81,9 @@ private data class PhonePlanCard(
     val target: PhoneControlTarget, val revision: Long, val plan: PhoneControlEntry.Plan,
     val choices: RadioGroup, val feedback: EditText, val button: Button,
 )
+private data class PhoneStopCard(
+    val target: PhoneControlTarget, val revision: Long, val turnId: String, val button: Button, val status: TextView,
+)
 private fun answerableQuestions(questions: List<PhoneControlEntry.Question>, current: PhoneCurrentInteractions): Boolean =
     !current.incomplete && questions.isNotEmpty() && questions.all { question ->
         !question.truncated && question.question.isNotBlank() && question.mode == questions.first().mode &&
@@ -158,6 +161,7 @@ class PhoneControlActivity : Activity() {
     private val questionCards = mutableListOf<PhoneQuestionCard>()
     private val permissionCards = mutableListOf<PhonePermissionCard>()
     private val planCards = mutableListOf<PhonePlanCard>()
+    private var stopCard: PhoneStopCard? = null
     private var answerNotice: Int? = null
     private var answerNoticeTarget: PhoneControlTarget? = null
     private var target: PhoneControlTarget? = null
@@ -485,6 +489,7 @@ class PhoneControlActivity : Activity() {
         conversation.removeAllViews()
         questionCards.clear()
         planCards.clear()
+        stopCard = null
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
         networkExecutor.shutdown()
@@ -1899,6 +1904,7 @@ class PhoneControlActivity : Activity() {
             !showingDrafts && !showingSelection && !showingActionHistory && !showingPrepared && !showingRuns && !showingVoice && answerMessage != null) View.VISIBLE else View.GONE
         if (answerMessage != null) answerStatus.setText(answerMessage)
         updateAnswerControls()
+        updateStopControl()
         enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
         unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && !unlocked) View.VISIBLE else View.GONE
@@ -2478,6 +2484,91 @@ class PhoneControlActivity : Activity() {
         val receiver = period?.grant?.receiverIdentity ?: return emptyList()
         return pendingActions.filter { it.action == 4 && it.receiverIdentity == receiver &&
             it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+    }
+
+    private fun relatedStops(): List<PendingPhoneAction> {
+        val selected = target ?: return emptyList()
+        val receiver = period?.grant?.receiverIdentity ?: return emptyList()
+        return pendingActions.filter { it.action == 9 && it.receiverIdentity == receiver &&
+            it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+    }
+
+    private fun stopAvailable(card: PhoneStopCard): Boolean {
+        val page = sessionPage ?: return false
+        if (!foreground || busy || showingOffline || showingDrafts || showingSelection || showingActionHistory ||
+            showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
+            page.revision != card.revision || page.stopTurnId != card.turnId ||
+            period?.isActive(SystemClock.elapsedRealtime()) != true || period?.sendSupported != true ||
+            !reconciliationLoaded || !answerStorageAvailable) return false
+        val digest = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(byteArrayOf(1) + phoneControlHex(card.turnId, 16)))
+        return relatedStops().none { action ->
+            when (actionEvidence[action.operationId]?.state) {
+                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
+                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.payloadHash == digest
+                else -> true
+            }
+        }
+    }
+
+    private fun updateStopControl() {
+        val card = stopCard ?: return
+        card.button.isEnabled = stopAvailable(card)
+        val related = relatedStops()
+        card.status.setText(when {
+            related.any { actionEvidence[it.operationId]?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED, PhoneActionState.FENCED_NO_EFFECT) } -> R.string.phone_stop_unknown
+            related.any { actionEvidence[it.operationId]?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED) } -> R.string.phone_stop_requested
+            else -> R.string.phone_stop_ready
+        })
+    }
+
+    private fun reviewStop(card: PhoneStopCard) {
+        if (!stopAvailable(card)) return
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.phone_stop)
+            .setMessage(R.string.phone_stop_review)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.phone_stop) { _, _ ->
+                if (stopAvailable(card)) withNetwork { submitStop(card) } else render(R.string.phone_send_review_changed)
+            }.create()
+        sendReview?.dismiss()
+        sendReview = dialog
+        dialog.setOnDismissListener { if (sendReview === dialog) sendReview = null }
+        dialog.show()
+    }
+
+    private fun submitStop(card: PhoneStopCard) {
+        if (!stopAvailable(card)) return
+        val current = period ?: return
+        val pairing = PairingStore(applicationContext)
+        val binding = pairing.binding() ?: return
+        reconciliationLoaded = false
+        task({ maySend ->
+            client.stopTurn(current, card.target, card.revision, card.turnId, pendingActionsStore,
+                SystemClock.elapsedRealtime()) {
+                foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome ->
+            if (!foreground) return@task
+            if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(outcome)
+            } else {
+                render()
+                scheduleReconciliation(0)
+            }
+        }) { attempt, _ ->
+            busy = false
+            if (!foreground || period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            attempt.record?.let { actionEvidence[it.operationId] = it }
+            if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(requireNotNull(attempt.outcome))
+            } else {
+                render()
+                scheduleReconciliation(0)
+                scheduleRefresh()
+            }
+        }
     }
 
     private fun questionAvailable(card: PhoneQuestionCard): Boolean {
@@ -3717,6 +3808,7 @@ class PhoneControlActivity : Activity() {
         questionCards.clear()
         permissionCards.clear()
         planCards.clear()
+        stopCard = null
         fun line(value: String) {
             conversation.addView(TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) })
         }
@@ -3809,6 +3901,17 @@ class PhoneControlActivity : Activity() {
         line(getString(if (showingOffline) R.string.phone_saved_session_state else R.string.phone_session_state, sessionState(page.status)))
         if (!showingOffline) {
             fun value(text: String) = text.ifEmpty { getString(R.string.phone_setting_unavailable) }
+            val selected = target
+            val turn = page.stopTurnId
+            if (selected != null && turn != null && linkedRunSession == null) {
+                val button = Button(this).apply { setText(R.string.phone_stop) }
+                val status = TextView(this)
+                val card = PhoneStopCard(selected, page.revision, turn, button, status)
+                stopCard = card
+                button.setOnClickListener { reviewStop(card) }
+                conversation.addView(button)
+                conversation.addView(status)
+            }
             line(getString(R.string.phone_setting_model, value(page.settings.model)))
             line(getString(R.string.phone_setting_effort, value(page.settings.effort)))
             line(getString(R.string.phone_setting_access, value(page.settings.mode)))
@@ -3827,6 +3930,7 @@ class PhoneControlActivity : Activity() {
                     })
                 }
                 if (queue.uncertain) line(getString(R.string.phone_queue_uncertain))
+                queue.stop?.let { stop -> line(getString(R.string.phone_stop_outcome, queueCancellation(stop.status))) }
                 queue.active?.let { active ->
                     queueEntry(getString(R.string.phone_queue_active, queueState(active.status)), active.entry)
                 }
@@ -3910,6 +4014,7 @@ class PhoneControlActivity : Activity() {
             }
         }
         updateAnswerControls()
+        updateStopControl()
     }
 
     private fun queueState(status: String): String = getString(when (status) {
@@ -3928,6 +4033,8 @@ class PhoneControlActivity : Activity() {
         "acknowledged" -> R.string.phone_queue_cancel_acknowledged
         "completed" -> R.string.phone_queue_cancel_completed
         "not_sent" -> R.string.phone_queue_cancel_not_sent
+        "failed" -> R.string.phone_stop_failed
+        "vetoed" -> R.string.phone_stop_vetoed
         else -> R.string.phone_queue_cancel_unknown
     })
 
@@ -4011,6 +4118,7 @@ class PhoneControlActivity : Activity() {
         sessionPage = null
         questionCards.clear()
         planCards.clear()
+        stopCard = null
         newerOmitted = false
         handler.removeCallbacks(refreshPoll)
         conversation.removeAllViews()
@@ -4074,6 +4182,7 @@ class PhoneControlActivity : Activity() {
         sessionPage = null
         questionCards.clear()
         planCards.clear()
+        stopCard = null
         answerNotice = null
         answerNoticeTarget = null
         newerOmitted = false

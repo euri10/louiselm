@@ -93,8 +93,10 @@ internal data class PhoneSessionSettings(val model: String = "", val effort: Str
 internal data class PhoneQueueEntry(val id: String, val text: String, val truncated: Boolean)
 internal data class PhoneQueueActive(val entry: PhoneQueueEntry, val status: String)
 internal data class PhoneQueueReplacement(val entry: PhoneQueueEntry, val status: String, val cancellation: String)
+internal data class PhoneQueueStop(val targetTurnId: String, val status: String)
 internal data class PhoneSessionQueue(val revision: Long, val paused: Boolean, val uncertain: Boolean,
-    val entries: List<PhoneQueueEntry>, val active: PhoneQueueActive?, val replacement: PhoneQueueReplacement?)
+    val entries: List<PhoneQueueEntry>, val active: PhoneQueueActive?, val replacement: PhoneQueueReplacement?,
+    val stop: PhoneQueueStop? = null)
 
 internal sealed class PhoneControlEntry(open val seq: Long, open val truncated: Boolean) {
     data class Message(override val seq: Long, val role: String, val text: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
@@ -190,7 +192,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
 private fun parseQueue(value: Any): PhoneSessionQueue {
     val queue = value.wireObject()
     val required = setOf("revision", "paused", "uncertain", "entries")
-    require(queue.keys.containsAll(required) && (queue.keys - required).all { it in setOf("active", "replacement") })
+    require(queue.keys.containsAll(required) && (queue.keys - required).all { it in setOf("active", "replacement", "stop") })
     fun entry(value: Any): PhoneQueueEntry {
         val fields = value.wireObject()
         fields.wireKeys("id", "text", "truncated")
@@ -214,10 +216,18 @@ private fun parseQueue(value: Any): PhoneSessionQueue {
         require(cancellation in setOf("requesting", "requested", "acknowledged", "completed", "not_sent", "unknown"))
         PhoneQueueReplacement(entry(requireNotNull(fields["entry"])), status, cancellation)
     }
+    val stop = queue["stop"]?.let {
+        val fields = it.wireObject()
+        fields.wireKeys("target_turn_id", "status")
+        val target = fields.wireHex("target_turn_id", 16)
+        val status = fields.wireString("status")
+        require(target != "00".repeat(16) && status in setOf("requesting", "requested", "acknowledged", "completed", "failed", "not_sent", "unknown", "vetoed"))
+        PhoneQueueStop(target, status)
+    }
     require(active == null || entries.none { it.id == active.entry.id })
     require(replacement == null || entries.none { it.id == replacement.entry.id })
     return PhoneSessionQueue(queue.wireNumber("revision"), queue.wireBoolean("paused"), queue.wireBoolean("uncertain"),
-        entries, active, replacement)
+        entries, active, replacement, stop)
 }
 
 private fun parseEntry(value: Any): PhoneControlEntry {
