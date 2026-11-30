@@ -774,10 +774,19 @@ jobs:
             set -eu
             ip link set lo up
             ip addr add 10.254.0.1/32 dev lo
-            exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
-              --test phone_namespace_scope -- --ignored --exact \
-              real_receiver_and_offline_cutoff_share_exclusion
+            for spec in \
+              phone_namespace_scope:real_receiver_and_offline_cutoff_share_exclusion \
+              phone_revoke_lock:offline_forget_succeeds_after_receiver_death_with_duplicate_and_paused_neovim
+            do
+              target=${spec%%:*}
+              test_name=${spec#*:}
+              setpriv --reuid "$1" --regid "$2" --init-groups \
+                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
+                --test "$target" -- --ignored --exact "$test_name" --list | grep -Fx "$test_name: test"
+              setpriv --reuid "$1" --regid "$2" --init-groups \
+                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
+                --test "$target" -- --ignored --exact "$test_name"
+            done
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}"
 
       - name: Test personal phone approval and durable startup

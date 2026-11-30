@@ -263,6 +263,7 @@ fn offline_forget_is_unconfirmed_after_lock_owner_death_with_a_duplicate_open() 
 }
 
 #[test]
+#[ignore = "requires a disposable network namespace"]
 #[allow(
     clippy::too_many_lines,
     reason = "one real-process acceptance scenario"
