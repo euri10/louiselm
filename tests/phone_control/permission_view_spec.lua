@@ -134,6 +134,79 @@ T["a late phone read follows the desktop permission responder"] = function()
   MiniTest.expect.equality(automatic, false)
 end
 
+T["a phone permission answer uses the live ACP request boundary"] = function()
+  local root = nvim.fn.getcwd()
+  local directory = nvim.fn.tempname()
+  local api = assert(Session.new({
+    mock = {
+      provider = "test-service",
+      command = nvim.v.progpath,
+      args = {
+        "--headless",
+        "--noplugin",
+        "-u",
+        root .. "/tests/mock/init.lua",
+        "-c",
+        "lua require('louiselm.dev.mock_agent').run()",
+      },
+      env = { LOUISELM_MOCK_MODE = "permission" },
+    },
+  }, nil, { usage_directory = directory }))
+  MiniTest.finally(function()
+    local disposed = false
+    assert(api:dispose(function(ok)
+      disposed = ok
+    end))
+    assert(nvim.wait(6000, function()
+      return disposed
+    end))
+    local flushed = false
+    api:flush_recording(function()
+      flushed = true
+    end)
+    assert(nvim.wait(6000, function()
+      return flushed
+    end))
+    nvim.fn.delete(directory, "rf")
+  end)
+  local permission
+  local session = assert(api:create_session("mock", {
+    cwd = root,
+    on_event = function(event)
+      if event.type == "permission_requested" then
+        permission = event
+      end
+    end,
+  }))
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "ready"
+  end))
+  assert(session:prompt("permission answer"))
+  assert(nvim.wait(6000, function()
+    return permission ~= nil
+  end))
+  local page
+  session:read_history({ before = 0, limit = 50, revision = 0 }, function(result)
+    page = result
+  end)
+  assert(nvim.wait(6000, function()
+    return page ~= nil
+  end))
+  local outcome, reason = session:answer_phone(page.subject, page.revision, page.revision, 1, {})
+  MiniTest.expect.equality({ outcome, reason }, { "not_sent", "unavailable" })
+  MiniTest.expect.equality(session:inspect().status, "waiting_permission")
+  local admission_gate = require("louiselm.phone_control.admission_gate")
+  local check_answer = admission_gate.check_answer
+  MiniTest.finally(function()
+    admission_gate.check_answer = check_answer
+  end)
+  admission_gate.check_answer = function()
+    return true
+  end
+  MiniTest.expect.equality(session:answer_phone(page.subject, page.revision, page.revision, 1, {}), "sent")
+  MiniTest.expect.equality(permission.respond({ outcome = { outcome = "cancelled" } }), false)
+end
+
 T["permission display bounds and marks missing fields"] = function()
   local choices = {}
   for index = 1, 51 do

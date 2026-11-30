@@ -68,6 +68,10 @@ private data class PhoneAnswerCard(
     val target: PhoneControlTarget, val revision: Long, val question: PhoneControlEntry.Question,
     val choices: RadioGroup, val button: Button,
 )
+private data class PhonePermissionCard(
+    val target: PhoneControlTarget, val revision: Long, val permission: PhoneCurrentPermission,
+    val choices: RadioGroup, val button: Button,
+)
 private fun answerableQuestion(question: PhoneControlEntry.Question, current: PhoneCurrentInteractions): Boolean =
     // ponytail: current pages contain at most 50 rows; index request IDs if that limit grows.
     !current.incomplete && current.entries.count { it is PhoneControlEntry.Question && it.requestId == question.requestId } == 1 &&
@@ -136,6 +140,7 @@ class PhoneControlActivity : Activity() {
     private lateinit var sendStatus: TextView
     private lateinit var answerStatus: TextView
     private val answerCards = mutableListOf<PhoneAnswerCard>()
+    private val permissionCards = mutableListOf<PhonePermissionCard>()
     private var answerNotice: Int? = null
     private var answerNoticeTarget: PhoneControlTarget? = null
     private var target: PhoneControlTarget? = null
@@ -2442,6 +2447,74 @@ class PhoneControlActivity : Activity() {
             for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
             card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
         }
+        for (card in permissionCards) {
+            val available = permissionAvailable(card)
+            for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
+            card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
+        }
+    }
+
+    private fun permissionAvailable(card: PhonePermissionCard): Boolean {
+        val page = sessionPage ?: return false
+        if (!foreground || busy || showingOffline || showingDrafts || showingSelection || showingActionHistory ||
+            showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
+            page.revision != card.revision || page.currentPermission != card.permission ||
+            card.permission.incomplete || card.permission.options.size !in 1..50 ||
+            period?.isActive(SystemClock.elapsedRealtime()) != true || !reconciliationLoaded || !answerStorageAvailable) return false
+        return relatedAnswers().none { action ->
+            when (actionEvidence[action.operationId]?.state) {
+                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
+                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.expectedRevision == card.revision
+                else -> true
+            }
+        }
+    }
+
+    private fun answerPermission(card: PhonePermissionCard) {
+        if (!card.button.isEnabled || !permissionAvailable(card)) return
+        val current = period ?: return
+        val requested = card.target
+        val revision = card.revision
+        val option = (0 until card.choices.childCount).firstOrNull {
+            card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
+        }?.plus(1) ?: return
+        val pairing = PairingStore(applicationContext)
+        answerNoticeTarget = requested
+        answerNotice = R.string.phone_answer_checking
+        reconciliationLoaded = false
+        answerStorageAvailable = false
+        task({ maySend ->
+            client.answerQuestion(current, requested, revision, revision, option, pendingActionsStore,
+                SystemClock.elapsedRealtime()) {
+                foreground && maySend() && pairing.binding() != null && current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome ->
+            if (!foreground) return@task
+            if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(outcome)
+                return@task
+            }
+            answerNotice = when (outcome) {
+                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
+                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
+                else -> R.string.phone_answer_unknown
+            }
+            render()
+            scheduleReconciliation(0)
+        }) { attempt, _ ->
+            busy = false
+            if (!foreground || period !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            answerNotice = when (attempt.outcome) {
+                null -> R.string.phone_answer_checking
+                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
+                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
+                else -> R.string.phone_answer_unknown
+            }
+            render()
+            scheduleReconciliation(0)
+        }
     }
 
     private fun answerQuestion(card: PhoneAnswerCard) {
@@ -3446,6 +3519,7 @@ class PhoneControlActivity : Activity() {
     private fun displayPage(page: PhoneControlReply.SessionPage) {
         conversation.removeAllViews()
         answerCards.clear()
+        permissionCards.clear()
         fun line(value: String) {
             conversation.addView(TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) })
         }
@@ -3504,7 +3578,22 @@ class PhoneControlActivity : Activity() {
             } ?: line(getString(R.string.phone_queue_unavailable))
             page.currentPermission?.let { permission ->
                 line(getString(R.string.phone_current_permission, value(permission.title)))
-                for (option in permission.options) line(getString(R.string.phone_permission_option, value(option)))
+                val selected = target
+                if (selected != null && linkedRunSession == null && !permission.incomplete &&
+                    permission.options.size in 1..50) {
+                    val choices = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+                    for (option in permission.options) choices.addView(RadioButton(this).apply {
+                        id = View.generateViewId()
+                        text = getString(R.string.phone_permission_option, value(option))
+                    })
+                    val answer = Button(this).apply { setText(R.string.phone_answer) }
+                    val card = PhonePermissionCard(selected, page.revision, permission, choices, answer)
+                    permissionCards.add(card)
+                    choices.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
+                    answer.setOnClickListener { withNetwork { answerPermission(card) } }
+                    conversation.addView(choices)
+                    conversation.addView(answer)
+                } else for (option in permission.options) line(getString(R.string.phone_permission_option, value(option)))
                 if (permission.incomplete) line(getString(R.string.phone_permission_incomplete))
             }
             page.currentInteractions?.let { current ->

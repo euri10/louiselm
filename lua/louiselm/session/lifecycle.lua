@@ -1956,8 +1956,70 @@ function Session:answer_phone(subject, revision, sequence, option_index, gate)
     return "not_sent", "stale_subject"
   end
   local pending = self.history:current_question(subject, revision, sequence)
-  if pending == nil or type(option_index) ~= "number" or option_index < 1 or option_index % 1 ~= 0 then
+  local permission = self.permission_active
+  local permission_data = permission and permission.data or nil
+  local permission_answer = false
+  if pending == nil and permission_data ~= nil then
+    local tool = permission_data.toolCall or permission_data.tool_call
+    local title = type(tool) == "table" and tool.title or nil
+    local option_bytes = 0
+    local complete_options = type(permission_data.options) == "table"
+    if complete_options then
+      local option_count = 0
+      for key in pairs(permission_data.options) do
+        option_count = option_count + 1
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 or key > 50 then
+          complete_options = false
+          break
+        end
+      end
+      complete_options = complete_options and option_count == #permission_data.options
+      for index, option in ipairs(permission_data.options) do
+        local name = type(option) == "table" and option.name or nil
+        option_bytes = option_bytes + (type(name) == "string" and #name or 0)
+        if
+          index > 50
+          or type(name) ~= "string"
+          or name == ""
+          or #name > 8192
+          or name:find("\0", 1, true) ~= nil
+          or Permission.gates.select_response(option) == nil
+        then
+          complete_options = false
+          break
+        end
+      end
+      if #permission_data.options == 0 or option_bytes > 16384 then
+        complete_options = false
+      end
+    end
+    permission_answer = subject == self.option_observer_id
+      and revision == self.history.revision
+      and sequence == revision
+      and self.state.status == "waiting_permission"
+      and self.permission_event ~= nil
+      and type(title) == "string"
+      and title ~= ""
+      and #title <= 8192
+      and title:find("\0", 1, true) == nil
+      and complete_options
+  end
+  if pending == nil and not permission_answer then
     return "not_sent", "stale_subject"
+  end
+  if type(option_index) ~= "number" or option_index < 1 or option_index % 1 ~= 0 then
+    return "not_sent", "stale_subject"
+  end
+  if permission_answer then
+    local selected = permission_data.options[option_index]
+    local response = Permission.gates.select_response(selected)
+    if
+      response == nil or not PhoneAdmissionGate.check_answer(gate, self, subject, revision, sequence, option_index)
+    then
+      return "not_sent", "unavailable"
+    end
+    local sent = respond_permission(self, permission, response)
+    return sent and "sent" or "unknown", sent and nil or "unavailable"
   end
   local question = pending.data.questions[1]
   local selected = question.options[option_index]
@@ -2623,6 +2685,20 @@ end
 function Session:prompt_phone(text, gate, callback)
   if type(text) ~= "string" or type(gate) ~= "table" or self.owner.sessions[self.state.id] ~= self then
     return nil, "phone admission unavailable"
+  end
+  if self.state.status ~= "ready" then
+    if not PhoneAdmissionGate.check(gate, self, text) then
+      return nil, "phone admission unavailable"
+    end
+    local started, error_message = self:enqueue(text, function(id, err)
+      if callback ~= nil then
+        callback(id, err)
+      end
+    end, nil, text, {})
+    if not started then
+      return nil, error_message
+    end
+    return "queued"
   end
   return prompt_session(self, text, callback, nil, text, gate)
 end
