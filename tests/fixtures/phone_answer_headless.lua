@@ -223,7 +223,23 @@ end))
 input:close()
 chat:dispose()
 decisions:dispose()
-assert(api:dispose())
+assert(
+  nvim.wait(10000, function()
+    return completed
+  end),
+  "the fixture Agent did not finish its interaction"
+)
+local disposed, dispose_error
+assert(api:dispose(function(ok, err)
+  disposed, dispose_error = ok, err
+end))
+assert(
+  nvim.wait(10000, function()
+    return disposed ~= nil
+  end),
+  "the fixture Session did not finish disposal"
+)
+assert(disposed, dispose_error)
 io.stdout:write("stopped\n")
 io.stdout:flush()
 nvim.cmd("qa!")
