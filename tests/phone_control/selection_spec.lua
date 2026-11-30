@@ -2,7 +2,6 @@ local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local Controller = require("louiselm.phone_control.controller")
-local Discovery = require("louiselm.phone_control.discovery")
 local T = MiniTest.new_set()
 local controller_id = string.rep("1", 32)
 local zero = string.rep("0", 32)
@@ -59,40 +58,6 @@ T["reads only configured and granted Agents without any live Sessions"] = functi
   controller:detach()
   assert(controller:attach(string.rep("3", 32)))
   MiniTest.expect.equality(read().code, "stale_subject")
-end
-
-T["creates only the selected project and configured Agent through the registry"] = function()
-  local root = assert(nvim.uv.fs_realpath(nvim.fn.getcwd()))
-  local controller = Controller.new({
-    service = { nvim.fn.getcwd() .. "/tests/fixtures/phone_control_verify_stub.sh" },
-    agents = { allowed = true },
-  })
-  assert(controller:attach(controller_id))
-  local started
-  local fake = { history = { revision = 0 }, owner = nil, inspect = function() return { id = "session-1", status = "ready", working_dir = root, agent = "allowed" } end }
-  controller.registry = {
-    create_session = function(_, agent, options, callback)
-      assert(agent == "allowed")
-      assert(options.cwd == root)
-      controller:track(fake)
-      started = true
-      callback(fake)
-      return fake
-    end,
-  }
-  local result
-  Discovery.create(controller, { projects = { root }, agents = { "allowed" } }, {
-    operation_id = string.rep("2", 32), selection = { project = root, agent = "allowed" },
-  }, function(value) result = value end)
-  assert(nvim.wait(5000, function() return result ~= nil end))
-  MiniTest.expect.equality(started, true)
-  MiniTest.expect.equality(result.type, "session_created")
-  local rejected
-  Discovery.create(controller, { projects = { root }, agents = { "other" } }, {
-    operation_id = string.rep("3", 32), selection = { project = root, agent = "other" },
-  }, function(value) rejected = value end)
-  MiniTest.expect.equality(rejected.code, "out_of_scope")
-  assert(controller:dispose())
 end
 
 return T

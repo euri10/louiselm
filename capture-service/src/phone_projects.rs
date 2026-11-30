@@ -289,6 +289,26 @@ impl PhoneProjectStore {
         })
     }
 
+    /// Look up one retained identity without treating its recorded path as current.
+    pub(crate) fn project(&self, id: &str) -> Result<PhoneProjectIdentity, PhoneProjectError> {
+        if !valid_id(id) {
+            return Err(PhoneProjectError::Invalid("invalid project identity"));
+        }
+        self.locked(|| {
+            let state = self.load()?;
+            let project = state
+                .projects
+                .into_iter()
+                .find(|project| project.id == id)
+                .ok_or(PhoneProjectError::Invalid("project is unavailable"))?;
+            Ok(PhoneProjectIdentity {
+                id: project.id,
+                path: project.directory.path,
+                root_ids: project.roots,
+            })
+        })
+    }
+
     /// Record a fresh project identity and verified current parent-root relations.
     /// The operator must explicitly select the project and exact existing roots.
     ///

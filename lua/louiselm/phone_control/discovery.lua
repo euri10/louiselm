@@ -17,10 +17,6 @@ local statuses = {
   error = true,
 }
 
-local function valid_text(value)
-  return type(value) == "string" and value ~= "" and #value <= LABEL_LIMIT and not value:find("\0", 1, true)
-end
-
 local function label(value)
   if type(value) ~= "string" then
     return nil
@@ -83,60 +79,6 @@ function M.agents(controller, grant, request, callback)
     operation_id = request.operation_id,
     agents = agents,
   })
-end
-
----Create one Session from the exact phone-selected project and Agent.
----@param controller table Attached controller and owning registry.
----@param grant table Verified local grant.
----@param request table Verified create request; project is canonicalized here.
----@param callback fun(result: table) Closed response or refusal.
-function M.create(controller, grant, request, callback)
-  local selection = request.selection
-  local registry = type(controller.registry) == "function" and controller.registry() or controller.registry
-  if
-    type(registry) ~= "table"
-    or type(selection) ~= "table"
-    or not valid_text(selection.project)
-    or not valid_text(selection.agent)
-    or not Scope.contains(grant.agents, selection.agent)
-    or not controller.agents[selection.agent]
-  then
-    callback({ v = 1, type = "error", code = "out_of_scope" })
-    return
-  end
-  nvim.uv.fs_realpath(selection.project, function(err, canonical)
-    nvim.schedule(function()
-      if err ~= nil or type(canonical) ~= "string" or not Scope.within_project(grant.projects, canonical) then
-        callback({ v = 1, type = "error", code = "out_of_scope" })
-        return
-      end
-      local session, start_error = registry:create_session(selection.agent, { cwd = canonical }, function(created, ready_error)
-        if created == nil then
-          callback({ v = 1, type = "error", code = ready_error and "unavailable" or "unavailable" })
-          return
-        end
-        local subject = controller.sessions[created]
-        local state = created:inspect()
-        if subject == nil or subject.id == nil or state.working_dir ~= canonical or state.agent ~= selection.agent then
-          callback({ v = 1, type = "error", code = "stale_subject" })
-          return
-        end
-        callback({
-          v = 1,
-          type = "session_created",
-          controller_id = controller.controller_id,
-          operation_id = request.operation_id,
-          subject_id = subject.id,
-          agent = state.agent,
-          project = canonical,
-          status = state.status,
-        })
-      end)
-      if session == nil then
-        callback({ v = 1, type = "error", code = "unavailable" })
-      end
-    end)
-  end)
 end
 
 ---List scoped live Sessions; filesystem resolution and completion are asynchronous.

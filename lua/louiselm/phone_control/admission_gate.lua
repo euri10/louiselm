@@ -75,19 +75,13 @@ end
 ---@param options table Exact operation, connection, Session and clock.
 ---@return table? gate
 ---@return string? error_message
-function M.registered(options)
+local function registered_connection(options)
   if
     type(options) ~= "table"
     or type(options.controller) ~= "userdata"
     or type(options.receiver_process) ~= "table"
     or type(options.clock) ~= "table"
     or type(options.started) ~= "table"
-    or type(options.session) ~= "table"
-    or type(options.projection) ~= "table"
-    or type(options.expected_revision) ~= "number"
-    or options.expected_revision <= 0
-    or options.expected_revision > 9007199254740991
-    or options.expected_revision % 1 ~= 0
     or type(options.remaining_ms) ~= "number"
     or options.remaining_ms <= 0
     or options.remaining_ms > 5000
@@ -101,10 +95,6 @@ function M.registered(options)
   then
     return nil, "unavailable"
   end
-  local answer = options.answer and answer_binding(options.answer, options.payload_hash) or nil
-  if options.answer ~= nil and answer == nil then
-    return nil, "unavailable"
-  end
   local witness = nvim.json.encode({
     v = 2,
     type = "gate_use",
@@ -112,21 +102,87 @@ function M.registered(options)
     operation_id = options.operation_id,
     gate_id = options.gate_id,
   }) .. "\n"
-  return setmetatable({
+  return {
     controller = options.controller,
     receiver_process = options.receiver_process,
-    session = options.session,
-    projection = options.projection,
-    expected_revision = options.expected_revision,
     payload_hash = options.payload_hash,
-    answer = answer,
     clock = options.clock,
     started = { namespace = options.started.namespace, centiseconds = options.started.centiseconds },
     remaining_ms = options.remaining_ms,
     controller_witness = witness,
     used = false,
-  }, Gate),
-    nil
+  }
+end
+
+---Bind a registered gate to an existing Session and revision.
+---@param options table Original receiver, clock, Session and payload.
+---@return table? gate
+---@return string? error_message
+function M.registered(options)
+  local gate, err = registered_connection(options)
+  if
+    gate == nil
+    or type(options.session) ~= "table"
+    or type(options.projection) ~= "table"
+    or type(options.expected_revision) ~= "number"
+    or options.expected_revision <= 0
+    or options.expected_revision > 9007199254740991
+    or options.expected_revision % 1 ~= 0
+  then
+    return nil, err or "unavailable"
+  end
+  local answer = options.answer and answer_binding(options.answer, options.payload_hash) or nil
+  if options.answer ~= nil and answer == nil then
+    return nil, "unavailable"
+  end
+  gate.session, gate.projection, gate.expected_revision, gate.answer =
+    options.session, options.projection, options.expected_revision, answer
+  return setmetatable(gate, Gate), nil
+end
+
+---Bind a registered gate to one prospective Session and reviewed project.
+---@param options table Original receiver, clock, registry and signed selection.
+---@return table? gate
+---@return string? error_message
+function M.registered_create(options)
+  local gate, err = registered_connection(options)
+  if
+    gate == nil
+    or type(options.registry) ~= "table"
+    or not hex_id(options.subject_id)
+    or options.subject_id == string.rep("0", 32)
+    or type(options.project) ~= "string"
+    or type(options.agent) ~= "string"
+    or type(options.payload) ~= "string"
+    or nvim.fn.sha256(options.payload) ~= options.payload_hash
+  then
+    return nil, err or "unavailable"
+  end
+  gate.registry, gate.subject_id, gate.project, gate.agent, gate.payload =
+    options.registry, options.subject_id, options.project, options.agent, options.payload
+  return setmetatable(gate, Gate), nil
+end
+
+---Consume a creation gate at the registry construction boundary.
+---@param gate table
+---@param registry table
+---@param subject_id string
+---@param project string
+---@param agent string
+---@param payload string
+---@return boolean valid
+function M.check_create(gate, registry, subject_id, project, agent, payload)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  return gate.registry == registry
+    and gate.subject_id == subject_id
+    and gate.project == project
+    and gate.agent == agent
+    and gate.payload == payload
+    and nvim.fn.sha256(payload) == gate.payload_hash
+    and consume(gate)
 end
 
 ---Consume only a gate created by this module, without invoking caller callbacks.

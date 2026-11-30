@@ -310,6 +310,41 @@ fn signed_answer_to(
     request
 }
 
+fn signed_create_to(
+    fixture: &Value,
+    grant: &StoredGrant,
+    period: &str,
+    operation: u128,
+    controller: &str,
+    subject: &str,
+    project: &str,
+) -> Request {
+    let mut request = signed_send_to(fixture, grant, period, operation, controller, subject);
+    request.action = 51;
+    request.expected_revision = 0;
+    request.payload = lower_hex(&[&[1][..], &fixed::<16>(project).unwrap(), b"codex"].concat());
+    request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
+    let mut bytes = prefix(2);
+    bytes.extend(fixed::<16>(&request.grant_id).unwrap());
+    bytes.extend(request.grant_revision.to_be_bytes());
+    bytes.extend(fixed::<16>(&request.period_id).unwrap());
+    bytes.extend(fixed::<32>(&request.receiver_identity).unwrap());
+    bytes.extend(fixed::<16>(&request.controller_id).unwrap());
+    bytes.extend(fixed::<16>(&request.subject_id).unwrap());
+    bytes.push(51);
+    bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
+    bytes.extend(fixed::<16>(&request.operation_id).unwrap());
+    bytes.extend(0_u64.to_be_bytes());
+    bytes.push(1);
+    let key = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
+    )
+    .unwrap();
+    request.signature = lower_hex(key.sign(&SystemRandom::new(), &bytes).unwrap().as_ref());
+    request
+}
+
 #[tokio::test]
 async fn send_authority_requires_signed_prompt_and_operate_group() {
     for (group, action) in [
@@ -1022,14 +1057,23 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         "answer_prior_accepted",
         "answer_declined",
         "answer_unknown",
+        "create_accepted",
+        "create_lost",
+        "create_revoked",
+        "create_changed",
+        "create_cutoff",
         "independent",
         "dependent",
         "prior_completed",
         "damaged",
         "revoked",
     ] {
-        let lose_reply = matches!(scenario, "lost" | "answer_lost" | "answer_unknown");
+        let lose_reply = matches!(
+            scenario,
+            "lost" | "answer_lost" | "answer_unknown" | "create_lost"
+        );
         let is_answer = scenario.starts_with("answer_");
+        let is_create = scenario.starts_with("create_");
         let declined = scenario == "answer_declined";
         let root = tempfile::tempdir().unwrap();
         let capture = root.path().join("louiselm/capture");
@@ -1114,7 +1158,28 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             "registered"
         );
         let subject = "22".repeat(16);
-        let request = if is_answer {
+        let project_path = if is_create {
+            let project = root.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            project
+        } else {
+            root.path().to_path_buf()
+        };
+        let project_id = service
+            .authority
+            .register_project(project_path.to_str().unwrap(), &grant.project_root_ids)
+            .unwrap();
+        let request = if is_create {
+            signed_create_to(
+                &fixture,
+                &grant,
+                &period,
+                123,
+                &controller,
+                &subject,
+                &project_id,
+            )
+        } else if is_answer {
             signed_answer_to(&fixture, &grant, &period, 123, &controller, &subject)
         } else {
             signed_send_to(&fixture, &grant, &period, 123, &controller, &subject)
@@ -1194,7 +1259,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             }
         }
         let body = json!({"v":1,"type":"request","request":request}).to_string();
-        if scenario == "revoked" {
+        if matches!(scenario, "revoked" | "create_revoked") {
             service
                 .controllers
                 .cutoff(
@@ -1234,20 +1299,22 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         .await
         .unwrap()
         .unwrap();
-        let scope: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(scope["type"], "action_scope");
-        let project = std::fs::canonicalize(root.path())
+        let project = std::fs::canonicalize(&project_path)
             .unwrap()
             .to_str()
             .unwrap()
             .to_owned();
-        let answer = json!({"v":1,"type":"action_scope","controller_id":controller,"subject_id":subject,
-            "operation_id":request.operation_id,"project":project,"agent":"codex"});
-        reader
-            .get_mut()
-            .write_all(format!("{answer}\n").as_bytes())
-            .await
-            .unwrap();
+        if !is_create {
+            let scope: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(scope["type"], "action_scope");
+            let answer = json!({"v":1,"type":"action_scope","controller_id":controller,"subject_id":subject,
+                "operation_id":request.operation_id,"project":project,"agent":"codex"});
+            reader
+                .get_mut()
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+        }
         if matches!(scenario, "independent" | "dependent") {
             line.clear();
             reader.read_line(&mut line).await.unwrap();
@@ -1274,12 +1341,16 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 continue;
             }
         }
-        line.clear();
-        reader.read_line(&mut line).await.unwrap();
+        if !is_create {
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+        }
         let frame: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(
             frame["type"],
-            if is_answer {
+            if is_create {
+                "create_session"
+            } else if is_answer {
                 "answer_question"
             } else {
                 "send_prompt"
@@ -1292,6 +1363,12 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             ));
         }
         assert_eq!(frame["request"]["payload"], request.payload);
+        if is_create {
+            assert_eq!(
+                frame["create_project"],
+                json!({"id":project_id,"path":project,"agent":"codex"})
+            );
+        }
         crate::phone_control::verify_phone_control_frame(line.trim_end().as_bytes(), &receiver)
             .unwrap();
         let reserved = archive.lookup(&request.operation_id).unwrap();
@@ -1313,6 +1390,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             .unwrap()
             .unwrap();
         drop(owner);
+        if scenario == "create_changed" {
+            std::fs::rename(&project_path, root.path().join("old-project")).unwrap();
+            std::fs::create_dir(&project_path).unwrap();
+        }
         let prepared = json!({"v":1,"type":"action_prepared","controller_id":controller,
             "subject_id":subject,"operation_id":request.operation_id});
         reader
@@ -1320,6 +1401,26 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             .write_all(format!("{prepared}\n").as_bytes())
             .await
             .unwrap();
+        if scenario == "create_changed" {
+            let (_, denied) = pending.await.unwrap();
+            assert_ne!(denied["type"], "action_history");
+            assert_eq!(
+                archive.lookup(&request.operation_id).unwrap().outcome,
+                ActionOutcome::Unknown
+            );
+            line.clear();
+            let next = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                reader.read_line(&mut line),
+            )
+            .await;
+            assert!(
+                matches!(next, Ok(Ok(0))),
+                "a replaced project must never receive a gate: {line}"
+            );
+            server_task.abort();
+            continue;
+        }
         line.clear();
         reader.read_line(&mut line).await.unwrap();
         let commit: Value = serde_json::from_str(&line).unwrap();
@@ -1327,6 +1428,34 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         assert_eq!(commit["v"], 2);
         assert_eq!(commit["operation_id"], request.operation_id);
         assert!((1..=5_000).contains(&commit["remaining_ms"].as_u64().unwrap()));
+        if scenario == "create_cutoff" {
+            service
+                .controllers
+                .cutoff(
+                    crate::phone_control::barrier_log::CutoffKind::Disable,
+                    &phone.device_id,
+                    || service.authority.disable(&phone.device_id),
+                )
+                .unwrap();
+            let (_, denied) = pending.await.unwrap();
+            assert_ne!(denied["type"], "action_history");
+            assert_eq!(
+                archive.lookup(&request.operation_id).unwrap().outcome,
+                ActionOutcome::Unknown
+            );
+            line.clear();
+            let next = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                reader.read_line(&mut line),
+            )
+            .await;
+            assert!(
+                matches!(next, Ok(Ok(0))),
+                "revocation must close the pending gate: {line}"
+            );
+            server_task.abort();
+            continue;
+        }
         if !declined {
             let witness = json!({"v":2,"type":"gate_use","controller_id":controller,
                 "operation_id":request.operation_id,"gate_id":commit["gate_id"]});

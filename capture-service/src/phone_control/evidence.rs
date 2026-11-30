@@ -538,6 +538,28 @@ impl ActionEvidenceStore {
         })
     }
 
+    /// Reserve a creation without allowing an uncertain attempt for the same choice to be bypassed.
+    ///
+    /// # Errors
+    /// Refuses conflicting, unresolved, malformed, or unavailable evidence.
+    pub fn reserve_session_creation(
+        &self,
+        generation: &str,
+        identity: &ActionIdentity,
+    ) -> Result<ActionReservation, ActionEvidenceError> {
+        self.with_archive_generation(generation, || self.reserve_creation_inner(identity))
+    }
+
+    fn reserve_creation_inner(
+        &self,
+        identity: &ActionIdentity,
+    ) -> Result<ActionReservation, ActionEvidenceError> {
+        if identity.action != 51 {
+            return Err(ActionEvidenceError::Malformed);
+        }
+        self.reserve_inner(identity, None)
+    }
+
     fn with_archive_generation<T>(
         &self,
         generation: &str,
@@ -593,10 +615,21 @@ impl ActionEvidenceStore {
                     Err(ActionEvidenceError::Conflict)
                 };
             }
+            if identity.action == 51
+                && snapshot.actions.values().any(|record| {
+                    record.identity.action == 51
+                        && record.identity.receiver_identity == identity.receiver_identity
+                        && record.identity.project == identity.project
+                        && record.identity.agent == identity.agent
+                        && record.outcome == ActionOutcome::Unknown
+                })
+            {
+                return Err(ActionEvidenceError::Unresolved);
+            }
             if independent.is_some_and(|proved| {
                 snapshot.actions.values().any(|record| {
                     record.identity.receiver_identity == identity.receiver_identity
-                        && blocks_session_action(record, identity.action)
+                        && blocks_session_action(record, identity)
                         && !proved.contains(&record.identity.operation_id)
                 })
             }) {
@@ -1288,8 +1321,13 @@ fn blocks_prompt(record: &ActionEvidence) -> bool {
             ))
 }
 
-fn blocks_session_action(record: &ActionEvidence, action: u8) -> bool {
-    if action == 4 {
+fn blocks_session_action(record: &ActionEvidence, identity: &ActionIdentity) -> bool {
+    if record.identity.action == 51 {
+        return record.outcome == ActionOutcome::Unknown
+            && record.identity.controller_id == identity.controller_id
+            && record.identity.subject_id == identity.subject_id;
+    }
+    if identity.action == 4 {
         record.outcome == ActionOutcome::Unknown
     } else {
         blocks_prompt(record)
@@ -1761,6 +1799,90 @@ mod tests {
                 &next,
                 std::slice::from_ref(&independent.operation_id)
             ),
+            Ok(ActionReservation::New)
+        );
+    }
+
+    #[test]
+    fn unresolved_creation_survives_restart_and_blocks_a_second_attempt_for_the_same_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("actions");
+        let first = ActionIdentity {
+            operation_id: "01".repeat(16),
+            receiver_identity: "02".repeat(32),
+            controller_id: "03".repeat(16),
+            subject_id: "04".repeat(16),
+            action: 51,
+            payload_hash: "05".repeat(32),
+            grant_id: "06".repeat(16),
+            grant_revision: 1,
+            period_id: "07".repeat(16),
+            expected_revision: 0,
+            project: std::fs::canonicalize(root.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+            agent: "codex".into(),
+            recorded_at_ms: 1,
+        };
+        let store = ActionEvidenceStore::open(&path).unwrap();
+        assert_eq!(
+            store.reserve_creation_inner(&first),
+            Ok(ActionReservation::New)
+        );
+        drop(store);
+        let store = ActionEvidenceStore::open_existing(&path).unwrap();
+        assert_eq!(
+            store.reserve_creation_inner(&first),
+            Ok(ActionReservation::Existing)
+        );
+        let mut changed = first.clone();
+        changed.payload_hash = "08".repeat(32);
+        assert_eq!(
+            store.reserve_creation_inner(&changed),
+            Err(ActionEvidenceError::Conflict)
+        );
+        let mut second = first.clone();
+        second.operation_id = "09".repeat(16);
+        second.subject_id = "0a".repeat(16);
+        assert_eq!(
+            store.reserve_creation_inner(&second),
+            Err(ActionEvidenceError::Unresolved)
+        );
+        let mut independent = second.clone();
+        independent.operation_id = "0b".repeat(16);
+        independent.subject_id = "0f".repeat(16);
+        independent.agent = "other".into();
+        assert_eq!(
+            store.reserve_creation_inner(&independent),
+            Ok(ActionReservation::New)
+        );
+        let mut prompt = second.clone();
+        prompt.operation_id = "0d".repeat(16);
+        prompt.action = 3;
+        prompt.expected_revision = 1;
+        assert_eq!(
+            store.reserve_session_prompt_inner(&prompt, &[]),
+            Ok(ActionReservation::New)
+        );
+        prompt.operation_id = "0e".repeat(16);
+        prompt.subject_id = first.subject_id.clone();
+        assert_eq!(
+            store.reserve_session_prompt_inner(&prompt, &["0d".repeat(16)]),
+            Err(ActionEvidenceError::Unresolved)
+        );
+        store
+            .report_fixture(
+                &first,
+                &ActionOutcome::FencedNoEffect {
+                    evidence: "0c".repeat(32),
+                },
+                2,
+            )
+            .unwrap();
+        assert_eq!(
+            store.reserve_creation_inner(&second),
             Ok(ActionReservation::New)
         );
     }

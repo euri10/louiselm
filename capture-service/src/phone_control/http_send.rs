@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use super::super::{
     ActionEvidence, ActionEvidenceError, ActionEvidenceStore, ActionIdentity, ActionOutcome,
-    ActionReservation, Request,
+    ActionReservation, CreateProject, Frame, Request,
     authority::{History, ReadPermit, Refusal},
+    create_session_selection,
     evidence::same_identity,
     fixed, owner_journal, personal_startup,
     voice_job::VoiceOwnerScope,
@@ -34,18 +35,67 @@ async fn dispatch_send(
     permit: &ReadPermit,
     request: &Request,
 ) -> Result<Value, Refusal> {
-    let (identity, reservation) = reserve_for_send(state, credential, permit, request).await?;
+    let (identity, reservation) = if request.action == 51 {
+        reserve_for_creation(state, credential, permit, request).await?
+    } else {
+        reserve_for_send(state, credential, permit, request).await?
+    };
     if reservation == ActionReservation::Existing {
         return send_receipt(state, credential, permit, &identity, None).await;
     }
     // The reservation is durable before any prompt-bearing frame leaves capture.
     preflight_send(state, credential, permit, &identity).await?;
-    let outcome = if let Some(fenced) = prepare_owner(state, permit, request).await? {
+    let outcome = if let Some(fenced) = prepare_owner(state, permit, request, &identity).await? {
         fenced
     } else {
         commit_owner(state, credential, permit, request, &identity).await?
     };
     send_receipt(state, credential, permit, &identity, Some(outcome)).await
+}
+
+async fn reserve_for_creation(
+    state: &HttpState,
+    credential: &str,
+    permit: &ReadPermit,
+    request: &Request,
+) -> Result<(ActionIdentity, ActionReservation), Refusal> {
+    let state = state.clone();
+    let credential = credential.to_owned();
+    let permit = permit.clone();
+    let request = request.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = state
+            .evidence
+            .as_ref()
+            .as_ref()
+            .map_err(|_| Refusal::Unavailable)?;
+        personal_startup::check_archive_health(
+            store,
+            state.authority.receiver_identity(),
+            &state.pairing,
+        )
+        .map_err(|_| Refusal::Unavailable)?;
+        if !state.controllers.write_capable(&request.controller_id) {
+            return Err(Refusal::Unavailable);
+        }
+        let (identity, _) =
+            state
+                .authority
+                .authorize_create(&permit, &state.pairing, &credential)?;
+        let generation = store.bound_generation().ok_or(Refusal::Unavailable)?;
+        let reserved = store
+            .reserve_session_creation(generation, &identity)
+            .map_err(|error| match error {
+                ActionEvidenceError::Malformed => Refusal::Malformed,
+                ActionEvidenceError::Conflict => Refusal::Unauthenticated,
+                ActionEvidenceError::Unresolved | ActionEvidenceError::Unavailable => {
+                    Refusal::Unavailable
+                }
+            })?;
+        Ok((identity, reserved))
+    })
+    .await
+    .map_err(|_| Refusal::Unavailable)?
 }
 
 async fn reserve_for_send(
@@ -60,6 +110,8 @@ async fn reserve_for_send(
     let query_permit = permit.clone();
     let operation_id = request.operation_id.clone();
     let action = request.action;
+    let controller = request.controller_id.clone();
+    let subject = request.subject_id.clone();
     let query_scope = VoiceOwnerScope {
         project: scope.project.clone(),
         agent: scope.agent.clone(),
@@ -103,7 +155,10 @@ async fn reserve_for_send(
         Ok(records
             .into_iter()
             .filter(|record| {
-                record.outcome == ActionOutcome::Unknown
+                (record.outcome == ActionOutcome::Unknown
+                    && (record.identity.action != 51
+                        || (record.identity.controller_id == controller
+                            && record.identity.subject_id == subject)))
                     || (action == 3
                         && record.identity.action == 3
                         && matches!(
@@ -154,13 +209,7 @@ async fn preflight_send(
             &state.pairing,
         )
         .map_err(|_| Refusal::Unavailable)?;
-        let (current, _) = state.authority.authorize_send(
-            &permit,
-            &state.pairing,
-            &credential,
-            std::path::Path::new(&identity.project),
-            &identity.agent,
-        )?;
+        let (current, _) = authorize_action(&state, &credential, &permit, &identity)?;
         if !same_identity(&current, &identity)
             || !state.controllers.write_capable(&identity.controller_id)
         {
@@ -183,10 +232,25 @@ async fn prepare_owner(
     state: &HttpState,
     permit: &ReadPermit,
     request: &Request,
+    identity: &ActionIdentity,
 ) -> Result<Option<ActionOutcome>, Refusal> {
+    let frame = if request.action == 51 {
+        let (id, agent) =
+            create_session_selection(request).map_err(super::super::authority::refusal)?;
+        let mut frame: Frame =
+            serde_json::from_slice(&permit.frame).map_err(|_| Refusal::Unavailable)?;
+        frame.create_project = Some(CreateProject {
+            id,
+            path: identity.project.clone(),
+            agent,
+        });
+        serde_json::to_vec(&frame).map_err(|_| Refusal::Unavailable)?
+    } else {
+        permit.frame.clone()
+    };
     let result = state
         .controllers
-        .dispatch(&request.controller_id, permit.frame.clone())
+        .dispatch(&request.controller_id, frame)
         .await;
     if let Ok(bytes) = result {
         if owner_prepared(
@@ -247,13 +311,8 @@ async fn commit_owner(
                     binding,
                 )
                 .map_err(|_| Refusal::Unavailable)?;
-                let (current, remaining) = gate_state.authority.authorize_send(
-                    &gate_permit,
-                    &gate_state.pairing,
-                    &gate_credential,
-                    std::path::Path::new(&gate_identity.project),
-                    &gate_identity.agent,
-                )?;
+                let (current, remaining) =
+                    authorize_action(&gate_state, &gate_credential, &gate_permit, &gate_identity)?;
                 if !same_identity(&current, &gate_identity) {
                     return Err(Refusal::Unavailable);
                 }
@@ -287,6 +346,27 @@ async fn commit_owner(
     }
     cut(state, &request.controller_id)?;
     Err(Refusal::Unavailable)
+}
+
+fn authorize_action(
+    state: &HttpState,
+    credential: &str,
+    permit: &ReadPermit,
+    identity: &ActionIdentity,
+) -> Result<(ActionIdentity, u64), Refusal> {
+    if identity.action == 51 {
+        state
+            .authority
+            .authorize_create(permit, &state.pairing, credential)
+    } else {
+        state.authority.authorize_send(
+            permit,
+            &state.pairing,
+            credential,
+            std::path::Path::new(&identity.project),
+            &identity.agent,
+        )
+    }
 }
 
 async fn send_receipt(
@@ -562,7 +642,7 @@ pub(super) fn refresh_history(
         .iter()
         .enumerate()
         .filter(|(_, record)| {
-            matches!(record.identity.action, 3 | 4)
+            matches!(record.identity.action, 3 | 4 | 51)
                 && !matches!(
                     record.outcome,
                     ActionOutcome::Completed { .. }

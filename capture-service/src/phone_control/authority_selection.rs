@@ -1,13 +1,16 @@
 //! Scoped selection read using current owner and project identities.
 
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::{
-    Frame, MAX_FRAME, Request, fixed,
+    ActionIdentity, Frame, MAX_FRAME, Request, create_session_selection, fixed,
     socket::{ControllerRegistry, validate_read_response},
     valid_string, verify_phone_control_frame,
 };
@@ -26,6 +29,90 @@ struct OwnerChoices {
 }
 
 impl Authority {
+    pub(in crate::phone_control) fn authorize_create(
+        &self,
+        permit: &ReadPermit,
+        pairing: &PairingRegistry,
+        credential: &str,
+    ) -> Result<(ActionIdentity, u64), Refusal> {
+        let now = Instant::now();
+        let mut state = self.lock()?;
+        let result = pairing.with_authenticated_device(credential, |device| {
+            if device != Some(permit.device.as_str()) {
+                return Err(Refusal::Revoked);
+            }
+            let (frame, grant) = self.check_voice_request(&mut state, permit, now, now)?;
+            if frame.request.action != 51
+                || !grant
+                    .scope
+                    .groups
+                    .iter()
+                    .any(|group| group == "operate_sessions")
+            {
+                return Err(Refusal::OutOfScope);
+            }
+            let (project_id, agent) = create_session_selection(&frame.request).map_err(refusal)?;
+            let project = self.resolve_create_project(&grant, &project_id, &agent)?;
+            self.check_pending_read_locked(&mut state, permit, Instant::now(), Instant::now())?;
+            let lease = state
+                .periods
+                .get_mut(&permit.device)
+                .ok_or(Refusal::Revoked)?;
+            let remaining = lease
+                .idle_deadline
+                .min(lease.absolute_deadline)
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            let remaining = u64::try_from(remaining)
+                .map_err(|_| Refusal::Unavailable)?
+                .min(lease.sleep.remaining_ms(&self.sleep_now()?)?)
+                .min(5_000);
+            if remaining == 0 {
+                return Err(Refusal::Expired);
+            }
+            let request = frame.request;
+            Ok((
+                ActionIdentity {
+                    operation_id: request.operation_id,
+                    receiver_identity: request.receiver_identity,
+                    controller_id: request.controller_id,
+                    subject_id: request.subject_id,
+                    action: 51,
+                    payload_hash: request.payload_hash,
+                    grant_id: request.grant_id,
+                    grant_revision: request.grant_revision,
+                    period_id: request.period_id,
+                    expected_revision: request.expected_revision,
+                    project: project.to_str().ok_or(Refusal::Malformed)?.to_owned(),
+                    agent,
+                    recorded_at_ms: crate::time::now_ms(),
+                },
+                remaining,
+            ))
+        });
+        result.map_err(|_| Refusal::Unavailable)?
+    }
+
+    pub(in crate::phone_control) fn resolve_create_project(
+        &self,
+        grant: &StoredGrant,
+        project_id: &str,
+        agent: &str,
+    ) -> Result<PathBuf, Refusal> {
+        if !grant.scope.agents.iter().any(|allowed| allowed == agent) {
+            return Err(Refusal::OutOfScope);
+        }
+        let projects = self.projects.as_ref().map_err(|_| Refusal::Unavailable)?;
+        let project = projects.project(project_id).map_err(|error| match error {
+            PhoneProjectError::Invalid(_) => Refusal::OutOfScope,
+            _ => Refusal::Unavailable,
+        })?;
+        if !self.current_selection_project(grant, &project)? {
+            return Err(Refusal::OutOfScope);
+        }
+        Ok(PathBuf::from(project.path))
+    }
+
     pub(in crate::phone_control) fn finish_selection(
         &self,
         permit: &ReadPermit,

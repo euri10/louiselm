@@ -240,15 +240,6 @@ enum ReadResponse {
         subject_id: String,
         operation_id: String,
     },
-    SessionCreated {
-        v: u64,
-        controller_id: String,
-        operation_id: String,
-        subject_id: String,
-        agent: String,
-        project: String,
-        status: String,
-    },
 }
 
 fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -690,40 +681,6 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                 || controller_id != request.controller_id
                 || subject_id != request.subject_id
                 || operation_id != request.operation_id
-            {
-                return Err(Refusal::Unavailable);
-            }
-            serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
-        }
-        ReadResponse::SessionCreated {
-            v: 1,
-            controller_id,
-            operation_id,
-            subject_id,
-            agent,
-            project,
-            status,
-        } => {
-            if request.action != 51
-                || controller_id != request.controller_id
-                || operation_id != request.operation_id
-                || fixed::<16>(&subject_id).is_err()
-                || !valid_string(&agent)
-                || !valid_string(&project)
-                || !project.starts_with('/')
-                || !matches!(
-                    status.as_str(),
-                    "starting"
-                        | "ready"
-                        | "admitting"
-                        | "configuring"
-                        | "preparing"
-                        | "prompting"
-                        | "running"
-                        | "waiting_permission"
-                        | "cancelling"
-                        | "error"
-                )
             {
                 return Err(Refusal::Unavailable);
             }

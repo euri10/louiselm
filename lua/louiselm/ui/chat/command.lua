@@ -401,7 +401,18 @@ function M.register()
   local ensure_chat
   local phone, phone_error = require("louiselm.phone_control").start(configured, function()
     local current = ensure_chat()
-    return current and current.sessions
+    return current and current.api
+  end, function(session)
+    local current = ensure_chat()
+    if current == nil or session.owner ~= current.api then
+      nvim.notify("louiselm: created Session could not be shown", nvim.log.levels.WARN)
+      return false, "chat owner unavailable"
+    end
+    local attached, err = current:attach(session, { background = true })
+    if not attached then
+      nvim.notify("louiselm: created Session could not be shown", nvim.log.levels.WARN)
+    end
+    return attached, err
   end)
   if phone_error ~= nil then
     nvim.notify("louiselm: phone-control setup unavailable", nvim.log.levels.WARN)
@@ -668,6 +679,11 @@ function M.register()
     local buffer = current:buffer()
     if buffer ~= nil then
       nvim.api.nvim_set_current_buf(buffer)
+      return current
+    end
+    if #current.view_order > 0 then
+      local _, switch_error = current:switch(current.view_order[1])
+      report_error(switch_error)
       return current
     end
     local _, session_error = current:new_session()

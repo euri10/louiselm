@@ -423,16 +423,22 @@ For these discovery actions, `interaction` may be one only for an explicit
 phone action; automatic page continuation and background reads use zero.
 
 Action `51`, `create_session` version 1, requires `operate_sessions`. The
-signed controller is exact and the subject is all zeroes; `expected_revision`
-is zero and `interaction` must be one. Its payload is UTF-8 JSON encoded as
-the request hex payload: `{\"project\":string,\"agent\":string}`. The phone
-may send only values returned by action 50; Neovim rechecks both against its
-current configured Agent set and approved project roots before calling its
-own registry `create_session`. No prompt is dispatched. Success is
-`{v:1,type:\"session_created\",controller_id:hex16,operation_id:hex16,
-subject_id:hex16,agent:string,project:string,status:string}`. The returned
-subject identifies that exact new Session incarnation; a failed or uncertain
-creation never authorizes retry against another identity.
+signed controller and a fresh, nonzero phone-generated subject identify the
+new Session incarnation; `expected_revision` is zero and `interaction` must
+be one. The signed binary payload is `01 | project_id[16] | agent_utf8`.
+The project ID and Agent come from action 50; the payload contains no path.
+The receiver resolves the exact retained project identity, checks the current
+grant and Agent, and rechecks them at the one-use admission gate. Neovim owns
+the registry and launches the configured Agent in that project without sending
+a prompt. The chosen Agent remains bound to the Session.
+
+The phone, receiver and Neovim reserve the operation before creation. A
+successful admission returns the usual `action_history` with the original
+controller, subject, operation and payload hash; `completed` records successful
+startup. After a lost reply the phone queries that original identity and never
+resends automatically. An unresolved creation blocks another creation for the
+same project and Agent until durable evidence resolves it; an explicitly
+reviewed `fenced_no_effect` permits a fresh selection and attempt.
 
 Action `81`, `voice_history`, requires `read`. Both signed subject fields and
 `expected_revision` are zero. The payload is `has_cursor:u8 | uuid[16] |

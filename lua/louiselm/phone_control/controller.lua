@@ -6,6 +6,7 @@ local Projection = require("louiselm.phone_control.projection")
 local Discovery = require("louiselm.phone_control.discovery")
 local Scope = require("louiselm.phone_control.scope")
 local Action = require("louiselm.phone_control.action")
+local Creation = require("louiselm.phone_control.creation")
 local ActionJournal = require("louiselm.phone_control.action_journal")
 local AdmissionGate = require("louiselm.phone_control.admission_gate")
 local BootClock = require("louiselm.phone_control.boot_clock")
@@ -209,11 +210,11 @@ local function parse_queue_payload(request)
   return nil
 end
 
-local function parse_create_payload(request)
+local function parse_create_payload(request, project)
   if
     type(request.payload) ~= "string"
-    or #request.payload < 4
-    or #request.payload > 4096
+    or #request.payload < 36
+    or #request.payload > 1058
     or #request.payload % 2 ~= 0
     or request.payload:match("^[0-9a-f]+$") == nil
   then
@@ -222,15 +223,38 @@ local function parse_create_payload(request)
   local bytes = request.payload:gsub("..", function(pair)
     return string.char(tonumber(pair, 16))
   end)
-  local ok, value = pcall(nvim.json.decode, bytes)
-  if not ok or type(value) ~= "table" then
+  if
+    bytes:byte(1) ~= 1
+    or request.payload:sub(3, 34) == string.rep("0", 32)
+    or type(request.payload_hash) ~= "string"
+    or nvim.fn.sha256(bytes) ~= request.payload_hash
+    or type(project) ~= "table"
+  then
     return nil
   end
-  local project, agent = value.project, value.agent
-  if type(project) ~= "string" or type(agent) ~= "string" then
+  local count = 0
+  for key in pairs(project) do
+    if key ~= "id" and key ~= "path" and key ~= "agent" then
+      return nil
+    end
+    count = count + 1
+  end
+  local agent = bytes:sub(18)
+  if
+    count ~= 3
+    or project.id ~= request.payload:sub(3, 34)
+    or project.agent ~= agent
+    or type(project.path) ~= "string"
+    or project.path:sub(1, 1) ~= "/"
+    or #project.path > 512
+    or project.path:find("\0", 1, true)
+    or agent == ""
+    or agent:find("\0", 1, true)
+    or request.interaction ~= 1
+  then
     return nil
   end
-  return { project = project, agent = agent }
+  return { project = project.path, agent = agent, payload = bytes }
 end
 
 local function current(self, subject_id)
@@ -578,21 +602,32 @@ local function action_commit(self, message, line, callback)
     return
   end
   local registration = pending.registration
-  local gate = AdmissionGate.registered({
+  local gate_options = {
     controller = registration.pipe,
     receiver_process = registration.process,
     clock = registration.clock,
     started = pending.started,
     remaining_ms = remaining,
-    session = pending.subject.session,
-    projection = pending.subject.projection,
-    expected_revision = pending.identity.expected_revision,
     payload_hash = pending.identity.payload_hash,
-    answer = pending.answer,
     controller_id = message.controller_id,
     operation_id = message.operation_id,
     gate_id = message.gate_id,
-  })
+  }
+  local gate
+  if pending.selection then
+    gate_options.registry = pending.registry
+    gate_options.subject_id = pending.identity.subject_id
+    gate_options.project = pending.selection.project
+    gate_options.agent = pending.selection.agent
+    gate_options.payload = pending.selection.payload
+    gate = AdmissionGate.registered_create(gate_options)
+  else
+    gate_options.session = pending.subject.session
+    gate_options.projection = pending.subject.projection
+    gate_options.expected_revision = pending.identity.expected_revision
+    gate_options.answer = pending.answer
+    gate = AdmissionGate.registered(gate_options)
+  end
   if gate == nil then
     nvim.schedule(function()
       callback(error_result("unavailable"))
@@ -607,8 +642,11 @@ local function action_commit(self, message, line, callback)
   })
 end
 
-local function allocate(self, subject)
-  local id, err = random_id()
+local function allocate(self, subject, requested)
+  local id, err = requested, nil
+  if id == nil then
+    id, err = random_id()
+  end
   if id == nil or id == string.rep("0", 32) or self.seen_subjects[id] then
     return nil, err or "subject identity collision"
   end
@@ -698,6 +736,17 @@ function Controller:track(session)
     return nil, "controller is not attached"
   end
   if subject.id == nil then
+    local creating = self.creating
+    if creating ~= nil then
+      local state = session:inspect()
+      if
+        session.owner == creating.registry
+        and state.agent == creating.agent
+        and state.working_dir == creating.project
+      then
+        return allocate(self, subject, creating.subject_id)
+      end
+    end
     return allocate(self, subject)
   end
   return subject.id
@@ -738,6 +787,124 @@ end
 ---@param executor louiselm.workflow.BeadExecutor
 function Controller:untrack_run(executor)
   self.runs:untrack(executor)
+end
+
+local function prepare_creation(self, grant, request, selection, attached, generation, finish)
+  if
+    not contains(grant.groups, "operate_sessions")
+    or not contains(grant.agents, selection.agent)
+    or not self.agents[selection.agent]
+  then
+    finish(error_result("out_of_scope"))
+    return
+  end
+  local registry = type(self.registry) == "function" and self.registry() or self.registry
+  if type(registry) ~= "table" or self.seen_subjects[request.subject_id] then
+    finish(error_result("stale_subject"))
+    return
+  end
+  nvim.uv.fs_realpath(selection.project, function(err, canonical)
+    nvim.schedule(function()
+      if self.disposed or self.generation ~= generation then
+        return
+      end
+      if err ~= nil or canonical ~= selection.project or not within_project(grant.projects, canonical) then
+        finish(error_result("out_of_scope"))
+        return
+      end
+      if self.controller_id ~= attached or self.registration == nil or self.seen_subjects[request.subject_id] then
+        finish(error_result("stale_subject"))
+        return
+      end
+      local identity = {
+        operation_id = request.operation_id,
+        receiver_identity = request.receiver_identity,
+        controller_id = attached,
+        subject_id = request.subject_id,
+        action = 51,
+        payload_hash = request.payload_hash,
+        grant_id = request.grant_id,
+        grant_revision = request.grant_revision,
+        period_id = request.period_id,
+        expected_revision = 0,
+        project = canonical,
+        agent = selection.agent,
+        recorded_at_ms = os.time() * 1000,
+      }
+      local journal = ActionJournal.new({ service = self.service })
+      local pending = {
+        operation_id = request.operation_id,
+        journal = journal,
+        identity = identity,
+        selection = selection,
+        registry = registry,
+        registration = self.registration,
+      }
+      local action
+      action = Creation.new({
+        journal = journal,
+        generation = pending.registration.generation,
+        controller = self,
+        registry = registry,
+        on_created = self.on_created,
+        current = function()
+          local now = type(self.registry) == "function" and self.registry() or self.registry
+          if
+            self.generation ~= generation
+            or self.controller_id ~= attached
+            or self.registration ~= pending.registration
+            or now ~= registry
+            or registry.disposed
+            or not registry.definitions[selection.agent]
+            or self.seen_subjects[request.subject_id]
+          then
+            return false, "stale_subject"
+          end
+          return true
+        end,
+        authorize = function(done)
+          pending.authorize, pending.started = done, BootClock.sample(pending.registration.clock)
+          if pending.started == nil then
+            done(nil)
+            return
+          end
+          finish({
+            v = 1,
+            type = "action_prepared",
+            controller_id = attached,
+            subject_id = request.subject_id,
+            operation_id = request.operation_id,
+          })
+        end,
+        on_terminal = function(outcome)
+          if outcome == "unknown" and action.session ~= nil then
+            self.uncertain_sessions[action.session] = true
+          end
+          release_action(self, pending)
+        end,
+      })
+      pending.action = action
+      self.pending_action = pending
+      self.actions[pending] = true
+      action:start(identity, selection, function(outcome)
+        if self.pending_action == pending then
+          self.pending_action = nil
+        end
+        if not action.admitted and not action.pending then
+          release_action(self, pending)
+        end
+        if self.disposed or self.generation ~= generation then
+          return
+        end
+        if pending.commit ~= nil then
+          self.pending = false
+          pending.commit(outcome)
+        else
+          finish(outcome)
+        end
+      end)
+    end)
+  end)
 end
 
 ---Verify and serve a single socket line asynchronously. No response carries raw errors.
@@ -804,7 +971,14 @@ function Controller:read(line, callback)
   end
   if
     message.v ~= 1
-    or not (listing or selecting or creating or writing or linked_read or (message.type == "read_session" and request.action == 1))
+    or not (
+      listing
+      or selecting
+      or creating
+      or writing
+      or linked_read
+      or (message.type == "read_session" and request.action == 1)
+    )
   then
     nvim.schedule(function()
       callback(error_result("unsupported"))
@@ -824,7 +998,7 @@ function Controller:read(line, callback)
   local send_text = sending and parse_send_payload(request) or nil
   local answer = answering and parse_answer_payload(request) or nil
   local queue_request = queueing and parse_queue_payload(request) or nil
-  local selection = creating and parse_create_payload(request) or nil
+  local selection = creating and parse_create_payload(request, message.create_project) or nil
   if (sending and send_text ~= nil) or answer ~= nil then
     before, limit = 0, 1
   end
@@ -849,6 +1023,7 @@ function Controller:read(line, callback)
     before == nil
     or (linked_read and linked == nil)
     or (creating and selection == nil)
+    or (creating and (request.subject_id == string.rep("0", 32) or expected ~= 0 or self.pending_action ~= nil))
     or (writing and ((sending and send_text == nil) or (answering and answer == nil) or (queueing and queue_request == nil) or self.pending_action ~= nil))
     or not hex_id(request.subject_id)
     or not hex_id(request.operation_id)
@@ -931,26 +1106,8 @@ function Controller:read(line, callback)
       if creating then
         if self.controller_id ~= attached or message.controller_id ~= attached or request.controller_id ~= attached then
           finish(error_result("stale_subject"))
-        elseif not contains(grant.groups, "operate_sessions") then
-          finish(error_result("out_of_scope"))
         else
-          local prior = self.creations[request.operation_id]
-          if prior ~= nil then
-            if prior.project ~= selection.project or prior.agent ~= selection.agent then
-              finish(error_result("malformed"))
-            elseif prior.result ~= nil then
-              finish(prior.result)
-            else
-              finish(error_result("unavailable"))
-            end
-          else
-            prior = { project = selection.project, agent = selection.agent }
-            self.creations[request.operation_id] = prior
-            Discovery.create(self, grant, { operation_id = request.operation_id, selection = selection }, function(result)
-              prior.result = result
-              finish(result)
-            end)
-          end
+          prepare_creation(self, grant, request, selection, attached, generation, finish)
         end
         return
       end
@@ -1277,8 +1434,14 @@ function Controller:dispose()
   return detached, detach_error
 end
 
+---@class louiselm.phone_control.ControllerOptions
+---@field service string[]
+---@field agents? table
+---@field registry? louiselm.session.Api|fun(): louiselm.session.Api?
+---@field on_created? fun(session: louiselm.session.Session): boolean, string?
+
 ---Create a disconnected controller with the configured capture-service argv prefix.
----@param options {service: string[], agents?: table, registry?: louiselm.session.Api|fun(): louiselm.session.Api?}
+---@param options louiselm.phone_control.ControllerOptions
 ---@return table controller
 function M.new(options)
   local agents = {}
@@ -1288,7 +1451,7 @@ function M.new(options)
   return setmetatable({
     service = nvim.deepcopy(options.service),
     registry = options.registry,
-    creations = {},
+    on_created = options.on_created,
     agents = agents,
     sessions = {},
     runs = RunOwner.new(),

@@ -264,7 +264,10 @@ pub(crate) fn verify_native_frame(
     use super::PhoneControlError;
     verify_phone_control_frame(input, receiver)?;
     let frame: Frame = serde_json::from_slice(input).map_err(|_| PhoneControlError::Malformed)?;
-    if matches!(frame.kind.as_str(), "send_prompt" | "answer_question") {
+    if matches!(
+        frame.kind.as_str(),
+        "send_prompt" | "answer_question" | "create_session"
+    ) {
         verify_enrolled_send(enrollment_path, &frame, receiver).map_err(
             |refusal| match refusal {
                 Refusal::Unavailable => PhoneControlError::Unavailable,
@@ -1065,6 +1068,7 @@ impl Authority {
             },
             proof: lease.proof.clone(),
             request: request.clone(),
+            create_project: None,
         };
         let frame = serde_json::to_vec(&frame).map_err(|_| Refusal::Unavailable)?;
         if frame.len() >= MAX_FRAME {
@@ -1283,6 +1287,7 @@ impl Authority {
             },
             proof: lease.proof.clone(),
             request: request.clone(),
+            create_project: None,
         };
         frame.verify(&self.receiver_identity).map_err(refusal)?;
         if !grant.scope.groups.iter().any(|group| group == "read") {
@@ -2034,6 +2039,7 @@ mod tests {
             },
             proof,
             request,
+            create_project: None,
         };
         let encode = |frame: &Frame| serde_json::to_vec(frame).unwrap();
         assert_eq!(

@@ -272,6 +272,16 @@ struct Frame {
     period: PeriodRecord,
     proof: Proof,
     request: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    create_project: Option<CreateProject>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CreateProject {
+    id: String,
+    path: String,
+    agent: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -438,6 +448,7 @@ impl Frame {
             }
             _ => return Err(Unsupported),
         }
+        validate_resolved_create_project(request, self.create_project.as_ref())?;
         for number in [
             grant.grant_revision,
             self.period.idle_expires_at_ms,
@@ -504,6 +515,26 @@ impl Frame {
         request_bytes.push(u8::try_from(request.interaction).map_err(|_| Malformed)?);
         check_signature(&working_key, &request_bytes, &request_signature)
     }
+}
+
+fn validate_resolved_create_project(
+    request: &Request,
+    project: Option<&CreateProject>,
+) -> Result<(), PhoneControlError> {
+    let Some(project) = project else {
+        return Ok(());
+    };
+    let (id, agent) = create_session_selection(request)?;
+    if request.action != 51
+        || project.id != id
+        || project.agent != agent
+        || project.path.len() > 512
+        || !valid_string(&project.path)
+        || !std::path::Path::new(&project.path).is_absolute()
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
 }
 
 fn validate_proof_shape(proof: &Proof) -> Result<(), PhoneControlError> {
@@ -651,18 +682,25 @@ fn validate_create_session_request_shape(request: &Request) -> Result<(), PhoneC
         return Err(PhoneControlError::Malformed);
     }
     if fixed::<16>(&request.controller_id)? == [0; 16]
-        || fixed::<16>(&request.subject_id)? != [0; 16]
-        || request.payload.len() < 2
-        || request.payload.len() > 4096
-        || !request.payload.len().is_multiple_of(2)
-        || request
-            .payload
-            .bytes()
-            .any(|byte| !byte.is_ascii_hexdigit())
+        || fixed::<16>(&request.subject_id)? == [0; 16]
+        || fixed::<16>(&request.operation_id)? == [0; 16]
     {
         return Err(PhoneControlError::Malformed);
     }
+    create_session_selection(request)?;
     Ok(())
+}
+
+fn create_session_selection(request: &Request) -> Result<(String, String), PhoneControlError> {
+    let payload = decode_hex(&request.payload)?;
+    if !(18..=529).contains(&payload.len()) || payload[0] != 1 || payload[1..17] == [0; 16] {
+        return Err(PhoneControlError::Malformed);
+    }
+    let agent = std::str::from_utf8(&payload[17..]).map_err(|_| PhoneControlError::Malformed)?;
+    if agent.is_empty() || !valid_string(agent) {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok((crate::hex::lower_hex(&payload[1..17]), agent.to_owned()))
 }
 
 enum VoiceQuery {

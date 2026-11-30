@@ -31,8 +31,11 @@ internal fun phoneControlDiscoveryPayload(after: String?, limit: Int): ByteArray
 }
 
 internal fun phoneControlCreatePayload(project: String, agent: String): ByteArray {
-    require(project.startsWith("/") && project.length <= 512 && agent.isNotEmpty() && agent.length <= 512)
-    return JSONObject().put("project", project).put("agent", agent).toString().toByteArray(Charsets.UTF_8)
+    val id = phoneControlHex(project, 16)
+    require(id.any { it != 0.toByte() }) { "invalid project identity" }
+    val text = phoneControlSendPayload(agent)
+    require(text.size <= 513) { "Agent name is too large" }
+    return byteArrayOf(1) + id + text.copyOfRange(1, text.size)
 }
 
 internal fun phoneControlRunIdBytes(value: String): ByteArray {
@@ -221,8 +224,20 @@ internal class PhoneControlRequest(
                 expectedRevision == 0L && subjectId == "00".repeat(16) &&
                 ((action == 48 && controllerId == "00".repeat(16)) ||
                     (action in 49..50 && controllerId != "00".repeat(16)))) { "invalid discovery request" }
-            51 -> require(interaction && expectedRevision == 0L && controllerId != "00".repeat(16) &&
-                subjectId == "00".repeat(16) && this.payload.size in 2..2048) { "invalid create request" }
+            51 -> {
+                require(interaction && expectedRevision == 0L && controllerId != "00".repeat(16) &&
+                    subjectId != "00".repeat(16) && operationId != "00".repeat(16) && this.payload.size in 18..529 &&
+                    this.payload[0].toInt() == 1) { "invalid create request" }
+                val name = try {
+                    Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(this.payload, 17, this.payload.size - 17)).toString()
+                } catch (_: CharacterCodingException) {
+                    throw IllegalArgumentException("invalid Agent name")
+                }
+                require(phoneControlCreatePayload(phoneControlHex(this.payload.copyOfRange(1, 17)), name)
+                    .contentEquals(this.payload)) { "invalid create selection" }
+            }
             52 -> require(this.payload.size == 16 && expectedRevision == 0L &&
                 controllerId == "00".repeat(16) && subjectId == "00".repeat(16)) { "invalid prepared discovery" }
             53 -> require(this.payload.isEmpty() && expectedRevision > 0 &&

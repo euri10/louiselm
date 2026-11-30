@@ -36,8 +36,6 @@ internal sealed class PhoneControlReply {
     data class SelectionList(val controllerId: String, val operationId: String,
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
-    data class SessionCreated(val controllerId: String, val operationId: String, val subjectId: String,
-        val agent: String, val project: String, val status: String) : PhoneControlReply()
     data class PreparedPage(val requestId: String, val items: List<PhonePreparedSummary>, val nextAfter: String) : PhoneControlReply()
     data class PreparedDetail(val requestId: String, val registrationId: String, val runId: String,
         val revision: Long, val detail: PhonePreparedDraft) : PhoneControlReply()
@@ -485,16 +483,6 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 }
                 PhoneControlReply.SelectionList(controller, hex("operation_id", 16), agents, projects, next,
                     fields.wireBoolean("operate_sessions"))
-            }
-            "session_created" -> {
-                keys("controller_id", "operation_id", "subject_id", "agent", "project", "status")
-                val agent = string("agent")
-                val project = string("project")
-                val status = string("status")
-                require(agent.isNotEmpty() && project.startsWith("/") &&
-                    status in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting", "running", "waiting_permission", "cancelling", "error"))
-                PhoneControlReply.SessionCreated(hex("controller_id", 16), hex("operation_id", 16),
-                    hex("subject_id", 16), agent, project, status)
             }
             "prepared_page" -> parsePreparedPage(fields)
             "prepared_detail" -> parsePreparedDetail(fields)

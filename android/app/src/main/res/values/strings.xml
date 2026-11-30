@@ -42,6 +42,8 @@
     <string name="phone_selection_empty">No available projects or Agents.</string>
     <string name="phone_selection_read_only">Creating a Session requires Operate Sessions permission.</string>
     <string name="phone_selection_create">Create Session</string>
+    <string name="phone_selection_create_pending">Checking the previous creation. Refresh after a proven no-effect result before trying again.</string>
+    <string name="phone_selection_open_created">Open created Session</string>
     <string name="phone_runs">Runs</string>
     <string name="phone_more_runs">More Runs</string>
     <string name="phone_no_runs">No authorized durable Runs on this page.</string>

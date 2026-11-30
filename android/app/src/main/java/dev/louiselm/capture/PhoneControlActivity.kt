@@ -179,6 +179,7 @@ class PhoneControlActivity : Activity() {
     private var selectionAfter: String? = null
     private var selectionProject: PhoneSelectionProject? = null
     private var selectionAgent: String? = null
+    private var selectionPage: PhoneControlReply.SelectionList? = null
     private var actionHistoryPage: PhoneControlReply.ActionHistoryPage? = null
     private var showingActionHistory = false
     private var showingPrepared = false
@@ -400,6 +401,7 @@ class PhoneControlActivity : Activity() {
         if (showingSelection) {
             selectionProject = null
             selectionAgent = null
+            selectionPage = null
             conversation.removeAllViews()
         }
         sendInput.visibility = View.GONE
@@ -2784,6 +2786,7 @@ class PhoneControlActivity : Activity() {
                     }
                 }
                 render()
+                if (showingSelection) selectionPage?.let { displaySelection(it) }
                 scheduleReconciliation()
             }
         }
@@ -3013,6 +3016,7 @@ class PhoneControlActivity : Activity() {
         selectionAfter = null
         selectionProject = null
         selectionAgent = null
+        selectionPage = null
     }
 
     private fun showSelection() {
@@ -3022,6 +3026,7 @@ class PhoneControlActivity : Activity() {
         selectionAfter = null
         selectionProject = null
         selectionAgent = null
+        selectionPage = null
         browsePage = null
         refreshSelection()
     }
@@ -3038,6 +3043,7 @@ class PhoneControlActivity : Activity() {
         val binding = pairing.binding() ?: run { lockWorkspace(); return }
         selectionProject = null
         selectionAgent = null
+        selectionPage = null
         selectionControllerAfter = after
         conversation.removeAllViews()
         task({ maySend -> client.listControllers(current, SystemClock.elapsedRealtime(), after = after,
@@ -3078,6 +3084,7 @@ class PhoneControlActivity : Activity() {
         selectionAfter = after
         selectionProject = null
         selectionAgent = null
+        selectionPage = null
         conversation.removeAllViews()
         task({ maySend -> client.listSelection(current, SystemClock.elapsedRealtime(), controller, after = after,
             interaction = interaction) {
@@ -3093,6 +3100,9 @@ class PhoneControlActivity : Activity() {
             }
             selectionProject = page.projects.firstOrNull { it == previousProject }
             selectionAgent = previousAgent?.takeIf { selectionProject != null && it in page.agents }
+            if (interaction) pendingActions.filter { it.action == 51 &&
+                actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT
+            }.forEach { reviewedFences.add(it.operationId) }
             scheduleExpiry()
             scheduleRefresh()
             render()
@@ -3101,6 +3111,7 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun displaySelection(page: PhoneControlReply.SelectionList) {
+        selectionPage = page
         conversation.removeAllViews()
         conversation.visibility = View.VISIBLE
         if (!page.operateSessions) conversation.addView(TextView(this).apply { setText(R.string.phone_selection_read_only) })
@@ -3128,10 +3139,31 @@ class PhoneControlActivity : Activity() {
                 setOnClickListener { selectionAgent = agent; displaySelection(page) }
             })
         }
-        if (page.operateSessions && selectedProject != null && selectedAgent != null) conversation.addView(Button(this).apply {
-            setText(R.string.phone_selection_create)
-            setOnClickListener { createSelectedSession(page.controllerId, selectedProject, selectedAgent) }
-        })
+        if (page.operateSessions && selectedProject != null && selectedAgent != null) {
+            val digest = phoneControlHex(MessageDigest.getInstance("SHA-256")
+                .digest(phoneControlCreatePayload(selectedProject.id, selectedAgent)))
+            val related = pendingActions.filter { it.action == 51 && it.receiverIdentity == period?.grant?.receiverIdentity &&
+                it.payloadHash == digest }
+            val unresolved = related.any { action -> when (actionEvidence[action.operationId]?.state) {
+                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED, PhoneActionState.REJECTED -> false
+                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
+                else -> true
+            } }
+            if (unresolved || !reconciliationLoaded || !answerStorageAvailable) conversation.addView(TextView(this).apply {
+                setText(R.string.phone_selection_create_pending)
+            })
+            val created = related.lastOrNull { action -> action.controllerId == page.controllerId &&
+                actionEvidence[action.operationId]?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED) }
+            if (created != null) conversation.addView(Button(this).apply {
+                setText(R.string.phone_selection_open_created)
+                setOnClickListener { openCreatedSession(created, selectedProject, selectedAgent) }
+            })
+            conversation.addView(Button(this).apply {
+                setText(R.string.phone_selection_create)
+                isEnabled = !busy && !unresolved && reconciliationLoaded && answerStorageAvailable && period?.sendSupported == true
+                setOnClickListener { createSelectedSession(page.controllerId, selectedProject, selectedAgent) }
+            })
+        }
         if (page.nextAfter.isNotEmpty()) conversation.addView(Button(this).apply {
             setText(R.string.phone_selection_more)
             setOnClickListener { withNetwork { readSelectionProjects(page.controllerId, page.nextAfter) } }
@@ -3141,20 +3173,42 @@ class PhoneControlActivity : Activity() {
     private fun createSelectedSession(controller: String, project: PhoneSelectionProject, agent: String) {
         val current = period ?: return
         val binding = PairingStore(applicationContext).binding() ?: run { lockWorkspace(); return }
-        busy = true
-        task({ maySend -> client.createSession(current, controller, project.path, agent, SystemClock.elapsedRealtime()) {
+        reconciliationLoaded = false
+        task({ maySend -> client.createSession(current, controller, project.id, agent, pendingActionsStore, SystemClock.elapsedRealtime()) {
             foreground && maySend() && PairingStore(applicationContext).binding() == binding && current.isActive(SystemClock.elapsedRealtime())
-        } }, { outcome -> busy = false; if (foreground) showFailure(outcome) }) { created, _ ->
+        } }, { outcome -> if (foreground) { showFailure(outcome); scheduleReconciliation(0) } }) { attempt, _ ->
             busy = false
-            if (!foreground || period !== current) return@task
-            clearSelection()
-            val createdTarget = PhoneControlTarget(created.controllerId, created.subjectId)
-            target = createdTarget
-            selectedSource = PhoneOfflineSource(current.grant.receiverIdentity, createdTarget, getString(R.string.phone_open_session), created.agent, created.project)
-            sessionPage = null
-            openedPages = emptyList()
-            readTarget()
+            if (!foreground || period !== current || PairingStore(applicationContext).binding() != binding ||
+                !current.isActive(SystemClock.elapsedRealtime())) return@task
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            attempt.record?.let { actionEvidence[it.operationId] = it }
+            if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(requireNotNull(attempt.outcome))
+                return@task
+            }
+            if (attempt.record?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED)) {
+                openCreatedSession(attempt.pending, project, agent)
+            } else {
+                render(R.string.phone_selection_create_pending)
+                selectionPage?.let { displaySelection(it) }
+            }
+            scheduleReconciliation(0)
         }
+    }
+
+    private fun openCreatedSession(action: PendingPhoneAction, project: PhoneSelectionProject, agent: String) {
+        val current = period ?: return
+        if (!foreground || !showingSelection || selectionController != action.controllerId ||
+            selectionProject != project || selectionAgent != agent || !current.isActive(SystemClock.elapsedRealtime())) return
+        clearSelection()
+        val createdTarget = PhoneControlTarget(action.controllerId, action.subjectId)
+        target = createdTarget
+        selectedSource = PhoneOfflineSource(current.grant.receiverIdentity, createdTarget,
+            getString(R.string.phone_open_session), agent, project.path)
+        sessionPage = null
+        openedPages = emptyList()
+        readTarget()
     }
 
     private fun clearPrepared() {

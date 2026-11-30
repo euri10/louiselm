@@ -17,6 +17,44 @@ use tokio::{
 use super::tests::{history_grant, post, signed_discovery, signed_discovery_payload};
 use crate::{PairingRegistry, phone_control::Service};
 
+#[test]
+fn create_request_requires_a_project_identity_and_a_fresh_result_subject() {
+    use crate::phone_control::{PhoneControlError, Request, validate_create_session_request_shape};
+
+    let mut request = Request {
+        grant_id: "01".repeat(16),
+        grant_revision: 1,
+        period_id: "02".repeat(16),
+        receiver_identity: "03".repeat(32),
+        controller_id: "04".repeat(16),
+        subject_id: "00".repeat(16),
+        action: 51,
+        payload: crate::hex::lower_hex(br#"{"project":"/arbitrary","agent":"codex"}"#),
+        payload_hash: "05".repeat(32),
+        operation_id: "06".repeat(16),
+        expected_revision: 0,
+        interaction: 1,
+        signature: "3006020101020101".into(),
+    };
+    assert_eq!(
+        validate_create_session_request_shape(&request),
+        Err(PhoneControlError::Malformed)
+    );
+    request.subject_id = "07".repeat(16);
+    request.payload = crate::hex::lower_hex(&[&[1][..], &[8; 16][..], b"codex"].concat());
+    assert_eq!(validate_create_session_request_shape(&request), Ok(()));
+    request.payload = crate::hex::lower_hex(&[&[1][..], &[0; 16][..], b"codex"].concat());
+    assert_eq!(
+        validate_create_session_request_shape(&request),
+        Err(PhoneControlError::Malformed)
+    );
+    request.payload = crate::hex::lower_hex(&[&[1][..], &[8; 16][..], b"\0"].concat());
+    assert_eq!(
+        validate_create_session_request_shape(&request),
+        Err(PhoneControlError::Malformed)
+    );
+}
+
 async fn answer(
     app: axum::Router,
     credential: &str,
@@ -101,6 +139,24 @@ async fn selection_uses_current_project_identities_and_the_exact_owner() {
         .authority
         .register_project(approved.to_str().unwrap(), &grant.project_root_ids)
         .unwrap();
+    assert_eq!(
+        service
+            .authority
+            .resolve_create_project(&grant, &approved_id, "codex"),
+        Ok(approved.clone())
+    );
+    assert_eq!(
+        service
+            .authority
+            .resolve_create_project(&grant, &approved_id, "unapproved"),
+        Err(super::super::authority::Refusal::OutOfScope)
+    );
+    assert_eq!(
+        service
+            .authority
+            .resolve_create_project(&grant, &"ff".repeat(16), "codex"),
+        Err(super::super::authority::Refusal::OutOfScope)
+    );
     service
         .authority
         .register_project(removed.to_str().unwrap(), &grant.project_root_ids)
@@ -110,10 +166,16 @@ async fn selection_uses_current_project_identities_and_the_exact_owner() {
         .authority
         .register_root(foreign.path().to_str().unwrap())
         .unwrap();
-    service
+    let foreign_id = service
         .authority
         .register_project(foreign.path().to_str().unwrap(), &[foreign_root])
         .unwrap();
+    assert_eq!(
+        service
+            .authority
+            .resolve_create_project(&grant, &foreign_id, "codex"),
+        Err(super::super::authority::Refusal::OutOfScope)
+    );
     std::fs::remove_dir(&removed).unwrap();
     let mut stream = UnixStream::connect(&socket).await.unwrap();
     stream
@@ -202,6 +264,12 @@ async fn selection_uses_current_project_identities_and_the_exact_owner() {
 
     std::fs::rename(&approved, root.path().join("moved")).unwrap();
     std::fs::create_dir(&approved).unwrap();
+    assert_eq!(
+        service
+            .authority
+            .resolve_create_project(&grant, &approved_id, "codex"),
+        Err(super::super::authority::Refusal::OutOfScope)
+    );
     let request = signed_discovery(&fixture, &grant, &period, &controller, 50, 3);
     let changed = answer(
         app.clone(),
