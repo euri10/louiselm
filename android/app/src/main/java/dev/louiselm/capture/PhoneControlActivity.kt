@@ -34,6 +34,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -2547,7 +2548,7 @@ class PhoneControlActivity : Activity() {
 
     private fun updateStopAndSendControl() {
         val card = stopCard
-        stopAndSendButton.visibility = if (sendButton.visibility == View.VISIBLE && card != null) View.VISIBLE else View.GONE
+        stopAndSendButton.visibility = if (sendButton.isVisible && card != null) View.VISIBLE else View.GONE
         stopAndSendButton.isEnabled = card != null && stopAvailable(card) && sendButton.isEnabled &&
             replacementFlight == null && sessionPage?.queue?.replacement == null && sessionPage?.queue?.uncertain != true
     }
