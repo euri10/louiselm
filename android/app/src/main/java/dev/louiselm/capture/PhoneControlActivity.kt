@@ -650,7 +650,7 @@ class PhoneControlActivity : Activity() {
         return ScrollView(this).apply { addView(column) }
     }
 
-    private fun loadDrafts(after: () -> Unit = {}) {
+    private fun loadDrafts() {
         val current = draftPeriod ?: return
         task({ mayContinue -> offlineResult {
             val key = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
@@ -678,7 +678,6 @@ class PhoneControlActivity : Activity() {
             if (showingOffline && visibleOfflinePage != null) displayPage(requireNotNull(visibleOfflinePage))
             else if (target == null || period == null) showDrafts()
             else sessionPage?.let { displayPage(it) }
-            after()
             if (period?.isActive(SystemClock.elapsedRealtime()) == true) scheduleReconciliation(0)
             resumeVoiceJobs()
         }
@@ -2296,19 +2295,9 @@ class PhoneControlActivity : Activity() {
                         scheduleReconciliation(0)
                         render()
                         resumeVoiceJobs()
-                        val continueOnline = {
-                            if (showingRuns && selectedRunId != null) withNetwork { readSelectedRun() }
-                            else if (target != null) withNetwork { readTarget() }
-                            else if (!attentionNavigation) withNetwork { readSessions() }
-                        }
-                        val openDrafts = {
-                            if (draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true && draftsReady) continueOnline()
-                            else unlockOffline(forDraft = true) { unlocked ->
-                                if (unlocked) loadDrafts { continueOnline() } else continueOnline()
-                            }
-                        }
-                        if (offlinePeriod?.isActive(SystemClock.elapsedRealtime()) == true) openDrafts()
-                        else unlockOffline { openDrafts() }
+                        if (showingRuns && selectedRunId != null) withNetwork { readSelectedRun() }
+                        else if (target != null) withNetwork { readTarget() }
+                        else if (!attentionNavigation) withNetwork { readSessions() }
                     }
                     is PhoneControlResult.Failure -> showFailure(result.outcome)
                 }

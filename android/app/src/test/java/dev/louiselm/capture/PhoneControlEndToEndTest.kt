@@ -131,6 +131,15 @@ class PhoneControlEndToEndTest {
             }
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })
+            views(phoneActivity.window.decorView).filterIsInstance<Button>()
+                .single { it.text.toString() == phoneActivity.getString(R.string.phone_offline_unlock) }.performClick()
+            repeat(8) { drain(phoneExecutor) }
+            views(phoneActivity.window.decorView).filterIsInstance<Button>()
+                .single { it.text.toString() == phoneActivity.getString(R.string.phone_sessions) }.performClick()
+            repeat(8) { drain(phoneExecutor) }
+            views(phoneActivity.window.decorView).filterIsInstance<Button>()
+                .single { it.text.toString().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
+            repeat(8) { drain(phoneExecutor) }
             val store = PhoneOfflineStore(File(app.filesDir, "phone-offline-v1"))
             val offlineKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
             val copy = store.listAll(offlineKey).copies.single()

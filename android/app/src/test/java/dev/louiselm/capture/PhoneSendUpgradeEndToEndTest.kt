@@ -145,6 +145,7 @@ class PhoneSendUpgradeEndToEndTest {
             button(activity, controls, R.string.phone_unlock).performClick(); drain()
             assertEquals(false, support.last())
             select(controls, "Phone Send target"); drain()
+            button(activity, controls, R.string.phone_draft_unlock).performClick(); drain()
             val input = controls().filterIsInstance<EditText>().single()
             input.setText(text); drain()
             val send = button(activity, controls, R.string.phone_send)
@@ -188,6 +189,7 @@ class PhoneSendUpgradeEndToEndTest {
         screen { activity, drain, controls ->
             button(activity, controls, R.string.phone_unlock).performClick(); drain()
             select(controls, "Second phone Session"); drain()
+            button(activity, controls, R.string.phone_draft_unlock).performClick(); drain()
             val oldInput = controls().filterIsInstance<EditText>().single()
             assertEquals(oldText, oldInput.text.toString())
             assertTrue("an unknown instruction remains editable", oldInput.isEnabled)
@@ -233,6 +235,7 @@ class PhoneSendUpgradeEndToEndTest {
             assertEquals(true, support.last())
             assertEquals(oldIds.toSet(), unavailableHistory)
             select(controls, "Phone Send target"); drain()
+            button(activity, controls, R.string.phone_draft_unlock).performClick(); drain()
             val input = controls().filterIsInstance<EditText>().single()
             input.setText(oldText); drain()
             assertFalse("missing old history is not a no-effect fence", button(activity, controls, R.string.phone_send).isEnabled)

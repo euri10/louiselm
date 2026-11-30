@@ -246,6 +246,8 @@ class PhoneVoiceActivityTest {
         create()
         button("Unlock workspace").performClick()
         drain()
+        button("Unlock phone drafts").performClick()
+        drain()
     }
 
     private fun create(target: PhoneControlTarget? = VoiceScreenFixture.target) {
@@ -407,6 +409,8 @@ class PhoneVoiceActivityTest {
         drain()
         button("Unlock workspace").performClick()
         drain()
+        button("Unlock phone drafts").performClick()
+        drain()
         assertEquals(PhoneVoiceIntent.ACCEPTED, recordings().single { it.id == id }.intent)
         assertEquals(0, VoiceScreenFixture.sends)
     }
@@ -491,6 +495,8 @@ class PhoneVoiceActivityTest {
         create(replacement)
         button("Unlock workspace").performClick()
         drain()
+        button("Unlock phone drafts").performClick()
+        drain()
         val record = recordings().single { it.id == id }
         assertEquals(VoiceScreenFixture.target, record.source.target)
         assertEquals(PhoneVoiceIntent.REQUESTED, record.intent)
@@ -520,6 +526,8 @@ class PhoneVoiceActivityTest {
         drain()
         views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
         drain()
+        button("Unlock phone drafts").performClick()
+        drain()
         val id = beginWithDummyAudio()
         button("Stop voice recording").performClick()
         drain()
@@ -541,6 +549,8 @@ class PhoneVoiceActivityTest {
         screen.restart().start().resume()
         drain()
         button("Unlock workspace").performClick()
+        drain()
+        button("Unlock phone drafts").performClick()
         drain()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(0))
@@ -618,6 +628,8 @@ class PhoneVoiceActivityTest {
         }
         create()
         button("Unlock workspace").performClick()
+        drain()
+        button("Unlock phone drafts").performClick()
         drain()
         button("Record voice instruction").performClick()
         drain()

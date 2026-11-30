@@ -77,6 +77,9 @@ class PhoneControlBrowseEndToEndTest {
             val secondRow = refreshed.single { it !== first }.text.toString()
             first.performClick()
             repeat(2) { drain() }
+            views(activity.window.decorView).filterIsInstance<Button>()
+                .single { it.text.toString() == activity.getString(R.string.phone_draft_unlock) }.performClick()
+            repeat(8) { drain() }
             fun message() = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
                 .single { it == "You: fixture request" || it == "You: other fixture request" }
             val firstMessage = message()
@@ -132,6 +135,9 @@ class PhoneControlBrowseEndToEndTest {
                 views(restored.window.decorView).filterIsInstance<Button>()
                     .single { it.text.toString() == secondRow }.performClick()
                 repeat(3) { drainRestored() }
+                views(restored.window.decorView).filterIsInstance<Button>()
+                    .single { it.text.toString() == restored.getString(R.string.phone_draft_unlock) }.performClick()
+                repeat(8) { drainRestored() }
                 assertEquals("first phone draft", views(restored.window.decorView).filterIsInstance<EditText>().single().text.toString())
                 assertTrue(views(restored.window.decorView).filterIsInstance<TextView>()
                     .any { it.text.toString().contains("Selected from") && it.text.toString().contains("fixture request") })

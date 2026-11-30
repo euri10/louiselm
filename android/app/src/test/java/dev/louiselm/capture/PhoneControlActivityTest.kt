@@ -49,6 +49,9 @@ private object PhoneScreenFixture {
     var error: ((Boolean) -> Unit)? = null
     var sends = 0
     var prompts = 0
+    var offlinePrompts = 0
+    var autoOfflineAuthentication = true
+    var offlinePrompt: (() -> Unit)? = null
     var loseEnrollmentReply = false
     var lastPeriod: PhoneControlPeriod? = null
     var reads = 0
@@ -109,7 +112,8 @@ private object PhoneScreenFixture {
     var savedState: String? = null
     fun reset() {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32))
-        status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
+        status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0; offlinePrompts = 0
+        autoOfflineAuthentication = true; offlinePrompt = null
         loseEnrollmentReply = false; lastPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); staleRead = false; pairingBinding = "fixture"
         controllerId = "aa".repeat(16)
         selectionProjects = emptyList(); selectionAgents = emptyList()
@@ -394,7 +398,9 @@ class PhoneScreenOfflineUnlockFixture {
 class PhoneScreenOfflineAuthenticatorFixture {
     @Implementation(methodName = "start")
     internal fun start(cipher: Cipher, success: (Cipher?) -> Unit, error: (Boolean) -> Unit): CancellationSignal {
-        success(cipher)
+        PhoneScreenFixture.offlinePrompts++
+        if (PhoneScreenFixture.autoOfflineAuthentication) success(cipher)
+        else PhoneScreenFixture.offlinePrompt = { success(cipher) }
         return CancellationSignal()
     }
 }
@@ -445,6 +451,8 @@ class PhoneControlActivityTest {
         executor.runAll()
         shadowOf(Looper.getMainLooper()).idle()
         executor.shutdownNow()
+        PhoneScreenFixture.autoOfflineAuthentication = true
+        PhoneScreenFixture.offlinePrompt = null
     }
 
     private fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
@@ -470,6 +478,106 @@ class PhoneControlActivityTest {
         .single { it.text.toString() == text }
     private fun hasText(id: Int) = views(activity.window.decorView).filterIsInstance<TextView>()
         .any { it.text.toString() == activity.getString(id) }
+
+    @Test
+    fun coldWorkspaceUnlockRequestsOneAuthenticationAndLeavesLocalStoresLocked() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("01".repeat(16), "QA A", "mock", "/work", "ready", false),
+        )
+        PhoneScreenFixture.preUnlockOffline = false
+        controller.close()
+        create()
+        val target = PhoneControlTarget("aa".repeat(16), "01".repeat(16))
+        val source = PhoneOfflineSource(PhoneScreenFixture.grant.receiverIdentity, target, "QA A", "mock", "/work")
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        val draftStore = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val draft = PhoneDraft(source, "existing protected draft", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, draftStore.save(draft, key) { true })
+        val copyStore = PhoneOfflineStore(File(activity.filesDir, "phone-offline-v1"))
+        val page = PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "88".repeat(16), 1, "ready",
+            listOf(PhoneControlEntry.Message(1, "assistant", "existing protected copy", false)), 0, true,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+        val now = System.currentTimeMillis()
+        assertEquals(PhoneOfflineSave.SAVED, copyStore.save(source, sequenceOf(page), true, now, now, 1_000_000, key) { true })
+        val draftFile = File(activity.filesDir, "phone-drafts-v1/${draftStore.id(source)}.draft")
+        val draftBytes = draftFile.readBytes().toList()
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        assertEquals(1, PhoneScreenFixture.prompts)
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(12) { drainBackground() }
+        assertEquals("workspace unlock must not request local-key authentication", 1,
+            PhoneScreenFixture.prompts + PhoneScreenFixture.offlinePrompts)
+        assertTrue(hasText(R.string.phone_unlocked))
+        assertTrue(button(R.string.phone_offline_unlock).isShown)
+        assertTrue(button(R.string.phone_draft_unlock).isShown)
+        assertTrue(button(R.string.phone_refresh).isEnabled)
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().contains("QA A") }.performClick()
+        repeat(3) { drainBackground() }
+        assertEquals(target, PhoneScreenFixture.lastTarget)
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        assertEquals(View.GONE, input.visibility)
+        assertEquals(draftBytes, draftFile.readBytes().toList())
+
+        PhoneScreenFixture.autoOfflineAuthentication = false
+        button(R.string.phone_draft_unlock).performClick()
+        drainBackground()
+        assertEquals(1, PhoneScreenFixture.offlinePrompts)
+        assertEquals(View.GONE, input.visibility)
+        requireNotNull(PhoneScreenFixture.offlinePrompt).invoke()
+        repeat(5) { drainBackground() }
+        assertEquals(View.VISIBLE, input.visibility)
+        assertEquals(draft.text, input.text.toString())
+        assertTrue(button(R.string.phone_sessions).isEnabled)
+
+        button(R.string.phone_offline_unlock).performClick()
+        drainBackground()
+        assertEquals(2, PhoneScreenFixture.offlinePrompts)
+        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.isShown && it.text.toString().contains("existing protected copy") })
+        requireNotNull(PhoneScreenFixture.offlinePrompt).invoke()
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().contains("QA A") }.performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.isShown && it.text.toString().contains("existing protected copy") })
+        assertEquals(draftBytes, draftFile.readBytes().toList())
+    }
+
+    @Test
+    fun workspaceUnlockKeepsExplicitlyOpenedLocalStoresAvailable() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("01".repeat(16), "QA A", "mock", "/work", "ready", false),
+        )
+        PhoneScreenFixture.preUnlockOffline = false
+        controller.close()
+        create()
+        button(R.string.phone_offline_unlock).performClick()
+        repeat(5) { drainBackground() }
+        button(R.string.phone_draft_unlock).performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(2, PhoneScreenFixture.offlinePrompts)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.prompts)
+        assertEquals(2, PhoneScreenFixture.offlinePrompts)
+        assertTrue(button(R.string.phone_offline_copies).isShown)
+        assertTrue(button(R.string.phone_draft_list).isShown)
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().contains("QA A") }.performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(View.VISIBLE, views(activity.window.decorView).filterIsInstance<EditText>().single().visibility)
+        val store = PhoneOfflineStore(File(activity.filesDir, "phone-offline-v1"))
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        assertEquals("private session text", (store.readPage(store.listAll(key).copies.single().source, 0, key)
+            .entries.single() as PhoneControlEntry.Message).text)
+    }
 
     @Test
     fun selectionUsesCurrentOwnerWithoutLiveSessionsAndClearsOnRefreshOrLock() {
@@ -973,6 +1081,8 @@ class PhoneControlActivityTest {
         drainBackground()
         requireNotNull(PhoneScreenFixture.prompt).invoke(null)
         repeat(8) { drainBackground() }
+        button(R.string.phone_draft_unlock).performClick()
+        repeat(5) { drainBackground() }
         button(R.string.phone_draft_list).performClick()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("Old Session") }.performClick()
         assertEquals("detached work", views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
@@ -1027,6 +1137,8 @@ class PhoneControlActivityTest {
         drainBackground()
         requireNotNull(PhoneScreenFixture.prompt).invoke(null)
         repeat(8) { drainBackground() }
+        button(R.string.phone_draft_unlock).performClick()
+        repeat(5) { drainBackground() }
         button(R.string.phone_draft_list).performClick()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("Old Session") }.performClick()
         views(activity.window.decorView).filterIsInstance<EditText>().single().setText("edited later")
@@ -1306,6 +1418,8 @@ class PhoneControlActivityTest {
         drainBackground()
         requireNotNull(PhoneScreenFixture.prompt).invoke(null)
         repeat(12) { drainBackground() }
+        button(R.string.phone_draft_unlock).performClick()
+        repeat(5) { drainBackground() }
         val reopened = views(activity.window.decorView).filterIsInstance<EditText>().single()
         assertEquals("newer instruction", reopened.text.toString())
         assertTrue(hasText(R.string.phone_action_completed))
@@ -1441,6 +1555,10 @@ class PhoneControlActivityTest {
             drainBackground()
             requireNotNull(PhoneScreenFixture.prompt).invoke(null)
             repeat(10) { drainBackground() }
+            if (button(R.string.phone_draft_unlock).isShown) {
+                button(R.string.phone_draft_unlock).performClick()
+                repeat(5) { drainBackground() }
+            }
         }
         fun open(subject: String) {
             views(activity.window.decorView).filterIsInstance<Button>()
@@ -1579,6 +1697,10 @@ class PhoneControlActivityTest {
             drainBackground()
             requireNotNull(PhoneScreenFixture.prompt).invoke(null)
             repeat(10) { drainBackground() }
+            if (button(R.string.phone_draft_unlock).isShown) {
+                button(R.string.phone_draft_unlock).performClick()
+                repeat(5) { drainBackground() }
+            }
         }
         unlock()
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
@@ -1712,7 +1834,6 @@ class PhoneControlActivityTest {
     @Test
     fun openingAnAuthorizedSessionAutomaticallySavesAnOfflineCopy() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.preUnlockOffline = false
         val intent = Intent(activity, PhoneControlActivity::class.java)
             .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
             .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
@@ -2250,6 +2371,8 @@ class PhoneControlActivityTest {
         views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.toString().contains("01".repeat(16)) }.performClick()
         repeat(3) { drainBackground() }
+        button(R.string.phone_draft_unlock).performClick()
+        repeat(5) { drainBackground() }
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
         assertEquals(View.VISIBLE, input.visibility)
         input.setText("author after local unlock")

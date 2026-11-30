@@ -90,6 +90,8 @@ class PhoneVoiceJobEndToEndTest {
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
             views().filterIsInstance<Button>().single { it.isShown && it.text.toString().contains(subject) }.performClick()
             drain()
+            button(activity.getString(R.string.phone_draft_unlock)).performClick()
+            drain()
             button("Record voice instruction").performClick()
             drain()
             val directory = File(app.filesDir, "voice-captures-v1")

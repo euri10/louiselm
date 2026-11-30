@@ -121,10 +121,13 @@ and Agents, including after you restart Neovim.
 **Check approval** completes enrollment;
 capture pairing alone does not grant workspace access.
 
-**Unlock workspace** asks Android for a strong biometric or device credential to
-authenticate a fresh signing operation. Its
-temporary working key remains only in the app process and is discarded on screen
-lock, expiry, or screen destruction; switching briefly to another app retains it.
+**Unlock workspace** asks Android once for a strong biometric or device credential
+to authenticate a fresh signing operation. The online workspace opens without
+automatically unlocking phone drafts or offline copies; use their separate unlock
+buttons when needed. Each local unlock asks Android to authenticate its own key.
+The workspace's temporary working key remains only in the app process and is
+discarded on screen lock, expiry, or screen destruction; switching briefly to
+another app retains it.
 The computer also enforces five minutes of interaction inactivity and a one-hour
 absolute limit. Disabling workspace access on the computer leaves capture pairing
 and recordings intact. Forgetting the phone also revokes pairing. To read a
@@ -268,8 +271,8 @@ are observations at the last refresh. Inspect uncertain work on the desktop.
 
 ### Saved offline copies
 
-When prompted, unlock offline copies separately to save recently opened Session
-pages automatically. Cancelling that prompt leaves online reading available.
+Use **Unlock offline copies** to save subsequently opened Session pages
+automatically. Cancelling that prompt leaves online reading available.
 **Keep offline** downloads the available older pages for the selected Session;
 progress and any missing, redacted, shortened or incomplete material are shown.
 Desktop archive history is not yet available. Saved-result previews are also
@@ -403,6 +406,12 @@ in `louiselm-qbr.9.9`.
 
 ## Physical acceptance checklist
 
+- Workspace unlock (`louiselm-qbr.12.60`): update the existing paired QA app
+  without clearing data, then start it cold with local stores locked. Tap
+  **Unlock workspace**, authenticate successfully once, and confirm the Session
+  list and available online controls are ready with no second system prompt.
+  Confirm the separate local unlock buttons remain available; authenticate them
+  only when checking their existing saved data. Do not send an instruction.
 - Session voice (`louiselm-qbr.12.22`): in the isolated QA app, record the APK
   build, original Session identity and each recording UUID. Check explicit Stop
   and screen lock while recording in both orders, then reopen offline after an

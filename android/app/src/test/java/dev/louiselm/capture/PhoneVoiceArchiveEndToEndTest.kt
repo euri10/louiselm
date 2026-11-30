@@ -90,6 +90,8 @@ class PhoneVoiceArchiveEndToEndTest {
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
             views().filterIsInstance<Button>().single { it.isShown && it.text.toString().contains(subject) }.performClick()
             drain()
+            button(activity.getString(R.string.phone_draft_unlock)).performClick()
+            drain()
             val input = views().filterIsInstance<EditText>().single()
             input.setText("temporary")
             input.setText("")
