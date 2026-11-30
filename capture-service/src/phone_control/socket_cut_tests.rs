@@ -401,7 +401,7 @@ async fn ordinary_service_reads_and_reconnects_after_shutdown() {
     assert_eq!(read.await.unwrap().unwrap(), b"read response");
     for id in [first_id, second_id] {
         assert!(service.controllers.contains(id));
-        for kind in ["send_prompt", "action_commit"] {
+        for kind in ["send_prompt", "answer_question", "action_commit"] {
             let frame = serde_json::to_vec(&serde_json::json!({"type":kind})).unwrap();
             assert_eq!(
                 service.controllers.dispatch(id, frame).await,
@@ -467,7 +467,7 @@ async fn service_without_registrar_retains_reads_and_refuses_send() {
     assert_eq!(frame, "{\"type\":\"read_session\"}\n");
     peer.write_all(b"read response\n").await.unwrap();
     assert_eq!(read.await.unwrap().unwrap(), b"read response");
-    for kind in ["send_prompt", "action_commit"] {
+    for kind in ["send_prompt", "answer_question", "action_commit"] {
         let frame = serde_json::to_vec(&serde_json::json!({"type":kind})).unwrap();
         assert_eq!(
             service.controllers.dispatch(&id, frame).await,
@@ -856,7 +856,7 @@ async fn period_replacement_cuts_old_gate_connections_but_keeps_read_attachments
     let (mut gate, gate_response) = attach(&path, &token).await;
     let read_id = read_response["controller_id"].as_str().unwrap();
     let gate_id = gate_response["controller_id"].as_str().unwrap();
-    for kind in ["send_prompt", "action_commit"] {
+    for kind in ["send_prompt", "answer_question", "action_commit"] {
         let frame = serde_json::to_vec(&serde_json::json!({"type":kind})).unwrap();
         assert_eq!(
             registry.dispatch(read_id, frame).await,

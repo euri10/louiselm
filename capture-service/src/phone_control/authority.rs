@@ -1894,11 +1894,16 @@ mod tests {
         }
     }
 
-    fn signed_send_request(grant: &StoredGrant, lease: &Lease) -> Request {
+    fn signed_session_write(grant: &StoredGrant, lease: &Lease, action: u8) -> Request {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let mut request = signed_request(grant, lease, 1, 921);
-        request.action = 3;
-        request.payload = "0168656c6c6f".into();
+        request.action = u64::from(action);
+        request.payload = if action == 3 {
+            "0168656c6c6f"
+        } else {
+            "01000000000000000c02"
+        }
+        .into();
         request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
         request.expected_revision = 1;
         let mut bytes = prefix(2);
@@ -1908,7 +1913,7 @@ mod tests {
         bytes.extend(fixed::<32>(&request.receiver_identity).unwrap());
         bytes.extend(fixed::<16>(&request.controller_id).unwrap());
         bytes.extend(fixed::<16>(&request.subject_id).unwrap());
-        bytes.push(3);
+        bytes.push(action);
         bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
         bytes.extend(fixed::<16>(&request.operation_id).unwrap());
         bytes.extend(request.expected_revision.to_be_bytes());
@@ -1955,7 +1960,13 @@ mod tests {
     }
 
     #[test]
-    fn native_send_checks_local_enrollment_even_for_a_self_consistent_signed_frame() {
+    fn native_session_writes_check_local_enrollment_even_for_self_consistent_signed_frames() {
+        for action in [3, 4] {
+            check_native_session_write_enrollment(action);
+        }
+    }
+
+    fn check_native_session_write_enrollment(action: u8) {
         use super::super::{
             Frame, GrantRecord, PeriodRecord, PhoneControlError, verify_phone_control_frame,
         };
@@ -1995,10 +2006,15 @@ mod tests {
             .unwrap();
         let proof = signed_proof(&grant, &challenge);
         let lease = authority.unlock("phone", &proof, now, 1_000).unwrap();
-        let request = signed_send_request(&grant, &lease);
+        let request = signed_session_write(&grant, &lease, action);
         let mut frame = Frame {
             v: 1,
-            kind: "send_prompt".into(),
+            kind: if action == 3 {
+                "send_prompt"
+            } else {
+                "answer_question"
+            }
+            .into(),
             controller_id: request.controller_id.clone(),
             grant: GrantRecord {
                 grant_id: grant.grant_id.clone(),
