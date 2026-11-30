@@ -201,7 +201,7 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
     gate_id = string.rep("08", 16),
     remaining_ms = 5000,
   })
-  MiniTest.expect.equality(sent.state, "accepted")
+  MiniTest.expect.equality(sent.state, "queued")
   assert(nvim.wait(6000, function()
     return #session:queue_inspect().entries == 2
   end))
@@ -232,6 +232,229 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   MiniTest.expect.equality(#session:queue_inspect().entries, 20)
   MiniTest.expect.equality(session:queue_inspect().paused, true)
   MiniTest.expect.equality(dispatched, target)
+
+  local next_target = assert(session:prompt("another desktop turn"))
+  assert(nvim.wait(6000, function()
+    return dispatched == next_target
+  end))
+  local replacement_text = "replace the active instruction"
+  local function decode_hex(value)
+    return value:gsub("..", function(pair)
+      return string.char(tonumber(pair, 16))
+    end)
+  end
+  local replacement_operation = string.rep("0c", 16)
+  local replace = nvim.deepcopy(request)
+  replace.type = "stop_and_send"
+  replace.request.action = 10
+  replace.request.operation_id = replacement_operation
+  replace.request.expected_revision = controller.subjects[subject].projection.revision
+  local replacement_payload = string.char(1) .. decode_hex(next_target) .. replacement_text
+  replace.request.payload = replacement_payload:gsub(".", function(byte)
+    return string.format("%02x", byte:byte())
+  end)
+  replace.request.payload_hash = nvim.fn.sha256(replacement_payload)
+  MiniTest.expect.equality(read(replace).type, "action_prepared")
+  local reserved = read({
+    v = 2,
+    type = "action_commit",
+    controller_id = controller_id,
+    operation_id = replacement_operation,
+    gate_id = string.rep("0d", 16),
+    remaining_ms = 5000,
+  })
+  MiniTest.expect.equality(reserved.state, "accepted")
+  assert(nvim.wait(6000, function()
+    local value = session:queue_inspect().replacement
+    return value ~= nil and value.cancellation == "acknowledged"
+  end))
+  local replacement = assert(session:queue_inspect().replacement)
+  MiniTest.expect.equality(replacement.status, "acknowledged")
+  MiniTest.expect.equality(dispatched, next_target)
+  assert(nvim.wait(6000, function()
+    local path = directory .. "/owner-reports.jsonl"
+    if nvim.uv.fs_stat(path) == nil then
+      return false
+    end
+    for _, line in ipairs(nvim.fn.readfile(path)) do
+      local report = nvim.json.decode(line)
+      if
+        report.identity.operation_id == replacement_operation
+        and type(report.outcome) == "table"
+        and report.outcome.completed
+      then
+        return true
+      end
+    end
+    return false
+  end))
+  nvim.wait(100)
+  MiniTest.expect.equality(dispatched, next_target)
+  local competing, reason = session:stop_and_send(next_target, "desktop competing draft", function() end)
+  MiniTest.expect.equality(competing, false)
+  MiniTest.expect.equality(reason, "turn changed; review it again")
+  local competing_phone = nvim.deepcopy(replace)
+  competing_phone.request.operation_id = string.rep("1d", 16)
+  competing_phone.request.expected_revision = controller.subjects[subject].projection.revision
+  local competing_payload = string.char(1) .. decode_hex(next_target) .. "phone competing draft"
+  competing_phone.request.payload = competing_payload:gsub(".", function(byte)
+    return string.format("%02x", byte:byte())
+  end)
+  competing_phone.request.payload_hash = nvim.fn.sha256(competing_payload)
+  MiniTest.expect.equality(read(competing_phone).type, "action_prepared")
+  MiniTest.expect.equality(
+    read({
+      v = 2,
+      type = "action_commit",
+      controller_id = controller_id,
+      operation_id = competing_phone.request.operation_id,
+      gate_id = string.rep("1e", 16),
+      remaining_ms = 5000,
+    }).state,
+    "fenced_no_effect"
+  )
+  MiniTest.expect.equality(session:queue_inspect().replacement.entry.display_text, replacement_text)
+
+  local dispatch = nvim.deepcopy(request)
+  dispatch.type = "dispatch_replacement"
+  dispatch.request.action = 11
+  dispatch.request.interaction = 0
+  dispatch.request.operation_id = string.rep("0e", 16)
+  dispatch.request.expected_revision = controller.subjects[subject].projection.revision
+  local dispatch_payload = string.char(1)
+    .. decode_hex(next_target)
+    .. decode_hex(replacement.entry.id)
+    .. decode_hex(replacement_operation)
+  dispatch.request.payload = dispatch_payload:gsub(".", function(byte)
+    return string.format("%02x", byte:byte())
+  end)
+  dispatch.request.payload_hash = nvim.fn.sha256(dispatch_payload)
+  local wrong_period = nvim.deepcopy(dispatch)
+  wrong_period.request.operation_id = string.rep("10", 16)
+  wrong_period.request.period_id = string.rep("11", 16)
+  MiniTest.expect.equality(read(wrong_period).type, "action_prepared")
+  local refused = read({
+    v = 2,
+    type = "action_commit",
+    controller_id = controller_id,
+    operation_id = wrong_period.request.operation_id,
+    gate_id = string.rep("12", 16),
+    remaining_ms = 5000,
+  })
+  MiniTest.expect.equality(refused.state, "fenced_no_effect")
+  MiniTest.expect.equality(dispatched, next_target)
+  MiniTest.expect.equality(read(dispatch).type, "action_prepared")
+  local authorized = read({
+    v = 2,
+    type = "action_commit",
+    controller_id = controller_id,
+    operation_id = dispatch.request.operation_id,
+    gate_id = string.rep("0f", 16),
+    remaining_ms = 5000,
+  })
+  MiniTest.expect.equality(authorized.state, "dispatched")
+  assert(nvim.wait(6000, function()
+    local value = session:queue_inspect().replacement
+    return value ~= nil and value.status == "dispatched"
+  end))
+  MiniTest.expect.equality(session:queue_inspect().replacement.entry.display_text, replacement_text)
+  MiniTest.expect.equality(#session:queue_inspect().entries, 20)
+  MiniTest.expect.equality(session:queue_inspect().paused, true)
+  assert(dispatched ~= next_target)
+  local replacement_turn = dispatched
+  local late = nvim.deepcopy(request)
+  late.request.operation_id = string.rep("15", 16)
+  late.request.expected_revision = controller.subjects[subject].projection.revision
+  late.request.payload = "01" .. next_target
+  late.request.payload_hash = nvim.fn.sha256(string.char(1) .. decode_hex(next_target))
+  MiniTest.expect.equality(read(late).type, "action_prepared")
+  local stale = read({
+    v = 2,
+    type = "action_commit",
+    controller_id = controller_id,
+    operation_id = late.request.operation_id,
+    gate_id = string.rep("16", 16),
+    remaining_ms = 5000,
+  })
+  MiniTest.expect.equality(stale.state, "fenced_no_effect")
+  MiniTest.expect.equality(session:inspect().turn_id, replacement_turn)
+
+  assert(session:stop(replacement_turn))
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "ready" and session:queue_inspect().replacement == nil
+  end))
+  local veto_target = assert(session:prompt("desktop turn for veto"))
+  assert(nvim.wait(6000, function()
+    return dispatched == veto_target and session:inspect().status ~= "ready" and not session:queue_inspect().pending
+  end))
+  nvim.wait(50)
+  local veto_operation = string.rep("17", 16)
+  replace.request.operation_id = veto_operation
+  replace.request.expected_revision = controller.subjects[subject].projection.revision
+  replacement_payload = string.char(1) .. decode_hex(veto_target) .. replacement_text
+  replace.request.payload = replacement_payload:gsub(".", function(byte)
+    return string.format("%02x", byte:byte())
+  end)
+  replace.request.payload_hash = nvim.fn.sha256(replacement_payload)
+  MiniTest.expect.equality(read(replace).type, "action_prepared")
+  local veto_reservation = read({
+    v = 2,
+    type = "action_commit",
+    controller_id = controller_id,
+    operation_id = veto_operation,
+    gate_id = string.rep("18", 16),
+    remaining_ms = 5000,
+  })
+  assert(veto_reservation.state == "accepted", nvim.inspect(veto_reservation))
+  assert(nvim.wait(6000, function()
+    local value = session:queue_inspect().replacement
+    return value ~= nil and value.cancellation == "acknowledged"
+  end))
+  local veto_entry = assert(session:queue_inspect().replacement).entry.id
+  local veto = nvim.deepcopy(request)
+  veto.request.operation_id = string.rep("19", 16)
+  veto.request.expected_revision = controller.subjects[subject].projection.revision
+  veto.request.payload = "01" .. veto_target
+  veto.request.payload_hash = nvim.fn.sha256(string.char(1) .. decode_hex(veto_target))
+  MiniTest.expect.equality(read(veto).type, "action_prepared")
+  MiniTest.expect.equality(
+    read({
+      v = 2,
+      type = "action_commit",
+      controller_id = controller_id,
+      operation_id = veto.request.operation_id,
+      gate_id = string.rep("1a", 16),
+      remaining_ms = 5000,
+    }).state,
+    "accepted"
+  )
+  assert(nvim.wait(6000, function()
+    local value = session:queue_inspect().replacement
+    return value ~= nil and value.status == "unsent"
+  end))
+  dispatch.request.operation_id = string.rep("1b", 16)
+  dispatch.request.expected_revision = controller.subjects[subject].projection.revision
+  dispatch_payload = string.char(1) .. decode_hex(veto_target) .. decode_hex(veto_entry) .. decode_hex(veto_operation)
+  dispatch.request.payload = dispatch_payload:gsub(".", function(byte)
+    return string.format("%02x", byte:byte())
+  end)
+  dispatch.request.payload_hash = nvim.fn.sha256(dispatch_payload)
+  MiniTest.expect.equality(read(dispatch).type, "action_prepared")
+  MiniTest.expect.equality(
+    read({
+      v = 2,
+      type = "action_commit",
+      controller_id = controller_id,
+      operation_id = dispatch.request.operation_id,
+      gate_id = string.rep("1c", 16),
+      remaining_ms = 5000,
+    }).state,
+    "fenced_no_effect"
+  )
+  MiniTest.expect.equality(dispatched, veto_target)
+  MiniTest.expect.equality(session:queue_inspect().replacement.entry.display_text, replacement_text)
+  MiniTest.expect.equality(#session:queue_inspect().entries, 20)
+  MiniTest.expect.equality(session:queue_inspect().paused, true)
 end
 
 return T

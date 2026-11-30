@@ -218,6 +218,24 @@ T["a Stop gate binds the exact Session turn and revision"] = function()
   MiniTest.expect.equality(Gate.registered(options), nil)
 end
 
+T["a replacement gate is one-use and cuttable after preparation"] = function()
+  local options, _, controller_peer = fixture()
+  local target, entry, operation = string.rep("ab", 16), string.rep("cd", 16), string.rep("ef", 16)
+  local function bytes(value)
+    return (value:gsub("..", function(pair)
+      return string.char(tonumber(pair, 16))
+    end))
+  end
+  options.replacement = { target = target, entry = entry, operation = operation }
+  options.payload_hash = nvim.fn.sha256(string.char(1) .. bytes(target) .. bytes(entry) .. bytes(operation))
+  local gate = assert(Gate.registered(options))
+  MiniTest.expect.equality(Gate.prepare_replacement(gate, options.session, target, entry, operation), true)
+  controller_peer:close()
+  nvim.wait(25)
+  MiniTest.expect.equality(Gate.check_replacement(gate, options.session, target, entry, operation), false)
+  MiniTest.expect.equality(Gate.check_replacement(gate, options.session, target, entry, operation), false)
+end
+
 T["a phone Stop is journaled before the guarded exact Session action"] = function()
   local options = fixture()
   local target = string.rep("ab", 16)
@@ -404,16 +422,16 @@ T["a queued phone Send reports the durable admission outcome"] = function()
     end
     session.queue.state.uncertain = scenario == "unknown"
     local saved = scenario == "accepted" or scenario == "detached"
-    pending(saved and string.rep("ab", 16) or nil, not saved and "queue failed" or nil)
+    assert(pending)(saved and string.rep("ab", 16) or nil, not saved and "queue failed" or nil)
     assert(nvim.wait(5000, function()
       return result ~= nil or detached ~= nil
     end))
     if scenario == "unknown" then
       MiniTest.expect.equality({ result.type, #reports }, { "error", 1 })
     elseif scenario == "detached" then
-      MiniTest.expect.equality({ result, detached.state }, { nil, "accepted" })
+      MiniTest.expect.equality({ result, detached.state }, { nil, "queued" })
     else
-      MiniTest.expect.equality(result.state, scenario == "accepted" and "accepted" or "fenced_no_effect")
+      MiniTest.expect.equality(result.state, scenario == "accepted" and "queued" or "fenced_no_effect")
     end
   end
 end

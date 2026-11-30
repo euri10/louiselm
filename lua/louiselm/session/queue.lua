@@ -1,6 +1,7 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns scheduling and identities.
 local nvim = vim
 local Routing = require("louiselm.routing.routing")
+local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 
 ---@class louiselm.session.QueueEntry
 ---@field id string Immutable admission identity.
@@ -8,6 +9,7 @@ local Routing = require("louiselm.routing.routing")
 ---@field display_text string Visible submitted text.
 ---@field contexts table[] Frozen presentation context.
 ---@field metadata? louiselm.routing.SubmissionMetadata Frozen routing correlation.
+---@field phone_origin? table Original phone grant needed to check queued work.
 
 ---@class louiselm.session.QueueReplacement
 ---@field entry louiselm.session.QueueEntry Frozen replacement payload.
@@ -16,6 +18,8 @@ local Routing = require("louiselm.routing.routing")
 ---@field status "cancelling"|"acknowledged"|"admitting"|"dispatched"|"unsent"|"uncertain" Evidence for the replacement, never a promise of completion.
 ---@field turn_id? string Replacement admission identity, when known.
 ---@field reason? string Why the replacement is unavailable.
+---@field phone_operation_id? string Phone operation whose second authority check is required.
+---@field phone_authority? table Original phone grant, period and Session identities.
 
 ---@class louiselm.session.QueueStop
 ---@field target_turn_id string Exact reviewed turn.
@@ -56,12 +60,14 @@ local Routing = require("louiselm.routing.routing")
 ---@field replacement_vetoed? boolean A plain Stop won before replacement dispatch.
 ---@field stop_target? string Exact live turn for the latest cancellation request.
 ---@field stop_pending? boolean A peer cancellation outcome is still outstanding.
+---@field phone_gate? table Fresh phone authority for a pending replacement.
+---@field phone_dispatch_done? fun(outcome: string) Replacement dispatch result.
 ---@field disposal_callback? fun(error_message?: string)
 ---@field inspect fun(self: louiselm.session.Queue): louiselm.session.QueueState
----@field enqueue fun(self: louiselm.session.Queue, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string)): boolean, string?
+---@field enqueue fun(self: louiselm.session.Queue, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), phone_origin?: table): boolean, string?
 ---@field cancel fun(self: louiselm.session.Queue, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field move fun(self: louiselm.session.Queue, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
----@field replace fun(self: louiselm.session.Queue, id: string, revision: integer, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(changed: boolean, error_message?: string)): boolean, string?
+---@field replace fun(self: louiselm.session.Queue, id: string, revision: integer, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(changed: boolean, error_message?: string), phone_origin?: table): boolean, string?
 ---@field continue fun(self: louiselm.session.Queue, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field pause fun(self: louiselm.session.Queue, reason: string)
 ---@field observe fun(self: louiselm.session.Queue, event: louiselm.session.Event)
@@ -69,10 +75,11 @@ local Routing = require("louiselm.routing.routing")
 ---@field dispose fun(self: louiselm.session.Queue, callback?: fun(error_message?: string))
 ---@field abandon fun(self: louiselm.session.Queue)
 ---@field entry_for_turn fun(self: louiselm.session.Queue, turn_id: string): louiselm.session.QueueEntry?
----@field stop_and_send fun(self: louiselm.session.Queue, target: string, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), cancel: fun(): boolean, string?): boolean, string?
+---@field stop_and_send fun(self: louiselm.session.Queue, target: string, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), cancel: (fun(): boolean, string?), phone_authority?: table): boolean, string?
 ---@field veto_replacement fun(self: louiselm.session.Queue, target: string): boolean
 ---@field target_result fun(self: louiselm.session.Queue, target: string, cancelled: boolean, failed?: boolean)
 ---@field replacement_authorized fun(self: louiselm.session.Queue, turn_id: string): boolean
+---@field authorize_phone_replacement fun(self: louiselm.session.Queue, target: string, entry: string, operation: string, authority: table, gate: table, callback: fun(outcome: string)): boolean, string?
 ---@field record_stop fun(self: louiselm.session.Queue, target: string, status: string)
 
 local M = {}
@@ -87,6 +94,40 @@ local function identity()
   return (bytes:gsub(".", function(byte)
     return string.format("%02x", byte:byte())
   end))
+end
+
+local function valid_phone_authority(value)
+  if type(value) ~= "table" then
+    return false
+  end
+  for _, name in ipairs({ "operation_id", "grant_id", "period_id", "controller_id", "subject_id" }) do
+    local field = value[name]
+    if type(field) ~= "string" or #field ~= 32 or field:match("^[0-9a-f]+$") == nil or field == string.rep("0", 32) then
+      return false
+    end
+  end
+  return type(value.receiver_identity) == "string"
+    and #value.receiver_identity == 64
+    and value.receiver_identity:match("^[0-9a-f]+$") ~= nil
+    and type(value.grant_revision) == "number"
+    and value.grant_revision > 0
+    and value.grant_revision <= 9007199254740991
+    and value.grant_revision % 1 == 0
+end
+
+local function valid_phone_origin(value)
+  return type(value) == "table"
+    and type(value.grant_id) == "string"
+    and #value.grant_id == 32
+    and value.grant_id:match("^[0-9a-f]+$") ~= nil
+    and value.grant_id ~= string.rep("0", 32)
+    and type(value.grant_revision) == "number"
+    and value.grant_revision > 0
+    and value.grant_revision <= 9007199254740991
+    and value.grant_revision % 1 == 0
+    and type(value.receiver_identity) == "string"
+    and #value.receiver_identity == 64
+    and value.receiver_identity:match("^[0-9a-f]+$") ~= nil
 end
 
 ---@param session louiselm.session.Session
@@ -149,6 +190,7 @@ function M.restore(session, store, records, error_message)
         and type(entry.contexts) == "table"
         and nvim.islist(entry.contexts)
         and Routing.valid_metadata(entry.metadata)
+        and (entry.phone_origin == nil or valid_phone_origin(entry.phone_origin))
     end
     for _, entry in ipairs(valid and state.entries or {}) do
       valid = valid and valid_entry(entry)
@@ -191,6 +233,16 @@ function M.restore(session, store, records, error_message)
           uncertain = true,
         })[replacement.status]
         and (replacement.turn_id == nil or type(replacement.turn_id) == "string")
+        and (replacement.phone_operation_id == nil or (type(replacement.phone_operation_id) == "string" and #replacement.phone_operation_id == 32 and replacement.phone_operation_id:match(
+          "^[0-9a-f]+$"
+        ) ~= nil and replacement.phone_operation_id ~= string.rep("0", 32)))
+        and (
+          (replacement.phone_operation_id == nil and replacement.phone_authority == nil)
+          or (
+            valid_phone_authority(replacement.phone_authority)
+            and replacement.phone_authority.operation_id == replacement.phone_operation_id
+          )
+        )
     end
     if state.stop ~= nil then
       valid = valid
@@ -590,22 +642,32 @@ end
 ---@param callback fun(id: string?, error_message?: string)
 ---@return boolean started
 ---@return string? error_message
-function Queue:enqueue(prompt, metadata, display_text, contexts, callback)
+function Queue:enqueue(prompt, metadata, display_text, contexts, callback, phone_origin)
   if self.stopped or self.session.state.status == "disposed" then
     return false, "Session is disposed"
   end
   if self.state.uncertain then
     return false, self.state.reason or "queue outcome is uncertain"
   end
-  if not valid_entry(prompt, metadata, display_text, contexts) or type(callback) ~= "function" then
+  if
+    not valid_entry(prompt, metadata, display_text, contexts)
+    or type(callback) ~= "function"
+    or (phone_origin ~= nil and not valid_phone_origin(phone_origin))
+  then
     return false, "invalid queue submission"
   end
   local id, err = identity()
   if id == nil then
     return false, err
   end
-  local entry =
-    nvim.deepcopy({ id = id, prompt = prompt, metadata = metadata, display_text = display_text, contexts = contexts })
+  local entry = nvim.deepcopy({
+    id = id,
+    prompt = prompt,
+    metadata = metadata,
+    display_text = display_text,
+    contexts = contexts,
+    phone_origin = phone_origin,
+  })
   enqueue_operation(self, function()
     if self.state.uncertain then
       callback(nil, self.state.reason)
@@ -652,6 +714,14 @@ local function replacement_unsent(self, target, reason, cancellation)
   end)
 end
 
+local function finish_phone_dispatch(self, outcome)
+  local callback = self.phone_dispatch_done
+  self.phone_dispatch_done, self.phone_gate = nil, nil
+  if callback ~= nil then
+    callback(outcome)
+  end
+end
+
 local function cancellation_requested(self, target)
   enqueue_operation(self, function()
     local state = self:inspect()
@@ -681,7 +751,7 @@ end
 ---@param cancel fun(): boolean, string?
 ---@return boolean started
 ---@return string? error_message
-function Queue:stop_and_send(target, prompt, metadata, display_text, contexts, callback, cancel)
+function Queue:stop_and_send(target, prompt, metadata, display_text, contexts, callback, cancel, phone_authority)
   if self.stopped or self.state.uncertain then
     return false, self.state.reason or "queue is unavailable"
   end
@@ -693,6 +763,7 @@ function Queue:stop_and_send(target, prompt, metadata, display_text, contexts, c
     or target == ""
     or not valid_entry(prompt, metadata, display_text, contexts)
     or type(callback) ~= "function"
+    or (phone_authority ~= nil and not valid_phone_authority(phone_authority))
   then
     return false, "invalid replacement"
   end
@@ -719,7 +790,14 @@ function Queue:stop_and_send(target, prompt, metadata, display_text, contexts, c
     end
     local state = self:inspect()
     state.paused, state.reason = true, "stopping turn; review the queue"
-    state.replacement = { entry = entry, target_turn_id = target, status = "cancelling", cancellation = "requesting" }
+    state.replacement = {
+      entry = entry,
+      target_turn_id = target,
+      status = "cancelling",
+      cancellation = "requesting",
+      phone_operation_id = phone_authority and phone_authority.operation_id or nil,
+      phone_authority = nvim.deepcopy(phone_authority),
+    }
     state.revision = state.revision + 1
     commit(self, state, function(save_error)
       if save_error ~= nil then
@@ -777,6 +855,7 @@ function Queue:veto_replacement(target)
   self.replacement_vetoed = true
   self.pause_requested = true
   replacement_unsent(self, target, "replacement stopped before dispatch")
+  finish_phone_dispatch(self, "not_sent")
   return true
 end
 
@@ -829,7 +908,7 @@ end
 ---@return boolean authorized
 function Queue:replacement_authorized(turn_id)
   local replacement = self.state.replacement
-  return self.replacement_turn_id == turn_id
+  local allowed = self.replacement_turn_id == turn_id
     and replacement ~= nil
     and replacement.status == "admitting"
     and not self.replacement_vetoed
@@ -839,6 +918,57 @@ function Queue:replacement_authorized(turn_id)
     and self.session.permission_active == nil
     and #self.session.permission_queue == 0
     and #self.session.interactions == 0
+  if not allowed or replacement == nil then
+    return false
+  end
+  if replacement.phone_operation_id ~= nil then
+    return PhoneAdmissionGate.check_replacement(
+      self.phone_gate,
+      self.session,
+      replacement.target_turn_id,
+      replacement.entry.id,
+      replacement.phone_operation_id
+    )
+  end
+  return true
+end
+
+---Authorize one acknowledged phone replacement with a fresh gate.
+function Queue:authorize_phone_replacement(target, entry, operation, authority, gate, callback)
+  local replacement = self.state.replacement
+  if
+    self.stopped
+    or self.state.uncertain
+    or self.phone_gate ~= nil
+    or replacement == nil
+    or replacement.status ~= "acknowledged"
+    or replacement.cancellation ~= "acknowledged"
+    or replacement.target_turn_id ~= target
+    or replacement.entry.id ~= entry
+    or replacement.phone_operation_id ~= operation
+    or not valid_phone_authority(authority)
+    or replacement.phone_authority == nil
+    or replacement.phone_authority.grant_id ~= authority.grant_id
+    or replacement.phone_authority.grant_revision ~= authority.grant_revision
+    or replacement.phone_authority.period_id ~= authority.period_id
+    or replacement.phone_authority.receiver_identity ~= authority.receiver_identity
+    or replacement.phone_authority.controller_id ~= authority.controller_id
+    or replacement.phone_authority.subject_id ~= authority.subject_id
+    or self.replacement_vetoed
+    or self.session.state.turn_id ~= target
+    or self.session.state.status ~= "ready"
+    or type(callback) ~= "function"
+  then
+    return false, "replacement is no longer available"
+  end
+  if not PhoneAdmissionGate.prepare_replacement(gate, self.session, target, entry, operation) then
+    return false, "phone admission unavailable"
+  end
+  self.phone_gate, self.phone_dispatch_done = gate, callback
+  nvim.schedule(function()
+    next_operation(self)
+  end)
+  return true
 end
 
 local function change(self, revision, callback, apply)
@@ -943,8 +1073,11 @@ end
 ---@param callback fun(changed: boolean, error_message?: string)
 ---@return boolean started
 ---@return string? error_message
-function Queue:replace(id, revision, prompt, metadata, display_text, contexts, callback)
-  if not valid_entry(prompt, metadata, display_text, contexts) then
+function Queue:replace(id, revision, prompt, metadata, display_text, contexts, callback, phone_origin)
+  if
+    not valid_entry(prompt, metadata, display_text, contexts)
+    or (phone_origin ~= nil and not valid_phone_origin(phone_origin))
+  then
     return false, "invalid queue submission"
   end
   local new_id, err = identity()
@@ -957,6 +1090,7 @@ function Queue:replace(id, revision, prompt, metadata, display_text, contexts, c
     metadata = metadata,
     display_text = display_text,
     contexts = contexts,
+    phone_origin = phone_origin,
   })
   return change(self, revision, callback, function(state)
     local index = find(state.entries, id)
@@ -1034,8 +1168,12 @@ local function dispatch_replacement(self)
   if replacement == nil or replacement.status ~= "acknowledged" then
     return false
   end
+  if replacement.phone_operation_id ~= nil and self.phone_gate == nil then
+    return false
+  end
   if self.replacement_vetoed or self.session.state.turn_id ~= replacement.target_turn_id then
     replacement_unsent(self, replacement.target_turn_id, "replacement no longer authorized")
+    finish_phone_dispatch(self, "not_sent")
     return true
   end
   if
@@ -1051,6 +1189,7 @@ local function dispatch_replacement(self)
   state.revision = state.revision + 1
   commit(self, state, function(err)
     if err ~= nil or self.stopped then
+      finish_phone_dispatch(self, err ~= nil and "unknown" or "not_sent")
       return
     end
     if
@@ -1059,6 +1198,7 @@ local function dispatch_replacement(self)
       or self.session.state.status ~= "ready"
     then
       replacement_unsent(self, replacement.target_turn_id, "replacement no longer authorized")
+      finish_phone_dispatch(self, "not_sent")
       return
     end
     local entry = replacement.entry
@@ -1095,6 +1235,7 @@ local function dispatch_replacement(self)
     self.replacement_starting = false
     if turn_id == nil then
       replacement_unsent(self, replacement.target_turn_id, prompt_error or "replacement was not sent")
+      finish_phone_dispatch(self, "not_sent")
       return
     end
     self.replacement_turn_id = turn_id
@@ -1130,6 +1271,10 @@ pump = function(self)
     or #session.permission_queue > 0
     or #session.interactions > 0
   then
+    return
+  end
+  if self.state.entries[1].phone_origin ~= nil then
+    self:pause("phone queue authority requires review")
     return
   end
   local state = self:inspect()
@@ -1243,7 +1388,13 @@ function Queue:observe(event)
       state.replacement.status = data.result == "dispatched" and "dispatched"
         or (data.result == "uncertain" and "uncertain" or "unsent")
       state.revision = state.revision + 1
-      commit(self, state)
+      commit(self, state, function(err)
+        finish_phone_dispatch(
+          self,
+          (err ~= nil or data.result == "uncertain") and "unknown"
+            or (data.result == "dispatched" and "sent" or "not_sent")
+        )
+      end)
     end)
   elseif event.type == "admission_settled" and self.state.active ~= nil then
     local data = event.data
@@ -1280,6 +1431,7 @@ function Queue:dispose(callback)
     return
   end
   self.stopped = true
+  finish_phone_dispatch(self, "unknown")
   self.pause_requested = true
   self.disposal_callback = callback
   local pending = self.operations

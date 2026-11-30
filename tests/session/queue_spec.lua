@@ -85,6 +85,24 @@ local function change(start)
   return changed, failure
 end
 
+T["phone work waits when its durable authority cannot be checked"] = function()
+  local _, session = fixture()
+  session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))
+  local accepted
+  local origin = { grant_id = string.rep("01", 16), grant_revision = 1, receiver_identity = string.rep("02", 32) }
+  assert(session.queue:enqueue("phone text", nil, "phone text", {}, function(id)
+    accepted = id
+  end, origin))
+  wait_for(function()
+    return accepted ~= nil and (session:queue_inspect().paused or session:inspect().current_turn > 0)
+  end)
+  local queue = session:queue_inspect()
+  MiniTest.expect.equality(session:inspect().current_turn, 0)
+  MiniTest.expect.equality(queue.paused, true)
+  MiniTest.expect.equality(queue.entries[1].phone_origin, origin)
+  MiniTest.expect.equality(queue.entries[1].display_text, "phone text")
+end
+
 local function crash_editor(directory, settled, graceful, replacement_phase)
   local output = ""
   local process = nvim.system({

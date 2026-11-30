@@ -1823,7 +1823,7 @@ end
 ---@param contexts? table[]
 ---@return boolean started
 ---@return string? error_message
-function Session:enqueue(prompt, callback, correlation, display_text, contexts)
+local function enqueue(self, prompt, callback, correlation, display_text, contexts, phone_origin)
   if
     self.disposal_callbacks ~= nil
     or self.state.status == "starting"
@@ -1848,8 +1848,13 @@ function Session:enqueue(prompt, callback, correlation, display_text, contexts)
     correlation,
     display_text or (type(prompt) == "string" and prompt or ""),
     contexts or {},
-    callback
+    callback,
+    phone_origin
   )
+end
+
+function Session:enqueue(prompt, callback, correlation, display_text, contexts)
+  return enqueue(self, prompt, callback, correlation, display_text, contexts)
 end
 
 ---Cancel one reviewed waiting entry; running work is never modified.
@@ -1892,7 +1897,7 @@ end
 ---@param contexts? table[]
 ---@return boolean started
 ---@return string? error_message
-function Session:queue_replace(id, revision, prompt, callback, correlation, display_text, contexts)
+local function queue_replace(self, id, revision, prompt, callback, correlation, display_text, contexts, phone_origin)
   if self.queue == nil then
     return false, "waiting entry no longer exists"
   end
@@ -1903,8 +1908,17 @@ function Session:queue_replace(id, revision, prompt, callback, correlation, disp
     correlation,
     display_text or (type(prompt) == "string" and prompt or ""),
     contexts or {},
-    callback
+    callback,
+    phone_origin
   )
+end
+
+function Session:queue_replace(id, revision, prompt, callback, correlation, display_text, contexts)
+  return queue_replace(self, id, revision, prompt, callback, correlation, display_text, contexts)
+end
+
+function Session:queue_replace_phone(id, revision, prompt, callback, phone_origin)
+  return queue_replace(self, id, revision, prompt, callback, nil, prompt, {}, phone_origin)
 end
 
 ---Continue a paused, reviewed queue only when its outcome is known.
@@ -2719,7 +2733,7 @@ end
 ---@param callback? fun(result: unknown, error?: string) Called once on completion or failure.
 ---@return string? turn_id Stable local admission ID.
 ---@return string? error_message Immediate refusal.
-function Session:prompt_phone(text, gate, callback)
+function Session:prompt_phone(text, gate, callback, identity)
   if type(text) ~= "string" or type(gate) ~= "table" or self.owner.sessions[self.state.id] ~= self then
     return nil, "phone admission unavailable"
   end
@@ -2739,11 +2753,21 @@ function Session:prompt_phone(text, gate, callback)
     if not PhoneAdmissionGate.check(gate, self, text) then
       return nil, "phone admission unavailable"
     end
-    local started, error_message = self:enqueue(text, function(id, err)
+    local phone_origin = type(identity) == "table"
+        and {
+          grant_id = identity.grant_id,
+          grant_revision = identity.grant_revision,
+          receiver_identity = identity.receiver_identity,
+        }
+      or nil
+    if phone_origin == nil then
+      return nil, "phone admission unavailable"
+    end
+    local started, error_message = enqueue(self, text, function(id, err)
       if callback ~= nil then
         callback(id, err)
       end
-    end, nil, text, {})
+    end, nil, text, {}, phone_origin)
     if not started then
       return nil, error_message
     end
@@ -2934,7 +2958,7 @@ end
 ---@param contexts? table[]
 ---@return boolean started
 ---@return string? error_message Stale turn, unavailable queue, or validation error.
-function Session:stop_and_send(turn_id, prompt, callback, correlation, display_text, contexts)
+local function stop_and_send(self, turn_id, prompt, callback, correlation, display_text, contexts, phone_authority)
   if
     type(turn_id) ~= "string"
     or turn_id == ""
@@ -2968,8 +2992,44 @@ function Session:stop_and_send(turn_id, prompt, callback, correlation, display_t
     callback,
     function()
       return tracked_cancel(self, turn_id)
-    end
+    end,
+    phone_authority
   )
+end
+
+function Session:stop_and_send(turn_id, prompt, callback, correlation, display_text, contexts)
+  return stop_and_send(self, turn_id, prompt, callback, correlation, display_text, contexts)
+end
+
+---Reserve a phone's exact frozen replacement under its first live gate.
+function Session:stop_and_send_phone(turn_id, text, authority, gate, callback)
+  if
+    type(text) ~= "string"
+    or type(callback) ~= "function"
+    or self.owner.sessions[self.state.id] ~= self
+    or type(authority) ~= "table"
+    or not PhoneAdmissionGate.check_stop_and_send(gate, self, turn_id, text, authority.operation_id)
+  then
+    return false, "phone admission unavailable"
+  end
+  local phone = {
+    operation_id = authority.operation_id,
+    grant_id = authority.grant_id,
+    grant_revision = authority.grant_revision,
+    period_id = authority.period_id,
+    receiver_identity = authority.receiver_identity,
+    controller_id = authority.controller_id,
+    subject_id = authority.subject_id,
+  }
+  return stop_and_send(self, turn_id, text, callback, nil, text, {}, phone)
+end
+
+---Apply a fresh phone gate to one acknowledged reserved replacement.
+function Session:authorize_phone_replacement(target, entry, operation, authority, gate, callback)
+  if self.owner.sessions[self.state.id] ~= self or self.queue == nil then
+    return false, "phone admission unavailable"
+  end
+  return self.queue:authorize_phone_replacement(target, entry, operation, authority, gate, callback)
 end
 
 ---Change a supported option while the session is idle and replace all local options from the response.

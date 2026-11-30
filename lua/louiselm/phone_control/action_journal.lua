@@ -35,7 +35,7 @@ local function outcome_name(outcome)
   if type(outcome) ~= "table" then
     return nil
   end
-  for _, name in ipairs({ "accepted", "dispatched", "completed", "rejected", "fenced_no_effect" }) do
+  for _, name in ipairs({ "accepted", "queued", "dispatched", "completed", "rejected", "fenced_no_effect" }) do
     local item = outcome[name]
     if keys(outcome, { [name] = true }) and keys(item, { evidence = true }) and digest(item.evidence) then
       return name
@@ -96,11 +96,13 @@ local function parse(output, version)
     end
     if name == nil then
       return nil
-    elseif name == "accepted" or name == "dispatched" or name == "completed" then
-      if value[name .. "_evidence"] ~= value.outcome[name].evidence then
+    elseif name == "accepted" or name == "queued" or name == "dispatched" or name == "completed" then
+      if value[(name == "queued" and "accepted" or name) .. "_evidence"] ~= value.outcome[name].evidence then
         return nil
       end
-      if name == "accepted" and (value.dispatched_evidence ~= "" or value.completed_evidence ~= "") then
+      if
+        (name == "accepted" or name == "queued") and (value.dispatched_evidence ~= "" or value.completed_evidence ~= "")
+      then
         return nil
       elseif name == "dispatched" and value.completed_evidence ~= "" then
         return nil

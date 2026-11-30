@@ -70,6 +70,85 @@ T["an unsuccessful callback stays unknown after its durable report"] = function(
   MiniTest.expect.equality(reports[2], "unknown")
 end
 
+T["replacement history distinguishes its cancellation acknowledgement from other turns and outcomes"] = function()
+  for _, scenario in ipairs({ "acknowledged", "completed", "not_sent", "unknown" }) do
+    local reports, observer, terminal = {}, nil, nil
+    local journal = {}
+    function journal:run(message, callback)
+      reports[#reports + 1] = message.outcome
+      nvim.schedule(function()
+        callback({ type = "recorded" })
+      end)
+    end
+    local session = {
+      on = function(_, listener)
+        observer = listener
+        return function() end
+      end,
+    }
+    local operation = string.rep("01", 16)
+    local phases = require("louiselm.phone_control.action_phases").new(session, journal, {
+      operation_id = operation,
+    }, function(outcome)
+      terminal = outcome
+    end, "target-turn", operation)
+    phases:admitted("target-turn", function() end)
+    assert(observer)
+    observer({
+      type = "queue_changed",
+      data = {
+        replacement = {
+          phone_operation_id = string.rep("02", 16),
+          target_turn_id = "target-turn",
+          cancellation = "acknowledged",
+        },
+      },
+    })
+    observer({
+      type = "queue_changed",
+      data = {
+        replacement = {
+          phone_operation_id = operation,
+          target_turn_id = "different-turn",
+          cancellation = "acknowledged",
+        },
+      },
+    })
+    observer({
+      type = "queue_changed",
+      data = {
+        replacement = {
+          phone_operation_id = operation,
+          target_turn_id = "target-turn",
+          cancellation = "requested",
+        },
+      },
+    })
+    nvim.wait(20)
+    MiniTest.expect.equality(terminal, nil)
+    MiniTest.expect.equality(#reports, 1)
+    observer({
+      type = "queue_changed",
+      data = {
+        replacement = {
+          phone_operation_id = operation,
+          target_turn_id = "target-turn",
+          cancellation = scenario,
+        },
+      },
+    })
+    assert(nvim.wait(1000, function()
+      return terminal ~= nil
+    end))
+    MiniTest.expect.equality(terminal, scenario == "acknowledged" and "completed" or "unknown")
+    MiniTest.expect.equality(
+      scenario == "acknowledged" and type(reports[2].completed) or reports[2],
+      scenario == "acknowledged" and "table" or "unknown"
+    )
+    phases:dispose()
+  end
+end
+
 T["owner phases remain distinct after the accepted reply"] = function()
   local reports, listeners, completion = {}, {}, nil
   local journal = {}

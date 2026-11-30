@@ -58,7 +58,12 @@ local function fence_action(self, pending)
       return
     end
     if pending.action.admitted and pending.action.queued then
-      if result.state ~= "accepted" and self.sessions[pending.subject.session] ~= nil then
+      if
+        result.state ~= "accepted"
+        and result.state ~= "queued"
+        and result.state ~= "dispatched"
+        and self.sessions[pending.subject.session] ~= nil
+      then
         self.uncertain_sessions[pending.subject.session] = true
       end
       release_action(self, pending)
@@ -242,6 +247,44 @@ local function parse_stop_payload(request)
     return nil
   end
   return target
+end
+
+local function parse_replacement_payload(request, dispatch)
+  local payload = request.payload
+  if
+    type(payload) ~= "string"
+    or #payload < 36
+    or #payload > 8192
+    or #payload % 2 ~= 0
+    or payload:sub(1, 2) ~= "01"
+    or payload:match("^[0-9a-f]+$") == nil
+    or request.interaction ~= (dispatch and 0 or 1)
+    or type(request.payload_hash) ~= "string"
+  then
+    return nil
+  end
+  local target = payload:sub(3, 34)
+  local bytes = payload:gsub("..", function(pair)
+    return string.char(tonumber(pair, 16))
+  end)
+  if target == string.rep("0", 32) or nvim.fn.sha256(bytes) ~= request.payload_hash then
+    return nil
+  end
+  if dispatch then
+    if #payload ~= 98 then
+      return nil
+    end
+    local entry, operation = payload:sub(35, 66), payload:sub(67, 98)
+    if entry == string.rep("0", 32) or operation == string.rep("0", 32) then
+      return nil
+    end
+    return { target = target, entry = entry, operation = operation }
+  end
+  local text = bytes:sub(18)
+  if text == "" or text:find("\0", 1, true) ~= nil then
+    return nil
+  end
+  return { target = target, text = text }
 end
 
 local function parse_create_payload(request, project)
@@ -661,6 +704,7 @@ local function action_commit(self, message, line, callback)
     gate_options.expected_revision = pending.identity.expected_revision
     gate_options.answer = pending.answer
     gate_options.stop_turn_id = pending.stop_turn_id
+    gate_options.replacement = pending.replacement
     gate = AdmissionGate.registered(gate_options)
   end
   if gate == nil then
@@ -995,11 +1039,13 @@ function Controller:read(line, callback)
   local sending = message.type == "send_prompt" and request.action == 3
   local answering = message.type == "answer_question" and request.action == 4
   local stopping = message.type == "stop_turn" and request.action == 9
+  local replacing = (message.type == "stop_and_send" and request.action == 10)
+    or (message.type == "dispatch_replacement" and request.action == 11)
   local queueing = message.type == "queue_cancel"
     or message.type == "queue_move"
     or message.type == "queue_replace"
     or message.type == "queue_continue"
-  local writing = sending or answering or stopping or queueing
+  local writing = sending or answering or stopping or replacing or queueing
   local linked_read = message.type == "read_run_session" and request.action == 57
   if (writing or creating) and self.registration == nil then
     nvim.schedule(function()
@@ -1036,9 +1082,10 @@ function Controller:read(line, callback)
   local send_text = sending and parse_send_payload(request) or nil
   local answer = answering and parse_answer_payload(request) or nil
   local stop_turn_id = stopping and parse_stop_payload(request) or nil
+  local replacement = replacing and parse_replacement_payload(request, request.action == 11) or nil
   local queue_request = queueing and parse_queue_payload(request) or nil
   local selection = creating and parse_create_payload(request, message.create_project) or nil
-  if (sending and send_text ~= nil) or answer ~= nil or stop_turn_id ~= nil then
+  if (sending and send_text ~= nil) or answer ~= nil or stop_turn_id ~= nil or replacement ~= nil then
     before, limit = 0, 1
   end
   if listing or selecting then
@@ -1063,7 +1110,7 @@ function Controller:read(line, callback)
     or (linked_read and linked == nil)
     or (creating and selection == nil)
     or (creating and (request.subject_id == string.rep("0", 32) or expected ~= 0 or self.pending_action ~= nil))
-    or (writing and ((sending and send_text == nil) or (answering and answer == nil) or (stopping and stop_turn_id == nil) or (queueing and queue_request == nil) or self.pending_action ~= nil))
+    or (writing and ((sending and send_text == nil) or (answering and answer == nil) or (stopping and stop_turn_id == nil) or (replacing and replacement == nil) or (queueing and queue_request == nil) or self.pending_action ~= nil))
     or not hex_id(request.subject_id)
     or not hex_id(request.operation_id)
     or type(expected) ~= "number"
@@ -1242,7 +1289,7 @@ function Controller:read(line, callback)
                 end
               )
             elseif queue_request.action == 7 then
-              subject.session:queue_replace(
+              subject.session:queue_replace_phone(
                 queue_request.id,
                 expected,
                 queue_request.text,
@@ -1261,9 +1308,11 @@ function Controller:read(line, callback)
                       )
                   )
                 end,
-                nil,
-                queue_request.text,
-                {}
+                {
+                  grant_id = request.grant_id,
+                  grant_revision = request.grant_revision,
+                  receiver_identity = request.receiver_identity,
+                }
               )
             else
               subject.session:queue_continue(expected, function(changed, error_message)
@@ -1320,6 +1369,7 @@ function Controller:read(line, callback)
               identity = identity,
               answer = answer,
               stop_turn_id = stop_turn_id,
+              replacement = replacement,
               registration = self.registration,
             }
             self.pending_action = pending
@@ -1351,7 +1401,13 @@ function Controller:read(line, callback)
                     prior ~= pending
                     and prior.subject.session == subject.session
                     and prior.action.admitted
-                    and not ((answering or stopping or sending) and prior.identity.action == 3)
+                    and not ((answering or stopping or replacing) and prior.identity.action == 3)
+                    and not (sending and prior.identity.action == 3 and subject.session:inspect().status ~= "ready")
+                    and not (
+                      replacement ~= nil
+                      and replacement.operation == prior.identity.operation_id
+                      and prior.identity.action == 10
+                    )
                   then
                     return false, "unavailable"
                   end
@@ -1379,7 +1435,13 @@ function Controller:read(line, callback)
               if self.pending_action == pending then
                 self.pending_action = nil
               end
-              if (answering or stopping or action.queued) and action.admitted and outcome.state ~= "accepted" then
+              if
+                (answering or stopping or action.queued)
+                and action.admitted
+                and outcome.state ~= "accepted"
+                and outcome.state ~= "queued"
+                and outcome.state ~= "dispatched"
+              then
                 self.uncertain_sessions[subject.session] = true
               end
               if
@@ -1399,7 +1461,9 @@ function Controller:read(line, callback)
                 finish(outcome)
               end
             end
-            if stop_turn_id ~= nil then
+            if replacement ~= nil then
+              action:replacement(identity, replacement, completed)
+            elseif stop_turn_id ~= nil then
               action:stop(identity, stop_turn_id, completed)
             elseif answer ~= nil then
               action:answer(identity, answer, completed)

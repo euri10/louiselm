@@ -51,6 +51,26 @@ T["bounds queue text and preserves distinct active replacement and uncertainty s
   MiniTest.expect.equality(nvim.json.decode(nvim.json.encode(queue)).entries[1].text, queue.entries[1].text)
 end
 
+T["identifies the phone reservation without exposing its prompt metadata"] = function()
+  local target, operation = string.rep("a", 32), string.rep("b", 32)
+  local queue = Projection.queue({
+    revision = 2,
+    paused = true,
+    uncertain = false,
+    entries = {},
+    replacement = {
+      entry = { id = string.rep("c", 32), display_text = "reviewed", prompt = "SECRET", contexts = {} },
+      target_turn_id = target,
+      phone_operation_id = operation,
+      status = "acknowledged",
+      cancellation = "acknowledged",
+    },
+  })
+  MiniTest.expect.equality(queue.replacement.target_turn_id, target)
+  MiniTest.expect.equality(queue.replacement.phone_operation_id, operation)
+  MiniTest.expect.equality(nvim.json.encode(queue):find("SECRET", 1, true), nil)
+end
+
 T["bounds a full queue within the remaining phone frame"] = function()
   local entries = {}
   for index = 1, 20 do

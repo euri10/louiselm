@@ -89,6 +89,10 @@ function M.queue(state)
       status = state.replacement.status,
       cancellation = state.replacement.cancellation,
     }
+    if state.replacement.phone_operation_id ~= nil then
+      result.replacement.target_turn_id = state.replacement.target_turn_id
+      result.replacement.phone_operation_id = state.replacement.phone_operation_id
+    end
   end
   if state.stop ~= nil then
     result.stop = { target_turn_id = state.stop.target_turn_id, status = state.stop.status }

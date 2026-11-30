@@ -109,8 +109,9 @@ end
 ---@param identity table Exact payload-free action identity.
 ---@param on_terminal? fun(outcome: string) Called after all terminal evidence is durable.
 ---@param stop_target? string Exact turn whose persisted Stop outcome is observed.
+---@param replacement_operation? string Exact phone reservation whose cancellation is observed.
 ---@return table phases
-function M.new(session, journal, identity, on_terminal, stop_target)
+function M.new(session, journal, identity, on_terminal, stop_target, replacement_operation)
   local self = setmetatable({
     journal = journal,
     identity = identity,
@@ -121,6 +122,7 @@ function M.new(session, journal, identity, on_terminal, stop_target)
     writing = false,
     disposed = false,
     stop_target = stop_target,
+    replacement_operation = replacement_operation,
   }, Phases)
   self.unsubscribe = session:on(function(event)
     if event.type == "prompt_dispatched" and type(event.data) == "table" and type(event.data.turn_id) == "string" then
@@ -131,6 +133,27 @@ function M.new(session, journal, identity, on_terminal, stop_target)
         end
       end)
     elseif event.type == "queue_changed" and self.stop_target ~= nil and type(event.data) == "table" then
+      local replacement = event.data.replacement
+      if
+        self.replacement_operation ~= nil
+        and type(replacement) == "table"
+        and replacement.phone_operation_id == self.replacement_operation
+        and replacement.target_turn_id == self.stop_target
+      then
+        if replacement.cancellation == "acknowledged" then
+          self:completed(true)
+        elseif
+          replacement.cancellation == "completed"
+          or replacement.cancellation == "not_sent"
+          or replacement.cancellation == "unknown"
+        then
+          self:completed(false)
+        end
+        return
+      end
+      if self.replacement_operation ~= nil then
+        return
+      end
       local stop = event.data.stop
       if type(stop) == "table" and stop.target_turn_id == self.stop_target then
         local status = stop.status

@@ -13,6 +13,15 @@ local function hex_id(value)
   return type(value) == "string" and #value == 32 and value:match("^[0-9a-f]+$") ~= nil
 end
 
+local function id_bytes(value)
+  if not hex_id(value) or value == string.rep("0", 32) then
+    return nil
+  end
+  return (value:gsub("..", function(pair)
+    return string.char(tonumber(pair, 16))
+  end))
+end
+
 local function write(self, stream, bytes)
   local ok, count, cause = pcall(nvim.uv.try_write, stream, bytes)
   if not ok then
@@ -103,6 +112,7 @@ local function registered_connection(options)
     controller = options.controller,
     receiver_process = options.receiver_process,
     payload_hash = options.payload_hash,
+    operation_id = options.operation_id,
     clock = options.clock,
     started = { namespace = options.started.namespace, centiseconds = options.started.centiseconds },
     remaining_ms = options.remaining_ms,
@@ -144,9 +154,33 @@ function M.registered(options)
       return nil, "unavailable"
     end
   end
+  local replacement = options.replacement
+  if replacement ~= nil then
+    local target = type(replacement) == "table" and id_bytes(replacement.target) or nil
+    local payload
+    if target ~= nil and type(replacement.text) == "string" and #replacement.text > 0 and #replacement.text <= 4079 then
+      payload = string.char(1) .. target .. replacement.text
+    elseif target ~= nil then
+      local entry = id_bytes(replacement.entry)
+      local operation = id_bytes(replacement.operation)
+      if entry ~= nil and operation ~= nil then
+        payload = string.char(1) .. target .. entry .. operation
+      end
+    end
+    if
+      stop ~= nil
+      or answer ~= nil
+      or payload == nil
+      or payload:find("\0", 18, true) and replacement.text ~= nil
+      or nvim.fn.sha256(payload) ~= options.payload_hash
+    then
+      return nil, "unavailable"
+    end
+  end
   gate.session, gate.projection, gate.expected_revision, gate.answer =
     options.session, options.projection, options.expected_revision, answer
   gate.stop_turn_id = stop
+  gate.replacement = replacement
   return setmetatable(gate, Gate), nil
 end
 
@@ -207,6 +241,7 @@ function M.check(gate, session, text)
   gate.used = true
   return gate.answer == nil
     and gate.stop_turn_id == nil
+    and gate.replacement == nil
     and gate.session == session
     and rawget(gate.projection, "revision") == gate.expected_revision
     and type(text) == "string"
@@ -214,6 +249,53 @@ function M.check(gate, session, text)
     and #text <= 4095
     and text:find("\0", 1, true) == nil
     and nvim.fn.sha256(string.char(1) .. text) == gate.payload_hash
+    and consume(gate)
+end
+
+---Consume the gate for one frozen phone Stop-and-send reservation.
+function M.check_stop_and_send(gate, session, target, text, operation)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  local replacement = gate.replacement
+  return replacement ~= nil
+    and replacement.target == target
+    and replacement.text == text
+    and gate.operation_id == operation
+    and gate.session == session
+    and rawget(gate.projection, "revision") == gate.expected_revision
+    and consume(gate)
+end
+
+---Bind the second gate before queue preparation changes the page revision.
+function M.prepare_replacement(gate, session, target, entry, operation)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used or gate.prepared then
+    return false
+  end
+  local replacement = gate.replacement
+  local valid = replacement ~= nil
+    and replacement.target == target
+    and replacement.entry == entry
+    and replacement.operation == operation
+    and replacement.text == nil
+    and gate.session == session
+    and rawget(gate.projection, "revision") == gate.expected_revision
+  gate.prepared = valid
+  return valid
+end
+
+---Consume current phone authority at the replacement's transport boundary.
+function M.check_replacement(gate, session, target, entry, operation)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used or not gate.prepared then
+    return false
+  end
+  gate.used = true
+  local replacement = gate.replacement
+  return gate.session == session
+    and replacement.target == target
+    and replacement.entry == entry
+    and replacement.operation == operation
     and consume(gate)
 end
 

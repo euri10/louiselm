@@ -42,7 +42,7 @@ local function release(self, permit)
   return ok
 end
 
-local function execute(self, identity, text, answer, callback, stop_turn)
+local function execute(self, identity, text, answer, callback, stop_turn, replacement)
   if self.disposed or self.pending then
     nvim.schedule(function()
       if not self.disposed then
@@ -60,7 +60,22 @@ local function execute(self, identity, text, answer, callback, stop_turn)
     return
   end
   local payload
-  if type(stop_turn) == "string" and #stop_turn == 32 and stop_turn:match("^[0-9a-f]+$") ~= nil then
+  local function id_bytes(value)
+    if type(value) ~= "string" or #value ~= 32 or value:match("^[0-9a-f]+$") == nil then
+      return nil
+    end
+    return (value:gsub("..", function(pair)
+      return string.char(tonumber(pair, 16))
+    end))
+  end
+  if replacement ~= nil and id_bytes(replacement.target) ~= nil then
+    local target = id_bytes(replacement.target)
+    if type(replacement.text) == "string" and replacement.text ~= "" and #replacement.text <= 4079 then
+      payload = string.char(1) .. target .. replacement.text
+    elseif id_bytes(replacement.entry) ~= nil and id_bytes(replacement.operation) ~= nil then
+      payload = string.char(1) .. target .. id_bytes(replacement.entry) .. id_bytes(replacement.operation)
+    end
+  elseif type(stop_turn) == "string" and #stop_turn == 32 and stop_turn:match("^[0-9a-f]+$") ~= nil then
     payload = string.char(1)
       .. stop_turn:gsub("..", function(pair)
         return string.char(tonumber(pair, 16))
@@ -87,7 +102,7 @@ local function execute(self, identity, text, answer, callback, stop_turn)
   end
   if
     type(identity) ~= "table"
-    or identity.action ~= (stop_turn and 9 or (answer and 4 or 3))
+    or identity.action ~= (replacement and (replacement.text and 10 or 11) or (stop_turn and 9 or (answer and 4 or 3)))
     or type(identity.operation_id) ~= "string"
     or type(identity.payload_hash) ~= "string"
     or type(identity.expected_revision) ~= "number"
@@ -309,6 +324,87 @@ local function execute(self, identity, text, answer, callback, stop_turn)
         end
         return
       end
+      if replacement ~= nil then
+        local phases
+        if replacement.text ~= nil then
+          phases = ActionPhases.new(
+            self.session,
+            self.journal,
+            identity,
+            self.on_terminal,
+            replacement.target,
+            identity.operation_id
+          )
+          self.phases[#self.phases + 1] = phases
+        end
+        transitioning, self.queued = true, true
+        local released
+        local function settled(outcome)
+          transitioning = false
+          if self.disposed then
+            return
+          end
+          if not release(self, permit) or outcome == "unknown" then
+            admitted, self.admitted = true, true
+            finish(failure("unavailable"))
+          elseif outcome == "not_sent" then
+            report("fenced_no_effect", "unavailable")
+          else
+            admitted, self.admitted = true, true
+            if phases ~= nil then
+              self.queued = false
+              phases:admitted(replacement.target, function(evidence)
+                if evidence == nil then
+                  finish(failure("unavailable"))
+                else
+                  finish({
+                    v = 1,
+                    type = "action_result",
+                    operation_id = identity.operation_id,
+                    state = "accepted",
+                    code = "",
+                    evidence = evidence,
+                  })
+                end
+              end)
+            else
+              report("dispatched", "")
+            end
+          end
+        end
+        local started
+        if replacement.text ~= nil then
+          started = self.session:stop_and_send_phone(
+            replacement.target,
+            replacement.text,
+            identity,
+            permit.gate,
+            function(id)
+              local queue = self.session.queue
+              settled(id ~= nil and "sent" or (queue ~= nil and queue.state.uncertain and "unknown" or "not_sent"))
+            end
+          )
+        else
+          started = self.session:authorize_phone_replacement(
+            replacement.target,
+            replacement.entry,
+            replacement.operation,
+            identity,
+            permit.gate,
+            settled
+          )
+        end
+        if not started then
+          transitioning = false
+          released = release(self, permit)
+          if released then
+            report("fenced_no_effect", "unavailable")
+          else
+            finish(failure("unavailable"))
+          end
+        end
+        return
+      end
       local phases = ActionPhases.new(self.session, self.journal, identity, self.on_terminal)
       self.phases[#self.phases + 1] = phases
       transitioning = true
@@ -329,13 +425,13 @@ local function execute(self, identity, text, answer, callback, stop_turn)
             report("fenced_no_effect", "unavailable")
           else
             admitted, self.admitted, self.queued = true, true, true
-            report("accepted", "")
+            report("queued", "")
           end
         else
           local completed = { end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true }
           phases:completed(err == nil and type(result) == "table" and completed[result.stopReason] == true)
         end
-      end)
+      end, identity)
       if turn_id == "queued" then
         self.queued = true
         table.remove(self.phases)
@@ -398,6 +494,10 @@ end
 ---@param callback fun(result: table) Called at most once on the main loop.
 function Action:stop(identity, turn_id, callback)
   execute(self, identity, nil, nil, callback, turn_id)
+end
+
+function Action:replacement(identity, replacement, callback)
+  execute(self, identity, nil, nil, callback, nil, replacement)
 end
 
 ---Retry unconfirmed native phase reports when storage becomes available.
