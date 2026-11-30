@@ -153,6 +153,7 @@
     <string name="phone_interaction_incomplete">Some current question or plan information is unavailable or shortened.</string>
     <string name="phone_question_multiple">Multiple selections offered</string>
     <string name="phone_question_notes">Other or notes (optional)</string>
+    <string name="phone_question_clear">Clear selection</string>
     <string name="phone_question_unanswered">Submit without answers</string>
     <string name="phone_question_cancel">Cancel question</string>
     <string name="phone_question_discuss">Chat about this</string>

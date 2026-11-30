@@ -1371,10 +1371,16 @@ class PhoneControlActivityTest {
         drainBackground()
         requireNotNull(PhoneScreenFixture.prompt).invoke(null)
         repeat(6) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown && it.text.toString().contains("Blue") }.performClick()
+        val blue = views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown && it.text.toString().contains("Blue") }
+        blue.performClick()
+        assertTrue(blue.isChecked)
         val checks = views(activity.window.decorView).filterIsInstance<CheckBox>().filter { it.isShown }.toList()
         checks.single { it.text.toString().contains("Fast") }.performClick()
         checks.single { it.text.toString().contains("Durable") }.performClick()
+        buttonText("Clear selection").performClick()
+        assertFalse(blue.isChecked)
+        assertTrue(checks.all { it.isChecked })
+        blue.performClick()
         val notes = views(activity.window.decorView).filterIsInstance<EditText>().filter {
             it.isShown && it.hint?.toString() == "Other or notes (optional)"
         }.toList()

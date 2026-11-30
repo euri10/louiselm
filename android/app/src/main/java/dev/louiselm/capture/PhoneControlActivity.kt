@@ -68,7 +68,9 @@ private data class PhoneReconciliation(
     val cleanup: Map<String, Boolean>,
 )
 private data class PhoneVoiceScan(val pending: Boolean, val filled: List<PhoneDraft>)
-private data class PhoneQuestionInput(val question: PhoneControlEntry.Question, val choices: List<CompoundButton>, val notes: EditText)
+private data class PhoneQuestionInput(
+    val question: PhoneControlEntry.Question, val choices: List<CompoundButton>, val notes: EditText, val clear: Button?,
+)
 private data class PhoneQuestionCard(
     val target: PhoneControlTarget, val revision: Long, val inputs: List<PhoneQuestionInput>,
     val answer: Button, val unanswered: Button, val cancel: Button, val partial: List<Button>, val warning: TextView,
@@ -2601,6 +2603,7 @@ class PhoneControlActivity : Activity() {
             for (input in card.inputs) {
                 input.notes.isEnabled = available
                 input.choices.forEach { it.isEnabled = available }
+                input.clear?.isEnabled = available && input.choices.any { it.isChecked }
             }
             card.warning.visibility = if (available && !fits) View.VISIBLE else View.GONE
             card.answer.isEnabled = available && answered && fits
@@ -3861,6 +3864,11 @@ class PhoneControlActivity : Activity() {
                     if (group == null) panel.addView(choice) else group.addView(choice)
                 }
                 if (group != null) panel.addView(group)
+                val clear = if (group != null && choices.isNotEmpty()) Button(this).apply {
+                    setText(R.string.phone_question_clear)
+                    setOnClickListener { group.clearCheck() }
+                    panel.addView(this)
+                } else null
                 val notes = EditText(this).apply {
                     setHint(R.string.phone_question_notes)
                     filters = arrayOf(InputFilter.LengthFilter(4000))
@@ -3871,7 +3879,7 @@ class PhoneControlActivity : Activity() {
                     })
                 }
                 panel.addView(notes)
-                inputs.add(PhoneQuestionInput(question, choices, notes))
+                inputs.add(PhoneQuestionInput(question, choices, notes, clear))
             }
             val answer = Button(this).apply { setText(R.string.phone_answer) }
             val unanswered = Button(this).apply { setText(R.string.phone_question_unanswered) }
