@@ -66,7 +66,7 @@ class PhoneInteractionEndToEndTest {
             button(activity.getString(R.string.phone_unlock)).performClick()
             repeat(12) { drain() }
             openSession()
-            assertTrue(visible("Awaiting a desktop response"))
+            assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
             val question = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
                 .first { it.startsWith("Question #") && it.endsWith(": Which QA color?") }
             assertTrue(visible("Blue QA blue QA preview: blue"))
@@ -74,13 +74,13 @@ class PhoneInteractionEndToEndTest {
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
             assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().contains("QA blue") })
             button(activity.getString(R.string.phone_lock)).performClick()
-            assertFalse(visible("Awaiting a desktop response"))
+            assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
             button(activity.getString(R.string.phone_unlock)).performClick()
             repeat(12) { drain() }
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             openSession()
-            assertTrue(visible("Awaiting a desktop response"))
+            assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
             Socket("127.0.0.1", requireNotNull(System.getenv("LOUISELM_E2E_INTERACTION_PORT")).toInt()).use { socket ->
                 socket.soTimeout = 30_000
                 socket.getOutputStream().write("resolve\n".toByteArray())
@@ -88,7 +88,7 @@ class PhoneInteractionEndToEndTest {
             }
             button(activity.getString(R.string.phone_refresh)).performClick()
             repeat(3) { drain() }
-            assertFalse(visible("Awaiting a desktop response"))
+            assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
             assertTrue(visible(question))
             assertTrue(visible("Blue QA blue QA preview: blue"))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
