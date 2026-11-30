@@ -189,24 +189,38 @@ end
 
 local function parse_queue_payload(request)
   local payload = request.payload
-  if type(payload) ~= "string" or #payload < 2 or #payload % 2 ~= 0 or payload:match("^[0-9a-f]+$") == nil
-    or payload:sub(1, 2) ~= "01" or type(request.payload_hash) ~= "string"
+  if
+    type(payload) ~= "string"
+    or #payload < 2
+    or #payload % 2 ~= 0
+    or payload:match("^[0-9a-f]+$") == nil
+    or payload:sub(1, 2) ~= "01"
+    or type(request.payload_hash) ~= "string"
   then
     return nil
   end
-  local bytes = payload:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end)
-  if nvim.fn.sha256(bytes) ~= request.payload_hash then return nil end
+  local bytes = payload:gsub("..", function(pair)
+    return string.char(tonumber(pair, 16))
+  end)
+  if nvim.fn.sha256(bytes) ~= request.payload_hash then
+    return nil
+  end
   local action = request.action
-  if action == 5 and #bytes == 17 then return { id = payload:sub(3), action = action } end
+  if action == 5 and #bytes == 17 then
+    return { id = payload:sub(3), action = action }
+  end
   if action == 6 and #bytes == 19 then
     local position = bytes:byte(18) * 256 + bytes:byte(19)
     return position > 0 and { id = payload:sub(3, 34), position = position, action = action } or nil
   end
   if action == 7 and #bytes >= 18 then
     local text = bytes:sub(18)
-    return text ~= "" and not text:find("\0", 1, true) and { id = payload:sub(3, 34), text = text, action = action } or nil
+    return text ~= "" and not text:find("\0", 1, true) and { id = payload:sub(3, 34), text = text, action = action }
+      or nil
   end
-  if action == 8 and #bytes == 1 then return { action = action } end
+  if action == 8 and #bytes == 1 then
+    return { action = action }
+  end
   return nil
 end
 
@@ -959,8 +973,10 @@ function Controller:read(line, callback)
   local creating = message.type == "create_session" and request.action == 51
   local sending = message.type == "send_prompt" and request.action == 3
   local answering = message.type == "answer_question" and request.action == 4
-  local queueing = message.type == "queue_cancel" or message.type == "queue_move"
-    or message.type == "queue_replace" or message.type == "queue_continue"
+  local queueing = message.type == "queue_cancel"
+    or message.type == "queue_move"
+    or message.type == "queue_replace"
+    or message.type == "queue_continue"
   local writing = sending or answering or queueing
   local linked_read = message.type == "read_run_session" and request.action == 57
   if (writing or creating) and self.registration == nil then
@@ -1162,28 +1178,85 @@ function Controller:read(line, callback)
             finish(error_result("unavailable"))
           elseif linked == nil and not within_project(grant.projects, canonical) then
             finish(error_result("out_of_scope"))
-          elseif queueing then
+          elseif queue_request ~= nil then
             if not contains(grant.groups, "operate_sessions") then
               finish(error_result("out_of_scope"))
             elseif queue_request.action == 5 then
               subject.session:queue_cancel(queue_request.id, expected, function(changed, error_message)
-                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
-                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
+                finish(
+                  changed
+                      and {
+                        v = 1,
+                        type = "queue_result",
+                        controller_id = attached,
+                        subject_id = request.subject_id,
+                        operation_id = request.operation_id,
+                      }
+                    or error_result(
+                      error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
+                    )
+                )
               end)
             elseif queue_request.action == 6 then
-              subject.session:queue_move(queue_request.id, queue_request.position, expected, function(changed, error_message)
-                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
-                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
-              end)
+              subject.session:queue_move(
+                queue_request.id,
+                queue_request.position,
+                expected,
+                function(changed, error_message)
+                  finish(
+                    changed
+                        and {
+                          v = 1,
+                          type = "queue_result",
+                          controller_id = attached,
+                          subject_id = request.subject_id,
+                          operation_id = request.operation_id,
+                        }
+                      or error_result(
+                        error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
+                      )
+                  )
+                end
+              )
             elseif queue_request.action == 7 then
-              subject.session:queue_replace(queue_request.id, expected, queue_request.text, function(changed, error_message)
-                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
-                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
-              end, nil, queue_request.text, {})
+              subject.session:queue_replace(
+                queue_request.id,
+                expected,
+                queue_request.text,
+                function(changed, error_message)
+                  finish(
+                    changed
+                        and {
+                          v = 1,
+                          type = "queue_result",
+                          controller_id = attached,
+                          subject_id = request.subject_id,
+                          operation_id = request.operation_id,
+                        }
+                      or error_result(
+                        error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
+                      )
+                  )
+                end,
+                nil,
+                queue_request.text,
+                {}
+              )
             else
               subject.session:queue_continue(expected, function(changed, error_message)
-                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
-                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
+                finish(
+                  changed
+                      and {
+                        v = 1,
+                        type = "queue_result",
+                        controller_id = attached,
+                        subject_id = request.subject_id,
+                        operation_id = request.operation_id,
+                      }
+                    or error_result(
+                      error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
+                    )
+                )
               end)
             end
           elseif writing then

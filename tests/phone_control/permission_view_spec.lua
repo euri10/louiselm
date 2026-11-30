@@ -3,6 +3,7 @@ local Session = require("louiselm.session")
 local Controller = require("louiselm.phone_control.controller")
 local Projection = require("louiselm.phone_control.projection")
 local Permission = require("louiselm.permission")
+local answer_gate = require("tests.fixtures.phone_answer_gate")
 
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
@@ -195,15 +196,23 @@ T["a phone permission answer uses the live ACP request boundary"] = function()
   local outcome, reason = session:answer_phone(page.subject, page.revision, page.revision, 1, {})
   MiniTest.expect.equality({ outcome, reason }, { "not_sent", "unavailable" })
   MiniTest.expect.equality(session:inspect().status, "waiting_permission")
-  local admission_gate = require("louiselm.phone_control.admission_gate")
-  local check_answer = admission_gate.check_answer
-  MiniTest.finally(function()
-    admission_gate.check_answer = check_answer
+  local gate, peer = answer_gate(session, page, page.revision, 1)
+  local witness = ""
+  peer:read_start(function(err, chunk)
+    assert(err == nil, err)
+    witness = witness .. (chunk or "")
   end)
-  admission_gate.check_answer = function()
-    return true
-  end
-  MiniTest.expect.equality(session:answer_phone(page.subject, page.revision, page.revision, 1, {}), "sent")
+  MiniTest.expect.equality(session:answer_phone(page.subject, page.revision, page.revision, 1, gate), "sent")
+  assert(nvim.wait(6000, function()
+    return witness:sub(-1) == "\n"
+  end))
+  MiniTest.expect.equality(nvim.json.decode(witness), {
+    v = 2,
+    type = "gate_use",
+    controller_id = string.rep("01", 16),
+    operation_id = string.rep("02", 16),
+    gate_id = string.rep("03", 16),
+  })
   MiniTest.expect.equality(permission.respond({ outcome = { outcome = "cancelled" } }), false)
 end
 

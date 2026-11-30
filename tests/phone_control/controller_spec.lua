@@ -119,7 +119,9 @@ T["manages the native queue with the signed revision"] = function()
   request.request.expected_revision = 4
   local id = string.rep("a", 32)
   request.request.payload = "01" .. id .. "0002"
-  request.request.payload_hash = nvim.fn.sha256((request.request.payload:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end)))
+  request.request.payload_hash = nvim.fn.sha256((request.request.payload:gsub("..", function(pair)
+    return string.char(tonumber(pair, 16))
+  end)))
   controller.registration = { generation = string.rep("b", 32) }
   function session:queue_move(entry_id, position, revision, callback)
     MiniTest.expect.equality({ entry_id, position, revision }, { id, 2, 4 })

@@ -2004,13 +2004,13 @@ function Session:answer_phone(subject, revision, sequence, option_index, gate)
       and title:find("\0", 1, true) == nil
       and complete_options
   end
-  if pending == nil and not permission_answer then
-    return "not_sent", "stale_subject"
-  end
   if type(option_index) ~= "number" or option_index < 1 or option_index % 1 ~= 0 then
     return "not_sent", "stale_subject"
   end
-  if permission_answer then
+  if pending == nil then
+    if not permission_answer or permission_data == nil or permission == nil then
+      return "not_sent", "stale_subject"
+    end
     local selected = permission_data.options[option_index]
     local response = Permission.gates.select_response(selected)
     if
