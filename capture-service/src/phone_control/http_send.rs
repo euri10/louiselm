@@ -109,7 +109,6 @@ async fn reserve_for_send(
     let query_credential = credential.to_owned();
     let query_permit = permit.clone();
     let operation_id = request.operation_id.clone();
-    let action = request.action;
     let controller = request.controller_id.clone();
     let subject = request.subject_id.clone();
     let query_scope = VoiceOwnerScope {
@@ -155,16 +154,10 @@ async fn reserve_for_send(
         Ok(records
             .into_iter()
             .filter(|record| {
-                (record.outcome == ActionOutcome::Unknown
+                record.outcome == ActionOutcome::Unknown
                     && (record.identity.action != 51
                         || (record.identity.controller_id == controller
-                            && record.identity.subject_id == subject)))
-                    || (action == 3
-                        && record.identity.action == 3
-                        && matches!(
-                            record.outcome,
-                            ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }
-                        ))
+                            && record.identity.subject_id == subject))
             })
             .map(|record| record.identity)
             .collect())

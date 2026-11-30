@@ -1095,6 +1095,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
 
     for scenario in [
         "accepted",
+        "send_prior_accepted",
         "lost",
         "answer_accepted",
         "answer_lost",
@@ -1241,6 +1242,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             "independent"
                 | "dependent"
                 | "prior_completed"
+                | "send_prior_accepted"
                 | "answer_prior_accepted"
                 | "stop_prior_accepted"
         ) {
@@ -1252,6 +1254,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                     scenario,
                     "dependent"
                         | "prior_completed"
+                        | "send_prior_accepted"
                         | "answer_prior_accepted"
                         | "stop_prior_accepted"
                 ) {
@@ -1278,7 +1281,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 .unwrap();
             if matches!(
                 scenario,
-                "prior_completed" | "answer_prior_accepted" | "stop_prior_accepted"
+                "prior_completed"
+                    | "send_prior_accepted"
+                    | "answer_prior_accepted"
+                    | "stop_prior_accepted"
             ) {
                 let accepted = ActionOutcome::Accepted {
                     evidence: "a1".repeat(32),

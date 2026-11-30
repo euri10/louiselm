@@ -1327,11 +1327,7 @@ fn blocks_session_action(record: &ActionEvidence, identity: &ActionIdentity) -> 
             && record.identity.controller_id == identity.controller_id
             && record.identity.subject_id == identity.subject_id;
     }
-    if matches!(identity.action, 4 | 9) {
-        record.outcome == ActionOutcome::Unknown
-    } else {
-        blocks_prompt(record)
-    }
+    record.outcome == ActionOutcome::Unknown
 }
 
 pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {
