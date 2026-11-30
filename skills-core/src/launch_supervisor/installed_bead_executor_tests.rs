@@ -866,7 +866,10 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
         );
         command.env("LOUISELM_TEST_REVIEW_DECISION", &saved_review_decision);
         if send_coexistence {
-            assert_eq!(saved_review_decision, "pending");
+            assert!(matches!(
+                saved_review_decision.as_str(),
+                "pending" | "application_unknown"
+            ));
             command.env("LOUISELM_TEST_SEND_COEXIST", "1");
             command.env("LOUISELM_TEST_NVIM", &neovim);
             command.env(

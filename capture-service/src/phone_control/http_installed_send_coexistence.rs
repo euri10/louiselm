@@ -235,6 +235,72 @@ async fn checkpoint(root: &Path, name: &str) {
     }
 }
 
+async fn interrupt_application(root: &Path, result_id: &str) {
+    let saved = desktop_promotion("inspect", &json!({"result_id":result_id}));
+    let temporary = root.join("uncertain-request.tmp");
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec(&saved["result"]["request"]).unwrap(),
+    )
+    .unwrap();
+    std::fs::rename(temporary, root.join("uncertain-request.json")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !root.join("uncertain-ready").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "application fixture not published"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn assert_uncertain_guards(result_id: &str, approval: &str) {
+    for (verb, payload, message) in [
+        (
+            "commit",
+            json!({"result_id":result_id,"approval_digest":approval}),
+            "prior application exists; inspect saved result and local journals before retry",
+        ),
+        (
+            "discard",
+            json!({"result_id":result_id}),
+            "saved result unavailable; inspect before retry",
+        ),
+    ] {
+        let mut child = Command::new("/usr/local/lib/louiselm/current/bin/louiselm-control")
+            .args(["promotion", verb, "--json"])
+            .env("PATH", "/usr/local/lib/louiselm/current/bin:/usr/bin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&payload).unwrap())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success(), "{verb} unexpectedly succeeded");
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["message"], message);
+    }
+}
+
+fn assert_same_review(actual: &Value, before: &Value, uncertain: bool) {
+    assert_eq!(actual["type"], "saved_review", "{actual}");
+    assert_eq!(actual["result_id"], before["result_id"]);
+    assert_eq!(actual["run_id"], before["run_id"]);
+    if uncertain {
+        assert_eq!(actual["state"], "application_unknown", "{actual}");
+    } else {
+        assert_eq!(actual["file"], before["file"]);
+        assert_eq!(actual["revision"], before["revision"]);
+    }
+}
+
 fn owner(root: &Path, receiver: &str) -> ActionEvidence {
     let tls = root.join("louiselm/capture/tls");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -271,11 +337,16 @@ fn owner(root: &Path, receiver: &str) -> ActionEvidence {
 )]
 pub(super) async fn review(root: &Path) {
     let result_id = std::env::var("LOUISELM_TEST_REVIEW_RESULT").unwrap();
+    let uncertain =
+        std::env::var("LOUISELM_TEST_REVIEW_DECISION").as_deref() == Ok("application_unknown");
     let project =
         std::fs::canonicalize(std::env::var_os("LOUISELM_TEST_LUA_ROOT").unwrap()).unwrap();
     let run = RunStore::new(runs_root(root)).unwrap();
+    let original_run = run.run(RUN).unwrap();
+    assert_eq!(original_run.state, "active");
     let attention =
-        crate::AttentionStore::new(root.join("louiselm/workflow/attention"), Some(run)).unwrap();
+        crate::AttentionStore::new(root.join("louiselm/workflow/attention"), Some(run.clone()))
+            .unwrap();
     let projections: Vec<crate::BrokerProjection> =
         serde_json::from_slice(&std::fs::read(root.join("coexist-projection.json")).unwrap())
             .unwrap();
@@ -462,6 +533,9 @@ pub(super) async fn review(root: &Path) {
             1,
         )
     };
+    if uncertain {
+        interrupt_application(root, &result_id).await;
+    }
     let saved = post(
         &client,
         &phone.credential,
@@ -472,11 +546,24 @@ pub(super) async fn review(root: &Path) {
     assert_eq!(saved["type"], "saved_review", "{saved}");
     assert_eq!(saved["result_id"], result_id);
     assert_eq!(saved["run_id"], RUN);
-    assert_eq!(saved["producer_agent"], "agent");
-    assert_eq!(saved["file"]["path"], "review-pages.txt");
+    if uncertain {
+        assert_eq!(saved["state"], "application_unknown", "{saved}");
+    } else {
+        assert_eq!(saved["producer_agent"], "agent");
+        assert_eq!(saved["file"]["path"], "review-pages.txt");
+    }
     let inspected = desktop_promotion("inspect", &json!({"result_id":result_id}));
     assert_eq!(inspected["result"]["request"]["request_id"], result_id);
     assert_eq!(inspected["result"]["discarded"], false);
+    if uncertain {
+        assert_eq!(inspected["result"]["application"]["state"], "Unknown");
+        assert_eq!(inspected["result"]["application"]["granted_steps"], 1);
+        assert_eq!(inspected["result"]["application"]["completed_steps"], 0);
+        assert_uncertain_guards(
+            &result_id,
+            &std::env::var("LOUISELM_TEST_REVIEW_APPROVAL").unwrap(),
+        );
+    }
     let initial_attention = capture(root, &["attention", "list"]);
     assert!(
         initial_attention["items"]
@@ -501,6 +588,11 @@ pub(super) async fn review(root: &Path) {
     let removed = post(&client, &phone.credential, "request", &history(&phone, 4)).await;
     assert_eq!(removed["record"]["operation_id"], OPERATION);
     assert_eq!(removed["record"]["state"], "details_removed", "{removed}");
+    let duplicate = post(&client, &phone.credential, "request", &send).await;
+    assert!(
+        duplicate["record"]["state"] == "details_removed" || duplicate["code"] == "unauthenticated",
+        "duplicate Send must not be admitted: {duplicate}"
+    );
     let saved_after = post(
         &client,
         &phone.credential,
@@ -508,13 +600,19 @@ pub(super) async fn review(root: &Path) {
         &read_saved(&phone, 5),
     )
     .await;
-    assert_eq!(saved_after["file"], saved["file"]);
-    assert_eq!(saved_after["revision"], saved["revision"]);
+    assert_same_review(&saved_after, &saved, uncertain);
+    if uncertain {
+        assert_uncertain_guards(
+            &result_id,
+            &std::env::var("LOUISELM_TEST_REVIEW_APPROVAL").unwrap(),
+        );
+    }
     assert_eq!(
         desktop_promotion("inspect", &json!({"result_id":result_id})),
         inspected
     );
     assert_eq!(capture(root, &["attention", "list"]), initial_attention);
+    assert_eq!(run.run(RUN).unwrap(), original_run);
     assert_eq!(owner(root, &phone.receiver), native_owner);
     checkpoint(root, "after").await;
     println!("SEND_SAVED_AFTER_PASSED");
@@ -552,13 +650,22 @@ pub(super) async fn review(root: &Path) {
         &read_saved(&phone, 7),
     )
     .await;
-    assert_eq!(saved_restart["file"], saved["file"]);
-    assert_eq!(saved_restart["revision"], saved["revision"]);
+    assert_same_review(&saved_restart, &saved, uncertain);
+    if uncertain {
+        assert_uncertain_guards(
+            &result_id,
+            &std::env::var("LOUISELM_TEST_REVIEW_APPROVAL").unwrap(),
+        );
+    }
     assert_eq!(
         desktop_promotion("inspect", &json!({"result_id":result_id})),
         inspected
     );
     assert_eq!(capture(root, &["attention", "list"]), initial_attention);
+    assert_eq!(
+        RunStore::new(runs_root(root)).unwrap().run(RUN).unwrap(),
+        original_run
+    );
     assert_eq!(owner(root, &phone.receiver), native_owner);
     assert_eq!(
         PhoneSourceStore::open(phone_root(root).join("run-sources"))
@@ -571,5 +678,8 @@ pub(super) async fn review(root: &Path) {
     println!("SEND_SAVED_RESTART_PASSED");
     drop(server);
     println!("SEND_SAVED_COEXISTENCE_PASSED");
+    if uncertain {
+        println!("SAVED_REVIEW_INSTALLED_DECISION_APPLICATION_UNKNOWN");
+    }
     println!("SAVED_REVIEW_INSTALLED_HTTP_PASSED");
 }
