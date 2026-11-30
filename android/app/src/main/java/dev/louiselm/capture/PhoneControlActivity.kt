@@ -848,7 +848,7 @@ class PhoneControlActivity : Activity() {
         draftSources[key] = draft
         drafts.putIfAbsent(key, "")
         val selectedPage = page.copy(entries = listOf(entry), nextBefore = 0, settings = PhoneSessionSettings(),
-            currentPermission = null, currentInteractions = null, queue = null)
+            currentPermission = null, currentInteractions = null, queue = null, stopTurnId = null)
         draftContexts[key] = draftContexts[key].orEmpty() + PhoneDraftSelection(source, selectedPage)
         draftContextOffset = ((draftContexts[key].orEmpty().size - 1) / DRAFT_CONTEXT_PAGE_SIZE) * DRAFT_CONTEXT_PAGE_SIZE
         queueDraftSave(key)
@@ -3594,13 +3594,13 @@ class PhoneControlActivity : Activity() {
             }
             val refresh = result.refresh
             val page = refresh.page
-            if (previous != null && page.revision == previous.revision && (page.settings != previous.settings || page.currentPermission != previous.currentPermission || page.currentInteractions != previous.currentInteractions || page.queue != previous.queue)) {
+            if (previous != null && page.revision == previous.revision && (page.settings != previous.settings || page.currentPermission != previous.currentPermission || page.currentInteractions != previous.currentInteractions || page.queue != previous.queue || page.stopTurnId != previous.stopTurnId)) {
                 showFailure(PhoneControlOutcome.MALFORMED)
                 return@task
             }
             val unchanged = !older && !interaction && !refresh.missingOlder && previous != null && page.revision == previous.revision
             if (older) {
-                if (previous == null || page.revision != previous.revision || page.status != previous.status || page.settings != previous.settings || page.currentPermission != previous.currentPermission || page.currentInteractions != previous.currentInteractions || page.queue != previous.queue ||
+                if (previous == null || page.revision != previous.revision || page.status != previous.status || page.settings != previous.settings || page.currentPermission != previous.currentPermission || page.currentInteractions != previous.currentInteractions || page.queue != previous.queue || page.stopTurnId != previous.stopTurnId ||
                     page.entries.any { it.seq >= before } || (page.nextBefore != 0L && page.nextBefore >= before) ||
                     (page.entries.isNotEmpty() && previous.entries.isNotEmpty() &&
                         page.entries.last().seq >= previous.entries.first().seq)) {

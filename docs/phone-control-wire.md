@@ -802,7 +802,7 @@ the verifier never creates one. The controller still checks its own live
 controller, subject, project, Agent and state, and the receiver must check
 current grant, lease and replay state before delivery or admission.
 
-Success is the version-2 object `{v:2,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
+Success is the version-2 object `{v:2,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
 The receiver returns this same closed object over HTTPS after the final authority
 recheck. `revision` is nonzero and increases on any projected state/content
 change within the subject. Status is one of `starting`, `ready`, `admitting`,
@@ -811,6 +811,9 @@ change within the subject. Status is one of `starting`, `ready`, `admitting`,
 instead of a page. `next_before=0` means no older page; otherwise it is the
 exclusive sequence cursor. Sequence values are positive, unique, increasing
 within this subject, and never identify entries of a replacement subject.
+`stop_turn_id`, when present, identifies the exact active turn and is nonzero.
+It is current-only, absent when idle, and does not itself authorize an action.
+Saved pages discard it.
 `Settings` is exactly `{model:string,effort:string,mode:string}`. Each is the
 Agent-advertised current value's display name for the `model`, `thought_level`
 or `mode` category, respectively; boolean options show their name and value.

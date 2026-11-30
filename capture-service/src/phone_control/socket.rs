@@ -221,6 +221,8 @@ enum ReadResponse {
         operation_id: String,
         revision: u64,
         status: String,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        stop_turn_id: Option<String>,
         #[serde(default)]
         settings: Box<ReadSettings>,
         #[serde(default, deserialize_with = "deserialize_permission")]
@@ -596,6 +598,7 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
             operation_id,
             revision,
             status,
+            stop_turn_id,
             settings,
             current_permission,
             current_interactions,
@@ -623,6 +626,18 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                 || revision == 0
                 || revision > MAX_INTEGER
                 || !settings.valid()
+                || stop_turn_id.as_ref().is_some_and(|turn| {
+                    !matches!(fixed::<16>(turn), Ok(bytes) if bytes != [0; 16])
+                        || !matches!(
+                            status.as_str(),
+                            "admitting"
+                                | "preparing"
+                                | "prompting"
+                                | "running"
+                                | "waiting_permission"
+                                | "cancelling"
+                        )
+                })
                 || queue.as_ref().is_some_and(|queue| !queue.valid(complete))
                 || current_permission.as_ref().is_some_and(|permission| {
                     status != "waiting_permission"
@@ -3046,6 +3061,35 @@ mod tests {
                 Err(super::Refusal::Unavailable)
             );
         }
+    }
+
+    #[test]
+    fn session_page_accepts_only_a_well_formed_active_stop_target() {
+        let request: super::super::Request = serde_json::from_value(json!({
+            "grant_id":"04".repeat(16), "grant_revision":1, "period_id":"05".repeat(16),
+            "receiver_identity":"06".repeat(32), "controller_id":"01".repeat(16), "subject_id":"02".repeat(16),
+            "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
+            "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
+        })).unwrap();
+        let mut page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
+            "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"running",
+            "stop_turn_id":"aa".repeat(16),"entries":[],"next_before":0,"complete":true,
+            "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
+        assert_eq!(
+            super::validate_read_response(&serde_json::to_vec(&page).unwrap(), &request).unwrap(),
+            page
+        );
+        page["stop_turn_id"] = json!("not-a-turn");
+        assert_eq!(
+            super::validate_read_response(&serde_json::to_vec(&page).unwrap(), &request),
+            Err(super::Refusal::Unavailable)
+        );
+        page["stop_turn_id"] = json!("aa".repeat(16));
+        page["status"] = json!("ready");
+        assert_eq!(
+            super::validate_read_response(&serde_json::to_vec(&page).unwrap(), &request),
+            Err(super::Refusal::Unavailable)
+        );
     }
 
     #[test]

@@ -111,6 +111,14 @@ T["accepts a verified exact controller and current scoped Session"] = function()
   MiniTest.expect.equality(result.operation_id, operation_id)
 end
 
+T["exposes only the exact currently stoppable turn"] = function()
+  local target = string.rep("a", 32)
+  local controller, session, request = fixture({ status = "running", turn_id = target })
+  MiniTest.expect.equality(read(controller, request).stop_turn_id, target)
+  session.state.status = "ready"
+  MiniTest.expect.equality(read(controller, request).stop_turn_id, nil)
+end
+
 T["manages the native queue with the signed revision"] = function()
   local controller, session, request = fixture()
   request.type = "queue_move"

@@ -20,6 +20,8 @@ class PhoneOfflineCodecTest {
                 PhoneControlEntry.Plan(4, "id", "plan", true),
             ), 0, false, PhoneHistorySource("unverified", "unavailable", "present", true, true))
         assertEquals(page, parsePhoneControlReply(encodePhoneOfflinePage(page)))
+        val active = page.copy(status = "running", stopTurnId = "ab".repeat(16))
+        assertEquals(active.copy(stopTurnId = null), parsePhoneControlReply(encodePhoneOfflinePage(active)))
         assertThrows(IllegalArgumentException::class.java) {
             encodePhoneOfflinePage(page.copy(entries = page.entries.reversed()))
         }

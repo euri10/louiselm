@@ -57,4 +57,12 @@ class PhoneControlReplyTest {
             assertTrue(parse(bad) is PhoneControlReply.Failure)
         }
     }
+
+    @Test
+    fun activeStopTargetIsBoundedAndNeverAttachedToAnIdleSession() {
+        val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"running","stop_turn_id":"${"ab".repeat(16)}","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        assertEquals("ab".repeat(16), (parse(page) as PhoneControlReply.SessionPage).stopTurnId)
+        assertTrue(parse(page.replace("\"status\":\"running\"", "\"status\":\"ready\"")) is PhoneControlReply.Failure)
+        assertTrue(parse(page.replace("ab".repeat(16), "bad")) is PhoneControlReply.Failure)
+    }
 }

@@ -56,6 +56,20 @@ class PhoneControlPagesTest {
     }
 
     @Test
+    fun pagesAtOneRevisionCannotMixDifferentStopTargets() {
+        val newest = page(2, listOf(5, 6), 5).copy(status = "running", stopTurnId = "a".repeat(32))
+        val previous = page(1, listOf(1, 2)).copy(status = "running")
+        val mixed = reconcilePhoneSessionPages(newest, previous, 500,
+            { _, _, _ -> PhoneControlResult.Value(page(2, listOf(1, 2)).copy(status = "running", stopTurnId = "b".repeat(32))) },
+            { throw AssertionError("unexpected restart") })
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), mixed)
+        val same = reconcilePhoneSessionPages(newest, previous.copy(revision = 2), 500,
+            { _, _, _ -> throw AssertionError("unexpected older read") },
+            { throw AssertionError("unexpected restart") })
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), same)
+    }
+
+    @Test
     fun refreshRebuildsTheOldRangeAtTheNewRevision() {
         val calls = mutableListOf<Triple<Long, Long, Int>>()
         val result = reconcilePhoneSessionPages(page(2, listOf(5, 6), 5), page(1, listOf(1, 2)), 500,

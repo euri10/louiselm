@@ -28,6 +28,7 @@ internal sealed class PhoneControlReply {
         val currentPermission: PhoneCurrentPermission? = null,
         val currentInteractions: PhoneCurrentInteractions? = null,
         val queue: PhoneSessionQueue? = null,
+        val stopTurnId: String? = null,
     ) : PhoneControlReply()
     data class QueueResult(val controllerId: String, val subjectId: String, val operationId: String) : PhoneControlReply()
     data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String) : PhoneControlReply()
@@ -352,7 +353,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
             }
             "session_page" -> {
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
-                require(fields.keys.containsAll(required) && (fields.keys - required).all { it in setOf("settings", "current_permission", "current_interactions", "queue") })
+                require(fields.keys.containsAll(required) && (fields.keys - required).all { it in setOf("settings", "current_permission", "current_interactions", "queue", "stop_turn_id") })
                 val settings = if ("settings" in fields) {
                     val values = requireNotNull(fields["settings"]).wireObject()
                     values.wireKeys("model", "effort", "mode")
@@ -365,6 +366,9 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 require(revision > 0)
                 val status = string("status")
                 if (status !in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting", "running", "waiting_permission", "cancelling", "error")) throw UnsupportedReply()
+                val stopTurnId = if ("stop_turn_id" in fields) fields.wireHex("stop_turn_id", 16).also {
+                    require(it != "00".repeat(16) && status in setOf("admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling"))
+                } else null
                 val permission = if ("current_permission" in fields) {
                     require(status == "waiting_permission")
                     val value = requireNotNull(fields["current_permission"]).wireObject()
@@ -413,7 +417,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                     queue.active?.entry?.truncated != true && queue.replacement?.entry?.truncated != true))
                 PhoneControlReply.SessionPage(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16), revision,
                     status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
-                    queue)
+                    queue, stopTurnId)
             }
             "controller_list" -> {
                 keys("operation_id", "controllers", "next_after")

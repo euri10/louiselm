@@ -1405,6 +1405,20 @@ function Controller:read(line, callback)
                 subject.history_subject = page.subject
                 page.subject = nil
                 page.settings = nvim.deepcopy(subject.projection.settings)
+                if
+                  ({
+                    admitting = true,
+                    preparing = true,
+                    prompting = true,
+                    running = true,
+                    waiting_permission = true,
+                    cancelling = true,
+                  })[state_now.status]
+                  and hex_id(state_now.turn_id)
+                  and state_now.turn_id ~= string.rep("0", 32)
+                then
+                  page.stop_turn_id = state_now.turn_id
+                end
                 if type(subject.session.queue_inspect) == "function" then
                   page.queue = Projection.queue(subject.session:queue_inspect())
                   local queue = page.queue
