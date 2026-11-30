@@ -455,6 +455,60 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   MiniTest.expect.equality(session:queue_inspect().replacement.entry.display_text, replacement_text)
   MiniTest.expect.equality(#session:queue_inspect().entries, 20)
   MiniTest.expect.equality(session:queue_inspect().paused, true)
+
+  local removed
+  assert(session:queue_cancel(veto_entry, session:queue_inspect().revision, function(changed)
+    removed = changed
+  end))
+  assert(nvim.wait(6000, function()
+    return removed ~= nil
+  end))
+  assert(removed)
+  local queued_phone = session:queue_inspect().entries[2]
+  MiniTest.expect.equality(queued_phone.display_text, text)
+  local moved
+  assert(session:queue_move(queued_phone.id, 1, session:queue_inspect().revision, function(changed)
+    moved = changed
+  end))
+  assert(nvim.wait(6000, function()
+    return moved ~= nil
+  end))
+  assert(moved)
+  local continued
+  assert(session:queue_continue(session:queue_inspect().revision, function(changed)
+    continued = changed
+  end))
+  assert(nvim.wait(6000, function()
+    return continued ~= nil and nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
+  end))
+  assert(continued)
+  MiniTest.expect.equality(dispatched, veto_target)
+  local queued_commit = {
+    v = 2,
+    type = "queued_commit",
+    controller_id = controller_id,
+    subject_id = subject,
+    operation_id = queued_phone.id,
+    gate_id = string.rep("1f", 16),
+    remaining_ms = 5000,
+    grant_id = send.request.grant_id,
+    grant_revision = send.request.grant_revision,
+    receiver_identity = send.request.receiver_identity,
+  }
+  local forged = nvim.deepcopy(queued_commit)
+  forged.grant_id = string.rep("20", 16)
+  MiniTest.expect.equality(read(forged).code, "unavailable")
+  MiniTest.expect.equality(dispatched, veto_target)
+  MiniTest.expect.equality(read(queued_commit).type, "queued_dispatched")
+  assert(nvim.wait(6000, function()
+    return dispatched ~= veto_target
+  end))
+  MiniTest.expect.equality(session:queue_inspect().active.display_text, text)
+  local already_dispatched = dispatched
+  peer:close()
+  nvim.wait(25)
+  MiniTest.expect.equality(session:inspect().turn_id, already_dispatched)
+  assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
 end
 
 return T

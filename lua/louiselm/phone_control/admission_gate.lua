@@ -207,6 +207,30 @@ function M.registered_create(options)
   return setmetatable(gate, Gate), nil
 end
 
+---Bind a receiver-issued gate for a previously admitted phone queue entry.
+function M.registered_queued(options)
+  local gate, err = registered_connection(options)
+  if gate == nil or type(options.session) ~= "table" or type(options.origin) ~= "table" then
+    return nil, err or "unavailable"
+  end
+  gate.session = options.session
+  gate.queue_origin = nvim.deepcopy(options.origin)
+  return setmetatable(gate, Gate), nil
+end
+
+---Consume the exact queued-entry gate immediately before the ACP transport write.
+function M.check_queued(gate, session, entry)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  return type(entry) == "table"
+    and gate.session == session
+    and gate.operation_id == entry.id
+    and nvim.deep_equal(gate.queue_origin, entry.phone_origin)
+    and consume(gate)
+end
+
 ---Consume a creation gate at the registry construction boundary.
 ---@param gate table
 ---@param registry table

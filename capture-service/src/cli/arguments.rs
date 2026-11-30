@@ -99,6 +99,26 @@ pub(super) enum PhoneControl {
     Verify,
     /// Persist an exact native-owner action reservation or outcome.
     OwnerJournal,
+    /// Obtain a revocation-fenced permit for one previously admitted queue entry.
+    #[command(hide = true)]
+    DispatchQueued {
+        #[arg(long)]
+        controller_id: String,
+        #[arg(long)]
+        subject_id: String,
+        #[arg(long)]
+        entry_id: String,
+        #[arg(long)]
+        grant_id: String,
+        #[arg(long)]
+        grant_revision: u64,
+        #[arg(long)]
+        receiver_identity: String,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        agent: String,
+    },
     /// Remove archived details of one positively completed ordinary phone Send.
     RemoveActionDetails {
         #[arg(long)]

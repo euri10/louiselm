@@ -236,6 +236,23 @@ T["a replacement gate is one-use and cuttable after preparation"] = function()
   MiniTest.expect.equality(Gate.check_replacement(gate, options.session, target, entry, operation), false)
 end
 
+T["a queued phone gate binds the entry and grant and is cuttable before dispatch"] = function()
+  local options, _, peer = fixture()
+  options.origin = { grant_id = string.rep("ab", 16), grant_revision = 2, receiver_identity = string.rep("cd", 32) }
+  local entry = { id = options.operation_id, phone_origin = nvim.deepcopy(options.origin) }
+  local gate = assert(Gate.registered_queued(options))
+  MiniTest.expect.equality(Gate.check_queued(gate, options.session, entry), true)
+  MiniTest.expect.equality(Gate.check_queued(gate, options.session, entry), false)
+  gate = assert(Gate.registered_queued(options))
+  local wrong = nvim.deepcopy(entry)
+  wrong.phone_origin.grant_revision = 3
+  MiniTest.expect.equality(Gate.check_queued(gate, options.session, wrong), false)
+  gate = assert(Gate.registered_queued(options))
+  peer:close()
+  nvim.wait(25)
+  MiniTest.expect.equality(Gate.check_queued(gate, options.session, entry), false)
+end
+
 T["a phone Stop is journaled before the guarded exact Session action"] = function()
   local options = fixture()
   local target = string.rep("ab", 16)

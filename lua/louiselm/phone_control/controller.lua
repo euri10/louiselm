@@ -721,6 +721,219 @@ local function action_commit(self, message, line, callback)
   })
 end
 
+local function queued_commit(self, message, line, callback)
+  local pending = self.queued_actions[message.operation_id]
+  local fields = {
+    v = true,
+    type = true,
+    controller_id = true,
+    subject_id = true,
+    operation_id = true,
+    gate_id = true,
+    remaining_ms = true,
+    grant_id = true,
+    grant_revision = true,
+    receiver_identity = true,
+  }
+  local count, seen = 0, {}
+  if line:find("\\", 1, true) then
+    callback(error_result("malformed"))
+    return
+  end
+  for name in line:gmatch('"([a-z_]+)"%s*:') do
+    if seen[name] then
+      callback(error_result("malformed"))
+      return
+    end
+    seen[name] = true
+  end
+  for name in pairs(message) do
+    if not fields[name] then
+      callback(error_result("malformed"))
+      return
+    end
+    count = count + 1
+  end
+  local remaining = message.remaining_ms
+  local origin = pending and pending.entry.phone_origin
+  if
+    count ~= 10
+    or message.v ~= 2
+    or not line:match('"v"%s*:%s*2%s*[,}]')
+    or pending == nil
+    or pending.authorized
+    or self.sessions[pending.subject.session] ~= pending.subject
+    or self.uncertain_sessions[pending.subject.session]
+    or self.registration ~= pending.registration
+    or message.controller_id ~= self.controller_id
+    or message.subject_id ~= pending.subject.id
+    or message.operation_id ~= pending.entry.id
+    or not hex_id(message.gate_id)
+    or message.gate_id == string.rep("0", 32)
+    or type(remaining) ~= "number"
+    or remaining <= 0
+    or remaining > 5000
+    or remaining % 1 ~= 0
+    or not line:match('"remaining_ms"%s*:%s*%d+%s*[,}]')
+    or type(origin) ~= "table"
+    or message.grant_id ~= origin.grant_id
+    or message.grant_revision ~= origin.grant_revision
+    or message.receiver_identity ~= origin.receiver_identity
+  then
+    callback(error_result("unavailable"))
+    return
+  end
+  local registration = pending.registration
+  local gate = AdmissionGate.registered_queued({
+    controller = registration.pipe,
+    receiver_process = registration.process,
+    clock = registration.clock,
+    started = pending.started,
+    remaining_ms = remaining,
+    payload_hash = nvim.fn.sha256("queued-phone:" .. pending.entry.id),
+    controller_id = message.controller_id,
+    operation_id = pending.entry.id,
+    gate_id = message.gate_id,
+    session = pending.subject.session,
+    origin = origin,
+  })
+  if gate == nil then
+    callback(error_result("unavailable"))
+    return
+  end
+  self.pending, pending.authorized = true, true
+  pending.deliver(gate, function(sent)
+    pending.settled = true
+    if self.generation == pending.generation and self.registration == pending.registration then
+      self.pending = false
+      callback(
+        sent and { v = 1, type = "queued_dispatched", operation_id = pending.entry.id } or error_result("unavailable")
+      )
+    end
+  end)
+end
+
+local function authorize_queued(self, subject, entry, deliver)
+  if
+    self.disposed
+    or self.registration == nil
+    or self.controller_id == nil
+    or subject.id == nil
+    or self.queued_actions[entry.id] ~= nil
+    or self.uncertain_sessions[subject.session]
+    or type(entry.phone_origin) ~= "table"
+  then
+    return false
+  end
+  local started = BootClock.sample(self.registration.clock)
+  if started == nil then
+    return false
+  end
+  local pending = {
+    entry = nvim.deepcopy(entry),
+    subject = subject,
+    registration = self.registration,
+    controller_id = self.controller_id,
+    subject_id = subject.id,
+    generation = self.generation,
+    started = started,
+    deliver = deliver,
+  }
+  self.queued_actions[entry.id] = pending
+  local function fail()
+    if self.queued_actions[entry.id] ~= pending then
+      return
+    end
+    self.queued_actions[entry.id] = nil
+    if not pending.authorized then
+      deliver(nil)
+    end
+  end
+  local state = subject.session:inspect()
+  nvim.uv.fs_realpath(state.working_dir, function(err, project)
+    nvim.schedule(function()
+      local current = subject.session:inspect()
+      if
+        err ~= nil
+        or type(project) ~= "string"
+        or self.disposed
+        or self.generation ~= pending.generation
+        or self.registration ~= pending.registration
+        or subject.id ~= pending.subject_id
+        or self.sessions[subject.session] ~= subject
+        or current.working_dir ~= state.working_dir
+        or current.agent ~= state.agent
+        or subject.session.owner.sessions[state.id] ~= subject.session
+      then
+        fail()
+        return
+      end
+      local origin = pending.entry.phone_origin
+      local argv = nvim.list_extend(nvim.deepcopy(self.service), {
+        "phone-control",
+        "dispatch-queued",
+        "--controller-id",
+        pending.controller_id,
+        "--subject-id",
+        pending.subject_id,
+        "--entry-id",
+        entry.id,
+        "--grant-id",
+        origin.grant_id,
+        "--grant-revision",
+        tostring(origin.grant_revision),
+        "--receiver-identity",
+        origin.receiver_identity,
+        "--project",
+        project,
+        "--agent",
+        state.agent,
+      })
+      local env = {}
+      for _, key in ipairs({
+        "PATH",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "LANG",
+        "LOUISELM_CAPTURE_CONFIG_DIR",
+        "LOUISELM_CAPTURE_DATA_DIR",
+        "LOUISELM_CAPTURE_STATE_DIR",
+      }) do
+        if nvim.env[key] ~= nil then
+          env[key] = nvim.env[key]
+        end
+      end
+      local spawned, process = pcall(
+        nvim.system,
+        argv,
+        { text = true, timeout = 10000, clear_env = true, env = env },
+        function(result)
+          nvim.schedule(function()
+            if self.queued_actions[entry.id] ~= pending then
+              return
+            end
+            if result.code ~= 0 or not pending.settled then
+              fail()
+            else
+              self.queued_actions[entry.id] = nil
+            end
+          end)
+        end
+      )
+      if not spawned or process == nil then
+        self.last_error = { code = "unavailable", cause = process }
+        fail()
+      else
+        pending.process = process
+      end
+    end)
+  end)
+  return true
+end
+
 local function allocate(self, subject, requested)
   local id, err = requested, nil
   if id == nil then
@@ -762,6 +975,9 @@ function Controller:attach(controller_id, registration)
     return false, refresh_error
   end
   for _, subject in pairs(self.sessions) do
+    if subject.session.phone_queue_authorizer == nil then
+      subject.session.phone_queue_authorizer = subject.queue_authorizer
+    end
     local id, err = allocate(self, subject)
     if id == nil then
       self:detach()
@@ -795,6 +1011,12 @@ function Controller:track(session)
     }
     subject.projection.revision = session.history.revision
     self.sessions[session] = subject
+    subject.queue_authorizer = function(entry, deliver)
+      return authorize_queued(self, subject, entry, deliver)
+    end
+    if session.phone_queue_authorizer == nil then
+      session.phone_queue_authorizer = subject.queue_authorizer
+    end
     if type(session.on) == "function" then
       subject.unsubscribe = session:on(function(event)
         if event.type == "config_options_changed" and session:inspect().status == "configuring" then
@@ -843,6 +1065,9 @@ function Controller:untrack(session)
   end
   if subject.unsubscribe ~= nil then
     subject.unsubscribe()
+  end
+  if session.phone_queue_authorizer == subject.queue_authorizer then
+    session.phone_queue_authorizer = nil
   end
   for _, id in ipairs(subject.identities or {}) do
     self.seen_subjects[id].session = nil
@@ -1020,6 +1245,10 @@ function Controller:read(line, callback)
   end
   if type(message) == "table" and message.type == "action_commit" then
     action_commit(self, message, line, callback)
+    return
+  end
+  if type(message) == "table" and message.type == "queued_commit" then
+    queued_commit(self, message, line, callback)
     return
   end
   if type(message) == "table" and message.type == "run_probe" then
@@ -1576,6 +1805,19 @@ function Controller:detach()
     subject.id = nil
     subject.history_subject = nil
   end
+  for id, queued in pairs(self.queued_actions) do
+    self.queued_actions[id] = nil
+    if not queued.authorized then
+      queued.deliver(nil)
+    end
+    if queued.process ~= nil then
+      local stopped, cause = pcall(queued.process.kill, queued.process, 15)
+      if not stopped then
+        self.last_error = { code = "unavailable", cause = cause }
+        failure = failure or "could not stop phone queue verifier"
+      end
+    end
+  end
   if self.process ~= nil then
     local process = self.process
     self.process = nil
@@ -1603,11 +1845,15 @@ function Controller:dispose()
     end
   end
   for _, subject in pairs(self.sessions) do
+    if subject.session.phone_queue_authorizer == subject.queue_authorizer then
+      subject.session.phone_queue_authorizer = nil
+    end
     if subject.unsubscribe ~= nil then
       subject.unsubscribe()
     end
   end
   self.sessions = {}
+  self.queued_actions = {}
   self.seen_subjects = {}
   self.seen_controllers = {}
   self.uncertain_sessions = {}
@@ -1638,6 +1884,7 @@ function M.new(options)
     runs = RunOwner.new(),
     subjects = {},
     actions = {},
+    queued_actions = {},
     uncertain_sessions = {},
     seen_subjects = {},
     seen_controllers = {},

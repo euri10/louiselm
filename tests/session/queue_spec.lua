@@ -101,6 +101,43 @@ T["phone work waits when its durable authority cannot be checked"] = function()
   MiniTest.expect.equality(queue.paused, true)
   MiniTest.expect.equality(queue.entries[1].phone_origin, origin)
   MiniTest.expect.equality(queue.entries[1].display_text, "phone text")
+  local restored = assert(require("louiselm.session.queue").restore(session, session.owner.queue_store, {
+    { queue_id = session.queue.id, state = queue },
+  }))
+  MiniTest.expect.equality(restored:inspect().entries[1].phone_origin, origin)
+  MiniTest.expect.equality(restored:inspect().paused, true)
+  MiniTest.expect.equality(restored:inspect().uncertain, true)
+end
+
+T["another Session progresses while phone queue authority is pending"] = function()
+  local api, first = fixture()
+  local second = assert(api:create_session("other", { cwd = nvim.fn.getcwd() }))
+  wait_for(function()
+    return second:inspect().status == "ready"
+  end)
+  first.queue = assert(require("louiselm.session.queue").new(first, first.owner.queue_store))
+  local pending, accepted
+  first.phone_queue_authorizer = function(_, deliver)
+    pending = deliver
+    return true
+  end
+  local origin = { grant_id = string.rep("01", 16), grant_revision = 1, receiver_identity = string.rep("02", 32) }
+  assert(first.queue:enqueue("phone text", nil, "phone text", {}, function(id)
+    accepted = id
+  end, origin))
+  wait_for(function()
+    return pending ~= nil and accepted ~= nil
+  end)
+  assert(admit(second, "independent desktop text"))
+  wait_for(function()
+    return second:inspect().current_turn == 1
+  end)
+  MiniTest.expect.equality(first:inspect().current_turn, 0)
+  assert(pending)(nil)
+  wait_for(function()
+    return first:queue_inspect().paused
+  end)
+  MiniTest.expect.equality(first:queue_inspect().entries[1].display_text, "phone text")
 end
 
 local function crash_editor(directory, settled, graceful, replacement_phase)

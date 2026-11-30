@@ -96,7 +96,24 @@ async fn register_write(
     (peer, id)
 }
 
+async fn admin_request(path: std::path::PathBuf, request: serde_json::Value) -> serde_json::Value {
+    let mut peer = tokio::net::UnixStream::connect(path).await.unwrap();
+    peer.write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    BufReader::new(&mut peer)
+        .read_line(&mut response)
+        .await
+        .unwrap();
+    serde_json::from_str(&response).unwrap()
+}
+
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The test keeps registration, distinct gates, and cutoff on one connection."
+)]
 async fn write_registration_binds_a_fresh_socket_and_cutoff() {
     let root = tempfile::tempdir().unwrap();
     let (_, generation, owner) = super::super::barrier::receiver_fixture(root.path());
@@ -155,6 +172,48 @@ async fn write_registration_binds_a_fresh_socket_and_cutoff() {
         registry.register_gate(&id, &operation, &gate, |_, _| Ok(())),
         Err(super::super::authority::Refusal::Unavailable)
     );
+    let queued_entry = "78".repeat(16);
+    let queued_gate = "9a".repeat(16);
+    let queued = serde_json::json!({"v":2,"type":"queued_commit","controller_id":id,
+        "subject_id":"ab".repeat(16),"operation_id":queued_entry,"gate_id":queued_gate,
+        "remaining_ms":5000,"grant_id":"cd".repeat(16),"grant_revision":1,
+        "receiver_identity":"ef".repeat(32)});
+    assert_eq!(
+        registry
+            .dispatch(&id, serde_json::to_vec(&queued).unwrap())
+            .await,
+        Err(super::super::authority::Refusal::Unavailable)
+    );
+    registry
+        .register_gate(&id, &queued_entry, &queued_gate, |_, _| Ok(()))
+        .unwrap();
+    let delivery = tokio::spawn({
+        let registry = Arc::clone(&registry);
+        let id = id.clone();
+        async move {
+            registry
+                .dispatch(&id, serde_json::to_vec(&queued).unwrap())
+                .await
+        }
+    });
+    line.clear();
+    BufReader::new(&mut peer)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
+        "queued_commit"
+    );
+    let witness = serde_json::json!({"v":2,"type":"gate_use","controller_id":id,
+        "operation_id":queued_entry,"gate_id":queued_gate});
+    peer.write_all(format!("{witness}\n{{\"v\":1,\"type\":\"queued_dispatched\"}}\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(
+        delivery.await.unwrap().unwrap(),
+        br#"{"v":1,"type":"queued_dispatched"}"#
+    );
     registry.replace_period_if(|| Ok(false), || Ok(())).unwrap();
     assert!(registry.write_capable(&id));
     registry.replace_period_if(|| Ok(true), || Ok(())).unwrap();
@@ -169,6 +228,172 @@ async fn write_registration_binds_a_fresh_socket_and_cutoff() {
     );
     task.abort();
     let _ = task.await;
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The test follows both authority cutoffs across actual gate registration and delivery."
+)]
+async fn queued_grant_gate_is_cut_before_disable_and_forget() {
+    use super::super::authority::{Authority, Scope};
+    use super::super::barrier_log::CutoffKind;
+    use crate::PairingRegistry;
+    use std::time::Instant;
+
+    for forget in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (receiver, generation, owner) = super::super::barrier::receiver_fixture(root.path());
+        let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+        let offer = pairing
+            .issue("https://127.0.0.1:7391", &receiver, 1_000, 10_000)
+            .unwrap();
+        let phone = pairing.consume(&offer.token, "fixture", 1_001).unwrap();
+        let authority =
+            Arc::new(Authority::open(&root.path().join("phone/grants"), &receiver).unwrap());
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/phone-control-v1.json"
+        ))
+        .unwrap();
+        let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let now = Instant::now();
+        let enrollment = authority.start(&phone.device_id, now, 1_000).unwrap();
+        authority
+            .submit(
+                &phone.device_id,
+                &enrollment.enrollment_id,
+                &enrollment.matching_code,
+                key,
+                now,
+            )
+            .unwrap();
+        let grant = authority
+            .approve(
+                &phone.device_id,
+                &enrollment.enrollment_id,
+                key,
+                Scope {
+                    projects: vec![root.path().to_str().unwrap().into()],
+                    agents: vec!["codex".into()],
+                    groups: vec!["operate_sessions".into()],
+                },
+                &[],
+                now,
+            )
+            .unwrap();
+        let path = root.path().join("controller.sock");
+        let capability = root.path().join("operator-capability");
+        let registry = Arc::new(ControllerRegistry::new(Some((generation.clone(), owner))));
+        let server = ControllerSocket::bind(&path, &capability, Arc::clone(&registry))
+            .await
+            .unwrap();
+        let token = std::fs::read_to_string(&capability).unwrap();
+        let task = tokio::spawn(server.serve());
+        let admin_path = root.path().join("admin.sock");
+        let admin = super::AdminSocket::bind(
+            &admin_path,
+            &capability,
+            authority.clone(),
+            pairing.clone(),
+            registry.clone(),
+        )
+        .await
+        .unwrap();
+        let admin_task = tokio::spawn(admin.serve());
+        let (mut peer, controller_id) = register_write(&path, &token, &generation, &registry).await;
+        let command = |entry: &str| {
+            serde_json::json!({"v":1,"type":"dispatch_queued",
+            "capability":token,"controller_id":controller_id,"subject_id":"11".repeat(16),
+            "entry_id":entry.repeat(16),"grant_id":grant.grant_id,"grant_revision":grant.grant_revision,
+            "receiver_identity":receiver,"project":root.path().to_str().unwrap(),"agent":"codex"})
+        };
+        let mut forged = command("12");
+        forged["capability"] = "forged".into();
+        assert_eq!(
+            admin_request(admin_path.clone(), forged).await["code"],
+            "unauthenticated"
+        );
+        let first = tokio::spawn(admin_request(admin_path.clone(), command("12")));
+        let mut line = String::new();
+        BufReader::new(&mut peer)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let commit: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(commit["type"], "queued_commit");
+        let parallel = tokio::spawn(admin_request(admin_path.clone(), command("14")));
+        let witness = serde_json::json!({"v":2,"type":"gate_use","controller_id":controller_id,
+            "operation_id":"12".repeat(16),"gate_id":commit["gate_id"]});
+        let result =
+            serde_json::json!({"v":1,"type":"queued_dispatched","operation_id":"12".repeat(16)});
+        peer.write_all(format!("{witness}\n{result}\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(first.await.unwrap(), result);
+        line.clear();
+        BufReader::new(&mut peer)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let parallel_commit: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parallel_commit["operation_id"], "14".repeat(16));
+        let parallel_witness = serde_json::json!({"v":2,"type":"gate_use","controller_id":controller_id,
+            "operation_id":"14".repeat(16),"gate_id":parallel_commit["gate_id"]});
+        let parallel_result =
+            serde_json::json!({"v":1,"type":"queued_dispatched","operation_id":"14".repeat(16)});
+        peer.write_all(format!("{parallel_witness}\n{parallel_result}\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(parallel.await.unwrap(), parallel_result);
+
+        let second = tokio::spawn(admin_request(admin_path, command("13")));
+        line.clear();
+        BufReader::new(&mut peer)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let commit: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(commit["type"], "queued_commit");
+        registry
+            .cutoff(
+                if forget {
+                    CutoffKind::Forget
+                } else {
+                    CutoffKind::Disable
+                },
+                &phone.device_id,
+                || {
+                    if forget {
+                        authority.forget(&pairing, &phone.device_id)
+                    } else {
+                        authority.disable(&phone.device_id)
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            peer.write_all(b"late witness\n").await.unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+        let outcome = second.await.unwrap();
+        assert_eq!(outcome["type"], "error");
+        assert!(outcome["code"] == "unavailable" || outcome["code"] == "stale_subject");
+        assert_eq!(
+            authority.authorize_queued(
+                &pairing,
+                &grant.grant_id,
+                grant.grant_revision,
+                &receiver,
+                root.path(),
+                "codex"
+            ),
+            Err(super::super::authority::Refusal::Revoked)
+        );
+        task.abort();
+        admin_task.abort();
+        let _ = task.await;
+        let _ = admin_task.await;
+    }
 }
 
 #[test]

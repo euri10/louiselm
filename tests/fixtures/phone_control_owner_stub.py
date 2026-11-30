@@ -6,6 +6,18 @@ import os
 import sys
 import time
 
+if len(sys.argv) > 2 and sys.argv[2] == "dispatch-queued":
+    directory = os.environ["LOUISELM_CAPTURE_STATE_DIR"]
+    with open(os.path.join(directory, "queue-helper-started"), "w", encoding="utf-8") as marker:
+        marker.write("started")
+    deadline = time.monotonic() + 8
+    while not os.path.exists(os.path.join(directory, "queue-helper-release")) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    print('{"v":1,"type":"queued_dispatched"}')
+    sys.exit(0)
+
 message = json.load(sys.stdin)
 if sys.argv[-1] == "verify":
     result = {"v": 1, "type": "verified"}

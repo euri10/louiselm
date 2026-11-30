@@ -62,6 +62,10 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field stop_pending? boolean A peer cancellation outcome is still outstanding.
 ---@field phone_gate? table Fresh phone authority for a pending replacement.
 ---@field phone_dispatch_done? fun(outcome: string) Replacement dispatch result.
+---@field phone_queue_gate? table Current one-use permit for ordinary phone work.
+---@field phone_queue_turn_id? string Exact admitted queued turn.
+---@field phone_queue_starting? boolean Queue prompt is publishing its new turn.
+---@field phone_queue_done? fun(sent: boolean) Complete the receiver permit request.
 ---@field disposal_callback? fun(error_message?: string)
 ---@field inspect fun(self: louiselm.session.Queue): louiselm.session.QueueState
 ---@field enqueue fun(self: louiselm.session.Queue, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), phone_origin?: table): boolean, string?
@@ -81,6 +85,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field replacement_authorized fun(self: louiselm.session.Queue, turn_id: string): boolean
 ---@field authorize_phone_replacement fun(self: louiselm.session.Queue, target: string, entry: string, operation: string, authority: table, gate: table, callback: fun(outcome: string)): boolean, string?
 ---@field record_stop fun(self: louiselm.session.Queue, target: string, status: string)
+---@field phone_queue_authorized fun(self: louiselm.session.Queue, turn_id: string): boolean
 
 local M = {}
 local Queue = {}
@@ -116,8 +121,15 @@ local function valid_phone_authority(value)
 end
 
 local function valid_phone_origin(value)
-  return type(value) == "table"
-    and type(value.grant_id) == "string"
+  if type(value) ~= "table" then
+    return false
+  end
+  for key in pairs(value) do
+    if key ~= "grant_id" and key ~= "grant_revision" and key ~= "receiver_identity" then
+      return false
+    end
+  end
+  return type(value.grant_id) == "string"
     and #value.grant_id == 32
     and value.grant_id:match("^[0-9a-f]+$") ~= nil
     and value.grant_id ~= string.rep("0", 32)
@@ -128,6 +140,7 @@ local function valid_phone_origin(value)
     and type(value.receiver_identity) == "string"
     and #value.receiver_identity == 64
     and value.receiver_identity:match("^[0-9a-f]+$") ~= nil
+    and value.receiver_identity ~= string.rep("0", 64)
 end
 
 ---@param session louiselm.session.Session
@@ -722,6 +735,27 @@ local function finish_phone_dispatch(self, outcome)
   end
 end
 
+local function finish_phone_queue(self, sent)
+  local callback = self.phone_queue_done
+  self.phone_queue_done, self.phone_queue_gate, self.phone_queue_turn_id = nil, nil, nil
+  if callback ~= nil then
+    callback(sent)
+  end
+end
+
+---Recheck the original phone grant at the queued turn's transport boundary.
+function Queue:phone_queue_authorized(turn_id)
+  local entry = self.state.active
+  return self.phone_queue_turn_id == turn_id
+    and not self.stopped
+    and not self.pause_requested
+    and self.session.queue == self
+    and self.session.owner.sessions[self.session.state.id] == self.session
+    and entry ~= nil
+    and entry.phone_origin ~= nil
+    and PhoneAdmissionGate.check_queued(self.phone_queue_gate, self.session, entry)
+end
+
 local function cancellation_requested(self, target)
   enqueue_operation(self, function()
     local state = self:inspect()
@@ -1273,10 +1307,6 @@ pump = function(self)
   then
     return
   end
-  if self.state.entries[1].phone_origin ~= nil then
-    self:pause("phone queue authority requires review")
-    return
-  end
   local state = self:inspect()
   state.active = table.remove(state.entries, 1)
   state.active_status = "admitting"
@@ -1285,72 +1315,118 @@ pump = function(self)
     if err ~= nil or self.stopped then
       return
     end
-    if self.pause_requested then
-      local paused = self:inspect()
-      if #paused.entries < 20 then
-        table.insert(paused.entries, 1, paused.active)
-        paused.active, paused.active_status = nil, nil
-      else
-        paused.active_status = "not_sent"
-      end
-      paused.paused = true
-      paused.reason = paused.reason or "queue stopped before dispatch"
-      paused.revision = paused.revision + 1
-      commit(self, paused)
-      return
-    end
     local entry = self.state.active
-    local turn_id, prompt_error = session:prompt(entry.prompt, function(result, turn_error)
-      if self.stopped then
+    local dispatch_started = false
+    local function dispatch(gate, done)
+      if dispatch_started or self.stopped or self.state.active == nil or self.state.active.id ~= entry.id then
+        if done ~= nil then
+          done(false)
+        end
         return
       end
-      enqueue_operation(self, function()
-        local completed = self:inspect()
-        local delivery_unknown = completed.active_status == "uncertain"
-          or (
-            turn_error ~= nil
-            and session.state.status == "error"
-            and session.recording_turn ~= nil
-            and session.recording_turn.dispatched
-          )
-        local not_sent = turn_error ~= nil
-          and not delivery_unknown
-          and (session.recording_turn == nil or not session.recording_turn.dispatched)
-        if delivery_unknown or not_sent then
-          completed.active_status = delivery_unknown and "uncertain" or "not_sent"
-          completed.uncertain = delivery_unknown
+      dispatch_started = true
+      if entry.phone_origin ~= nil and gate == nil then
+        local blocked = self:inspect()
+        if #blocked.entries < 20 then
+          table.insert(blocked.entries, 1, blocked.active)
+          blocked.active, blocked.active_status = nil, nil
         else
-          completed.active, completed.active_status, completed.active_turn_id = nil, nil, nil
-          self.current_turn_id = nil
+          blocked.active_status = "not_sent"
         end
-        if turn_error ~= nil or (type(result) == "table" and result.stopReason == "cancelled") then
-          completed.paused = true
-          completed.reason = turn_error or "turn cancelled"
-          self.pause_requested = true
+        blocked.paused = true
+        blocked.reason = "phone queue authority requires review"
+        blocked.revision = blocked.revision + 1
+        self.pause_requested = true
+        commit(self, blocked, function()
+          if done ~= nil then
+            done(false)
+          end
+        end)
+        return
+      end
+      if self.pause_requested then
+        local paused = self:inspect()
+        if #paused.entries < 20 then
+          table.insert(paused.entries, 1, paused.active)
+          paused.active, paused.active_status = nil, nil
+        else
+          paused.active_status = "not_sent"
         end
-        completed.revision = completed.revision + 1
-        commit(self, completed)
-      end)
-    end, entry.metadata, entry.display_text)
-    if turn_id == nil then
-      local unsent = self:inspect()
-      unsent.active_status, unsent.paused = "not_sent", true
-      unsent.reason = prompt_error or "queued prompt was not sent"
-      unsent.revision = unsent.revision + 1
-      self.pause_requested = true
-      commit(self, unsent)
-    else
-      self.current_turn_id = turn_id
-      enqueue_operation(self, function()
-        if self.state.active == nil or self.state.active.id ~= entry.id then
-          next_operation(self)
+        paused.paused = true
+        paused.reason = paused.reason or "queue stopped before dispatch"
+        paused.revision = paused.revision + 1
+        commit(self, paused, function()
+          if done ~= nil then
+            done(false)
+          end
+        end)
+        return
+      end
+      self.phone_queue_gate, self.phone_queue_done = gate, done
+      self.phone_queue_starting = gate ~= nil
+      local turn_id, prompt_error = session:prompt(entry.prompt, function(result, turn_error)
+        if self.stopped then
           return
         end
-        local admitting = self:inspect()
-        admitting.active_turn_id = turn_id
-        admitting.revision = admitting.revision + 1
-        commit(self, admitting)
-      end)
+        enqueue_operation(self, function()
+          local completed = self:inspect()
+          local delivery_unknown = completed.active_status == "uncertain"
+            or (
+              turn_error ~= nil
+              and session.state.status == "error"
+              and session.recording_turn ~= nil
+              and session.recording_turn.dispatched
+            )
+          local not_sent = turn_error ~= nil
+            and not delivery_unknown
+            and (session.recording_turn == nil or not session.recording_turn.dispatched)
+          if delivery_unknown or not_sent then
+            completed.active_status = delivery_unknown and "uncertain" or "not_sent"
+            completed.uncertain = delivery_unknown
+          else
+            completed.active, completed.active_status, completed.active_turn_id = nil, nil, nil
+            self.current_turn_id = nil
+          end
+          if turn_error ~= nil or (type(result) == "table" and result.stopReason == "cancelled") then
+            completed.paused = true
+            completed.reason = turn_error or "turn cancelled"
+            self.pause_requested = true
+          end
+          completed.revision = completed.revision + 1
+          commit(self, completed)
+        end)
+      end, entry.metadata, entry.display_text)
+      self.phone_queue_starting = false
+      if turn_id == nil then
+        local unsent = self:inspect()
+        unsent.active_status, unsent.paused = "not_sent", true
+        unsent.reason = prompt_error or "queued prompt was not sent"
+        unsent.revision = unsent.revision + 1
+        self.pause_requested = true
+        commit(self, unsent, function()
+          finish_phone_queue(self, false)
+        end)
+      else
+        self.current_turn_id = turn_id
+        enqueue_operation(self, function()
+          if self.state.active == nil or self.state.active.id ~= entry.id then
+            next_operation(self)
+            return
+          end
+          local admitting = self:inspect()
+          admitting.active_turn_id = turn_id
+          admitting.revision = admitting.revision + 1
+          commit(self, admitting)
+        end)
+      end
+    end
+    if entry.phone_origin ~= nil then
+      local authorize = session.phone_queue_authorizer
+      if type(authorize) ~= "function" or not authorize(entry, dispatch) then
+        dispatch(nil)
+      end
+    else
+      dispatch()
     end
   end)
 end
@@ -1407,7 +1483,11 @@ function Queue:observe(event)
       state.active_status = data.result == "dispatched" and "dispatched"
         or (data.result == "uncertain" and "uncertain" or "not_sent")
       state.revision = state.revision + 1
-      commit(self, state)
+      commit(self, state, function(err)
+        if self.phone_queue_turn_id == data.turn_id then
+          finish_phone_queue(self, err == nil and data.result == "dispatched")
+        end
+      end)
     end)
   elseif event.type == "turn_done" or (event.type == "state_changed" and event.data.status == "ready") then
     nvim.schedule(function()
@@ -1432,6 +1512,7 @@ function Queue:dispose(callback)
   end
   self.stopped = true
   finish_phone_dispatch(self, "unknown")
+  finish_phone_queue(self, false)
   self.pause_requested = true
   self.disposal_callback = callback
   local pending = self.operations

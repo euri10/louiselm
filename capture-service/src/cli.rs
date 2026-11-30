@@ -367,6 +367,22 @@ fn phone_control_admin_request(
     capability: &str,
 ) -> Result<(serde_json::Value, &'static str), CliError> {
     Ok(match command {
+        PhoneControl::DispatchQueued {
+            controller_id,
+            subject_id,
+            entry_id,
+            grant_id,
+            grant_revision,
+            receiver_identity,
+            project,
+            agent,
+        } => (
+            serde_json::json!({"v":1,"type":"dispatch_queued","capability":capability,
+                "controller_id":controller_id,"subject_id":subject_id,"entry_id":entry_id,
+                "grant_id":grant_id,"grant_revision":grant_revision,"receiver_identity":receiver_identity,
+                "project":project,"agent":agent}),
+            "queued_dispatched",
+        ),
         PhoneControl::RemoveActionDetails { operation_id } => (
             serde_json::json!({"v":1,"type":"remove_action_details","capability":capability,"operation_id":operation_id}),
             "action_details_removed",
@@ -1283,6 +1299,48 @@ fn configured_root(
 mod tests {
     use super::*;
     use crate::Transcriber;
+
+    #[test]
+    fn queued_dispatch_uses_the_owner_only_authority_request() {
+        let parsed = Cli::try_parse_from([
+            "louiselm-capture",
+            "phone-control",
+            "dispatch-queued",
+            "--controller-id",
+            "01",
+            "--subject-id",
+            "02",
+            "--entry-id",
+            "03",
+            "--grant-id",
+            "04",
+            "--grant-revision",
+            "5",
+            "--receiver-identity",
+            "06",
+            "--project",
+            "/workspace",
+            "--agent",
+            "codex",
+        ])
+        .expect("private queued dispatch command");
+        let command = parsed
+            .command
+            .and_then(|command| match command {
+                Command::PhoneControl { command } => Some(command),
+                _ => None,
+            })
+            .expect("phone-control command");
+        let (request, response) =
+            phone_control_admin_request(command, "operator-capability").expect("admin request");
+        assert_eq!(response, "queued_dispatched");
+        assert_eq!(
+            request,
+            serde_json::json!({"v":1,"type":"dispatch_queued","capability":"operator-capability",
+            "controller_id":"01","subject_id":"02","entry_id":"03","grant_id":"04","grant_revision":5,
+            "receiver_identity":"06","project":"/workspace","agent":"codex"})
+        );
+    }
 
     #[test]
     fn completed_phone_action_cleanup_is_an_explicit_desktop_command() {

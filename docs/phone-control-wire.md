@@ -391,6 +391,14 @@ refusal; retrying requires a fresh page. A Send received while the Session is
 busy is admitted to this queue by default, while Answer retains its question
 transition semantics.
 
+Phone-authored waiting entries retain their original grant identity with the
+computer-side queue. Before dispatch, the native owner obtains a one-use gate
+from the receiver's owner-only administration socket. The receiver checks that
+the same enrollment and scope still exist; it does not require or renew a
+phone working period. Disable or Forget cuts the gate, and unavailable or
+invalid authority leaves the entry paused for review. The gate is consumed at
+the native ACP transport boundary; neither client silently skips that entry.
+
 Action `9`, `stop_turn`, requires `operate_sessions` and carries
 `01 | turn_id:hex16` for the exact displayed turn. Its signed nonzero page
 revision and one-use gate bind the current controller, Session, authority and

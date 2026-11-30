@@ -93,6 +93,95 @@ fn owner_outcome_is_exact_and_does_not_invent_admission() {
 }
 
 #[test]
+fn queued_grant_outlives_phone_period_but_not_disable_or_forget() {
+    use crate::phone_control::authority::Scope;
+
+    for forget in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let receiver = "01".repeat(32);
+        let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+        let offer = pairing
+            .issue("https://127.0.0.1:7391", &receiver, 1_000, 10_000)
+            .unwrap();
+        let phone = pairing.consume(&offer.token, "fixture", 1_001).unwrap();
+        let service = Service::open(
+            &root.path().join("phone/grants"),
+            &receiver,
+            pairing.clone(),
+        )
+        .unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/phone-control-v1.json"
+        ))
+        .unwrap();
+        let grant = approve_scoped_grant(
+            &service,
+            &phone,
+            &fixture,
+            Scope {
+                projects: vec![root.path().to_str().unwrap().into()],
+                agents: vec!["codex".into()],
+                groups: vec!["operate_sessions".into()],
+            },
+        );
+        let check = |grant_id: &str, revision: u64, project: &std::path::Path, agent: &str| {
+            service
+                .authority
+                .authorize_queued(&pairing, grant_id, revision, &receiver, project, agent)
+        };
+        // No working period was opened: already admitted queue work does not renew or require one.
+        assert_eq!(
+            check(&grant.grant_id, grant.grant_revision, root.path(), "codex"),
+            Ok(())
+        );
+        assert_eq!(
+            check(&"09".repeat(16), grant.grant_revision, root.path(), "codex"),
+            Err(Refusal::Revoked)
+        );
+        assert_eq!(
+            check(
+                &grant.grant_id,
+                grant.grant_revision + 1,
+                root.path(),
+                "codex"
+            ),
+            Err(Refusal::Revoked)
+        );
+        assert_eq!(
+            check(
+                &grant.grant_id,
+                grant.grant_revision,
+                root.path(),
+                "foreign"
+            ),
+            Err(Refusal::OutOfScope)
+        );
+        let outside = tempfile::tempdir().unwrap();
+        assert_eq!(
+            check(
+                &grant.grant_id,
+                grant.grant_revision,
+                outside.path(),
+                "codex"
+            ),
+            Err(Refusal::OutOfScope)
+        );
+        if forget {
+            service
+                .authority
+                .forget(&pairing, &phone.device_id)
+                .unwrap();
+        } else {
+            service.authority.disable(&phone.device_id).unwrap();
+        }
+        assert_eq!(
+            check(&grant.grant_id, grant.grant_revision, root.path(), "codex"),
+            Err(Refusal::Revoked)
+        );
+    }
+}
+
+#[test]
 fn owner_preparation_is_bound_to_the_exact_connection_session_and_operation() {
     let controller = "11".repeat(16);
     let subject = "22".repeat(16);

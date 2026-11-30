@@ -4,11 +4,49 @@ use std::{path::Path, time::Instant};
 
 use super::{
     Authority, History, Proof, ReadPermit, Refusal, Request, elapsed_now, key, refusal,
-    validate_proof_shape, verify_proof,
+    require_paired, validate_proof_shape, verify_proof,
 };
 use crate::{PairingRegistry, phone_control::ActionIdentity};
 
 impl Authority {
+    /// Check the original enrollment without opening or renewing a phone period.
+    /// The caller must hold the receiver's admission barrier through gate registration.
+    pub(in crate::phone_control) fn authorize_queued(
+        &self,
+        pairing: &PairingRegistry,
+        grant_id: &str,
+        grant_revision: u64,
+        receiver: &str,
+        project: &Path,
+        agent: &str,
+    ) -> Result<(), Refusal> {
+        let state = self.lock()?;
+        let mut matching = state
+            .grants
+            .values()
+            .filter(|grant| grant.grant_id == grant_id);
+        let grant = matching.next().ok_or(Refusal::Revoked)?;
+        if matching.next().is_some()
+            || grant.grant_revision != grant_revision
+            || grant.receiver_identity != receiver
+            || receiver != self.receiver_identity
+            || !grant
+                .scope
+                .groups
+                .iter()
+                .any(|group| group == "operate_sessions")
+        {
+            return Err(Refusal::Revoked);
+        }
+        grant.require_approved_scope()?;
+        require_paired(pairing, &grant.device_id)?;
+        self.check_owner_scope(grant, project, agent)?;
+        if std::fs::canonicalize(project).map_err(|_| Refusal::Unavailable)? != project {
+            return Err(Refusal::Unavailable);
+        }
+        Ok(())
+    }
+
     pub(in crate::phone_control) fn finish_send_delivery(
         &self,
         permit: &ReadPermit,

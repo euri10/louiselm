@@ -196,6 +196,22 @@ struct ActionCommit {
     remaining_ms: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueuedCommit {
+    v: u64,
+    #[serde(rename = "type")]
+    kind: String,
+    controller_id: String,
+    subject_id: String,
+    operation_id: String,
+    gate_id: String,
+    remaining_ms: u64,
+    grant_id: String,
+    grant_revision: u64,
+    receiver_identity: String,
+}
+
 #[derive(Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct GateWitness {
@@ -205,6 +221,58 @@ struct GateWitness {
     controller_id: String,
     operation_id: String,
     gate_id: String,
+}
+
+fn dispatch_gate(
+    id: &str,
+    frame: &[u8],
+    kind: Option<&str>,
+) -> Result<Option<GateWitness>, Refusal> {
+    let (controller_id, operation_id, gate_id) = match kind {
+        Some("action_commit") => {
+            let commit: ActionCommit =
+                serde_json::from_slice(frame).map_err(|_| Refusal::Malformed)?;
+            if commit.v != 2
+                || commit.kind != "action_commit"
+                || commit.controller_id != id
+                || fixed::<16>(&commit.operation_id).is_err()
+                || fixed::<16>(&commit.gate_id).is_err()
+                || commit.gate_id == "00".repeat(16)
+                || !(1..=5000).contains(&commit.remaining_ms)
+            {
+                return Err(Refusal::Malformed);
+            }
+            (commit.controller_id, commit.operation_id, commit.gate_id)
+        }
+        Some("queued_commit") => {
+            let commit: QueuedCommit =
+                serde_json::from_slice(frame).map_err(|_| Refusal::Malformed)?;
+            if commit.v != 2
+                || commit.kind != "queued_commit"
+                || commit.controller_id != id
+                || fixed::<16>(&commit.subject_id).is_err()
+                || fixed::<16>(&commit.operation_id).is_err()
+                || fixed::<16>(&commit.gate_id).is_err()
+                || fixed::<16>(&commit.grant_id).is_err()
+                || fixed::<32>(&commit.receiver_identity).is_err()
+                || commit.grant_revision == 0
+                || commit.grant_revision > MAX_INTEGER
+                || commit.gate_id == "00".repeat(16)
+                || !(1..=5000).contains(&commit.remaining_ms)
+            {
+                return Err(Refusal::Malformed);
+            }
+            (commit.controller_id, commit.operation_id, commit.gate_id)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(GateWitness {
+        v: 2,
+        kind: "gate_use".into(),
+        controller_id,
+        operation_id,
+        gate_id,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1039,35 +1107,14 @@ impl ControllerRegistry {
                         | "queue_replace"
                         | "queue_continue"
                         | "action_commit"
+                        | "queued_commit"
                 )
             ) && !entry.gate_capable
             {
                 return Err(Refusal::Unavailable);
             }
         }
-        let gate = if kind.as_deref() == Some("action_commit") {
-            let commit: ActionCommit =
-                serde_json::from_slice(&frame).map_err(|_| Refusal::Malformed)?;
-            if commit.v != 2
-                || commit.kind != "action_commit"
-                || commit.controller_id != id
-                || fixed::<16>(&commit.operation_id).is_err()
-                || fixed::<16>(&commit.gate_id).is_err()
-                || commit.gate_id == "00".repeat(16)
-                || !(1..=5000).contains(&commit.remaining_ms)
-            {
-                return Err(Refusal::Malformed);
-            }
-            Some(GateWitness {
-                v: 2,
-                kind: "gate_use".into(),
-                controller_id: commit.controller_id,
-                operation_id: commit.operation_id,
-                gate_id: commit.gate_id,
-            })
-        } else {
-            None
-        };
+        let gate = dispatch_gate(id, &frame, kind.as_deref())?;
         let sender = {
             let mut attached = self.attached.lock().map_err(|_| Refusal::Unavailable)?;
             let entry = attached.get_mut(id).ok_or(Refusal::StaleSubject)?;
@@ -1085,6 +1132,7 @@ impl ControllerRegistry {
                         | "queue_replace"
                         | "queue_continue"
                         | "action_commit"
+                        | "queued_commit"
                 )
             ) && !entry.gate_capable
             {
@@ -1443,6 +1491,18 @@ impl AdminSocket {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AdminRequest {
+    DispatchQueued {
+        v: u64,
+        capability: String,
+        controller_id: String,
+        subject_id: String,
+        entry_id: String,
+        grant_id: String,
+        grant_revision: u64,
+        receiver_identity: String,
+        project: String,
+        agent: String,
+    },
     RemoveActionDetails {
         v: u64,
         capability: String,
@@ -1618,7 +1678,8 @@ impl AdminRequest {
 
     fn common(&self) -> (u64, &str, Option<&str>) {
         match self {
-            Self::RemoveActionDetails { v, capability, .. }
+            Self::DispatchQueued { v, capability, .. }
+            | Self::RemoveActionDetails { v, capability, .. }
             | Self::PublishPrepared { v, capability, .. }
             | Self::ListPrepared { v, capability, .. }
             | Self::InspectPrepared { v, capability, .. }
@@ -1750,6 +1811,8 @@ async fn serve_admin(
                 !uuid::Uuid::parse_str(device).is_ok_and(|id| id.to_string() == device)
             }) {
                 Err(Refusal::Malformed)
+            } else if matches!(request, AdminRequest::DispatchQueued { .. }) {
+                dispatch_queued(authority, pairing, controllers, request).await
             } else {
                 tokio::task::spawn_blocking(move || {
                     process_admin(
@@ -1771,6 +1834,92 @@ async fn serve_admin(
     let bytes = serde_json::to_vec(&response).map_err(io::Error::other)?;
     writer.write_all(&bytes).await?;
     writer.write_all(b"\n").await
+}
+
+async fn dispatch_queued(
+    authority: Arc<Authority>,
+    pairing: Arc<PairingRegistry>,
+    controllers: Arc<ControllerRegistry>,
+    request: AdminRequest,
+) -> Result<Value, Refusal> {
+    let AdminRequest::DispatchQueued {
+        controller_id,
+        subject_id,
+        entry_id,
+        grant_id,
+        grant_revision,
+        receiver_identity,
+        project,
+        agent,
+        ..
+    } = request
+    else {
+        return Err(Refusal::Malformed);
+    };
+    if [&controller_id, &subject_id, &entry_id, &grant_id]
+        .iter()
+        .any(|id| fixed::<16>(id).is_err() || *id == &"00".repeat(16))
+        || fixed::<32>(&receiver_identity).is_err()
+        || grant_revision == 0
+        || grant_revision > MAX_INTEGER
+        || !valid_string(&project)
+        || !valid_string(&agent)
+        || agent.is_empty()
+    {
+        return Err(Refusal::Malformed);
+    }
+    let gate_id = random_hex(16)?;
+    let started = Instant::now();
+    let registered = {
+        let controllers = controllers.clone();
+        let controller = controller_id.clone();
+        let entry = entry_id.clone();
+        let gate = gate_id.clone();
+        let grant = grant_id.clone();
+        let receiver = receiver_identity.clone();
+        tokio::task::spawn_blocking(move || {
+            controllers.register_gate(&controller, &entry, &gate, |_, _| {
+                authority.authorize_queued(
+                    &pairing,
+                    &grant,
+                    grant_revision,
+                    &receiver,
+                    Path::new(&project),
+                    &agent,
+                )
+            })
+        })
+        .await
+        .map_err(|_| Refusal::Unavailable)?
+    };
+    registered?;
+    let remaining =
+        5_000_u64.saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(5_000));
+    if remaining == 0 {
+        controllers.cut_controller(&controller_id)?;
+        return Err(Refusal::Unavailable);
+    }
+    let frame = serde_json::to_vec(
+        &json!({"v":2,"type":"queued_commit","controller_id":controller_id,
+        "subject_id":subject_id,"operation_id":entry_id,"gate_id":gate_id,"remaining_ms":remaining,
+        "grant_id":grant_id,"grant_revision":grant_revision,"receiver_identity":receiver_identity}),
+    )
+    .map_err(|_| Refusal::Unavailable)?;
+    let result = controllers
+        .dispatch(&controller_id, frame)
+        .await
+        .and_then(|bytes| {
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| Refusal::Unavailable)?;
+            if value == json!({"v":1,"type":"queued_dispatched","operation_id":entry_id}) {
+                Ok(value)
+            } else {
+                Err(Refusal::Unavailable)
+            }
+        });
+    if result.is_err() {
+        controllers.cut_controller(&controller_id)?;
+    }
+    result
 }
 
 #[expect(
@@ -1797,6 +1946,7 @@ fn process_admin(
         return Err(Refusal::Unauthenticated);
     }
     match request {
+        AdminRequest::DispatchQueued { .. } => Err(Refusal::Unavailable),
         AdminRequest::RemoveActionDetails { operation_id, .. } => {
             let store = evidence
                 .and_then(|value| value.as_ref().ok())
