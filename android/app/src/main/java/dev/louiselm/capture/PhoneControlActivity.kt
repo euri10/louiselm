@@ -68,8 +68,10 @@ private data class PhoneAnswerCard(
     val target: PhoneControlTarget, val revision: Long, val question: PhoneControlEntry.Question,
     val choices: RadioGroup, val button: Button,
 )
-private fun answerableQuestion(question: PhoneControlEntry.Question): Boolean =
-    !question.multiSelect && !question.truncated && question.question.isNotBlank() && question.options.size in 1..50 &&
+private fun answerableQuestion(question: PhoneControlEntry.Question, current: PhoneCurrentInteractions): Boolean =
+    // ponytail: current pages contain at most 50 rows; index request IDs if that limit grows.
+    !current.incomplete && current.entries.count { it is PhoneControlEntry.Question && it.requestId == question.requestId } == 1 &&
+        !question.multiSelect && !question.truncated && question.question.isNotBlank() && question.options.size in 1..50 &&
         question.options.all { it.label.isNotBlank() } && question.options.map { it.label }.distinct().size == question.options.size
 
 /** Owns the temporary working key and all callbacks that can expose the workspace. */
@@ -1821,7 +1823,7 @@ class PhoneControlActivity : Activity() {
         val answers = relatedAnswers()
         val notice = if (answerNoticeTarget == target) answerNotice else null
         val answerable = sessionPage?.currentInteractions?.let { current ->
-            !current.incomplete && current.entries.filterIsInstance<PhoneControlEntry.Question>().any(::answerableQuestion)
+            current.entries.filterIsInstance<PhoneControlEntry.Question>().any { answerableQuestion(it, current) }
         } == true && linkedRunSession == null
         val answerMessage = when {
             !answerStorageAvailable && reconciliationLoaded && answerable -> R.string.phone_answer_storage_unavailable
@@ -2421,8 +2423,9 @@ class PhoneControlActivity : Activity() {
         val page = sessionPage ?: return false
         if (!foreground || busy || showingOffline || showingDrafts || showingSelection || showingActionHistory ||
             showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
-            page.revision != card.revision || page.currentInteractions?.incomplete != false ||
-            page.currentInteractions.entries.none { it == card.question } ||
+            page.revision != card.revision || page.currentInteractions?.let { current ->
+                card.question in current.entries && answerableQuestion(card.question, current)
+            } != true ||
             period?.isActive(SystemClock.elapsedRealtime()) != true || !reconciliationLoaded || !answerStorageAvailable) return false
         return relatedAnswers().none { action ->
             when (actionEvidence[action.operationId]?.state) {
@@ -3446,13 +3449,13 @@ class PhoneControlActivity : Activity() {
         fun line(value: String) {
             conversation.addView(TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) })
         }
-        fun interaction(entry: PhoneControlEntry, currentComplete: Boolean = false) {
+        fun interaction(entry: PhoneControlEntry, current: PhoneCurrentInteractions? = null) {
             when (entry) {
                 is PhoneControlEntry.Question -> {
                     line(getString(R.string.phone_question, entry.seq, entry.question))
                     if (entry.multiSelect) line(getString(R.string.phone_question_multiple))
                     val selected = target
-                    if (currentComplete && selected != null && linkedRunSession == null && answerableQuestion(entry)) {
+                    if (current != null && selected != null && linkedRunSession == null && answerableQuestion(entry, current)) {
                         val choices = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
                         for (option in entry.options) choices.addView(RadioButton(this).apply {
                             id = View.generateViewId()
@@ -3506,7 +3509,7 @@ class PhoneControlActivity : Activity() {
             }
             page.currentInteractions?.let { current ->
                 line(getString(R.string.phone_current_interactions))
-                for (entry in current.entries) interaction(entry, !current.incomplete)
+                for (entry in current.entries) interaction(entry, current)
                 if (current.incomplete) line(getString(R.string.phone_interaction_incomplete))
             }
         }

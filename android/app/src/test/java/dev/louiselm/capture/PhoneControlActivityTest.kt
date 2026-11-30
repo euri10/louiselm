@@ -21,6 +21,7 @@ import java.time.Duration
 import java.util.concurrent.ExecutorService
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -512,6 +513,24 @@ class PhoneControlActivityTest {
             if (create) initialized = true
             if (initialized) secret else null
         })
+    }
+
+    private fun capturedQuestions(): List<PhoneControlEntry.Question> {
+        // Grok QA: proxy/sessions/01a15350-f134-71f0-bd33-d506e3bb2f50/log.jsonl:80.
+        // The projected sequences and the independent request below are synthetic.
+        val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
+            .map { File(it, "tests/fixtures/grok_ask_user_question.json") }.first { it.isFile }
+        val request = JSONObject(fixture.readText())
+        val questions = request.getJSONObject("params").getJSONArray("questions")
+        return (0 until questions.length()).map { index ->
+            val question = questions.getJSONObject(index)
+            val options = question.getJSONArray("options")
+            PhoneControlEntry.Question((index + 1).toLong(), request.get("id").toString(), question.getString("question"),
+                (0 until options.length()).map { optionIndex ->
+                    val option = options.getJSONObject(optionIndex)
+                    PhoneControlOption(option.getString("label"), option.optString("description", ""), option.optString("preview", ""))
+                }, question.getBoolean("multiSelect"), false)
+        }
     }
 
     @Test
@@ -1044,6 +1063,91 @@ class PhoneControlActivityTest {
         button(R.string.phone_refresh).performClick()
         repeat(3) { drainBackground() }
         assertReadOnly()
+    }
+
+    @Test
+    fun bundledQuestionsStayReadableAndOnlyIndependentQuestionCanBeAnswered() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val bundled = capturedQuestions()
+        assertEquals(listOf(false, true, false), bundled.map { it.multiSelect })
+        val independent = bundled.first().copy(seq = 4, requestId = "independent")
+        val entries = bundled + independent
+        PhoneScreenFixture.latest = entries
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(entries, false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+
+        val current = views(activity.window.decorView)
+            .dropWhile { (it as? TextView)?.text.toString() != activity.getString(R.string.phone_current_interactions) }
+            .drop(1)
+            .takeWhile { (it as? TextView)?.text.toString() != activity.getString(R.string.phone_history_heading) }
+            .toList()
+        for ((index, question) in bundled.withIndex()) {
+            val heading = activity.getString(R.string.phone_question, question.seq, question.question)
+            val next = entries[index + 1]
+            val nextHeading = activity.getString(R.string.phone_question, next.seq, next.question)
+            val questionViews = current.dropWhile { (it as? TextView)?.text.toString() != heading }.drop(1)
+                .takeWhile { (it as? TextView)?.text.toString() != nextHeading }
+            assertTrue("question $heading", current.any { it is TextView && it.isShown && it.text.toString() == heading })
+            assertTrue("bundled question has no controls", questionViews.none { it is RadioButton || it is Button })
+            for (option in question.options) {
+                val text = activity.getString(R.string.phone_option, option.label, option.description, option.preview)
+                val label = questionViews.filterIsInstance<TextView>().single { it.isShown && it.text.toString() == text }
+                assertFalse(label.performClick())
+            }
+        }
+        val answers = current.filterIsInstance<Button>().filter { it.isShown && it.text.toString() == activity.getString(R.string.phone_answer) }
+        assertEquals(1, answers.size)
+        assertFalse(answers.single().isEnabled)
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+        assertTrue(store.pendingForAdmission().isEmpty())
+
+        current.filterIsInstance<RadioButton>().single { it.text.toString().contains("Blue") }.performClick()
+        assertTrue(answers.single().isEnabled)
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+        answers.single().performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+        assertEquals(independent.seq to 1, PhoneScreenFixture.answered)
+        assertEquals(1, store.pendingForAdmission().size)
+    }
+
+    @Test
+    fun bundledQuestionsDoNotShowAnswerStorageWarning() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val bundled = capturedQuestions()
+        PhoneScreenFixture.latest = bundled
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(bundled, false)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(activity, { throw IOException("fixture unavailable") }))
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        assertFalse(hasText(R.string.phone_answer_storage_unavailable))
+
+        val entries = bundled + bundled.first().copy(seq = 4, requestId = "independent")
+        PhoneScreenFixture.latest = entries
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(entries, false)
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(hasText(R.string.phone_answer_storage_unavailable))
+        assertFalse(buttonText("Answer").isEnabled)
     }
 
     @Test
