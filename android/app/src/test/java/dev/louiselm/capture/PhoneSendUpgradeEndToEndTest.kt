@@ -134,7 +134,7 @@ class PhoneSendUpgradeEndToEndTest {
             controls().filterIsInstance<Button>().single { it.text == activity.getString(resource) }
         fun select(controls: () -> Sequence<View>, name: String) {
             val row = controls().filterIsInstance<Button>().single { it.text.toString().lineSequence().firstOrNull() == name }
-            chosenRow = row.text.toString()
+            chosenRow = row.contentDescription?.toString().orEmpty()
             row.performClick()
         }
         fun hasText(activity: PhoneControlActivity, controls: () -> Sequence<View>, resource: Int) =
@@ -145,6 +145,7 @@ class PhoneSendUpgradeEndToEndTest {
             button(activity, controls, R.string.phone_unlock).performClick(); drain()
             assertEquals(false, support.last())
             select(controls, "Phone Send target"); drain()
+            button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_draft_unlock).performClick(); drain()
             val input = controls().filterIsInstance<EditText>().single()
             input.setText(text); drain()
@@ -189,6 +190,7 @@ class PhoneSendUpgradeEndToEndTest {
         screen { activity, drain, controls ->
             button(activity, controls, R.string.phone_unlock).performClick(); drain()
             select(controls, "Second phone Session"); drain()
+            button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_draft_unlock).performClick(); drain()
             val oldInput = controls().filterIsInstance<EditText>().single()
             assertEquals(oldText, oldInput.text.toString())
@@ -235,6 +237,7 @@ class PhoneSendUpgradeEndToEndTest {
             assertEquals(true, support.last())
             assertEquals(oldIds.toSet(), unavailableHistory)
             select(controls, "Phone Send target"); drain()
+            button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_draft_unlock).performClick(); drain()
             val input = controls().filterIsInstance<EditText>().single()
             input.setText(oldText); drain()

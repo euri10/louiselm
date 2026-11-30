@@ -179,6 +179,7 @@ class PhoneSendEndToEndTest {
                 drain()
                 if (historyProof != null) {
                     originalHistory = null
+                    button(R.string.phone_tools_more).performClick()
                     assertTrue(button(R.string.phone_action_history).performClick())
                     drain()
                     val record = requireNotNull(originalHistory) { "original action missing from signed history" }
@@ -227,6 +228,7 @@ class PhoneSendEndToEndTest {
                     assertTrue("reconnected phone must read original evidence", reconciled)
                     rows(selectedName).single().performClick()
                     drain()
+                    button(R.string.phone_tools_more).performClick()
                     button(R.string.phone_draft_unlock).performClick()
                     drain()
                     controls().filterIsInstance<EditText>().single().setText(text)
@@ -240,7 +242,7 @@ class PhoneSendEndToEndTest {
                     button(R.string.phone_sessions).performClick()
                     drain()
                     val other = rows(otherName).single()
-                    chosenRow = other.text.toString()
+                    chosenRow = other.contentDescription?.toString().orEmpty()
                     other.performClick()
                     drain()
                     val input = controls().filterIsInstance<EditText>().single()
@@ -256,9 +258,10 @@ class PhoneSendEndToEndTest {
                 }
                 assertEquals("second ready Session available", 1, rows(otherName).count())
                 val selected = rows(selectedName).single()
-                chosenRow = selected.text.toString()
+                chosenRow = selected.contentDescription?.toString().orEmpty()
                 selected.performClick()
                 drain()
+                button(R.string.phone_tools_more).performClick()
                 button(R.string.phone_draft_unlock).performClick()
                 drain()
                 val input = controls().filterIsInstance<EditText>().single()
@@ -317,6 +320,7 @@ class PhoneSendEndToEndTest {
                     assertEquals("locked workspace must not read action history", readsBefore, historyReads)
                     assertTrue(button(R.string.phone_unlock).performClick())
                     drain()
+                    button(R.string.phone_tools_more).performClick()
                     button(R.string.phone_draft_unlock).performClick()
                     drain()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
@@ -335,6 +339,7 @@ class PhoneSendEndToEndTest {
                     assertEquals("expired working period must not read action history", readsBefore, historyReads)
                     assertTrue(button(R.string.phone_unlock).performClick())
                     drain()
+                    button(R.string.phone_tools_more).performClick()
                     controls().filterIsInstance<Button>()
                         .singleOrNull { it.text == activity.getString(R.string.phone_draft_unlock) }?.performClick()
                     drain()
@@ -358,7 +363,7 @@ class PhoneSendEndToEndTest {
                     assertTrue(button(R.string.phone_sessions).performClick())
                     drain()
                     val current = rows(selectedName).single()
-                    chosenRow = current.text.toString()
+                    chosenRow = current.contentDescription?.toString().orEmpty()
                     assertTrue(current.performClick())
                     drain()
                 }

@@ -18,6 +18,12 @@
     <string name="phone_check">Check approval</string>
     <string name="phone_unlock">Unlock workspace</string>
     <string name="phone_lock">Lock workspace</string>
+    <string name="phone_tools_more">More tools</string>
+    <string name="phone_tools_less">Close tools</string>
+    <string name="phone_tools_show">Show workspace tools</string>
+    <string name="phone_tools_hide">Hide workspace tools</string>
+    <string name="phone_tools_expanded">Expanded</string>
+    <string name="phone_tools_collapsed">Collapsed</string>
     <string name="phone_busy">Contacting the paired receiver…</string>
     <string name="phone_auth_title">Unlock LouiseLM workspace</string>
     <string name="phone_auth_cancelled">Unlock cancelled. Workspace remains locked.</string>
@@ -121,7 +127,10 @@
     <string name="phone_send_review">The original was fenced without effect. Refresh this Session and review the instruction before sending again.</string>
     <string name="phone_send_fenced">The original was fenced without effect. Review the instruction before another explicit Send.</string>
     <string name="phone_no_sessions">No authorized live Sessions on this page.</string>
-    <string name="phone_session_row">%1$s\n%2$s · %3$s · %4$s\nController: %5$s\nSession: %6$s\n%7$s</string>
+    <string name="phone_session_row">%1$s\n%2$s · %3$s · %4$s</string>
+    <string name="phone_session_row_truncated">%1$s\n%2$s · %3$s · %4$s\nSome content was shortened.</string>
+    <string name="phone_session_row_description">%1$s\n%2$s · %3$s · %4$s\nController: %5$s\nSession: %6$s\n%7$s</string>
+    <string name="phone_session_identity">Controller: %1$s\nSession: %2$s</string>
     <string name="phone_load_older">Load older messages</string>
     <string name="phone_history_changed">Conversation updated. Load older messages again for the current snapshot.</string>
     <string name="phone_newer_omitted">Newer messages are outside this view. Refresh to return to the latest messages.</string>

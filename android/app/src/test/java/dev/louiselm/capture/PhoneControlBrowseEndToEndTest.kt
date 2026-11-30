@@ -72,11 +72,13 @@ class PhoneControlBrowseEndToEndTest {
             val refreshed = views(activity.window.decorView).filterIsInstance<Button>()
                 .filter { it.text.toString().contains("same") }.toList()
             assertEquals(2, refreshed.size)
-            val first = refreshed.single { it.text.toString().contains(subject) }
-            val firstRow = first.text.toString()
-            val secondRow = refreshed.single { it !== first }.text.toString()
+            val first = refreshed.single { it.contentDescription?.toString().orEmpty().contains(subject) }
+            val firstRow = first.contentDescription?.toString().orEmpty()
+            val secondRow = refreshed.single { it !== first }.contentDescription?.toString().orEmpty()
             first.performClick()
             repeat(2) { drain() }
+            views(activity.window.decorView).filterIsInstance<Button>()
+                .single { it.isShown && it.text.toString() == activity.getString(R.string.phone_tools_more) }.performClick()
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == activity.getString(R.string.phone_draft_unlock) }.performClick()
             repeat(8) { drain() }
@@ -94,7 +96,7 @@ class PhoneControlBrowseEndToEndTest {
                 .single { it.text.toString() == activity.getString(R.string.phone_sessions) }.performClick()
             repeat(2) { drain() }
             views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == secondRow }.performClick()
+                .single { it.contentDescription?.toString().orEmpty() == secondRow }.performClick()
             repeat(2) { drain() }
             assertEquals("", input.text.toString())
             assertNotEquals(firstMessage, message())
@@ -103,7 +105,7 @@ class PhoneControlBrowseEndToEndTest {
                 .single { it.text.toString() == activity.getString(R.string.phone_sessions) }.performClick()
             repeat(2) { drain() }
             views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == firstRow }.performClick()
+                .single { it.contentDescription?.toString().orEmpty() == firstRow }.performClick()
             repeat(2) { drain() }
             assertEquals("other phone draft", input.text.toString())
             assertEquals(firstMessage, message())
@@ -111,7 +113,7 @@ class PhoneControlBrowseEndToEndTest {
                 .single { it.text.toString() == activity.getString(R.string.phone_sessions) }.performClick()
             repeat(2) { drain() }
             views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == secondRow }.performClick()
+                .single { it.contentDescription?.toString().orEmpty() == secondRow }.performClick()
             repeat(2) { drain() }
             assertEquals("first phone draft", input.text.toString())
             views(activity.window.decorView).filterIsInstance<Button>()
@@ -133,8 +135,10 @@ class PhoneControlBrowseEndToEndTest {
                     .single { it.text.toString() == restored.getString(R.string.phone_unlock) }.performClick()
                 repeat(12) { drainRestored() }
                 views(restored.window.decorView).filterIsInstance<Button>()
-                    .single { it.text.toString() == secondRow }.performClick()
+                    .single { it.contentDescription?.toString().orEmpty() == secondRow }.performClick()
                 repeat(3) { drainRestored() }
+                views(restored.window.decorView).filterIsInstance<Button>()
+                    .single { it.isShown && it.text.toString() == restored.getString(R.string.phone_tools_more) }.performClick()
                 views(restored.window.decorView).filterIsInstance<Button>()
                     .single { it.text.toString() == restored.getString(R.string.phone_draft_unlock) }.performClick()
                 repeat(8) { drainRestored() }

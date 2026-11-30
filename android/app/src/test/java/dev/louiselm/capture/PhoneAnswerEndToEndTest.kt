@@ -170,7 +170,7 @@ class PhoneAnswerEndToEndTest {
             val displayed = views(activity.window.decorView).filterIsInstance<TextView>()
                 .filter { it.isShown }.joinToString(" | ") { it.text.toString() }
             assertTrue("Authorized Session row missing; failures=$failures; displayed: $displayed", row != null)
-            chosenRow = requireNotNull(row).text.toString()
+            chosenRow = requireNotNull(row).contentDescription?.toString().orEmpty()
             requireNotNull(row).performClick()
             repeat(12) { drain() }
             assertTrue(visible(activity.getString(R.string.phone_current_interactions)))

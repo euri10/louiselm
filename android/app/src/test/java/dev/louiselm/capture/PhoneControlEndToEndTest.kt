@@ -132,13 +132,15 @@ class PhoneControlEndToEndTest {
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
+                .single { it.isShown && it.text.toString() == phoneActivity.getString(R.string.phone_tools_more) }.performClick()
+            views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == phoneActivity.getString(R.string.phone_offline_unlock) }.performClick()
             repeat(8) { drain(phoneExecutor) }
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == phoneActivity.getString(R.string.phone_sessions) }.performClick()
             repeat(8) { drain(phoneExecutor) }
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
+                .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
             repeat(8) { drain(phoneExecutor) }
             val store = PhoneOfflineStore(File(app.filesDir, "phone-offline-v1"))
             val offlineKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -146,6 +148,8 @@ class PhoneControlEndToEndTest {
             assertTrue(store.readPage(copy.source, 0, offlineKey).entries
                 .any { it is PhoneControlEntry.Message && it.text == "fixture request" })
             assertEquals("unavailable", store.readPage(copy.source, 0, offlineKey).source.archive)
+            views(phoneActivity.window.decorView).filterIsInstance<Button>()
+                .single { it.isShown && it.text.toString() == phoneActivity.getString(R.string.phone_tools_more) }.performClick()
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == phoneActivity.getString(R.string.phone_offline_copies) }.performClick()
             repeat(2) { drain(phoneExecutor) }

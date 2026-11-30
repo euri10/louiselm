@@ -124,7 +124,8 @@ capture pairing alone does not grant workspace access.
 **Unlock workspace** asks Android once for a strong biometric or device credential
 to authenticate a fresh signing operation. The online workspace opens without
 automatically unlocking phone drafts or offline copies; use their separate unlock
-buttons when needed. Each local unlock asks Android to authenticate its own key.
+buttons under **More tools** when needed. Each local unlock asks Android to
+authenticate its own key.
 The workspace's temporary working key remains only in the app process and is
 discarded on screen lock, expiry, or screen destruction; switching briefly to
 another app retains it.
@@ -133,9 +134,12 @@ absolute limit. Disabling workspace access on the computer leaves capture pairin
 and recordings intact. Forgetting the phone also revokes pairing. To read a
 Session, enable `phone_control.enabled` in the owning Neovim and unlock the
 workspace. **Phone control** lists live Sessions in the approved project and
-Agent scope, even without Attention. Each row includes its current state and
-exact controller and Session identities; use **More Sessions** to continue a
-large list and **Refresh** to start again. Select a row to open that Session,
+Agent scope, even without Attention. The Session list appears first; **More tools**
+contains workspace tools such as Runs, drafts, and offline copies. **Refresh**
+and **Lock workspace** remain at the top. Each row shows the Session name,
+Agent, project and current state. Open a Session to see its full controller and
+Session IDs; screen readers can also read the IDs from the row. Use **More Sessions**
+to continue a large list and **Refresh** to start again. Select a row to open that Session,
 or enable Attention and tap its Session card. **Sessions** returns to the list.
 Disconnected or replaced controllers and disposed Sessions are unavailable;
 they never redirect to another Session. The conversation follows current
@@ -417,8 +421,15 @@ in `louiselm-qbr.9.9`.
   without clearing data, then start it cold with local stores locked. Tap
   **Unlock workspace**, authenticate successfully once, and confirm the Session
   list and available online controls are ready with no second system prompt.
-  Confirm the separate local unlock buttons remain available; authenticate them
-  only when checking their existing saved data. Do not send an instruction.
+  Open **More tools** and confirm the separate local unlock buttons remain available;
+  authenticate them only when checking their existing saved data. Do not send
+  an instruction.
+- Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the workspace
+  with two Sessions available. Confirm the Sessions are easy to find before
+  **Session choices**, **Refresh** and **Lock workspace** are easy to reach,
+  and **More tools** opens the other workspace tools. Confirm the rows are short,
+  then open each Session and check its full IDs. Record the installed APK/build
+  and your observations.
 - Session voice (`louiselm-qbr.12.22`): in the isolated QA app, record the APK
   build, original Session identity and each recording UUID. Check explicit Stop
   and screen lock while recording in both orders, then reopen offline after an

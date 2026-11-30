@@ -64,6 +64,7 @@ class PhoneRunLiveEndToEndTest {
             button(activity.getString(R.string.phone_unlock)).performClick()
             repeat(8) { drain() }
             ReflectionHelpers.setField(activity, "offlinePeriod", PhoneOfflinePeriod(ByteArray(32) { 7 }, SystemClock.elapsedRealtime()))
+            button(activity.getString(R.string.phone_tools_more)).performClick()
             button(activity.getString(R.string.phone_runs)).performClick()
             repeat(3) { drain() }
             val run = requireNotNull(System.getenv("LOUISELM_E2E_RUN_ID"))

@@ -57,7 +57,7 @@ class PhoneInteractionEndToEndTest {
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == text }
         fun openSession() {
             views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
+                .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
             repeat(3) { drain() }
         }
         try {

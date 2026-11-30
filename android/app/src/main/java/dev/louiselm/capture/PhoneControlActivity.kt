@@ -104,6 +104,10 @@ class PhoneControlActivity : Activity() {
     private lateinit var enableButton: Button
     private lateinit var checkButton: Button
     private lateinit var unlockButton: Button
+    private lateinit var introView: TextView
+    private lateinit var workspaceTools: LinearLayout
+    private lateinit var workspaceToolsButton: Button
+    private var workspaceToolsExpanded = false
     private lateinit var lockButton: Button
     private lateinit var refreshButton: Button
     private lateinit var sessionsButton: Button
@@ -474,7 +478,7 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun contentView(): ScrollView {
-        val padding = (24 * resources.displayMetrics.density).toInt()
+        val padding = (16 * resources.displayMetrics.density).toInt()
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(padding, padding, padding, padding)
@@ -483,8 +487,9 @@ class PhoneControlActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
         add(TextView(this).apply { text = getString(R.string.phone_title); textSize = 24f })
-        add(TextView(this).apply { text = getString(R.string.phone_intro); textSize = 16f })
-        statusView = TextView(this).apply { textSize = 18f; setPadding(0, padding, 0, padding) }
+        introView = TextView(this).apply { text = getString(R.string.phone_intro); textSize = 16f }
+        add(introView)
+        statusView = TextView(this).apply { textSize = 18f; setPadding(0, padding / 2, 0, padding / 2) }
         add(statusView)
         enableButton = Button(this).apply {
             text = getString(R.string.phone_enable)
@@ -501,31 +506,79 @@ class PhoneControlActivity : Activity() {
             setOnClickListener { withNetwork { prepareUnlock() } }
         }
         add(unlockButton)
+        val workspaceBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addBarButton(view: Button) {
+            view.isAllCaps = false
+            view.minWidth = 0
+            view.setPadding(padding / 4, 0, padding / 4, 0)
+            workspaceBar.addView(view, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        lockButton = Button(this).apply { text = getString(R.string.phone_lock); setOnClickListener { lockWorkspace() } }
+        addBarButton(lockButton)
+        refreshButton = Button(this).apply {
+            text = getString(R.string.phone_refresh)
+            setOnClickListener {
+                if (showingSelection) {
+                    selectionProject = null
+                    selectionAgent = null
+                    conversation.removeAllViews()
+                }
+                withNetwork {
+                    val selected = selectedPrepared
+                    if (showingSelection) refreshSelection()
+                    else if (showingRuns) readSelectedRun()
+                    else if (showingPrepared && selected != null) readPreparedDetail(selected)
+                    else if (showingPrepared) readPreparedPage()
+                    else if (showingActionHistory) readActionHistory()
+                    else if (target == null) readSessions() else readTarget()
+                }
+            }
+        }
+        addBarButton(refreshButton)
+        workspaceToolsButton = Button(this).apply {
+            setOnClickListener {
+                workspaceToolsExpanded = !workspaceToolsExpanded
+                renderWorkspaceTools(period?.isActive(SystemClock.elapsedRealtime()) == true)
+            }
+        }
+        addBarButton(workspaceToolsButton)
+        add(workspaceBar)
+        workspaceTools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun addTool(view: Button, action: () -> Unit) {
+            view.setOnClickListener {
+                workspaceToolsExpanded = false
+                renderWorkspaceTools(period?.isActive(SystemClock.elapsedRealtime()) == true)
+                action()
+            }
+            workspaceTools.addView(view, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }
         offlineUnlockButton = Button(this).apply {
             text = getString(R.string.phone_offline_unlock)
-            setOnClickListener { unlockOffline { unlocked -> if (unlocked) showOfflineCopies() } }
         }
-        add(offlineUnlockButton)
+        addTool(offlineUnlockButton) { unlockOffline { unlocked -> if (unlocked) showOfflineCopies() } }
         draftUnlockButton = Button(this).apply {
             text = getString(R.string.phone_draft_unlock)
-            setOnClickListener { unlockOffline(forDraft = true) { unlocked -> if (unlocked) loadDrafts() } }
         }
-        add(draftUnlockButton)
-        draftListButton = Button(this).apply { text = getString(R.string.phone_draft_list); setOnClickListener { clearSelection(); showDrafts() } }
-        add(draftListButton)
-        voiceListButton = Button(this).apply { text = getString(R.string.phone_voice_list); setOnClickListener { clearSelection(); showVoiceRecordings() } }
-        add(voiceListButton)
-        voiceArchiveButton = Button(this).apply { setText(R.string.phone_voice_archive); setOnClickListener { withNetwork { clearSelection(); showVoiceArchive() } } }
-        add(voiceArchiveButton)
+        addTool(draftUnlockButton) { unlockOffline(forDraft = true) { unlocked -> if (unlocked) loadDrafts() } }
+        draftListButton = Button(this).apply { text = getString(R.string.phone_draft_list) }
+        addTool(draftListButton) { clearSelection(); showDrafts() }
+        voiceListButton = Button(this).apply { text = getString(R.string.phone_voice_list) }
+        addTool(voiceListButton) { clearSelection(); showVoiceRecordings() }
+        voiceArchiveButton = Button(this).apply { setText(R.string.phone_voice_archive) }
+        addTool(voiceArchiveButton) { withNetwork { clearSelection(); showVoiceArchive() } }
+        offlineCopiesButton = Button(this).apply { text = getString(R.string.phone_offline_copies) }
+        addTool(offlineCopiesButton) { showOfflineCopies() }
+        runsButton = Button(this).apply { text = getString(R.string.phone_runs) }
+        addTool(runsButton) { withNetwork { clearSelection(); showRuns() } }
+        preparedButton = Button(this).apply { text = getString(R.string.phone_prepared) }
+        addTool(preparedButton) { withNetwork { clearSelection(); showPrepared() } }
+        actionHistoryButton = Button(this).apply { text = getString(R.string.phone_action_history) }
+        addTool(actionHistoryButton) { withNetwork { clearSelection(); readActionHistory() } }
+        add(workspaceTools)
         voicePlaybackStop = Button(this).apply { text = getString(R.string.phone_voice_stop_playback); setOnClickListener { stopVoicePlayback(); render() } }
         add(voicePlaybackStop)
-        lockButton = Button(this).apply { text = getString(R.string.phone_lock); setOnClickListener { lockWorkspace() } }
-        add(lockButton)
-        offlineCopiesButton = Button(this).apply {
-            text = getString(R.string.phone_offline_copies)
-            setOnClickListener { showOfflineCopies() }
-        }
-        add(offlineCopiesButton)
         offlineKeepButton = Button(this).apply {
             text = getString(R.string.phone_offline_keep)
             setOnClickListener { withNetwork { keepOffline() } }
@@ -558,40 +611,10 @@ class PhoneControlActivity : Activity() {
         add(offlineBudgetButton)
         sessionsButton = Button(this).apply { text = getString(R.string.phone_sessions); setOnClickListener { withNetwork { showSessions() } } }
         add(sessionsButton)
-        runsButton = Button(this).apply { text = getString(R.string.phone_runs); setOnClickListener { withNetwork { clearSelection(); showRuns() } } }
-        add(runsButton)
-        preparedButton = Button(this).apply { text = getString(R.string.phone_prepared); setOnClickListener { withNetwork { clearSelection(); showPrepared() } } }
-        add(preparedButton)
-        actionHistoryButton = Button(this).apply {
-            text = getString(R.string.phone_action_history)
-            setOnClickListener { withNetwork { clearSelection(); readActionHistory() } }
-        }
-        add(actionHistoryButton)
-        refreshButton = Button(this).apply {
-            text = getString(R.string.phone_refresh)
-            setOnClickListener {
-                if (showingSelection) {
-                    selectionProject = null
-                    selectionAgent = null
-                    conversation.removeAllViews()
-                }
-                withNetwork {
-                    val selected = selectedPrepared
-                    if (showingSelection) refreshSelection()
-                    else if (showingRuns) readSelectedRun()
-                    else if (showingPrepared && selected != null) readPreparedDetail(selected)
-                    else if (showingPrepared) readPreparedPage()
-                    else if (showingActionHistory) readActionHistory()
-                    else if (target == null) readSessions() else readTarget()
-                }
-            }
-        }
-        add(refreshButton)
         moreSessionsButton = Button(this).apply {
             text = getString(R.string.phone_more_sessions)
             setOnClickListener { withNetwork { readSessions(browsePage?.next) } }
         }
-        add(moreSessionsButton)
         moreRunsButton = Button(this).apply {
             text = getString(R.string.phone_more_runs)
             setOnClickListener { withNetwork { readRunPage(runPage?.nextAfter) } }
@@ -611,6 +634,7 @@ class PhoneControlActivity : Activity() {
         add(moreActionHistoryButton)
         conversation = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         add(conversation)
+        add(moreSessionsButton)
         answerStatus = TextView(this)
         add(answerStatus)
         sendStatus = TextView(this)
@@ -1527,7 +1551,10 @@ class PhoneControlActivity : Activity() {
             conversation.visibility = View.VISIBLE
             if (page.rows.isEmpty()) conversation.addView(TextView(this).apply { setText(R.string.phone_no_sessions) })
             for (row in page.rows.filterNot { it.summary.truncated }) conversation.addView(Button(this).apply {
+                isAllCaps = false
                 text = getString(R.string.phone_session_row, row.summary.name, row.summary.agent, row.summary.project,
+                    sessionState(row.summary.status))
+                contentDescription = getString(R.string.phone_session_row_description, row.summary.name, row.summary.agent, row.summary.project,
                     sessionState(row.summary.status), row.target.controllerId, row.target.subjectId, "")
                 setOnClickListener { voiceDestination = row; displayVoiceReview() }
             })
@@ -1771,6 +1798,16 @@ class PhoneControlActivity : Activity() {
         changingDraft = false
     }
 
+    private fun renderWorkspaceTools(unlocked: Boolean) {
+        if (!unlocked) workspaceToolsExpanded = false
+        workspaceTools.visibility = if (!unlocked || workspaceToolsExpanded) View.VISIBLE else View.GONE
+        workspaceToolsButton.visibility = if (unlocked) View.VISIBLE else View.GONE
+        workspaceToolsButton.isEnabled = !busy
+        workspaceToolsButton.setText(if (workspaceToolsExpanded) R.string.phone_tools_less else R.string.phone_tools_more)
+        workspaceToolsButton.contentDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_hide else R.string.phone_tools_show)
+        workspaceToolsButton.stateDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
+    }
+
     private fun render(message: Int? = null) {
         selectDraft()
         statusView.text = when {
@@ -1785,6 +1822,8 @@ class PhoneControlActivity : Activity() {
         val unlocked = period?.isActive(SystemClock.elapsedRealtime()) == true
         val offlineUnlocked = offlinePeriod?.isActive(SystemClock.elapsedRealtime()) == true
         val draftUnlocked = draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true && draftsReady
+        introView.visibility = if (unlocked) View.GONE else View.VISIBLE
+        renderWorkspaceTools(unlocked)
         val showComposer = foreground && !showingSelection && draftUnlocked && draftSource != null
         sendInput.visibility = if (showComposer) View.VISIBLE else View.GONE
         val currentDraftKey = if (draftReceiver != null && draftTarget != null) requireNotNull(draftReceiver) to requireNotNull(draftTarget) else null
@@ -3414,16 +3453,16 @@ class PhoneControlActivity : Activity() {
             render()
             conversation.removeAllViews()
             conversation.visibility = View.VISIBLE
-            conversation.addView(Button(this).apply {
-                setText(R.string.phone_selection)
-                setOnClickListener { withNetwork { showSelection() } }
-            })
+            conversation.addView(TextView(this).apply { setText(R.string.phone_sessions); textSize = 20f })
             if (page.rows.isEmpty()) {
                 conversation.addView(TextView(this).apply { text = getString(R.string.phone_no_sessions) })
             }
             for (row in page.rows) {
                 conversation.addView(Button(this).apply {
-                    text = getString(R.string.phone_session_row, row.summary.name, row.summary.agent,
+                    isAllCaps = false
+                    text = getString(if (row.summary.truncated) R.string.phone_session_row_truncated else R.string.phone_session_row,
+                        row.summary.name, row.summary.agent, row.summary.project, sessionState(row.summary.status))
+                    contentDescription = getString(R.string.phone_session_row_description, row.summary.name, row.summary.agent,
                         row.summary.project, sessionState(row.summary.status), row.target.controllerId, row.target.subjectId,
                         if (row.summary.truncated) getString(R.string.phone_truncated) else "")
                     setOnClickListener {
@@ -3441,6 +3480,10 @@ class PhoneControlActivity : Activity() {
                     }
                 })
             }
+            conversation.addView(Button(this).apply {
+                setText(R.string.phone_selection)
+                setOnClickListener { withNetwork { showSelection() } }
+            })
         }
     }
 
@@ -3627,6 +3670,7 @@ class PhoneControlActivity : Activity() {
                 else -> Unit // The validated current-state field admits only questions and plans.
             }
         }
+        if (!showingOffline) line(getString(R.string.phone_session_identity, page.controllerId, page.subjectId))
         line(getString(if (showingOffline) R.string.phone_saved_session_state else R.string.phone_session_state, sessionState(page.status)))
         if (!showingOffline) {
             fun value(text: String) = text.ifEmpty { getString(R.string.phone_setting_unavailable) }

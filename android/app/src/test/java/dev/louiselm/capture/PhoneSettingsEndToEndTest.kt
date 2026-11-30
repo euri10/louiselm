@@ -59,7 +59,7 @@ class PhoneSettingsEndToEndTest {
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.isShown && it.text.toString() == text }
         fun select(subject: String) {
-            views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains(subject) }.performClick()
+            views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
             repeat(3) { drain() }
         }
         try {

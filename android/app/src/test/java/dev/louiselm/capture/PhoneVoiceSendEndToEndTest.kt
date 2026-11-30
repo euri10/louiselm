@@ -138,10 +138,11 @@ class PhoneVoiceSendEndToEndTest {
             subject = target.getString("subject_id")
             controller = target.getString("controller_id")
             assertEquals("the current controller must support Send", true, ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period").sendSupported)
-            val row = controls().filterIsInstance<Button>().singleOrNull { it.text.toString().contains(subject) }
+            val row = controls().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains(subject) }
                 ?: error("Missing target $subject; buttons=${controls().filterIsInstance<Button>().map { it.text }.toList()}")
             row.performClick()
             drain()
+            button(R.string.phone_tools_more).performClick()
             button(R.string.phone_draft_unlock).performClick()
             drain()
             button(R.string.phone_voice_start).performClick()
@@ -197,12 +198,14 @@ class PhoneVoiceSendEndToEndTest {
             drainNext()
             nextButton(R.string.phone_unlock).performClick()
             drainNext()
+            nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_draft_unlock).performClick()
             drainNext()
             checkpoint("reunlock")
             val currentTarget = JSONObject(Files.readString(directory.resolve("target.json")))
             subject = currentTarget.getString("subject_id")
             controller = currentTarget.getString("controller_id")
+            nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_draft_list).performClick()
             drainNext()
             val savedRow = visible().filterIsInstance<Button>().singleOrNull { it.text.toString().contains("Phone Send target") }
@@ -210,7 +213,7 @@ class PhoneVoiceSendEndToEndTest {
             savedRow.performClick()
             nextButton(R.string.phone_draft_destination).performClick()
             drainNext()
-            val destination = visible().filterIsInstance<Button>().singleOrNull { it.text.toString().contains(subject) }
+            val destination = visible().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains(subject) }
                 ?: error("Missing destination $subject; buttons=${visible().filterIsInstance<Button>().map { it.text }.toList()}")
             destination.performClick()
             drainNext()
@@ -249,6 +252,7 @@ class PhoneVoiceSendEndToEndTest {
             checkpoint("finished")
             assertEquals(1, posts)
 
+            nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_voice_archive).performClick()
             drainNext()
             checkpoint("other-before")
@@ -260,7 +264,7 @@ class PhoneVoiceSendEndToEndTest {
             assertTrue(visible().filterIsInstance<TextView>().any { it.text.toString().contains("synthetic voice transcript") })
             nextButton(R.string.phone_voice_archive_choose).performClick()
             drainNext()
-            val other = visible().filterIsInstance<Button>().singleOrNull { it.text.toString().contains(subject) }
+            val other = visible().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains(subject) }
                 ?: error("Missing other Session $subject; buttons=${visible().filterIsInstance<Button>().map { it.text }.toList()}")
             other.performClick()
             drainNext()
@@ -271,7 +275,7 @@ class PhoneVoiceSendEndToEndTest {
             nextButton(R.string.phone_voice_archive_open).performClick()
             nextButton(R.string.phone_draft_destination).performClick()
             drainNext()
-            visible().filterIsInstance<Button>().single { it.text.toString().contains(subject) }.performClick()
+            visible().filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
             drainNext()
             val otherInput = visible().filterIsInstance<EditText>().single()
             assertEquals("synthetic voice transcript", otherInput.text.toString())

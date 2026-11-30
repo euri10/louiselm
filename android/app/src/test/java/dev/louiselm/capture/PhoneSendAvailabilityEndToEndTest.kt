@@ -97,6 +97,8 @@ class PhoneSendAvailabilityEndToEndTest {
                     assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
                         .any { it.text.toString().contains("fixture request") })
                     views(activity.window.decorView).filterIsInstance<Button>()
+                        .single { it.isShown && it.text.toString() == activity.getString(R.string.phone_tools_more) }.performClick()
+                    views(activity.window.decorView).filterIsInstance<Button>()
                         .single { it.text.toString() == activity.getString(R.string.phone_draft_unlock) }.performClick()
                     repeat(10) { drain() }
                 }
