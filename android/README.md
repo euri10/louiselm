@@ -146,11 +146,18 @@ and offers Refresh to return to the newest messages.
 The selected live Session also shows the Agent-confirmed Model, reasoning effort
 and access mode when advertised. Unavailable values are identified as such;
 these labels do not change Agent settings or LouiseLM permission policy.
-Current structured questions and plan reviews awaiting a desktop response appear
+Current structured questions and plan reviews awaiting a response appear
 above the conversation history, including offered options and available previews.
-Matching entry numbers identify them in the history. After a desktop response
-they remain readable there; saved offline copies
-never claim that a request is still current. This view does not answer them.
+For a complete current single-choice question in an ordinary Session, select one
+offered option and tap **Answer**. Read content permits viewing it; answering
+also requires Operate Sessions. The first valid phone or desktop response wins.
+Multiple-choice questions, incomplete questions and plan reviews remain read-only.
+Matching entry numbers identify questions in the history, where they remain after
+resolution; saved offline copies never claim that a request is still current.
+The phone retains the original Answer identity and checks it with fresh Read
+authority if the reply is interrupted. An unknown outcome is not resent; another
+attempt requires proof of no effect and a fence, followed by a fresh review.
+Owner acceptance confirms its local response, not delivery to the Agent.
 Background refresh does not extend the working period.
 **Session choices** shows the current enrolled projects and configured Agents
 for a selected Neovim, including when no Sessions are running. Choose a project

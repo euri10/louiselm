@@ -12,8 +12,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.RadioButton
 import android.widget.TextView
 import java.io.File
+import java.io.IOException
 import java.security.Signature
 import java.time.Duration
 import java.util.concurrent.ExecutorService
@@ -68,6 +70,8 @@ private object PhoneScreenFixture {
     var revision = 1L
     var liveSettings = PhoneSessionSettings()
     var latest = listOf<PhoneControlEntry>(PhoneControlEntry.Message(1, "assistant", "private session text", false))
+    var currentInteractions: PhoneCurrentInteractions? = null
+    var sessionStatus = "ready"
     var older = emptyList<PhoneControlEntry>()
     var latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false)
     var olderSource = latestSource
@@ -79,6 +83,10 @@ private object PhoneScreenFixture {
     var pairingBinding: String? = "fixture"
     var preUnlockOffline = true
     var sendCalls = 0
+    var answerCalls = 0
+    var answered: Pair<Long, Int>? = null
+    var answerOnMain = false
+    var answerOutcome = PhoneControlOutcome.UNAVAILABLE
     var sentText: String? = null
     var sendOutcome = PhoneControlOutcome.UNSUPPORTED
     var sendFailure: PhoneControlOutcome? = null
@@ -119,13 +127,15 @@ private object PhoneScreenFixture {
         selectionProjects = emptyList(); selectionAgents = emptyList()
         selectionInteractions.clear()
         preUnlockOffline = true
-        sendCalls = 0; sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
+        sendCalls = 0; answerCalls = 0; answered = null; answerOnMain = false; answerOutcome = PhoneControlOutcome.UNAVAILABLE
+        sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
         evidenceOperationIds.clear()
         preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
         runController = PhoneRunController.ABSENT; runLiveFailure = null; runLiveReads.clear(); runSessionReads.clear(); savedReads.clear()
         savedReadOnMain = false; savedFailure = null; savedState = null
         actionHistoryReads = 0; moreActionHistory = false; actionHistoryCursors.clear()
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
+        currentInteractions = null; sessionStatus = "ready"
         older = emptyList(); nextBefore = 0; olderNextBefore = 0; staleOlder = false; olderOutcome = null; readRequests.clear()
         latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false); olderSource = latestSource
     }
@@ -281,9 +291,9 @@ class PhoneScreenClientFixture {
         val source = if (before == 0L) PhoneScreenFixture.latestSource else PhoneScreenFixture.olderSource
         val complete = source.replay == "not_applicable" && source.redaction == "unknown" && !source.missing && !source.truncated
         return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "88".repeat(16),
-            PhoneScreenFixture.revision, "ready", if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
+            PhoneScreenFixture.revision, PhoneScreenFixture.sessionStatus, if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
             if (before == 0L) PhoneScreenFixture.nextBefore else PhoneScreenFixture.olderNextBefore, complete, source,
-            settings = PhoneScreenFixture.liveSettings))
+            settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions))
     }
 
     @Implementation(methodName = "readRunSession")
@@ -338,7 +348,7 @@ class PhoneScreenClientFixture {
 
     @Implementation(methodName = "sendPrompt")
     internal fun sendPrompt(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, text: String,
-        store: PendingPhoneActionStore, now: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean): PhoneControlResult<PhoneSendAttempt> {
+        store: PendingPhoneActionStore, now: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.sendFailure?.let { return PhoneControlResult.Failure(it) }
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
@@ -347,7 +357,7 @@ class PhoneScreenClientFixture {
         assertEquals(PendingReservation.NEW, store.reserve(request, draft))
         PhoneScreenFixture.sendCalls++
         PhoneScreenFixture.sentText = text
-        return PhoneControlResult.Value(PhoneSendAttempt(store.pending().single(), PhoneScreenFixture.sendOutcome))
+        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneScreenFixture.sendOutcome))
     }
 
     @Implementation(methodName = "readActionHistory")
@@ -364,6 +374,20 @@ class PhoneScreenClientFixture {
             if (state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) "66".repeat(32) else "",
             if (state in setOf(PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) "66".repeat(32) else "",
             if (state == PhoneActionState.COMPLETED) "66".repeat(32) else ""))
+    }
+
+    @Implementation(methodName = "answerQuestion")
+    internal fun answerQuestion(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, sequence: Long,
+        option: Int, store: PendingPhoneActionStore, now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
+            period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlAnswerPayload(sequence, option),
+            "98".repeat(16), revision, true, 4)
+        assertEquals(PendingReservation.NEW, store.reserve(request))
+        PhoneScreenFixture.answerOnMain = Looper.myLooper() == Looper.getMainLooper()
+        PhoneScreenFixture.answerCalls++
+        PhoneScreenFixture.answered = sequence to option
+        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneScreenFixture.answerOutcome))
     }
 }
 
@@ -478,6 +502,17 @@ class PhoneControlActivityTest {
         .single { it.text.toString() == text }
     private fun hasText(id: Int) = views(activity.window.decorView).filterIsInstance<TextView>()
         .any { it.text.toString() == activity.getString(id) }
+
+    private fun disposablePendingStore(): PendingPhoneActionStore {
+        val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
+        assertTrue(!snapshot.exists() || snapshot.delete())
+        val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        var initialized = false
+        return PendingPhoneActionStore(activity, { create ->
+            if (create) initialized = true
+            if (initialized) secret else null
+        })
+    }
 
     @Test
     fun coldWorkspaceUnlockRequestsOneAuthenticationAndLeavesLocalStoresLocked() {
@@ -927,6 +962,224 @@ class PhoneControlActivityTest {
         button(R.string.phone_refresh).performClick()
         repeat(2) { drain() }
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("remaining: 2") })
+    }
+
+    @Test
+    fun currentSingleChoiceRequiresSelectionAndRefreshClearsStaleChoice() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(1, "request-1", "Which color?", listOf(
+            PhoneControlOption("Red", "warm", ""), PhoneControlOption("Blue", "cool", "preview"),
+        ), false, false)
+        PhoneScreenFixture.latest = listOf(question)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        fun choices() = views(activity.window.decorView).filterIsInstance<RadioButton>().filter { it.isShown }.toList()
+        val answer = buttonText("Answer")
+        assertFalse(answer.isEnabled)
+        assertEquals(2, choices().size)
+        choices().single { it.text.toString().contains("Blue") }.performClick()
+        assertTrue(answer.isEnabled)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertFalse(buttonText("Answer").isEnabled)
+        assertTrue(choices().none { it.isChecked })
+
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(choices().isEmpty())
+        assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.isShown && it.text.toString() == "Answer" })
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("Which color?") })
+    }
+
+    @Test
+    fun incompleteAndMultipleChoiceQuestionsRemainReadOnly() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(1, "request-1", "Which color?", listOf(
+            PhoneControlOption("Red", "", ""), PhoneControlOption("Blue", "", ""),
+        ), true, false)
+        PhoneScreenFixture.latest = listOf(question)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        fun assertReadOnly() {
+            assertTrue(views(activity.window.decorView).filterIsInstance<RadioButton>().none { it.isShown })
+            assertTrue(views(activity.window.decorView).filterIsInstance<Button>().none { it.isShown && it.text.toString() == "Answer" })
+        }
+        assertReadOnly()
+        val single = question.copy(multiSelect = false)
+        PhoneScreenFixture.latest = listOf(single)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(single), true)
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertReadOnly()
+        assertTrue(hasText(R.string.phone_interaction_incomplete))
+        val ambiguous = single.copy(options = listOf(PhoneControlOption("Blue", "first", ""), PhoneControlOption("Blue", "second", "")))
+        PhoneScreenFixture.latest = listOf(ambiguous)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(ambiguous), false)
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertReadOnly()
+    }
+
+    @Test
+    fun answerIsDisabledWhenPendingIdentityCannotBeRead() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(1, "request-1", "Which color?", listOf(
+            PhoneControlOption("Blue", "", ""),
+        ), false, false)
+        PhoneScreenFixture.latest = listOf(question)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(activity, { throw IOException("fixture unavailable") }))
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        val choice = views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown }
+        assertFalse(choice.isEnabled)
+        assertFalse(buttonText("Answer").isEnabled)
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString().contains("pending Answer identities")
+        })
+    }
+
+    @Test
+    fun answerIsExplicitAndLostReplyReopensWithoutResending() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(12, "reusable-request", "Which color?", listOf(
+            PhoneControlOption("Red", "", ""), PhoneControlOption("Blue", "", ""),
+        ), false, false)
+        PhoneScreenFixture.latest = listOf(question)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.text.toString().contains("Blue") }.performClick()
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+        buttonText("Answer").performClick()
+        assertFalse(buttonText("Answer").isEnabled)
+        repeat(4) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+        assertEquals(12L to 2, PhoneScreenFixture.answered)
+        assertFalse(PhoneScreenFixture.answerOnMain)
+        assertEquals(1, PhoneScreenFixture.prompts)
+        assertEquals(4, store.pending().single().action)
+        assertTrue(hasText(R.string.phone_answer_unknown))
+        assertFalse(buttonText("Answer").isEnabled)
+
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+        assertTrue(PhoneScreenFixture.evidenceOperationIds.contains(store.pending().single().operationId))
+        assertFalse(PhoneScreenFixture.evidenceReadOnMain)
+        assertTrue(hasText(R.string.phone_answer_unknown))
+        assertFalse(buttonText("Answer").isEnabled)
+
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(3) { drainBackground() }
+        assertTrue(hasText(R.string.phone_answer_accepted))
+        assertFalse(buttonText("Answer").isEnabled)
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun queuedAnswerDoesNotOutliveTheUnlockedScreen() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(1, "request-1", "Which color?", listOf(
+            PhoneControlOption("Blue", "", ""),
+        ), false, false)
+        PhoneScreenFixture.latest = listOf(question)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown }.performClick()
+        buttonText("Answer").performClick()
+        screenOff()
+        drainBackground()
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+        assertEquals(emptyList<PendingPhoneAction>(), store.pendingForAdmission())
+    }
+
+    @Test
+    fun outOfScopeAnswerExplainsAccessAndKeepsOriginalIdentity() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.answerOutcome = PhoneControlOutcome.OUT_OF_SCOPE
+        val question = PhoneControlEntry.Question(1, "request-1", "Which color?", listOf(
+            PhoneControlOption("Blue", "", ""),
+        ), false, false)
+        PhoneScreenFixture.latest = listOf(question)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown }.performClick()
+        buttonText("Answer").performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(hasText(R.string.phone_answer_out_of_scope))
+        assertEquals(1, store.pending().size)
+        assertFalse(buttonText("Answer").isEnabled)
+        assertEquals(1, PhoneScreenFixture.answerCalls)
     }
 
     @Test

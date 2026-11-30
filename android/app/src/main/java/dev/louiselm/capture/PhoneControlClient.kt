@@ -33,7 +33,7 @@ internal data class PhoneRunSessionTarget(
     }
 }
 
-internal data class PhoneSendAttempt(val pending: PendingPhoneAction, val outcome: PhoneControlOutcome?)
+internal data class PhoneActionAttempt(val pending: PendingPhoneAction, val outcome: PhoneControlOutcome?)
 
 internal sealed class PhoneControlResult<out T> {
     data class Value<T>(val value: T) : PhoneControlResult<T>()
@@ -496,39 +496,65 @@ internal class PhoneControlClient(
         nowMs: Long,
         draft: PhoneSubmittedDraft? = null,
         maySend: () -> Boolean,
-    ): PhoneControlResult<PhoneSendAttempt> = guarded {
-        if (!period.isActive(nowMs)) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-        if (!maySend()) return@guarded unavailable()
-        val config = pairingStore.load() ?: return@guarded unavailable()
-        if (currentGrant(config) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        when (period.sendSupported) {
-            false -> return@guarded PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
-            null -> return@guarded unavailable()
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, expectedRevision, { phoneControlSendPayload(text) }, 3, pendingStore, nowMs, draft, maySend)
+    }
+
+    /**
+     * Sign and reserve one displayed choice before transport, off the main thread.
+     * [maySend] is rechecked around storage and network I/O. An attempted result retains
+     * its identity for Read reconciliation; it does not prove Agent receipt.
+     */
+    fun answerQuestion(
+        period: PhoneControlPeriod,
+        target: PhoneControlTarget,
+        expectedRevision: Long,
+        questionSequence: Long,
+        option: Int,
+        pendingStore: PendingPhoneActionStore,
+        nowMs: Long,
+        maySend: () -> Boolean,
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, expectedRevision, { phoneControlAnswerPayload(questionSequence, option) }, 4,
+            pendingStore, nowMs, null, maySend)
+    }
+
+    private fun submitAction(
+        period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, payload: () -> ByteArray, action: Int,
+        pendingStore: PendingPhoneActionStore, nowMs: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean,
+    ): PhoneControlResult<PhoneActionAttempt> {
+        if (!period.isActive(nowMs)) return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+        if (!maySend()) return unavailable()
+        val config = pairingStore.load() ?: return unavailable()
+        if (currentGrant(config) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+        if (action == 3) when (period.sendSupported) {
+            false -> return PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
+            null -> return unavailable()
             true -> Unit
         }
         val operationId = phoneControlHex(ByteArray(16).also { SecureRandom().nextBytes(it) })
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
-            period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlSendPayload(text),
-            operationId, expectedRevision, true, action = 3)
-        val signature = period.sign(request, nowMs) ?: return@guarded PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
-        if (pendingStore.reserve(request, draft) != PendingReservation.NEW) return@guarded unavailable()
+            period.grant.receiverIdentity, target.controllerId, target.subjectId, payload(),
+            operationId, expectedRevision, true, action = action)
+        val signature = period.sign(request, nowMs) ?: return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return unavailable()
+        if (pendingStore.reserve(request, draft) != PendingReservation.NEW) return unavailable()
         val pending = PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId,
             request.subjectId, request.action, request.payloadHash, request.grantId, request.grantRevision,
             request.periodId, request.expectedRevision, draft)
-        val attempt = PhoneSendAttempt(pending, PhoneControlOutcome.UNAVAILABLE)
-        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded PhoneControlResult.Value(attempt)
-        val currentConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Value(attempt)
-        if (currentGrant(currentConfig) != period.grant) return@guarded PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
+        val attempt = PhoneActionAttempt(pending, PhoneControlOutcome.UNAVAILABLE)
+        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return PhoneControlResult.Value(attempt)
+        val currentConfig = pairingStore.load() ?: return PhoneControlResult.Value(attempt)
+        if (currentGrant(currentConfig) != period.grant) return PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
         val reply = transport(currentConfig, "request", message("request").put("request", request.json(signature))) {
             maySend() && period.isActive(SystemClock.elapsedRealtime())
         }
-        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded PhoneControlResult.Value(attempt)
-        val finalConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Value(attempt)
-        if (currentGrant(finalConfig) != period.grant) return@guarded PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
+        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return PhoneControlResult.Value(attempt)
+        val finalConfig = pairingStore.load() ?: return PhoneControlResult.Value(attempt)
+        if (currentGrant(finalConfig) != period.grant) return PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
         val outcome = (reply as? PhoneControlReply.Failure)?.outcome
         if (reply is PhoneControlReply.Failure) refusal(reply)
-        PhoneControlResult.Value(PhoneSendAttempt(pending, outcome))
+        return PhoneControlResult.Value(PhoneActionAttempt(pending, outcome))
     }
 
     /** Inspect the original operation under current read authority without renewing the period. */

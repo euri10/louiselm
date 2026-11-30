@@ -61,12 +61,12 @@ internal class PendingPhoneActionStore(
     private val lock = context.applicationContext.getSharedPreferences("phone-action-pending-v1", Context.MODE_PRIVATE)
 
     /**
-     * Persist the exact Send request before transmission. NEW is evidence, not authority;
+     * Persist the exact Send or Answer before transmission. NEW is evidence, not authority;
      * EXISTING must never be resent. Refusals throw [PendingPhoneActionStoreException].
      */
     fun reserve(request: PhoneControlRequest, draft: PhoneSubmittedDraft? = null): PendingReservation = synchronized(lock) {
         val action = try {
-            require(request.action == 3)
+            require(request.action in 3..4 && (request.action == 3 || draft == null))
             PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId, request.subjectId,
                 request.action, request.payloadHash, request.grantId, request.grantRevision, request.periodId,
                 request.expectedRevision, draft).also(::validate)
@@ -87,6 +87,11 @@ internal class PendingPhoneActionStore(
     /** Read retained identities; a missing or damaged initialized store is unavailable. */
     fun pending(): List<PendingPhoneAction> = synchronized(lock) {
         load() ?: throw PendingPhoneActionStoreException(PendingPhoneActionFailure.UNAVAILABLE)
+    }
+
+    /** An uninitialized store has no local identities; damage remains unavailable, not an empty result. */
+    fun pendingForAdmission(): List<PendingPhoneAction> = synchronized(lock) {
+        load() ?: emptyList()
     }
 
     private fun load(): List<PendingPhoneAction>? {
@@ -201,7 +206,7 @@ private fun validate(action: PendingPhoneAction) {
     phoneControlHex(action.payloadHash, 32)
     action.draft?.let { phoneControlHex(it.id, 32); phoneControlHex(it.revision, 32) }
     require(action.action in 3..255 && action.grantRevision in 1..9_007_199_254_740_991L &&
-        action.expectedRevision in 0..9_007_199_254_740_991L)
+        action.expectedRevision in 0..9_007_199_254_740_991L && (action.draft == null || action.action == 3))
 }
 
 private fun encode(action: PendingPhoneAction): JSONObject = JSONObject()

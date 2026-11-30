@@ -27,6 +27,8 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -62,6 +64,13 @@ private data class PhoneReconciliation(
     val cleanup: Map<String, Boolean>,
 )
 private data class PhoneVoiceScan(val pending: Boolean, val filled: List<PhoneDraft>)
+private data class PhoneAnswerCard(
+    val target: PhoneControlTarget, val revision: Long, val question: PhoneControlEntry.Question,
+    val choices: RadioGroup, val button: Button,
+)
+private fun answerableQuestion(question: PhoneControlEntry.Question): Boolean =
+    !question.multiSelect && !question.truncated && question.question.isNotBlank() && question.options.size in 1..50 &&
+        question.options.all { it.label.isNotBlank() } && question.options.map { it.label }.distinct().size == question.options.size
 
 /** Owns the temporary working key and all callbacks that can expose the workspace. */
 class PhoneControlActivity : Activity() {
@@ -123,6 +132,10 @@ class PhoneControlActivity : Activity() {
     private lateinit var sendInput: EditText
     private lateinit var sendButton: Button
     private lateinit var sendStatus: TextView
+    private lateinit var answerStatus: TextView
+    private val answerCards = mutableListOf<PhoneAnswerCard>()
+    private var answerNotice: Int? = null
+    private var answerNoticeTarget: PhoneControlTarget? = null
     private var target: PhoneControlTarget? = null
     private var attentionNavigation = false
     private var attentionRunId: String? = null
@@ -209,6 +222,7 @@ class PhoneControlActivity : Activity() {
     private val actionEvidence = mutableMapOf<String, PhoneActionRecord>()
     private val reviewedFences = mutableSetOf<String>()
     private var reconciliationLoaded = false
+    private var answerStorageAvailable = false
     private var reconciliationCursor: String? = null
     private var sendNotice: Int? = null
     private var sendReview: AlertDialog? = null
@@ -371,6 +385,7 @@ class PhoneControlActivity : Activity() {
         stopVoicePlayback()
         foreground = false
         reconciliationLoaded = false
+        answerStorageAvailable = false
         handler.removeCallbacks(refreshPoll)
         handler.removeCallbacks(pinRefresh)
         handler.removeCallbacks(reconcilePoll)
@@ -383,6 +398,7 @@ class PhoneControlActivity : Activity() {
         sendInput.visibility = View.GONE
         sendButton.visibility = View.GONE
         sendStatus.visibility = View.GONE
+        answerStatus.visibility = View.GONE
         draftContextView.visibility = View.GONE
         draftDiscardButton.visibility = View.GONE
         draftDestinationButton.visibility = View.GONE
@@ -441,6 +457,7 @@ class PhoneControlActivity : Activity() {
         changingDraft = false
         openedPages = emptyList()
         conversation.removeAllViews()
+        answerCards.clear()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
         networkExecutor.shutdown()
@@ -585,6 +602,8 @@ class PhoneControlActivity : Activity() {
         add(moreActionHistoryButton)
         conversation = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         add(conversation)
+        answerStatus = TextView(this)
+        add(answerStatus)
         sendStatus = TextView(this)
         add(sendStatus)
         voiceDisclosure = TextView(this).apply { text = getString(R.string.phone_voice_route) }
@@ -1799,6 +1818,24 @@ class PhoneControlActivity : Activity() {
         sendButton.isEnabled = saved && unlocked && draftUnlocked && !showingDrafts && !busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
             reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
             linkedRunSession == null && sendInput.text.isNotEmpty() && sessionPage?.status == "ready" && target != null && !showingOffline && !showingActionHistory
+        val answers = relatedAnswers()
+        val notice = if (answerNoticeTarget == target) answerNotice else null
+        val answerable = sessionPage?.currentInteractions?.let { current ->
+            !current.incomplete && current.entries.filterIsInstance<PhoneControlEntry.Question>().any(::answerableQuestion)
+        } == true && linkedRunSession == null
+        val answerMessage = when {
+            !answerStorageAvailable && reconciliationLoaded && answerable -> R.string.phone_answer_storage_unavailable
+            answers.any { actionEvidence[it.operationId]?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED, PhoneActionState.FENCED_NO_EFFECT) } ->
+                notice ?: R.string.phone_answer_unknown
+            answers.any { actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reviewedFences } -> R.string.phone_answer_review
+            answers.any { actionEvidence[it.operationId]?.state == PhoneActionState.ACCEPTED || actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_answer_accepted
+            answers.isNotEmpty() -> R.string.phone_answer_fenced
+            else -> notice
+        }
+        answerStatus.visibility = if (foreground && unlocked && target != null && sessionPage != null && !showingOffline &&
+            !showingDrafts && !showingSelection && !showingActionHistory && !showingPrepared && !showingRuns && !showingVoice && answerMessage != null) View.VISIBLE else View.GONE
+        if (answerMessage != null) answerStatus.setText(answerMessage)
+        updateAnswerControls()
         enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
         unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && !unlocked) View.VISIBLE else View.GONE
@@ -2365,11 +2402,100 @@ class PhoneControlActivity : Activity() {
         val draftId = source?.let { draftStore.id(it) }
         val digest = sendDigest()
         return pendingActions.filter {
-            (draftId != null && it.draft?.id == draftId) ||
+            it.action == 3 && ((draftId != null && it.draft?.id == draftId) ||
                 (source != null && it.receiverIdentity == source.receiver && it.controllerId == source.target.controllerId &&
                     it.subjectId == source.target.subjectId) ||
                 (selected != null && it.receiverIdentity == receiver && it.controllerId == selected.controllerId && it.subjectId == selected.subjectId) ||
-                (digest != null && it.payloadHash == digest)
+                (digest != null && it.payloadHash == digest))
+        }
+    }
+
+    private fun relatedAnswers(): List<PendingPhoneAction> {
+        val selected = target ?: return emptyList()
+        val receiver = period?.grant?.receiverIdentity ?: return emptyList()
+        return pendingActions.filter { it.action == 4 && it.receiverIdentity == receiver &&
+            it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+    }
+
+    private fun answerAvailable(card: PhoneAnswerCard): Boolean {
+        val page = sessionPage ?: return false
+        if (!foreground || busy || showingOffline || showingDrafts || showingSelection || showingActionHistory ||
+            showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
+            page.revision != card.revision || page.currentInteractions?.incomplete != false ||
+            page.currentInteractions.entries.none { it == card.question } ||
+            period?.isActive(SystemClock.elapsedRealtime()) != true || !reconciliationLoaded || !answerStorageAvailable) return false
+        return relatedAnswers().none { action ->
+            when (actionEvidence[action.operationId]?.state) {
+                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
+                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.expectedRevision == card.revision
+                else -> true
+            }
+        }
+    }
+
+    private fun updateAnswerControls() {
+        for (card in answerCards) {
+            val available = answerAvailable(card)
+            for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
+            card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
+        }
+    }
+
+    private fun answerQuestion(card: PhoneAnswerCard) {
+        if (!card.button.isEnabled || !answerAvailable(card)) return
+        val current = period ?: return
+        val requested = card.target
+        val revision = card.revision
+        val sequence = card.question.seq
+        val option = (0 until card.choices.childCount).firstOrNull {
+            card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
+        }?.plus(1) ?: return
+        val pairing = PairingStore(applicationContext)
+        val binding = pairing.binding() ?: run {
+            lockWorkspace()
+            render(R.string.phone_unavailable)
+            return
+        }
+        answerNoticeTarget = requested
+        answerNotice = R.string.phone_answer_checking
+        reconciliationLoaded = false
+        answerStorageAvailable = false
+        task({ maySend ->
+            client.answerQuestion(current, requested, revision, sequence, option, pendingActionsStore,
+                SystemClock.elapsedRealtime()) {
+                foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome ->
+            if (!foreground) return@task
+            if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(outcome)
+                return@task
+            }
+            answerNotice = when (outcome) {
+                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
+                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
+                else -> R.string.phone_answer_unknown
+            }
+            render()
+            scheduleReconciliation(0)
+        }) { attempt, _ ->
+            busy = false
+            if (!foreground || period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            answerNotice = when (attempt.outcome) {
+                null -> R.string.phone_answer_checking
+                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
+                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
+                else -> R.string.phone_answer_unknown
+            }
+            if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(requireNotNull(attempt.outcome))
+                return@task
+            }
+            render()
+            scheduleReconciliation(0)
         }
     }
 
@@ -2472,6 +2598,7 @@ class PhoneControlActivity : Activity() {
         actionEvidence.clear()
         reviewedFences.clear()
         reconciliationLoaded = false
+        answerStorageAvailable = false
         reconciliationCursor = null
     }
 
@@ -2500,7 +2627,7 @@ class PhoneControlActivity : Activity() {
                 foreground && active(token) && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
             val pending = try {
-                if (mayContinue()) pendingActionsStore.pending().sortedBy { it.operationId } else null
+                if (mayContinue()) pendingActionsStore.pendingForAdmission().sortedBy { it.operationId } else null
             } catch (_: PendingPhoneActionStoreException) {
                 null
             }
@@ -2558,6 +2685,7 @@ class PhoneControlActivity : Activity() {
                     return@runOnUiThread
                 }
                 reconciliationLoaded = true
+                answerStorageAvailable = result.pending != null
                 if (result.pending != null) {
                     pendingActions = result.pending
                     reconciliationCursor = result.nextAfter
@@ -3299,7 +3427,7 @@ class PhoneControlActivity : Activity() {
             }
             if (interaction) openedPages = result.pages
             if (interaction) {
-                for (action in relatedPendingActions()) {
+                for (action in relatedPendingActions() + relatedAnswers()) {
                     if (actionEvidence[action.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT) reviewedFences.add(action.operationId)
                 }
             }
@@ -3314,15 +3442,32 @@ class PhoneControlActivity : Activity() {
 
     private fun displayPage(page: PhoneControlReply.SessionPage) {
         conversation.removeAllViews()
+        answerCards.clear()
         fun line(value: String) {
             conversation.addView(TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) })
         }
-        fun interaction(entry: PhoneControlEntry) {
+        fun interaction(entry: PhoneControlEntry, currentComplete: Boolean = false) {
             when (entry) {
                 is PhoneControlEntry.Question -> {
                     line(getString(R.string.phone_question, entry.seq, entry.question))
                     if (entry.multiSelect) line(getString(R.string.phone_question_multiple))
-                    for (option in entry.options) line(getString(R.string.phone_option, option.label, option.description, option.preview))
+                    val selected = target
+                    if (currentComplete && selected != null && linkedRunSession == null && answerableQuestion(entry)) {
+                        val choices = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+                        for (option in entry.options) choices.addView(RadioButton(this).apply {
+                            id = View.generateViewId()
+                            text = getString(R.string.phone_option, option.label, option.description, option.preview)
+                        })
+                        val answer = Button(this).apply { setText(R.string.phone_answer) }
+                        val card = PhoneAnswerCard(selected, page.revision, entry, choices, answer)
+                        answerCards.add(card)
+                        choices.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
+                        answer.setOnClickListener { withNetwork { answerQuestion(card) } }
+                        conversation.addView(choices)
+                        conversation.addView(answer)
+                    } else {
+                        for (option in entry.options) line(getString(R.string.phone_option, option.label, option.description, option.preview))
+                    }
                 }
                 is PhoneControlEntry.Plan -> line(getString(R.string.phone_plan, entry.seq, entry.text))
                 else -> Unit // The validated current-state field admits only questions and plans.
@@ -3361,7 +3506,7 @@ class PhoneControlActivity : Activity() {
             }
             page.currentInteractions?.let { current ->
                 line(getString(R.string.phone_current_interactions))
-                for (entry in current.entries) interaction(entry)
+                for (entry in current.entries) interaction(entry, !current.incomplete)
                 if (current.incomplete) line(getString(R.string.phone_interaction_incomplete))
             }
         }
@@ -3389,6 +3534,7 @@ class PhoneControlActivity : Activity() {
                 })
             }
         }
+        updateAnswerControls()
     }
 
     private fun queueState(status: String): String = getString(when (status) {
@@ -3443,6 +3589,7 @@ class PhoneControlActivity : Activity() {
         browsePage = null
         actionHistoryPage = null
         sessionPage = null
+        answerCards.clear()
         newerOmitted = false
         handler.removeCallbacks(refreshPoll)
         conversation.removeAllViews()
@@ -3504,6 +3651,9 @@ class PhoneControlActivity : Activity() {
         clearPrepared()
         resetReconciliation()
         sessionPage = null
+        answerCards.clear()
+        answerNotice = null
+        answerNoticeTarget = null
         newerOmitted = false
         historyChanged = false
         browsePage = null

@@ -128,7 +128,16 @@
     <string name="phone_current_permission">Current permission request: %1$s</string>
     <string name="phone_permission_option">Offered choice: %1$s</string>
     <string name="phone_permission_incomplete">Some permission information is unavailable or shortened.</string>
-    <string name="phone_current_interactions">Awaiting a desktop response</string>
+    <string name="phone_current_interactions">Awaiting a response</string>
+    <string name="phone_answer">Answer</string>
+    <string name="phone_answer_checking">Checking the original Answer with the Session owner.</string>
+    <string name="phone_answer_storage_unavailable">Cannot read pending Answer identities. Restore access and refresh before answering.</string>
+    <string name="phone_answer_unknown">The Answer outcome is unknown. Refresh and inspect action history; it will not be sent again automatically.</string>
+    <string name="phone_answer_retired">The question may no longer be current. Refresh the Session and inspect the original Answer in action history.</string>
+    <string name="phone_answer_out_of_scope">This grant cannot operate the Session. Inspect the original Answer in action history and request the required access.</string>
+    <string name="phone_answer_review">The original Answer was fenced without effect. Refresh the Session and review the current question.</string>
+    <string name="phone_answer_fenced">The original Answer was fenced without effect. Review the current question before answering.</string>
+    <string name="phone_answer_accepted">The Session owner recorded the previous Answer. Delivery to the Agent is not confirmed.</string>
     <string name="phone_interaction_incomplete">Some current question or plan information is unavailable or shortened.</string>
     <string name="phone_question_multiple">Multiple selections offered</string>
     <string name="phone_history_heading">Conversation history</string>

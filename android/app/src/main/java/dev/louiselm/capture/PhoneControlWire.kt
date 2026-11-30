@@ -79,6 +79,11 @@ internal fun phoneControlSendPayload(text: String): ByteArray {
     return byteArrayOf(1) + ByteArray(encoded.remaining()).also { encoded.get(it) }
 }
 
+internal fun phoneControlAnswerPayload(sequence: Long, option: Int): ByteArray {
+    require(sequence in 1..MAX_WIRE_INTEGER && option in 1..50) { "invalid Answer choice" }
+    return ByteBuffer.allocate(10).put(1).putLong(sequence).put(option.toByte()).array()
+}
+
 private fun ByteArrayOutputStream.field(value: String, size: Int) = write(phoneControlHex(value, size))
 private fun ByteArrayOutputStream.number(value: Long) {
     require(value in 0..MAX_WIRE_INTEGER) { "invalid wire integer" }
@@ -165,6 +170,14 @@ internal class PhoneControlRequest(
                     throw IllegalArgumentException("invalid Send text")
                 }
                 require(phoneControlSendPayload(text).contentEquals(this.payload)) { "invalid Send text" }
+            }
+            4 -> {
+                require(interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&
+                    subjectId != "00".repeat(16) && this.payload.size == 10 && this.payload[0].toInt() == 1) {
+                    "invalid Answer request"
+                }
+                val decoded = ByteBuffer.wrap(this.payload, 1, 9)
+                phoneControlAnswerPayload(decoded.long, decoded.get().toInt() and 0xff)
             }
             48, 49, 50 -> require(this.payload.size == 17 && this.payload.last().toInt() in 1..50 &&
                 expectedRevision == 0L && subjectId == "00".repeat(16) &&

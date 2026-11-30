@@ -157,6 +157,22 @@ class PendingPhoneActionStoreTest {
     }
 
     @Test
+    fun answerAdmissionReadsFreshAndRetainedIdentityButRefusesDamage() {
+        val store = PendingPhoneActionStore(context, keys)
+        assertEquals(emptyList<PendingPhoneAction>(), store.pendingForAdmission())
+        val answer = PhoneControlRequest("06".repeat(16), 1, "07".repeat(16), "02".repeat(32),
+            "03".repeat(16), "04".repeat(16), phoneControlAnswerPayload(12, 2), "01".repeat(16), 2, true, 4)
+        assertEquals(PendingReservation.NEW, store.reserve(answer))
+        assertEquals(4, PendingPhoneActionStore(context, keys).pendingForAdmission().single().action)
+        assertThrows(PendingPhoneActionStoreException::class.java) {
+            store.reserve(answer, PhoneSubmittedDraft("aa".repeat(32), "bb".repeat(32)))
+        }.also { assertEquals(PendingPhoneActionFailure.MALFORMED, it.reason) }
+        snapshot.writeText("damaged")
+        assertThrows(PendingPhoneActionStoreException::class.java) { store.pendingForAdmission() }
+            .also { assertEquals(PendingPhoneActionFailure.UNAVAILABLE, it.reason) }
+    }
+
+    @Test
     fun concurrentStoreInstancesPreserveEveryReservation() {
         val pool = Executors.newFixedThreadPool(4)
         try {
