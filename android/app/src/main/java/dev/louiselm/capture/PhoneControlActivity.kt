@@ -1886,7 +1886,9 @@ class PhoneControlActivity : Activity() {
         })
         sendButton.isEnabled = saved && unlocked && draftUnlocked && !showingDrafts && !busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
             reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
-            linkedRunSession == null && sendInput.text.isNotEmpty() && sessionPage?.status == "ready" && target != null && !showingOffline && !showingActionHistory
+            linkedRunSession == null && sendInput.text.isNotEmpty() &&
+            sessionPage?.status in setOf("ready", "admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling") &&
+            target != null && !showingOffline && !showingActionHistory
         val answers = relatedAnswers()
         val notice = if (answerNoticeTarget == target) answerNotice else null
         val answerable = sessionPage?.currentInteractions?.let { current ->

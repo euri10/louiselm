@@ -74,6 +74,7 @@ private object PhoneScreenFixture {
     var latest = listOf<PhoneControlEntry>(PhoneControlEntry.Message(1, "assistant", "private session text", false))
     var currentInteractions: PhoneCurrentInteractions? = null
     var sessionStatus = "ready"
+    var sessionQueue: PhoneSessionQueue? = null
     var stopTurnId: String? = null
     var stoppedTurnId: String? = null
     var stopCalls = 0
@@ -143,7 +144,7 @@ private object PhoneScreenFixture {
         savedReadOnMain = false; savedFailure = null; savedState = null
         actionHistoryReads = 0; moreActionHistory = false; actionHistoryCursors.clear()
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
-        currentInteractions = null; sessionStatus = "ready"; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
+        currentInteractions = null; sessionStatus = "ready"; sessionQueue = null; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
         older = emptyList(); nextBefore = 0; olderNextBefore = 0; staleOlder = false; olderOutcome = null; readRequests.clear()
         latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false); olderSource = latestSource
     }
@@ -301,7 +302,7 @@ class PhoneScreenClientFixture {
         return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "88".repeat(16),
             PhoneScreenFixture.revision, PhoneScreenFixture.sessionStatus, if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
             if (before == 0L) PhoneScreenFixture.nextBefore else PhoneScreenFixture.olderNextBefore, complete, source,
-            settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions,
+            settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions, queue = PhoneScreenFixture.sessionQueue,
             stopTurnId = PhoneScreenFixture.stopTurnId))
     }
 
@@ -1613,6 +1614,35 @@ class PhoneControlActivityTest {
         assertEquals(1, store.pending().size)
         assertFalse(buttonText("Answer").isEnabled)
         assertEquals(1, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun cancellingSessionAcceptsAnOrdinarySendWhileItsQueueRemainsPaused() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionStatus = "cancelling"
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(4, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting on desktop", false)), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        input.setText("add after cancellation")
+        repeat(5) { drainBackground() }
+        assertTrue(button(R.string.phone_send).isEnabled)
+        button(R.string.phone_send).performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals("add after cancellation", PhoneScreenFixture.sentText)
+        assertEquals("add after cancellation", input.text.toString())
+        assertTrue(requireNotNull(PhoneScreenFixture.sessionQueue).paused)
+        assertEquals("waiting on desktop", requireNotNull(PhoneScreenFixture.sessionQueue).entries.single().text)
     }
 
     @Test
