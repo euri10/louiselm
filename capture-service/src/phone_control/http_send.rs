@@ -59,6 +59,7 @@ async fn reserve_for_send(
     let query_credential = credential.to_owned();
     let query_permit = permit.clone();
     let operation_id = request.operation_id.clone();
+    let action = request.action;
     let query_scope = VoiceOwnerScope {
         project: scope.project.clone(),
         agent: scope.agent.clone(),
@@ -102,12 +103,13 @@ async fn reserve_for_send(
         Ok(records
             .into_iter()
             .filter(|record| {
-                matches!(
-                    record.outcome,
-                    ActionOutcome::Unknown
-                        | ActionOutcome::Accepted { .. }
-                        | ActionOutcome::Dispatched { .. }
-                )
+                record.outcome == ActionOutcome::Unknown
+                    || (action == 3
+                        && record.identity.action == 3
+                        && matches!(
+                            record.outcome,
+                            ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }
+                        ))
             })
             .map(|record| record.identity)
             .collect())
@@ -415,7 +417,7 @@ pub(super) fn validate_independence(
         if !seen.insert(operation)
             || !unknown.iter().any(|old| {
                 old.operation_id == *operation
-                    && old.action == 3
+                    && matches!(old.action, 3 | 4)
                     && (old.controller_id != request.controller_id
                         || old.subject_id != request.subject_id)
             })
@@ -431,7 +433,7 @@ async fn owner_independence(
     request: &Request,
     unknown: &[ActionIdentity],
 ) -> Result<Vec<String>, Refusal> {
-    let candidates: Vec<_> = unknown.iter().filter(|old| old.action == 3).map(|old| {
+    let candidates: Vec<_> = unknown.iter().filter(|old| matches!(old.action, 3 | 4)).map(|old| {
         json!({"operation_id":old.operation_id,"controller_id":old.controller_id,"subject_id":old.subject_id})
     }).collect();
     if candidates.is_empty() {
@@ -560,7 +562,7 @@ pub(super) fn refresh_history(
         .iter()
         .enumerate()
         .filter(|(_, record)| {
-            record.identity.action == 3
+            matches!(record.identity.action, 3 | 4)
                 && !matches!(
                     record.outcome,
                     ActionOutcome::Completed { .. }

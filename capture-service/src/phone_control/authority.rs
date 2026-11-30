@@ -264,7 +264,7 @@ pub(crate) fn verify_native_frame(
     use super::PhoneControlError;
     verify_phone_control_frame(input, receiver)?;
     let frame: Frame = serde_json::from_slice(input).map_err(|_| PhoneControlError::Malformed)?;
-    if frame.kind == "send_prompt" {
+    if matches!(frame.kind.as_str(), "send_prompt" | "answer_question") {
         verify_enrolled_send(enrollment_path, &frame, receiver).map_err(
             |refusal| match refusal {
                 Refusal::Unavailable => PhoneControlError::Unavailable,
@@ -982,6 +982,7 @@ impl Authority {
         match request.action {
             1 => validate_request_shape(request).map_err(refusal)?,
             3 => super::validate_send_request_shape(request).map_err(refusal)?,
+            4 => super::validate_answer_request_shape(request).map_err(refusal)?,
             52 => super::validate_prepared_list_request_shape(request).map_err(refusal)?,
             53 => super::validate_prepared_request_shape(request).map_err(refusal)?,
             54 => super::validate_run_list_request_shape(request).map_err(refusal)?,
@@ -1026,6 +1027,7 @@ impl Authority {
             kind: match request.action {
                 1 => "read_session",
                 3 => "send_prompt",
+                4 => "answer_question",
                 48 => "list_controllers",
                 49 => "list_sessions",
                 50 => "list_selection",
@@ -1072,7 +1074,7 @@ impl Authority {
             return Err(Refusal::Expired);
         }
         lease.sleep.check(&self.sleep_now()?)?;
-        let group = if matches!(request.action, 3 | 83..=85) {
+        let group = if matches!(request.action, 3 | 4 | 83..=85) {
             "operate_sessions"
         } else {
             "read"

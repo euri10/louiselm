@@ -515,7 +515,7 @@ impl ActionEvidenceStore {
         self.reserve_inner(identity, None)
     }
 
-    /// Reserve a Session prompt only after nonterminal actions are accounted for.
+    /// Reserve a Session prompt or Answer only after conflicting actions are accounted for.
     ///
     /// The caller must supply the generation bound to the original controller,
     /// authenticate the request and resolve the subject's scope
@@ -569,7 +569,7 @@ impl ActionEvidenceStore {
         identity: &ActionIdentity,
         independent: &[String],
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        if identity.action != 3 {
+        if !matches!(identity.action, 3 | 4) {
             return Err(ActionEvidenceError::Malformed);
         }
         for operation in independent {
@@ -596,7 +596,7 @@ impl ActionEvidenceStore {
             if independent.is_some_and(|proved| {
                 snapshot.actions.values().any(|record| {
                     record.identity.receiver_identity == identity.receiver_identity
-                        && blocks_prompt(record)
+                        && blocks_session_action(record, identity.action)
                         && !proved.contains(&record.identity.operation_id)
                 })
             }) {
@@ -1286,6 +1286,14 @@ fn blocks_prompt(record: &ActionEvidence) -> bool {
                 record.outcome,
                 ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }
             ))
+}
+
+fn blocks_session_action(record: &ActionEvidence, action: u8) -> bool {
+    if action == 4 {
+        record.outcome == ActionOutcome::Unknown
+    } else {
+        blocks_prompt(record)
+    }
 }
 
 pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {

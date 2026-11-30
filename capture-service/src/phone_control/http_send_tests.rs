@@ -277,9 +277,47 @@ pub(super) fn signed_send_to(
     .unwrap()
 }
 
+fn signed_answer_to(
+    fixture: &Value,
+    grant: &StoredGrant,
+    period: &str,
+    operation: u128,
+    controller: &str,
+    subject: &str,
+) -> Request {
+    let mut request = signed_send_to(fixture, grant, period, operation, controller, subject);
+    request.action = 4;
+    request.payload = "01000000000000000c02".into();
+    request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
+    let mut bytes = prefix(2);
+    bytes.extend(fixed::<16>(&request.grant_id).unwrap());
+    bytes.extend(request.grant_revision.to_be_bytes());
+    bytes.extend(fixed::<16>(&request.period_id).unwrap());
+    bytes.extend(fixed::<32>(&request.receiver_identity).unwrap());
+    bytes.extend(fixed::<16>(&request.controller_id).unwrap());
+    bytes.extend(fixed::<16>(&request.subject_id).unwrap());
+    bytes.push(4);
+    bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
+    bytes.extend(fixed::<16>(&request.operation_id).unwrap());
+    bytes.extend(request.expected_revision.to_be_bytes());
+    bytes.push(1);
+    let key = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
+    )
+    .unwrap();
+    request.signature = lower_hex(key.sign(&SystemRandom::new(), &bytes).unwrap().as_ref());
+    request
+}
+
 #[tokio::test]
 async fn send_authority_requires_signed_prompt_and_operate_group() {
-    for group in ["read", "operate_sessions"] {
+    for (group, action) in [
+        ("read", 3),
+        ("operate_sessions", 3),
+        ("read", 4),
+        ("operate_sessions", 4),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let receiver = "01".repeat(32);
         let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
@@ -302,7 +340,18 @@ async fn send_authority_requires_signed_prompt_and_operate_group() {
             vec![group.into()],
         )
         .await;
-        let request = signed_send(&fixture, &grant, &period, 1);
+        let request = if action == 4 {
+            signed_answer_to(
+                &fixture,
+                &grant,
+                &period,
+                1,
+                &"11".repeat(16),
+                &"22".repeat(16),
+            )
+        } else {
+            signed_send(&fixture, &grant, &period, 1)
+        };
         let mut tampered = request.clone();
         tampered.expected_revision += 1;
         assert!(matches!(
@@ -968,13 +1017,20 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
     for scenario in [
         "accepted",
         "lost",
+        "answer_accepted",
+        "answer_lost",
+        "answer_prior_accepted",
+        "answer_declined",
+        "answer_unknown",
         "independent",
         "dependent",
         "prior_completed",
         "damaged",
         "revoked",
     ] {
-        let lose_reply = scenario == "lost";
+        let lose_reply = matches!(scenario, "lost" | "answer_lost" | "answer_unknown");
+        let is_answer = scenario.starts_with("answer_");
+        let declined = scenario == "answer_declined";
         let root = tempfile::tempdir().unwrap();
         let capture = root.path().join("louiselm/capture");
         let tls = capture.join("tls");
@@ -1058,15 +1114,25 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             "registered"
         );
         let subject = "22".repeat(16);
-        let request = signed_send_to(&fixture, &grant, &period, 123, &controller, &subject);
+        let request = if is_answer {
+            signed_answer_to(&fixture, &grant, &period, 123, &controller, &subject)
+        } else {
+            signed_send_to(&fixture, &grant, &period, 123, &controller, &subject)
+        };
         let archive = service.evidence.as_ref().as_ref().unwrap();
         let old_operation = "09".repeat(16);
-        if matches!(scenario, "independent" | "dependent" | "prior_completed") {
+        if matches!(
+            scenario,
+            "independent" | "dependent" | "prior_completed" | "answer_prior_accepted"
+        ) {
             let old = ActionIdentity {
                 operation_id: old_operation.clone(),
                 receiver_identity: receiver.clone(),
                 controller_id: controller.clone(),
-                subject_id: if matches!(scenario, "dependent" | "prior_completed") {
+                subject_id: if matches!(
+                    scenario,
+                    "dependent" | "prior_completed" | "answer_prior_accepted"
+                ) {
                     subject.clone()
                 } else {
                     "08".repeat(16)
@@ -1088,7 +1154,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             archive
                 .reserve_session_prompt(&generation, &old, &[])
                 .unwrap();
-            if scenario == "prior_completed" {
+            if matches!(scenario, "prior_completed" | "answer_prior_accepted") {
                 let accepted = ActionOutcome::Accepted {
                     evidence: "a1".repeat(32),
                 };
@@ -1112,15 +1178,17 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                         owner
                             .report_under_barrier(&old, &accepted, crate::time::now_ms())
                             .unwrap();
-                        owner
-                            .report_under_barrier(
-                                &old,
-                                &ActionOutcome::Completed {
-                                    evidence: "a2".repeat(32),
-                                },
-                                crate::time::now_ms(),
-                            )
-                            .unwrap();
+                        if scenario == "prior_completed" {
+                            owner
+                                .report_under_barrier(
+                                    &old,
+                                    &ActionOutcome::Completed {
+                                        evidence: "a2".repeat(32),
+                                    },
+                                    crate::time::now_ms(),
+                                )
+                                .unwrap();
+                        }
                     })
                     .unwrap();
             }
@@ -1209,17 +1277,21 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         line.clear();
         reader.read_line(&mut line).await.unwrap();
         let frame: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(frame["type"], "send_prompt");
+        assert_eq!(
+            frame["type"],
+            if is_answer {
+                "answer_question"
+            } else {
+                "send_prompt"
+            }
+        );
         if scenario == "prior_completed" {
             assert!(matches!(
                 archive.lookup(&old_operation).unwrap().outcome,
                 ActionOutcome::Completed { .. }
             ));
         }
-        assert_eq!(
-            frame["request"]["payload"],
-            lower_hex(b"\x01A reviewed prompt")
-        );
+        assert_eq!(frame["request"]["payload"], request.payload);
         crate::phone_control::verify_phone_control_frame(line.trim_end().as_bytes(), &receiver)
             .unwrap();
         let reserved = archive.lookup(&request.operation_id).unwrap();
@@ -1255,15 +1327,23 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         assert_eq!(commit["v"], 2);
         assert_eq!(commit["operation_id"], request.operation_id);
         assert!((1..=5_000).contains(&commit["remaining_ms"].as_u64().unwrap()));
-        let witness = json!({"v":2,"type":"gate_use","controller_id":controller,
-            "operation_id":request.operation_id,"gate_id":commit["gate_id"]});
-        reader
-            .get_mut()
-            .write_all(format!("{witness}\n").as_bytes())
-            .await
-            .unwrap();
-        let accepted = ActionOutcome::Accepted {
-            evidence: "88".repeat(32),
+        if !declined {
+            let witness = json!({"v":2,"type":"gate_use","controller_id":controller,
+                "operation_id":request.operation_id,"gate_id":commit["gate_id"]});
+            reader
+                .get_mut()
+                .write_all(format!("{witness}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let outcome = if declined {
+            ActionOutcome::FencedNoEffect {
+                evidence: "88".repeat(32),
+            }
+        } else {
+            ActionOutcome::Accepted {
+                evidence: "88".repeat(32),
+            }
         };
         let owner = ActionEvidenceStore::open_bound(
             &owner_path,
@@ -1272,18 +1352,21 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             ActionEvidenceKind::Owner,
         )
         .unwrap();
-        barrier
-            .with_generation(&generation, || {
-                owner.report_under_barrier(&reserved.identity, &accepted, crate::time::now_ms())
-            })
-            .unwrap()
-            .unwrap();
+        if scenario != "answer_unknown" {
+            barrier
+                .with_generation(&generation, || {
+                    owner.report_under_barrier(&reserved.identity, &outcome, crate::time::now_ms())
+                })
+                .unwrap()
+                .unwrap();
+        }
         drop(owner);
         if lose_reply {
             drop(reader);
         } else {
             let result = json!({"v":1,"type":"action_result","operation_id":request.operation_id,
-                "state":"accepted","code":"","evidence":"88".repeat(32)});
+                "state":if declined {"fenced_no_effect"} else {"accepted"},
+                "code":if declined {"stale_subject"} else {""},"evidence":"88".repeat(32)});
             reader
                 .get_mut()
                 .write_all(format!("{result}\n").as_bytes())
@@ -1300,10 +1383,17 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         } else {
             assert_eq!(response["type"], "action_history");
             assert_eq!(response["request_id"], request.operation_id);
-            assert_eq!(response["record"]["state"], "accepted");
+            assert_eq!(
+                response["record"]["state"],
+                if declined {
+                    "fenced_no_effect"
+                } else {
+                    "accepted"
+                }
+            );
             assert_eq!(
                 archive.lookup(&request.operation_id).unwrap().outcome,
-                accepted
+                outcome
             );
         }
         let (_, replay) = post(
@@ -1326,10 +1416,21 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         )
         .await;
         assert_eq!(history["record"]["operation_id"], request.operation_id);
-        assert_eq!(history["record"]["state"], "accepted");
+        let expected_state = if scenario == "answer_unknown" {
+            "unknown"
+        } else if declined {
+            "fenced_no_effect"
+        } else {
+            "accepted"
+        };
+        assert_eq!(history["record"]["state"], expected_state);
         assert_eq!(
             archive.lookup(&request.operation_id).unwrap().outcome,
-            accepted
+            if scenario == "answer_unknown" {
+                ActionOutcome::Unknown
+            } else {
+                outcome
+            }
         );
         server_task.abort();
     }

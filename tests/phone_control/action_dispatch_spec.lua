@@ -9,6 +9,75 @@ local Chat = require("louiselm.ui.chat")
 
 local T = MiniTest.new_set()
 
+T["Answer records only a successful local write and leaves failed writes unknown"] = function()
+  for _, result in ipairs({ "sent", "not_sent", "unknown" }) do
+    local calls, responses = {}, 0
+    local journal = {}
+    function journal:run(message, callback)
+      calls[#calls + 1] = message
+      nvim.schedule(function()
+        callback({ v = 1, type = message.type == "begin" and "begun" or "recorded" })
+      end)
+    end
+    local owner = { sessions = {} }
+    local session = { owner = owner }
+    function session:inspect()
+      return { id = "s", status = "prompting" }
+    end
+    function session:answer_phone(subject, revision, sequence, index, gate)
+      responses = responses + 1
+      MiniTest.expect.equality({ subject, revision, sequence, index, gate }, { "history", 1, 12, 2, {} })
+      return result, result == "not_sent" and "stale_subject" or "unavailable"
+    end
+    owner.sessions.s = session
+    local action = Action.new({
+      journal = journal,
+      generation = string.rep("09", 16),
+      session = session,
+      projection = {
+        page = function()
+          return {}
+        end,
+      },
+      current = function()
+        return true
+      end,
+      authorize = function(done)
+        nvim.schedule(function()
+          done({ gate = {}, release = function() end })
+        end)
+      end,
+    })
+    local payload = string.char(1, 0, 0, 0, 0, 0, 0, 0, 12, 2)
+    local identity = {
+      action = 4,
+      operation_id = string.rep("01", 16),
+      expected_revision = 1,
+      payload_hash = nvim.fn.sha256(payload),
+    }
+    local outcome
+    action:answer(identity, { subject = "history", sequence = 12, option_index = 2, payload = payload }, function(value)
+      outcome = value
+    end)
+    assert(nvim.wait(5000, function()
+      return outcome ~= nil
+    end))
+    MiniTest.expect.equality(responses, 1)
+    if result == "sent" then
+      MiniTest.expect.equality(outcome.state, "accepted")
+      MiniTest.expect.equality(calls[2].outcome.accepted.evidence, outcome.evidence)
+    elseif result == "not_sent" then
+      MiniTest.expect.equality(outcome.state, "fenced_no_effect")
+      MiniTest.expect.equality(outcome.code, "stale_subject")
+    else
+      MiniTest.expect.equality(outcome.code, "unavailable")
+      MiniTest.expect.equality(#calls, 1)
+      MiniTest.expect.equality(action.admitted, true)
+    end
+    action:dispose()
+  end
+end
+
 T["the native Session refuses a forged phone gate before changing its turn"] = function()
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   local api = assert(Session.new({

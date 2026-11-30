@@ -120,3 +120,70 @@ fn verifies_the_exact_phone_send_and_rejects_tampering() {
         assert_eq!(verify(&bad, &receiver), Err(expected), "{path}");
     }
 }
+
+#[test]
+fn verifies_the_exact_phone_answer_and_rejects_tampering() {
+    let (mut good, receiver) = frame();
+    let answer: Value = serde_json::from_str(include_str!(
+        "../../android/app/src/test/resources/phone-control-answer-v1.json"
+    ))
+    .unwrap();
+    good["type"] = json!("answer_question");
+    good["request"]["action"] = json!(4);
+    for field in ["payload", "payload_hash"] {
+        good["request"][field] = answer[field].clone();
+    }
+    good["request"]["signature"] = answer["signature_der"].clone();
+    assert_eq!(verify(&good, &receiver), Ok(()));
+    for (path, value, expected) in [
+        (
+            "/request/payload",
+            json!("01000000000000000d02"),
+            PhoneControlError::Unauthenticated,
+        ),
+        (
+            "/request/payload",
+            json!("01000000000000000c00"),
+            PhoneControlError::Malformed,
+        ),
+        (
+            "/request/payload",
+            json!("01000000000000000c33"),
+            PhoneControlError::Malformed,
+        ),
+        (
+            "/request/payload",
+            json!("01000000000000000002"),
+            PhoneControlError::Malformed,
+        ),
+        (
+            "/request/payload",
+            json!("01200000000000000002"),
+            PhoneControlError::Malformed,
+        ),
+        (
+            "/request/payload",
+            json!("02000000000000000c02"),
+            PhoneControlError::Unsupported,
+        ),
+        (
+            "/request/payload",
+            json!("01000000000000000c"),
+            PhoneControlError::Malformed,
+        ),
+        (
+            "/request/expected_revision",
+            json!(0),
+            PhoneControlError::Malformed,
+        ),
+        (
+            "/request/interaction",
+            json!(0),
+            PhoneControlError::Malformed,
+        ),
+    ] {
+        let mut bad = good.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert_eq!(verify(&bad, &receiver), Err(expected), "{path}");
+    }
+}

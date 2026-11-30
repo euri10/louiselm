@@ -336,6 +336,28 @@ evidence. An unknown, accepted or dispatched prompt remains a blocker until a
 terminal owner report or a native proof of independence; acceptance alone does
 not prove the turn finished.
 
+Action `4`, `answer_question` version 1, requires `operate_sessions`. Its
+payload is exactly `01 | question_seq:u64 | option_index:u8`, with integers in
+big-endian order. `question_seq` is the positive history sequence of a current
+question, at most 2^53-1; `option_index` is one-based in the displayed options
+array, from 1 to 50. `interaction` must be `1`, `expected_revision` must be the
+nonzero displayed page revision, and controller and subject must identify the
+exact live incarnations. The owner checks the same complete, current,
+single-choice question and offered option at the original response transition.
+An ACP request ID alone is not a question identity.
+
+The owner durably records `accepted` only after the local transport accepts the
+response write. That write is asynchronous and proves neither Agent receipt nor
+completion. A failed or uncertain write,
+missing owner evidence or lost reply remains unknown until the original
+operation's evidence can be read with a fresh signed action-2 Read request.
+Neither reconciliation nor reopening resends an Answer. A no-effect outcome
+requires the native owner to exclude a later delivery and record its fence.
+An accepted, still-running Send can own the question being answered; an unknown
+prior operation still blocks dependent actions. The shared test-only
+[Answer vector](../android/app/src/test/resources/phone-control-answer-v1.json)
+uses the working test key from the existing fixture.
+
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
 has no Session target. The payload is `after_controller_id[16] | limit:u8`;
@@ -898,7 +920,8 @@ owner retains its own prior controller/subject bindings across reconnect; it
 does not infer independence from a different random ID or an unavailable,
 foreign or replaced owner. Disposed Sessions cannot supply that proof.
 
-After that reservation, the receiver forwards the signed `send_prompt` frame
+After that reservation, the receiver forwards the signed `send_prompt` or
+`answer_question` frame
 with the same fields as `read_session`. The controller verifies the signatures,
 current Session and scope, and durably begins the exact owner operation. It
 then replies `{v:1,type:"action_prepared",controller_id:hex16,subject_id:hex16,

@@ -155,6 +155,37 @@ local function parse_send_payload(request)
   return text
 end
 
+local function parse_answer_payload(request)
+  local payload = request.payload
+  if
+    type(payload) ~= "string"
+    or #payload ~= 20
+    or payload:match("^[0-9a-f]+$") == nil
+    or payload:sub(1, 2) ~= "01"
+    or request.interaction ~= 1
+    or type(request.payload_hash) ~= "string"
+  then
+    return nil
+  end
+  local sequence = tonumber(payload:sub(3, 18), 16)
+  local option_index = tonumber(payload:sub(19, 20), 16)
+  local bytes = payload:gsub("..", function(pair)
+    return string.char(tonumber(pair, 16))
+  end)
+  if
+    sequence == nil
+    or sequence < 1
+    or sequence > MAX_INTEGER
+    or option_index == nil
+    or option_index < 1
+    or option_index > 50
+    or nvim.fn.sha256(bytes) ~= request.payload_hash
+  then
+    return nil
+  end
+  return { sequence = sequence, option_index = option_index, payload = bytes }
+end
+
 local function current(self, subject_id)
   local subject = self.subjects[subject_id]
   if subject == nil then
@@ -510,6 +541,7 @@ local function action_commit(self, message, line, callback)
     projection = pending.subject.projection,
     expected_revision = pending.identity.expected_revision,
     payload_hash = pending.identity.payload_hash,
+    answer = pending.answer,
     controller_id = message.controller_id,
     operation_id = message.operation_id,
     gate_id = message.gate_id,
@@ -711,8 +743,10 @@ function Controller:read(line, callback)
   local listing = message.type == "list_sessions" and request.action == 49
   local selecting = message.type == "list_selection" and request.action == 50
   local sending = message.type == "send_prompt" and request.action == 3
+  local answering = message.type == "answer_question" and request.action == 4
+  local writing = sending or answering
   local linked_read = message.type == "read_run_session" and request.action == 57
-  if sending and self.registration == nil then
+  if writing and self.registration == nil then
     nvim.schedule(function()
       callback(error_result("unsupported"))
     end)
@@ -720,7 +754,7 @@ function Controller:read(line, callback)
   end
   if
     message.v ~= 1
-    or not (listing or selecting or sending or linked_read or (message.type == "read_session" and request.action == 1))
+    or not (listing or selecting or writing or linked_read or (message.type == "read_session" and request.action == 1))
   then
     nvim.schedule(function()
       callback(error_result("unsupported"))
@@ -733,7 +767,8 @@ function Controller:read(line, callback)
     before, limit = linked.before, linked.limit
   end
   local send_text = sending and parse_send_payload(request) or nil
-  if sending and send_text ~= nil then
+  local answer = answering and parse_answer_payload(request) or nil
+  if (sending and send_text ~= nil) or answer ~= nil then
     before, limit = 0, 1
   end
   if listing or selecting then
@@ -756,14 +791,14 @@ function Controller:read(line, callback)
   if
     before == nil
     or (linked_read and linked == nil)
-    or (sending and (send_text == nil or self.pending_action ~= nil))
+    or (writing and ((sending and send_text == nil) or (answering and answer == nil) or self.pending_action ~= nil))
     or not hex_id(request.subject_id)
     or not hex_id(request.operation_id)
     or type(expected) ~= "number"
     or expected < 0
     or expected > MAX_INTEGER
     or expected % 1 ~= 0
-    or (sending and expected == 0)
+    or (writing and expected == 0)
   then
     nvim.schedule(function()
       callback(error_result("malformed"))
@@ -847,7 +882,7 @@ function Controller:read(line, callback)
         return
       end
       if
-        not contains(grant.groups, sending and "operate_sessions" or "read") or not contains(grant.agents, state.agent)
+        not contains(grant.groups, writing and "operate_sessions" or "read") or not contains(grant.agents, state.agent)
       then
         finish(error_result("out_of_scope"))
         return
@@ -886,18 +921,25 @@ function Controller:read(line, callback)
             finish(error_result("unavailable"))
           elseif linked == nil and not within_project(grant.projects, canonical) then
             finish(error_result("out_of_scope"))
-          elseif sending then
+          elseif writing then
             local page, page_error = subject.projection:page(0, 1, expected)
             if page == nil then
               finish(error_result(page_error or "unavailable"))
               return
+            end
+            if answer ~= nil then
+              if type(subject.history_subject) ~= "string" or subject.history_subject == "" then
+                finish(error_result("stale_subject"))
+                return
+              end
+              answer.subject = subject.history_subject
             end
             local identity = {
               operation_id = request.operation_id,
               receiver_identity = request.receiver_identity,
               controller_id = attached,
               subject_id = request.subject_id,
-              action = 3,
+              action = request.action,
               payload_hash = request.payload_hash,
               grant_id = request.grant_id,
               grant_revision = request.grant_revision,
@@ -913,6 +955,7 @@ function Controller:read(line, callback)
               journal = journal,
               subject = subject,
               identity = identity,
+              answer = answer,
               registration = self.registration,
             }
             self.pending_action = pending
@@ -940,7 +983,12 @@ function Controller:read(line, callback)
                   return false, "unavailable"
                 end
                 for prior in pairs(self.actions) do
-                  if prior ~= pending and prior.subject.session == subject.session and prior.action.admitted then
+                  if
+                    prior ~= pending
+                    and prior.subject.session == subject.session
+                    and prior.action.admitted
+                    and not (answering and prior.identity.action == 3)
+                  then
                     return false, "unavailable"
                   end
                 end
@@ -963,11 +1011,14 @@ function Controller:read(line, callback)
             })
             pending.action = action
             self.actions[pending] = true
-            action:send(identity, send_text, function(outcome)
+            local function completed(outcome)
               if self.pending_action == pending then
                 self.pending_action = nil
               end
-              if not action.admitted and not action.pending and not release_action(self, pending) then
+              if answering and action.admitted and outcome.state ~= "accepted" then
+                self.uncertain_sessions[subject.session] = true
+              end
+              if (answering or not action.admitted) and not action.pending and not release_action(self, pending) then
                 outcome = error_result("unavailable")
               end
               if self.disposed or self.generation ~= generation then
@@ -979,7 +1030,12 @@ function Controller:read(line, callback)
               else
                 finish(outcome)
               end
-            end)
+            end
+            if answer ~= nil then
+              action:answer(identity, answer, completed)
+            else
+              action:send(identity, send_text, completed)
+            end
           else
             self.cancel_history = subject.session:read_history({
               subject = (before ~= 0 or expected ~= 0) and subject.history_subject or nil,

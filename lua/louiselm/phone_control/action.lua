@@ -41,11 +41,7 @@ local function release(self, permit)
   return ok
 end
 
----Reserve, authorize and submit one explicit text-only prompt.
----@param identity table Payload-free identity already bound to the signed request and native scope.
----@param text string Exact phone-authored text.
----@param callback fun(result: table) Called at most once on the main loop.
-function Action:send(identity, text, callback)
+local function execute(self, identity, text, answer, callback)
   if self.disposed or self.pending then
     nvim.schedule(function()
       if not self.disposed then
@@ -62,18 +58,29 @@ function Action:send(identity, text, callback)
     end)
     return
   end
+  local payload
+  if answer == nil and type(text) == "string" and text ~= "" and #text <= 4095 and text:find("\0", 1, true) == nil then
+    payload = string.char(1) .. text
+  elseif
+    type(answer) == "table"
+    and type(answer.subject) == "string"
+    and answer.subject ~= ""
+    and type(answer.sequence) == "number"
+    and type(answer.option_index) == "number"
+    and type(answer.payload) == "string"
+    and #answer.payload == 10
+  then
+    payload = answer.payload
+  end
   if
     type(identity) ~= "table"
-    or identity.action ~= 3
+    or identity.action ~= (answer and 4 or 3)
     or type(identity.operation_id) ~= "string"
     or type(identity.payload_hash) ~= "string"
     or type(identity.expected_revision) ~= "number"
     or identity.expected_revision <= 0
-    or type(text) ~= "string"
-    or text == ""
-    or #text > 4095
-    or text:find("\0", 1, true) ~= nil
-    or nvim.fn.sha256(string.char(1) .. text) ~= identity.payload_hash
+    or payload == nil
+    or nvim.fn.sha256(payload) ~= identity.payload_hash
   then
     nvim.schedule(function()
       if not self.disposed then
@@ -199,7 +206,7 @@ function Action:send(identity, text, callback)
       local code
       if not current or page == nil then
         code = current_error or "stale_subject"
-      elseif state.status ~= "ready" then
+      elseif answer == nil and state.status ~= "ready" then
         code = "busy"
       end
       if detached or finished then
@@ -210,6 +217,34 @@ function Action:send(identity, text, callback)
         if release(self, permit) then
           report("fenced_no_effect", code)
         else
+          finish(failure("unavailable"))
+        end
+        return
+      end
+      if answer ~= nil then
+        transitioning = true
+        local result, answer_error = self.session:answer_phone(
+          answer.subject,
+          identity.expected_revision,
+          answer.sequence,
+          answer.option_index,
+          permit.gate
+        )
+        transitioning = false
+        local released = release(self, permit)
+        if result == "not_sent" and released then
+          local allowed = { expired = true, stale_subject = true, busy = true, unavailable = true }
+          report("fenced_no_effect", allowed[answer_error] and answer_error or "unavailable")
+        elseif result == "sent" then
+          admitted, self.admitted = true, true
+          if released then
+            report("accepted", "")
+          else
+            finish(failure("unavailable"))
+          end
+        else
+          admitted, self.admitted = true, true
+          self.last_error = answer_error
           finish(failure("unavailable"))
         end
         return
@@ -252,6 +287,22 @@ function Action:send(identity, text, callback)
       end
     end)
   end)
+end
+
+---Reserve, authorize and submit one explicit text-only prompt.
+---@param identity table Payload-free identity already bound to the signed request and native scope.
+---@param text string Exact phone-authored text.
+---@param callback fun(result: table) Called at most once on the main loop.
+function Action:send(identity, text, callback)
+  execute(self, identity, text, nil, callback)
+end
+
+---Reserve, authorize and answer one exact native question.
+---@param identity table Payload-free signed operation identity.
+---@param answer table Native history subject and signed sequence, option index and payload.
+---@param callback fun(result: table) Called at most once on the main loop.
+function Action:answer(identity, answer, callback)
+  execute(self, identity, nil, answer, callback)
 end
 
 ---Retry unconfirmed native phase reports when storage becomes available.

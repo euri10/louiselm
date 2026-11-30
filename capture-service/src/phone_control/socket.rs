@@ -944,8 +944,10 @@ impl ControllerRegistry {
             if entry.sender.is_none() {
                 return Err(Refusal::StaleSubject);
             }
-            if matches!(kind.as_deref(), Some("send_prompt" | "action_commit"))
-                && !entry.gate_capable
+            if matches!(
+                kind.as_deref(),
+                Some("send_prompt" | "answer_question" | "action_commit")
+            ) && !entry.gate_capable
             {
                 return Err(Refusal::Unavailable);
             }
@@ -977,8 +979,10 @@ impl ControllerRegistry {
             let mut attached = self.attached.lock().map_err(|_| Refusal::Unavailable)?;
             let entry = attached.get_mut(id).ok_or(Refusal::StaleSubject)?;
             let sender = entry.sender.clone().ok_or(Refusal::StaleSubject)?;
-            if matches!(kind.as_deref(), Some("send_prompt" | "action_commit"))
-                && !entry.gate_capable
+            if matches!(
+                kind.as_deref(),
+                Some("send_prompt" | "answer_question" | "action_commit")
+            ) && !entry.gate_capable
             {
                 return Err(Refusal::Unavailable);
             }

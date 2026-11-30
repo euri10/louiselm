@@ -182,7 +182,7 @@ impl Authority {
                 return Err(Refusal::Revoked);
             }
             let (frame, grant) = self.check_voice_request(&mut state, permit, now, now)?;
-            if frame.request.action != 3 {
+            if !matches!(frame.request.action, 3 | 4) {
                 return Err(Refusal::Unsupported);
             }
             self.check_owner_scope(&grant, project, agent)?;
@@ -212,7 +212,7 @@ impl Authority {
                 receiver_identity: request.receiver_identity,
                 controller_id: request.controller_id,
                 subject_id: request.subject_id,
-                action: 3,
+                action: u8::try_from(request.action).map_err(|_| Refusal::Malformed)?,
                 payload_hash: request.payload_hash,
                 grant_id: request.grant_id,
                 grant_revision: request.grant_revision,

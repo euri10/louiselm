@@ -367,7 +367,7 @@ fn begin_http(
     }
     if path == "/v1/phone-control/request" {
         let signed: SignedRequest = decode(body, "request")?;
-        if signed.request.action == 3 {
+        if matches!(signed.request.action, 3 | 4) {
             let permit = state
                 .authority
                 .begin_read(&device, &signed.request, Instant::now())?;
