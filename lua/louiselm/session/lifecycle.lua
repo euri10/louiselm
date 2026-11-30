@@ -2876,7 +2876,7 @@ function Session:cancel()
     end
     return true
   end
-  if self.state.turn_id ~= nil and self.turn_done_turn ~= self.state.current_turn then
+  if self.queue ~= nil and self.state.turn_id ~= nil and self.turn_done_turn ~= self.state.current_turn then
     return tracked_cancel(self, self.state.turn_id)
   end
   return cancel_turn(self)
