@@ -855,6 +855,18 @@ jobs:
             ./scripts/test-lua tests/phone_control/real_clock_spec.lua
           LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             ./scripts/test-lua tests/phone_control/real_process_spec.lua
+          sudo timeout 120 unshare --mount --pid --fork --mount-proc --propagation private -- /bin/sh -c '
+            set -eu
+            i=0
+            while [ "$i" -lt 64 ]; do
+              mount --bind /tmp /tmp
+              i=$((i + 1))
+            done
+            mount -t proc proc /proc
+            exec setpriv --reuid "$1" --regid "$2" --init-groups \
+              env "HOME=$3" "PATH=$4" "LOUISELM_TEST_CAPTURE=$5" LOUISELM_TEST_PROC_MULTIREAD=1 \
+              ./scripts/test-lua tests/phone_control/proc_multiread_spec.lua
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$PWD/capture-service/target/debug/louiselm-capture"
           LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             ./scripts/test-lua tests/phone_control/transport_spec.lua
           LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \

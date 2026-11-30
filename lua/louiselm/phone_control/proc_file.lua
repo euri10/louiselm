@@ -10,15 +10,30 @@ local function read_file(path, limit, callback)
       callback(nil)
       return
     end
-    nvim.uv.fs_read(fd, limit + 1, 0, function(read_error, value)
+    local parts, size = {}, 0
+    local function close(value)
       nvim.uv.fs_close(fd, function(close_error)
-        if read_error ~= nil or close_error ~= nil or type(value) ~= "string" or #value > limit then
-          callback(nil)
+        callback(close_error == nil and value or nil)
+      end)
+    end
+    local function read_next()
+      nvim.uv.fs_read(fd, limit + 1 - size, size, function(read_error, value)
+        if read_error ~= nil or type(value) ~= "string" then
+          close(nil)
+          return
+        end
+        size = size + #value
+        if size > limit then
+          close(nil)
+        elseif #value == 0 then
+          close(table.concat(parts))
         else
-          callback(value)
+          parts[#parts + 1] = value
+          read_next()
         end
       end)
-    end)
+    end
+    read_next()
   end)
 end
 
