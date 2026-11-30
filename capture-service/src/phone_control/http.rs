@@ -370,7 +370,7 @@ fn begin_http(
     }
     if path == "/v1/phone-control/request" {
         let signed: SignedRequest = decode(body, "request")?;
-        if matches!(signed.request.action, 3 | 4 | 9 | 51) {
+        if matches!(signed.request.action, 3 | 4 | 9..=11 | 51) {
             let permit = state
                 .authority
                 .begin_read(&device, &signed.request, Instant::now())?;
@@ -813,6 +813,7 @@ fn history_record(record: &ActionEvidence) -> Value {
     let (state, evidence) = match &record.outcome {
         ActionOutcome::Unknown => ("unknown", ""),
         ActionOutcome::Accepted { evidence } => ("accepted", evidence.as_str()),
+        ActionOutcome::Queued { evidence } => ("queued", evidence.as_str()),
         ActionOutcome::Dispatched { evidence } => ("dispatched", evidence.as_str()),
         ActionOutcome::Completed { evidence } => ("completed", evidence.as_str()),
         ActionOutcome::Rejected { evidence } => ("rejected", evidence.as_str()),

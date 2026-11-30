@@ -38,7 +38,7 @@ fn owner_outcome_is_exact_and_does_not_invent_admission() {
     let accepted = json!({"v":1,"type":"action_result","operation_id":operation,
         "state":"accepted","code":"","evidence":evidence});
     assert_eq!(
-        super::send::owner_outcome(accepted.to_string().as_bytes(), &operation),
+        super::send::owner_outcome(accepted.to_string().as_bytes(), &operation, 3),
         Ok(ActionOutcome::Accepted {
             evidence: evidence.clone()
         })
@@ -47,10 +47,28 @@ fn owner_outcome_is_exact_and_does_not_invent_admission() {
     fence["state"] = json!("fenced_no_effect");
     fence["code"] = json!("stale_subject");
     assert_eq!(
-        super::send::owner_outcome(fence.to_string().as_bytes(), &operation),
+        super::send::owner_outcome(fence.to_string().as_bytes(), &operation, 3),
         Ok(ActionOutcome::FencedNoEffect {
             evidence: evidence.clone()
         })
+    );
+    let mut dispatched = accepted.clone();
+    dispatched["state"] = json!("dispatched");
+    assert_eq!(
+        super::send::owner_outcome(dispatched.to_string().as_bytes(), &operation, 11),
+        Ok(ActionOutcome::Dispatched {
+            evidence: evidence.clone()
+        })
+    );
+    assert_eq!(
+        super::send::owner_outcome(dispatched.to_string().as_bytes(), &operation, 3),
+        Err(Refusal::Unavailable)
+    );
+    let mut queued = accepted.clone();
+    queued["state"] = json!("queued");
+    assert_eq!(
+        super::send::owner_outcome(queued.to_string().as_bytes(), &operation, 10),
+        Err(Refusal::Unavailable)
     );
     for bad in [
         json!({"v":1,"type":"error","code":"unavailable"}),
@@ -68,7 +86,7 @@ fn owner_outcome_is_exact_and_does_not_invent_admission() {
             "state":"accepted","code":"","evidence":evidence,"extra":1}),
     ] {
         assert_eq!(
-            super::send::owner_outcome(bad.to_string().as_bytes(), &operation),
+            super::send::owner_outcome(bad.to_string().as_bytes(), &operation, 3),
             Err(Refusal::Unavailable)
         );
     }
@@ -334,6 +352,50 @@ fn signed_stop_to(
     bytes.extend(fixed::<16>(&request.operation_id).unwrap());
     bytes.extend(request.expected_revision.to_be_bytes());
     bytes.push(1);
+    let key = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
+    )
+    .unwrap();
+    request.signature = lower_hex(key.sign(&SystemRandom::new(), &bytes).unwrap().as_ref());
+    request
+}
+
+fn signed_replacement_to(
+    fixture: &Value,
+    grant: &StoredGrant,
+    period: &str,
+    operation: u128,
+    controller: &str,
+    subject: &str,
+    action: u8,
+) -> Request {
+    let mut request = signed_send_to(fixture, grant, period, operation, controller, subject);
+    request.action = u64::from(action);
+    request.interaction = u64::from(action == 10);
+    request.payload = if action == 10 {
+        format!("01{}{}", "44".repeat(16), lower_hex(b"replacement"))
+    } else {
+        format!(
+            "01{}{}{}",
+            "44".repeat(16),
+            "55".repeat(16),
+            "66".repeat(16)
+        )
+    };
+    request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
+    let mut bytes = prefix(2);
+    bytes.extend(fixed::<16>(&request.grant_id).unwrap());
+    bytes.extend(request.grant_revision.to_be_bytes());
+    bytes.extend(fixed::<16>(&request.period_id).unwrap());
+    bytes.extend(fixed::<32>(&request.receiver_identity).unwrap());
+    bytes.extend(fixed::<16>(&request.controller_id).unwrap());
+    bytes.extend(fixed::<16>(&request.subject_id).unwrap());
+    bytes.push(action);
+    bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
+    bytes.extend(fixed::<16>(&request.operation_id).unwrap());
+    bytes.extend(request.expected_revision.to_be_bytes());
+    bytes.push(u8::from(action == 10));
     let key = EcdsaKeyPair::from_pkcs8(
         &ECDSA_P256_SHA256_ASN1_SIGNING,
         &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
@@ -661,6 +723,68 @@ async fn fenced_and_replayed_sends_do_not_renew_the_working_period() {
             assert!(matches!(result, Err(Refusal::Expired)));
         }
     }
+}
+
+#[tokio::test]
+async fn replacement_dispatch_does_not_renew_phone_idle_time() {
+    let root = tempfile::tempdir().unwrap();
+    let receiver = "01".repeat(32);
+    let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+    let offer = pairing
+        .issue("https://127.0.0.1:7391", &receiver, 1_000, 10_000)
+        .unwrap();
+    let phone = pairing.consume(&offer.token, "fixture", 1_001).unwrap();
+    let service = Service::open(
+        &root.path().join("phone/grants"),
+        &receiver,
+        pairing.clone(),
+    )
+    .unwrap();
+    let app = service.router();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../android/app/src/test/resources/phone-control-v1.json"
+    ))
+    .unwrap();
+    let (grant, period) = history_grant(
+        &service,
+        &app,
+        &phone,
+        &fixture,
+        root.path(),
+        vec!["operate_sessions".into()],
+    )
+    .await;
+    let now = Instant::now();
+    let request = signed_replacement_to(
+        &fixture,
+        &grant,
+        &period,
+        200,
+        &"11".repeat(16),
+        &"22".repeat(16),
+        11,
+    );
+    let permit = service
+        .authority
+        .begin_read(
+            &phone.device_id,
+            &request,
+            now + std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+    service
+        .authority
+        .finish_send_delivery(&permit, &pairing, &phone.credential, true, || true)
+        .unwrap();
+    let later = signed_send(&fixture, &grant, &period, 201);
+    assert!(matches!(
+        service.authority.begin_read(
+            &phone.device_id,
+            &later,
+            now + std::time::Duration::from_secs(301)
+        ),
+        Err(Refusal::Expired)
+    ));
 }
 
 #[tokio::test]
@@ -1095,6 +1219,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
 
     for scenario in [
         "accepted",
+        "queued",
         "send_prior_accepted",
         "lost",
         "answer_accepted",
@@ -1105,6 +1230,9 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         "stop_accepted",
         "stop_lost",
         "stop_prior_accepted",
+        "replacement_start",
+        "replacement_dispatch",
+        "replacement_lost",
         "create_accepted",
         "create_lost",
         "create_revoked",
@@ -1118,10 +1246,20 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
     ] {
         let lose_reply = matches!(
             scenario,
-            "lost" | "answer_lost" | "answer_unknown" | "stop_lost" | "create_lost"
+            "lost"
+                | "answer_lost"
+                | "answer_unknown"
+                | "stop_lost"
+                | "replacement_lost"
+                | "create_lost"
         );
         let is_answer = scenario.starts_with("answer_");
         let is_stop = scenario.starts_with("stop_");
+        let replacement_action = match scenario {
+            "replacement_start" => Some(10),
+            "replacement_dispatch" | "replacement_lost" => Some(11),
+            _ => None,
+        };
         let is_create = scenario.starts_with("create_");
         let declined = scenario == "answer_declined";
         let root = tempfile::tempdir().unwrap();
@@ -1227,6 +1365,16 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 &controller,
                 &subject,
                 &project_id,
+            )
+        } else if let Some(action) = replacement_action {
+            signed_replacement_to(
+                &fixture,
+                &grant,
+                &period,
+                123,
+                &controller,
+                &subject,
+                action,
             )
         } else if is_stop {
             signed_stop_to(&fixture, &grant, &period, 123, &controller, &subject)
@@ -1416,6 +1564,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             frame["type"],
             if is_create {
                 "create_session"
+            } else if replacement_action == Some(10) {
+                "stop_and_send"
+            } else if replacement_action == Some(11) {
+                "dispatch_replacement"
             } else if is_stop {
                 "stop_turn"
             } else if is_answer {
@@ -1537,6 +1689,14 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             ActionOutcome::FencedNoEffect {
                 evidence: "88".repeat(32),
             }
+        } else if scenario == "queued" {
+            ActionOutcome::Queued {
+                evidence: "88".repeat(32),
+            }
+        } else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {
+            ActionOutcome::Dispatched {
+                evidence: "88".repeat(32),
+            }
         } else {
             ActionOutcome::Accepted {
                 evidence: "88".repeat(32),
@@ -1562,7 +1722,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             drop(reader);
         } else {
             let result = json!({"v":1,"type":"action_result","operation_id":request.operation_id,
-                "state":if declined {"fenced_no_effect"} else {"accepted"},
+                "state":if declined {"fenced_no_effect"} else if scenario == "queued" {"queued"} else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {"dispatched"} else {"accepted"},
                 "code":if declined {"stale_subject"} else {""},"evidence":"88".repeat(32)});
             reader
                 .get_mut()
@@ -1584,6 +1744,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 response["record"]["state"],
                 if declined {
                     "fenced_no_effect"
+                } else if scenario == "queued" {
+                    "queued"
+                } else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {
+                    "dispatched"
                 } else {
                     "accepted"
                 }
@@ -1617,6 +1781,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             "unknown"
         } else if declined {
             "fenced_no_effect"
+        } else if scenario == "queued" {
+            "queued"
+        } else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {
+            "dispatched"
         } else {
             "accepted"
         };

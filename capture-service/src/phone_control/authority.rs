@@ -266,7 +266,12 @@ pub(crate) fn verify_native_frame(
     let frame: Frame = serde_json::from_slice(input).map_err(|_| PhoneControlError::Malformed)?;
     if matches!(
         frame.kind.as_str(),
-        "send_prompt" | "answer_question" | "stop_turn" | "create_session"
+        "send_prompt"
+            | "answer_question"
+            | "stop_turn"
+            | "stop_and_send"
+            | "dispatch_replacement"
+            | "create_session"
     ) {
         verify_enrolled_send(enrollment_path, &frame, receiver).map_err(
             |refusal| match refusal {
@@ -987,6 +992,7 @@ impl Authority {
             3 => super::validate_send_request_shape(request).map_err(refusal)?,
             4 => super::validate_answer_request_shape(request).map_err(refusal)?,
             9 => super::validate_stop_request_shape(request).map_err(refusal)?,
+            10 | 11 => super::validate_replacement_request_shape(request).map_err(refusal)?,
             51 => super::validate_create_session_request_shape(request).map_err(refusal)?,
             52 => super::validate_prepared_list_request_shape(request).map_err(refusal)?,
             53 => super::validate_prepared_request_shape(request).map_err(refusal)?,
@@ -1034,6 +1040,8 @@ impl Authority {
                 3 => "send_prompt",
                 4 => "answer_question",
                 9 => "stop_turn",
+                10 => "stop_and_send",
+                11 => "dispatch_replacement",
                 48 => "list_controllers",
                 49 => "list_sessions",
                 50 => "list_selection",
@@ -1082,7 +1090,7 @@ impl Authority {
             return Err(Refusal::Expired);
         }
         lease.sleep.check(&self.sleep_now()?)?;
-        let group = if matches!(request.action, 3..=9 | 51 | 83..=85) {
+        let group = if matches!(request.action, 3..=11 | 51 | 83..=85) {
             "operate_sessions"
         } else {
             "read"
@@ -1907,9 +1915,17 @@ mod tests {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let mut request = signed_request(grant, lease, 1, 921);
         request.action = u64::from(action);
+        request.interaction = u64::from(action != 11);
         request.payload = match action {
             3 => "0168656c6c6f".into(),
             9 => format!("01{}", "44".repeat(16)),
+            10 => format!("01{}68656c6c6f", "44".repeat(16)),
+            11 => format!(
+                "01{}{}{}",
+                "44".repeat(16),
+                "55".repeat(16),
+                "66".repeat(16)
+            ),
             _ => "01000000000000000c02".into(),
         };
         request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
@@ -1925,7 +1941,7 @@ mod tests {
         bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
         bytes.extend(fixed::<16>(&request.operation_id).unwrap());
         bytes.extend(request.expected_revision.to_be_bytes());
-        bytes.push(1);
+        bytes.push(u8::from(action != 11));
         let working_key = EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_ASN1_SIGNING,
             &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
@@ -1969,7 +1985,7 @@ mod tests {
 
     #[test]
     fn native_session_writes_check_local_enrollment_even_for_self_consistent_signed_frames() {
-        for action in [3, 4, 9] {
+        for action in [3, 4, 9, 10, 11] {
             check_native_session_write_enrollment(action);
         }
     }
@@ -2020,6 +2036,8 @@ mod tests {
             kind: match action {
                 3 => "send_prompt",
                 9 => "stop_turn",
+                10 => "stop_and_send",
+                11 => "dispatch_replacement",
                 _ => "answer_question",
             }
             .into(),

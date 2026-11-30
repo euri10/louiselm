@@ -290,6 +290,10 @@ struct ReadQueueReplacement {
     entry: ReadQueueEntry,
     status: String,
     cancellation: String,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    target_turn_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    phone_operation_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -340,6 +344,14 @@ impl ReadQueue {
                 replacement.entry.valid()
                     && (!complete || !replacement.entry.truncated)
                     && !ids.contains(&replacement.entry.id)
+                    && match (&replacement.target_turn_id, &replacement.phone_operation_id) {
+                        (None, None) => true,
+                        (Some(target), Some(operation)) => {
+                            matches!(fixed::<16>(target), Ok(bytes) if bytes != [0; 16])
+                                && matches!(fixed::<16>(operation), Ok(bytes) if bytes != [0; 16])
+                        }
+                        _ => false,
+                    }
                     && matches!(
                         replacement.status.as_str(),
                         "cancelling"
@@ -1020,6 +1032,8 @@ impl ControllerRegistry {
                     "send_prompt"
                         | "answer_question"
                         | "stop_turn"
+                        | "stop_and_send"
+                        | "dispatch_replacement"
                         | "queue_cancel"
                         | "queue_move"
                         | "queue_replace"
@@ -1064,6 +1078,8 @@ impl ControllerRegistry {
                     "send_prompt"
                         | "answer_question"
                         | "stop_turn"
+                        | "stop_and_send"
+                        | "dispatch_replacement"
                         | "queue_cancel"
                         | "queue_move"
                         | "queue_replace"
@@ -3139,7 +3155,7 @@ mod tests {
             "stop":{"target_turn_id":"44".repeat(16),"status":"unknown"},
             "active":{"entry":{"id":"22".repeat(16),"text":"active","truncated":false},"status":"dispatched"},
             "replacement":{"entry":{"id":"33".repeat(16),"text":"replacement","truncated":false},
-                "status":"unsent","cancellation":"unknown"}});
+                "status":"unsent","cancellation":"unknown","target_turn_id":"44".repeat(16),"phone_operation_id":"55".repeat(16)}});
         let mut page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
@@ -3158,6 +3174,7 @@ mod tests {
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[{"id":"11".repeat(16),"text":"shortened","truncated":true}]}),
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"active":{"entry":entry.clone(),"status":"completed"}}),
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"replacement":{"entry":entry.clone(),"status":"unsent","cancellation":"completed?"}}),
+            json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"replacement":{"entry":entry.clone(),"status":"unsent","cancellation":"unknown","target_turn_id":"44".repeat(16)}}),
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"stop":{"target_turn_id":"bad","status":"unknown"}}),
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"stop":{"target_turn_id":"44".repeat(16),"status":"done"}}),
         ] {

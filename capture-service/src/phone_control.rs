@@ -367,12 +367,32 @@ pub fn verify_phone_control_frame(
     match header.get("type").and_then(serde_json::Value::as_str) {
         Some(kind) if !valid_string(kind) => return Err(Malformed),
         Some(
-            "read_session" | "send_prompt" | "answer_question" | "queue_cancel" | "queue_move"
-            | "queue_replace" | "queue_continue" | "stop_turn" | "list_controllers"
-            | "list_sessions" | "list_selection" | "create_session" | "list_prepared"
-            | "read_prepared" | "list_runs" | "read_run" | "read_run_live" | "read_run_session"
-            | "read_saved_review" | "voice_history" | "voice_result" | "voice_admit"
-            | "voice_cancel" | "voice_retry",
+            "read_session"
+            | "send_prompt"
+            | "answer_question"
+            | "queue_cancel"
+            | "queue_move"
+            | "queue_replace"
+            | "queue_continue"
+            | "stop_turn"
+            | "stop_and_send"
+            | "dispatch_replacement"
+            | "list_controllers"
+            | "list_sessions"
+            | "list_selection"
+            | "create_session"
+            | "list_prepared"
+            | "read_prepared"
+            | "list_runs"
+            | "read_run"
+            | "read_run_live"
+            | "read_run_session"
+            | "read_saved_review"
+            | "voice_history"
+            | "voice_result"
+            | "voice_admit"
+            | "voice_cancel"
+            | "voice_retry",
         ) => {}
         Some(_) => return Err(Unsupported),
         None => return Err(Malformed),
@@ -392,6 +412,8 @@ pub fn verify_phone_control_frame(
                 | ("queue_replace", 7)
                 | ("queue_continue", 8)
                 | ("stop_turn", 9)
+                | ("stop_and_send", 10)
+                | ("dispatch_replacement", 11)
                 | ("list_controllers", 48)
                 | ("list_sessions", 49)
                 | ("list_selection", 50)
@@ -431,6 +453,7 @@ impl Frame {
             4 => validate_answer_request_shape(request)?,
             5..=8 => validate_queue_request_shape(request)?,
             9 => validate_stop_request_shape(request)?,
+            10 | 11 => validate_replacement_request_shape(request)?,
             48..=50 => validate_discovery_request_shape(request)?,
             51 => validate_create_session_request_shape(request)?,
             52 => validate_prepared_list_request_shape(request)?,
@@ -613,6 +636,31 @@ fn validate_stop_request_shape(request: &Request) -> Result<(), PhoneControlErro
     }
     let payload = fixed::<17>(&request.payload)?;
     if payload[0] != 1 || payload[1..] == [0; 16] {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
+}
+
+fn validate_replacement_request_shape(request: &Request) -> Result<(), PhoneControlError> {
+    validate_common_request_shape(request)?;
+    if !matches!(request.action, 10 | 11)
+        || request.interaction != u64::from(request.action == 10)
+        || request.expected_revision == 0
+        || fixed::<16>(&request.controller_id)? == [0; 16]
+        || fixed::<16>(&request.subject_id)? == [0; 16]
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    let payload = decode_hex(&request.payload)?;
+    if payload.len() < 18 || payload[0] != 1 || payload[1..17] == [0; 16] {
+        return Err(PhoneControlError::Malformed);
+    }
+    if request.action == 10 {
+        let text = std::str::from_utf8(&payload[17..]).map_err(|_| PhoneControlError::Malformed)?;
+        if text.is_empty() || text.contains('\0') {
+            return Err(PhoneControlError::Malformed);
+        }
+    } else if payload.len() != 49 || payload[17..33] == [0; 16] || payload[33..49] == [0; 16] {
         return Err(PhoneControlError::Malformed);
     }
     Ok(())

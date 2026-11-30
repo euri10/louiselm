@@ -332,9 +332,10 @@ An `accepted` result is not a completed turn. A missing or invalid owner reply,
 or a failed archive write, leaves the action unknown; it never permits an
 automatic resend. Signed action-2 history reconciles later durable owner phases.
 Before reserving another prompt, the receiver also refreshes nonterminal owner
-evidence. An unknown, accepted or dispatched prompt remains a blocker until a
-terminal owner report or a native proof of independence; acceptance alone does
-not prove the turn finished.
+evidence. An unknown dependent operation remains a blocker until a terminal
+owner report or a native proof of independence. A distinct Send may join the
+Session queue while an earlier prompt is accepted or dispatched; acceptance
+alone does not prove the turn finished.
 
 Action `4`, `answer_question` version 1, requires `operate_sessions`. Its
 payload is exactly `01 | question_seq:u64 | option_index:u8`, with integers in
@@ -396,6 +397,24 @@ revision and one-use gate bind the current controller, Session, authority and
 target. The owner journals acceptance only after requesting Stop; acceptance is
 not Agent acknowledgement. The shared queue remains paused and retains waiting
 instructions. Lost or uncertain outcomes are reconciled without replay.
+
+Action `10`, `stop_and_send`, carries `01 | turn_id[16] | text:utf8` and
+`interaction=1`. The text is the explicitly reviewed frozen submission, at
+most 4079 bytes without NUL. The owner durably reserves it outside the 20
+ordinary waiting places before requesting cancellation. Acceptance confirms
+reservation, not cancellation or delivery. The original action's completed
+evidence records acknowledgement of cancellation for that exact target;
+normal completion, an unsent request, and unknown outcomes do not. After the target's actual
+cancellation acknowledgement, action `11`, `dispatch_replacement`, carries
+`01 | turn_id[16] | entry_id[16] | original_operation_id[16]` with
+`interaction=0`, so the automatic second step cannot renew the working period.
+The owner matches all three identities and the original grant, working period,
+receiver, controller and Session; a fresh one-use gate is consumed at the
+replacement's transport boundary. A lost reply is reconciled, never replayed.
+The second action reports dispatched only after the replacement reaches that
+boundary; this does not claim that the Agent completed it.
+Older waiting entries stay paused and a Stop can veto the replacement before
+dispatch. Both actions require `operate_sessions` and a current page revision.
 
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
@@ -685,10 +704,12 @@ recorded_at_ms:integer,updated_at_ms:integer,state:string,
 evidence:hex32-or-empty-string,accepted_evidence:hex32-or-empty-string,
 dispatched_evidence:hex32-or-empty-string,completed_evidence:hex32-or-empty-string}`.
 Its operation ID is the original write.
-State is `unknown`, `accepted`, `dispatched`, `completed`, `rejected`,
+State is `unknown`, `accepted`, `queued`, `dispatched`, `completed`, `rejected`,
 `fenced_no_effect`, or `details_removed`. Empty evidence is used for `unknown`
 and `details_removed`; the other states carry the native owner's
-opaque evidence digest. Acceptance does not mean dispatch; dispatch records
+opaque evidence digest. `queued` is durable admission to the Session queue,
+not a claim about its current contents or Agent delivery; consult the queue for
+its current state. Acceptance does not mean dispatch; dispatch records
 local transport acceptance, not peer receipt. Completion is a successful
 native Session callback with a recognized non-cancelled stop reason. Cancelled,
 failed or malformed callbacks are recorded as unknown; this format has no
@@ -879,7 +900,8 @@ and is only the explicitly submitted display text. Shortened queue text marks
 both its entry and the page incomplete. `QueueActive` is exactly
 `{entry:QueueEntry,status:string}`, where status is `admitting`, `dispatched`,
 `not_sent` or `uncertain`. `QueueReplacement` is exactly
-`{entry:QueueEntry,status:string,cancellation:string}`; status is `cancelling`,
+`{entry:QueueEntry,status:string,cancellation:string,target_turn_id?:hex16,phone_operation_id?:hex16}`;
+the two optional identities occur together for a phone reservation. Status is `cancelling`,
 `acknowledged`, `admitting`, `dispatched`, `unsent` or `uncertain`, and
 cancellation is `requesting`, `requested`, `acknowledged`, `completed`,
 `not_sent` or `unknown`. The replacement is separate from ordinary waiting
@@ -1058,7 +1080,7 @@ The journal helper alone does not authorize Send or recovery.
 `grant_revision`, `period_id`, `expected_revision`, `project`, `agent` and
 `recorded_at_ms`, using the bounds and encodings above. The project and Agent
 come from the native owner, never phone claims. `OwnerOutcome` is exactly
-`"unknown"`, `{accepted:{evidence:hex32}}`, `{dispatched:{evidence:hex32}}`,
+`"unknown"`, `{accepted:{evidence:hex32}}`, `{queued:{evidence:hex32}}`, `{dispatched:{evidence:hex32}}`,
 `{completed:{evidence:hex32}}`, `{rejected:{evidence:hex32}}`, or
 `{fenced_no_effect:{evidence:hex32}}`. The fence form is permitted only after
 the living native owner proves that a begun attempt had no effect and cannot

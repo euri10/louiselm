@@ -182,7 +182,7 @@ impl Authority {
                 return Err(Refusal::Revoked);
             }
             let (frame, grant) = self.check_voice_request(&mut state, permit, now, now)?;
-            if !matches!(frame.request.action, 3 | 4 | 9) {
+            if !matches!(frame.request.action, 3 | 4 | 9..=11) {
                 return Err(Refusal::Unsupported);
             }
             self.check_owner_scope(&grant, project, agent)?;

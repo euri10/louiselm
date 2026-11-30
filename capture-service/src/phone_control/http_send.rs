@@ -257,7 +257,7 @@ async fn prepare_owner(
             return Ok(None);
         }
         if let Ok(fenced @ ActionOutcome::FencedNoEffect { .. }) =
-            owner_outcome(&bytes, &request.operation_id)
+            owner_outcome(&bytes, &request.operation_id, request.action)
         {
             return Ok(Some(fenced));
         }
@@ -333,7 +333,7 @@ async fn commit_owner(
         .controllers
         .dispatch(&request.controller_id, commit)
         .await
-        .and_then(|bytes| owner_outcome(&bytes, &request.operation_id));
+        .and_then(|bytes| owner_outcome(&bytes, &request.operation_id, request.action));
     if let Ok(outcome) = outcome {
         return Ok(outcome);
     }
@@ -379,7 +379,14 @@ async fn send_receipt(
             .as_ref()
             .as_ref()
             .map_err(|_| Refusal::Unavailable)?;
-        let admitted = matches!(outcome, Some(ActionOutcome::Accepted { .. }));
+        let admitted = matches!(
+            outcome,
+            Some(
+                ActionOutcome::Accepted { .. }
+                    | ActionOutcome::Queued { .. }
+                    | ActionOutcome::Dispatched { .. }
+            )
+        );
         if let Some(outcome) = outcome {
             store
                 .report(
@@ -490,7 +497,7 @@ pub(super) fn validate_independence(
         if !seen.insert(operation)
             || !unknown.iter().any(|old| {
                 old.operation_id == *operation
-                    && matches!(old.action, 3 | 4 | 9)
+                    && matches!(old.action, 3 | 4 | 9..=11)
                     && (old.controller_id != request.controller_id
                         || old.subject_id != request.subject_id)
             })
@@ -506,7 +513,7 @@ async fn owner_independence(
     request: &Request,
     unknown: &[ActionIdentity],
 ) -> Result<Vec<String>, Refusal> {
-    let candidates: Vec<_> = unknown.iter().filter(|old| matches!(old.action, 3 | 4 | 9)).map(|old| {
+    let candidates: Vec<_> = unknown.iter().filter(|old| matches!(old.action, 3 | 4 | 9..=11)).map(|old| {
         json!({"operation_id":old.operation_id,"controller_id":old.controller_id,"subject_id":old.subject_id})
     }).collect();
     if candidates.is_empty() {
@@ -565,7 +572,11 @@ pub(super) fn owner_prepared(
     Ok(())
 }
 
-pub(super) fn owner_outcome(bytes: &[u8], operation_id: &str) -> Result<ActionOutcome, Refusal> {
+pub(super) fn owner_outcome(
+    bytes: &[u8],
+    operation_id: &str,
+    action: u64,
+) -> Result<ActionOutcome, Refusal> {
     let result: OwnerResult = serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)?;
     if result.v != 1
         || result.kind != "action_result"
@@ -576,6 +587,12 @@ pub(super) fn owner_outcome(bytes: &[u8], operation_id: &str) -> Result<ActionOu
     }
     match (result.state.as_str(), result.code.as_str()) {
         ("accepted", "") => Ok(ActionOutcome::Accepted {
+            evidence: result.evidence,
+        }),
+        ("queued", "") if action == 3 => Ok(ActionOutcome::Queued {
+            evidence: result.evidence,
+        }),
+        ("dispatched", "") if action == 11 => Ok(ActionOutcome::Dispatched {
             evidence: result.evidence,
         }),
         ("fenced_no_effect", "expired" | "stale_subject" | "busy" | "unavailable") => {
@@ -608,6 +625,7 @@ pub(super) fn archive_owner_phases(
         matches!(
             archived.outcome,
             ActionOutcome::Accepted { .. }
+                | ActionOutcome::Queued { .. }
                 | ActionOutcome::Dispatched { .. }
                 | ActionOutcome::Completed { .. }
         )
@@ -635,7 +653,7 @@ pub(super) fn refresh_history(
         .iter()
         .enumerate()
         .filter(|(_, record)| {
-            matches!(record.identity.action, 3 | 4 | 9 | 51)
+            matches!(record.identity.action, 3 | 4 | 9..=11 | 51)
                 && !matches!(
                     record.outcome,
                     ActionOutcome::Completed { .. }

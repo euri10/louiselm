@@ -87,6 +87,11 @@ pub enum ActionOutcome {
         /// Digest identifying the owner's evidence.
         evidence: String,
     },
+    /// The native owner durably admitted the instruction to its Session queue.
+    Queued {
+        /// Digest identifying the owner's queue admission evidence.
+        evidence: String,
+    },
     /// The native transport accepted the prompt; peer receipt is not proven.
     Dispatched {
         /// Digest identifying the owner's dispatch evidence.
@@ -591,7 +596,7 @@ impl ActionEvidenceStore {
         identity: &ActionIdentity,
         independent: &[String],
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        if !matches!(identity.action, 3 | 4 | 9) {
+        if !matches!(identity.action, 3 | 4 | 9..=11) {
             return Err(ActionEvidenceError::Malformed);
         }
         for operation in independent {
@@ -847,6 +852,9 @@ impl ActionEvidenceStore {
                 .ok_or(ActionEvidenceError::Unavailable)?;
             if !same_identity(&record.identity, identity) {
                 return Err(ActionEvidenceError::Conflict);
+            }
+            if matches!(outcome, ActionOutcome::Queued { .. }) && identity.action != 3 {
+                return Err(ActionEvidenceError::Malformed);
             }
             if &record.outcome == outcome || record.phases.contains(outcome) {
                 return Ok(((), false));
@@ -1294,6 +1302,7 @@ fn validate_outcome(outcome: &ActionOutcome) -> Result<(), ActionEvidenceError> 
     match outcome {
         ActionOutcome::Unknown | ActionOutcome::DetailsRemoved => Ok(()),
         ActionOutcome::Accepted { evidence }
+        | ActionOutcome::Queued { evidence }
         | ActionOutcome::Dispatched { evidence }
         | ActionOutcome::Completed { evidence }
         | ActionOutcome::Rejected { evidence }
@@ -1305,7 +1314,7 @@ fn validate_outcome(outcome: &ActionOutcome) -> Result<(), ActionEvidenceError> 
 
 fn phase_rank(outcome: &ActionOutcome) -> Option<u8> {
     match outcome {
-        ActionOutcome::Accepted { .. } => Some(1),
+        ActionOutcome::Accepted { .. } | ActionOutcome::Queued { .. } => Some(1),
         ActionOutcome::Dispatched { .. } => Some(2),
         ActionOutcome::Completed { .. } => Some(3),
         _ => None,
@@ -1334,7 +1343,9 @@ pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {
     let (mut accepted, mut dispatched, mut completed) = ("", "", "");
     for phase in record.phases.iter().chain(std::iter::once(&record.outcome)) {
         match phase {
-            ActionOutcome::Accepted { evidence } => accepted = evidence,
+            ActionOutcome::Accepted { evidence } | ActionOutcome::Queued { evidence } => {
+                accepted = evidence;
+            }
             ActionOutcome::Dispatched { evidence } => dispatched = evidence,
             ActionOutcome::Completed { evidence } => completed = evidence,
             _ => {}
@@ -1344,6 +1355,15 @@ pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {
 }
 
 fn valid_phases(record: &ActionEvidence) -> bool {
+    if record.identity.action != 3
+        && (matches!(record.outcome, ActionOutcome::Queued { .. })
+            || record
+                .phases
+                .iter()
+                .any(|phase| matches!(phase, ActionOutcome::Queued { .. })))
+    {
+        return false;
+    }
     let mut previous = 0;
     for phase in &record.phases {
         let Some(rank) = phase_rank(phase) else {
@@ -1681,7 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn accepted_prompt_remains_unresolved_until_native_completion() {
+    fn accepted_prompt_remains_reconcilable_without_blocking_distinct_sends() {
         let root = tempfile::tempdir().unwrap();
         let store = ActionEvidenceStore::open(root.path().join("actions")).unwrap();
         let first = ActionIdentity {
@@ -1715,9 +1735,10 @@ mod tests {
             .unwrap();
         let mut next = first.clone();
         next.operation_id = "08".repeat(16);
+        assert_eq!(store.unresolved(&first.receiver_identity).unwrap().len(), 1);
         assert_eq!(
             store.reserve_session_prompt_inner(&next, &[]),
-            Err(ActionEvidenceError::Unresolved)
+            Ok(ActionReservation::New)
         );
         store
             .report_fixture(
@@ -1728,8 +1749,49 @@ mod tests {
                 3,
             )
             .unwrap();
+        assert_eq!(store.unresolved(&first.receiver_identity).unwrap().len(), 1); // The new Send is still unknown.
+    }
+
+    #[test]
+    fn durable_queued_receipts_do_not_exhaust_the_unresolved_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ActionEvidenceStore::open(root.path().join("actions")).unwrap();
+        let mut identity = ActionIdentity {
+            operation_id: "01".repeat(16),
+            receiver_identity: "02".repeat(32),
+            controller_id: "03".repeat(16),
+            subject_id: "04".repeat(16),
+            action: 3,
+            payload_hash: "05".repeat(32),
+            grant_id: "06".repeat(16),
+            grant_revision: 1,
+            period_id: "07".repeat(16),
+            expected_revision: 1,
+            project: std::fs::canonicalize(root.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+            agent: "codex".into(),
+            recorded_at_ms: 1,
+        };
+        for index in 1..=51 {
+            identity.operation_id = format!("{index:032x}");
+            store.reserve_session_prompt_inner(&identity, &[]).unwrap();
+            store
+                .report_fixture(
+                    &identity,
+                    &ActionOutcome::Queued {
+                        evidence: "11".repeat(32),
+                    },
+                    2,
+                )
+                .unwrap();
+        }
+        assert_eq!(store.unresolved(&identity.receiver_identity).unwrap(), []);
+        identity.operation_id = format!("{:032x}", 52);
         assert_eq!(
-            store.reserve_session_prompt_inner(&next, &[]),
+            store.reserve_session_prompt_inner(&identity, &[]),
             Ok(ActionReservation::New)
         );
     }
