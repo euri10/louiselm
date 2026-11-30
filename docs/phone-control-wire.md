@@ -675,9 +675,11 @@ no payload or result copy. Its size is bounded; exhaustion refuses new evidence
 instead of evicting existing records.
 
 The desktop operator may use `phone-control remove-action-details --operation-id HEX16`
-with the receiver running. Only an
-ordinary Send with a positively completed native Session outcome qualifies;
-other action types, incomplete, rejected and fenced records remain intact.
+with the receiver running. An ordinary Send qualifies when its native Session
+positively completed, or when the native owner durably proved no effect and
+fenced later execution. For the latter, cleanup requires the archive and the
+exact native-owner evidence to agree. Other action types, incomplete and
+rejected records remain intact.
 The command retains the original identity, request bindings and read scope as
 a permanent duplicate guard, removes archived phase evidence, and reports
 `details_removed` with all evidence fields empty. Repeating the command is safe.
