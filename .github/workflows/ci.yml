@@ -584,6 +584,13 @@ jobs:
             LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
               phone_control::http::interaction_tests::pinned_android_reads_current_interaction_until_desktop_resolution -- --exact --ignored
+          answer_test=phone_control::http::interaction_tests::pinned_android_and_desktop_answer_the_same_question_once
+          unset LOUISELM_TEST_ANSWER_CASE
+          cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$answer_test" -- --exact --ignored --list | grep -Fx "$answer_test: test"
+          LOUISELM_TEST_SOURCE="$PWD" \
+            LOUISELM_TEST_NVIM="$(command -v nvim)" \
+            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
+            cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$answer_test" -- --exact --ignored
           # Cargo otherwise succeeds when an exact test filter matches nothing.
           for send_test in \
             cli::service::tests::phone_send::one_enrollment_sends_to_selected_agents_across_restarts \
