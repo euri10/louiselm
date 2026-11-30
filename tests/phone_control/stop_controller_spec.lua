@@ -60,7 +60,14 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
     Controller.new({ service = { nvim.fn.exepath("python3"), root .. "/tests/fixtures/phone_control_owner_stub.py" } })
   MiniTest.finally(function()
     controller:dispose()
-    assert(api:dispose())
+    local disposed, disposal_error
+    assert(api:dispose(function(ok, err)
+      disposed, disposal_error = ok, err
+    end))
+    assert(nvim.wait(6000, function()
+      return disposed ~= nil
+    end))
+    assert(disposed, disposal_error)
     local flushed
     api:flush_recording(function()
       flushed = true
