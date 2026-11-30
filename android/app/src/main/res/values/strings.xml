@@ -158,6 +158,7 @@
     <string name="phone_question_cancel">Cancel question</string>
     <string name="phone_question_discuss">Chat about this</string>
     <string name="phone_question_skip">Skip interview</string>
+    <string name="phone_question_partial_notes">Chat about this and Skip interview do not include notes.</string>
     <string name="phone_question_too_large">The answer is too long. Shorten the notes or selections.</string>
     <string name="phone_question_unavailable">This question cannot be answered from the phone.</string>
     <string name="phone_history_heading">Conversation history</string>

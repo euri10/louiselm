@@ -3903,6 +3903,7 @@ class PhoneControlActivity : Activity() {
             panel.addView(warning)
             panel.addView(answer)
             panel.addView(unanswered)
+            if (partial.isNotEmpty()) panel.addView(TextView(this).apply { setText(R.string.phone_question_partial_notes) })
             partial.forEach { panel.addView(it) }
             panel.addView(cancel)
             conversation.addView(panel)

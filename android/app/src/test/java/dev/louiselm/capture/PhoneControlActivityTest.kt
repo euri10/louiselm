@@ -1280,6 +1280,9 @@ class PhoneControlActivityTest {
         }
         val answers = current.filterIsInstance<Button>().filter { it.isShown && it.text.toString() == activity.getString(R.string.phone_answer) }
         assertEquals(2, answers.size)
+        assertFalse(current.filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == "Chat about this and Skip interview do not include notes."
+        })
         assertTrue(answers.none { it.isEnabled })
         assertEquals(0, PhoneScreenFixture.answerCalls)
         assertTrue(store.pendingForAdmission().isEmpty())
@@ -1372,6 +1375,9 @@ class PhoneControlActivityTest {
         drainBackground()
         requireNotNull(PhoneScreenFixture.prompt).invoke(null)
         repeat(6) { drainBackground() }
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == "Chat about this and Skip interview do not include notes."
+        })
         val blue = views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown && it.text.toString().contains("Blue") }
         blue.performClick()
         assertTrue(blue.isChecked)
