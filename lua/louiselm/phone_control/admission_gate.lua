@@ -135,8 +135,21 @@ function M.registered(options)
   if options.answer ~= nil and answer == nil then
     return nil, "unavailable"
   end
+  local stop = options.stop_turn_id
+  if stop ~= nil then
+    if not hex_id(stop) or stop == string.rep("0", 32) or answer ~= nil then
+      return nil, "unavailable"
+    end
+    local bytes = stop:gsub("..", function(pair)
+      return string.char(tonumber(pair, 16))
+    end)
+    if nvim.fn.sha256(string.char(1) .. bytes) ~= options.payload_hash then
+      return nil, "unavailable"
+    end
+  end
   gate.session, gate.projection, gate.expected_revision, gate.answer =
     options.session, options.projection, options.expected_revision, answer
+  gate.stop_turn_id = stop
   return setmetatable(gate, Gate), nil
 end
 
@@ -196,6 +209,7 @@ function M.check(gate, session, text)
   end
   gate.used = true
   return gate.answer == nil
+    and gate.stop_turn_id == nil
     and gate.session == session
     and rawget(gate.projection, "revision") == gate.expected_revision
     and type(text) == "string"
@@ -203,6 +217,23 @@ function M.check(gate, session, text)
     and #text <= 4095
     and text:find("\0", 1, true) == nil
     and nvim.fn.sha256(string.char(1) .. text) == gate.payload_hash
+    and consume(gate)
+end
+
+---Consume the signed Stop gate at the exact native turn boundary.
+---@param gate table
+---@param session table
+---@param turn_id string
+---@return boolean valid
+function M.check_stop(gate, session, turn_id)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  return gate.stop_turn_id ~= nil
+    and gate.stop_turn_id == turn_id
+    and gate.session == session
+    and rawget(gate.projection, "revision") == gate.expected_revision
     and consume(gate)
 end
 

@@ -220,6 +220,9 @@ internal class PhoneControlRequest(
                 }
                 require(this.payload[0].toInt() == 1)
             }
+            9 -> require(interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&
+                subjectId != "00".repeat(16) && this.payload.size == 17 && this.payload[0].toInt() == 1 &&
+                this.payload.drop(1).any { it != 0.toByte() }) { "invalid Stop request" }
             48, 49, 50 -> require(this.payload.size == 17 && this.payload.last().toInt() in 1..50 &&
                 expectedRevision == 0L && subjectId == "00".repeat(16) &&
                 ((action == 48 && controllerId == "00".repeat(16)) ||

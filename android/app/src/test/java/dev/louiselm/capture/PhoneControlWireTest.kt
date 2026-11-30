@@ -164,4 +164,21 @@ class PhoneControlWireTest {
         assertArrayEquals(byteArrayOf(1), phoneControlQueuePayload(8))
         assertThrows(IllegalArgumentException::class.java) { phoneControlQueuePayload(6, id, 0) }
     }
+
+    @Test
+    fun stopBindsTheExactActiveTurnAndRevision() {
+        val source = fixture.getJSONObject("request")
+        fun request(payload: ByteArray, revision: Long = 1) = PhoneControlRequest(
+            source.getString("grant_id"), source.getLong("grant_revision"), source.getString("period_id"),
+            source.getString("receiver_identity"), "11".repeat(16), "22".repeat(16), payload,
+            source.getString("operation_id"), revision, true, action = 9,
+        )
+        val turn = "ab".repeat(16)
+        val first = request(byteArrayOf(1) + phoneControlHex(turn, 16))
+        val changed = request(byteArrayOf(1) + phoneControlHex("cd".repeat(16), 16))
+        assertFalse(first.transcript().contentEquals(changed.transcript()))
+        assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(1) + ByteArray(16)) }
+        assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(1), 1) }
+        assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(1) + phoneControlHex(turn, 16), 0) }
+    }
 }

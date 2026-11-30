@@ -368,10 +368,11 @@ pub fn verify_phone_control_frame(
         Some(kind) if !valid_string(kind) => return Err(Malformed),
         Some(
             "read_session" | "send_prompt" | "answer_question" | "queue_cancel" | "queue_move"
-            | "queue_replace" | "queue_continue" | "list_controllers" | "list_sessions"
-            | "list_selection" | "create_session" | "list_prepared" | "read_prepared" | "list_runs"
-            | "read_run" | "read_run_live" | "read_run_session" | "read_saved_review"
-            | "voice_history" | "voice_result" | "voice_admit" | "voice_cancel" | "voice_retry",
+            | "queue_replace" | "queue_continue" | "stop_turn" | "list_controllers"
+            | "list_sessions" | "list_selection" | "create_session" | "list_prepared"
+            | "read_prepared" | "list_runs" | "read_run" | "read_run_live" | "read_run_session"
+            | "read_saved_review" | "voice_history" | "voice_result" | "voice_admit"
+            | "voice_cancel" | "voice_retry",
         ) => {}
         Some(_) => return Err(Unsupported),
         None => return Err(Malformed),
@@ -390,6 +391,7 @@ pub fn verify_phone_control_frame(
                 | ("queue_move", 6)
                 | ("queue_replace", 7)
                 | ("queue_continue", 8)
+                | ("stop_turn", 9)
                 | ("list_controllers", 48)
                 | ("list_sessions", 49)
                 | ("list_selection", 50)
@@ -428,6 +430,7 @@ impl Frame {
             3 => validate_send_request_shape(request)?,
             4 => validate_answer_request_shape(request)?,
             5..=8 => validate_queue_request_shape(request)?,
+            9 => validate_stop_request_shape(request)?,
             48..=50 => validate_discovery_request_shape(request)?,
             51 => validate_create_session_request_shape(request)?,
             52 => validate_prepared_list_request_shape(request)?,
@@ -593,6 +596,23 @@ fn validate_send_request_shape(request: &Request) -> Result<(), PhoneControlErro
     }
     let text = std::str::from_utf8(&payload[1..]).map_err(|_| PhoneControlError::Malformed)?;
     if text.is_empty() || text.contains('\0') {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
+}
+
+fn validate_stop_request_shape(request: &Request) -> Result<(), PhoneControlError> {
+    validate_common_request_shape(request)?;
+    if request.action != 9
+        || request.interaction != 1
+        || request.expected_revision == 0
+        || fixed::<16>(&request.controller_id)? == [0; 16]
+        || fixed::<16>(&request.subject_id)? == [0; 16]
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    let payload = fixed::<17>(&request.payload)?;
+    if payload[0] != 1 || payload[1..] == [0; 16] {
         return Err(PhoneControlError::Malformed);
     }
     Ok(())
