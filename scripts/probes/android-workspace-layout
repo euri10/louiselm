@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Replay the two-Session observation on the signed QA build's source.
+# Run from the repository with ANDROID_HOME and the existing Android test dependencies.
+set -euo pipefail
+
+repo=$(git rev-parse --show-toplevel)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+git -C "$repo" archive 7ff19e895390cb8095df526ea1c7dd644001c7f1 android | tar -x -C "$scratch"
+cd "$scratch/android"
+export ANDROID_USER_HOME="$scratch/android-user"
+
+# Seed the existing fixture before its first Activity is created in the archived test.
+fixture=app/src/test/java/dev/louiselm/capture/PhoneControlActivityTest.kt
+sed -e '/^        PhoneScreenFixture.reset()$/a\        seedLockedWorkspace()' \
+    -e '/^class PhoneControlActivityTest {/r /dev/stdin' "$fixture" > "$scratch/probe.kt" <<'KOTLIN'
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun recordTwoSessionWorkspaceShort() = observeWorkspace()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h900dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun recordTwoSessionWorkspaceTall() = observeWorkspace()
+
+    private fun seedLockedWorkspace() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("01".repeat(16), "Aster", "mock", "/demo/notes", "ready", false),
+            PhoneControlSessionSummary("02".repeat(16), "Birch", "mock", "/demo/notes", "running", false),
+        )
+        PhoneScreenFixture.preUnlockOffline = false
+    }
+
+    private fun observeWorkspace() {
+        assertTrue(button(R.string.phone_offline_unlock).isShown)
+        assertTrue(button(R.string.phone_draft_unlock).isShown)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(12) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.offlinePrompts)
+        assertTrue(hasText(R.string.phone_unlocked))
+
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val scroll = views(content).filterIsInstance<android.widget.ScrollView>().single()
+        val buttons = views(scroll).filterIsInstance<Button>().filter { it.isShown }.toList()
+        assertEquals(listOf("Unlock offline copies", "Unlock phone drafts", "Lock workspace", "Runs",
+            "Prepared Runs", "Action history", "Refresh", "Session choices", "Aster", "Birch"),
+            buttons.map { it.text.toString().substringBefore('\n') })
+        assertTrue(buttons.all { it.isEnabled })
+        assertEquals(listOf("Birch", "mock · /demo/notes · Running",
+            "Controller: ${"aa".repeat(16)}", "Session: ${"02".repeat(16)}", ""), buttons.last().text.lines())
+
+        println("Viewport ${scroll.width}x${scroll.height} px, fontScale=${activity.resources.configuration.fontScale}, scrollY=${scroll.scrollY}")
+        fun dump(view: View, depth: Int) {
+            if (!view.isShown) return
+            val bounds = android.graphics.Rect()
+            view.getDrawingRect(bounds)
+            if (view !== scroll) scroll.offsetDescendantRectToMyCoords(view, bounds)
+            val label = if (view is TextView) " " + view.text.toString().replace("\n", "\\n") else ""
+            val state = if (view.isEnabled) "" else " [disabled]"
+            println("${"  ".repeat(depth)}${view.javaClass.simpleName} [${bounds.top},${bounds.bottom})$state$label")
+            if (view is ViewGroup) for (i in 0 until view.childCount) dump(view.getChildAt(i), depth + 1)
+        }
+        dump(scroll, 0)
+        buttons.last().performClick()
+        repeat(3) { drainBackground() }
+        assertEquals(PhoneControlTarget("aa".repeat(16), "02".repeat(16)), PhoneScreenFixture.lastTarget)
+        assertEquals(0, PhoneScreenFixture.offlinePrompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+KOTLIN
+mv "$scratch/probe.kt" "$fixture"
+./gradlew --offline -PlouiselmFirebase=false :app:testDebugUnitTest \
+    --tests 'dev.louiselm.capture.PhoneControlActivityTest.recordTwoSessionWorkspace*'
+python3 - <<'PY'
+import xml.etree.ElementTree as ET
+
+suite = ET.parse("app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneControlActivityTest.xml")
+assert suite.getroot().get("tests") == "2" and suite.find(".//skipped") is None
+print(suite.findtext("system-out").strip())
+PY
