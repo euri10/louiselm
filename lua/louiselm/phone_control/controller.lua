@@ -9,6 +9,7 @@ local Action = require("louiselm.phone_control.action")
 local Creation = require("louiselm.phone_control.creation")
 local ActionJournal = require("louiselm.phone_control.action_journal")
 local AdmissionGate = require("louiselm.phone_control.admission_gate")
+local InteractionPayload = require("louiselm.phone_control.interaction_payload")
 local BootClock = require("louiselm.phone_control.boot_clock")
 local RunOwner = require("louiselm.phone_control.run_owner")
 local M = {}
@@ -160,31 +161,23 @@ local function parse_answer_payload(request)
   local payload = request.payload
   if
     type(payload) ~= "string"
-    or #payload ~= 20
+    or #payload < 20
+    or #payload > 8192
+    or #payload % 2 ~= 0
     or payload:match("^[0-9a-f]+$") == nil
-    or payload:sub(1, 2) ~= "01"
     or request.interaction ~= 1
     or type(request.payload_hash) ~= "string"
   then
     return nil
   end
-  local sequence = tonumber(payload:sub(3, 18), 16)
-  local option_index = tonumber(payload:sub(19, 20), 16)
   local bytes = payload:gsub("..", function(pair)
     return string.char(tonumber(pair, 16))
   end)
-  if
-    sequence == nil
-    or sequence < 1
-    or sequence > MAX_INTEGER
-    or option_index == nil
-    or option_index < 1
-    or option_index > 50
-    or nvim.fn.sha256(bytes) ~= request.payload_hash
-  then
+  local decoded = InteractionPayload.decode(bytes)
+  if decoded == nil or nvim.fn.sha256(bytes) ~= request.payload_hash then
     return nil
   end
-  return { sequence = sequence, option_index = option_index, payload = bytes }
+  return { sequence = decoded.sequence, option_index = decoded.option_index or bytes, payload = bytes }
 end
 
 local function parse_queue_payload(request)

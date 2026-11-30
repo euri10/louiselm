@@ -346,6 +346,14 @@ exact live incarnations. The owner checks the same complete, current,
 single-choice question and offered option at the original response transition.
 An ACP request ID alone is not a question identity.
 
+For a complete current plan review, version 2 is `02 | sequence:u64 |
+response_json:utf8`, bounded to 4096 bytes in total. The JSON object carries an
+explicit `outcome` of `approved`, `cancelled`, or `abandoned`; only `cancelled`
+may include `feedback`. The owner verifies the signed bytes, exact displayed
+plan and revision, and validates the result against the original ACP request
+before consuming the one-use admission gate. Missing or truncated plans remain
+read-only. Feedback and plan text are not written to the action journal.
+
 The owner durably records `accepted` only after the local transport accepts the
 response write. That write is asynchronous and proves neither Agent receipt nor
 completion. A failed or uncertain write,

@@ -4,6 +4,7 @@
 local nvim = vim
 local BootClock = require("louiselm.phone_control.boot_clock")
 local ProcessIdentity = require("louiselm.phone_control.process_identity")
+local InteractionPayload = require("louiselm.phone_control.interaction_payload")
 local M = {}
 local Gate = {}
 Gate.__index = Gate
@@ -48,25 +49,21 @@ local function answer_binding(answer, digest)
     or answer.sequence < 1
     or answer.sequence > 9007199254740991
     or answer.sequence % 1 ~= 0
-    or type(answer.option_index) ~= "number"
     or type(answer.payload) ~= "string"
-    or #answer.payload ~= 10
-    or answer.payload:byte(1) ~= 1
-    or answer.payload:byte(10) < 1
-    or answer.payload:byte(10) > 50
-    or answer.option_index ~= answer.payload:byte(10)
     or nvim.fn.sha256(answer.payload) ~= digest
   then
     return nil
   end
-  local sequence = 0
-  for index = 2, 9 do
-    sequence = sequence * 256 + answer.payload:byte(index)
-  end
-  if sequence ~= answer.sequence then
+  local decoded = InteractionPayload.decode(answer.payload)
+  if
+    decoded == nil
+    or decoded.sequence ~= answer.sequence
+    or (decoded.option_index ~= nil and answer.option_index ~= decoded.option_index)
+    or (decoded.response ~= nil and answer.option_index ~= answer.payload)
+  then
     return nil
   end
-  return { subject = answer.subject, sequence = sequence, option_index = answer.option_index }
+  return { subject = answer.subject, sequence = answer.sequence, option_index = answer.option_index }
 end
 
 ---Bind a one-use gate to the registered receiver connection itself.
@@ -243,7 +240,7 @@ end
 ---@param subject string
 ---@param revision integer
 ---@param sequence integer
----@param option_index integer
+---@param option_index integer|string Choice index or exact structured payload.
 ---@return boolean valid
 function M.check_answer(gate, session, subject, revision, sequence, option_index)
   if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then

@@ -12,16 +12,18 @@ local function wait_for(predicate)
   assert(nvim.wait(10000, predicate, 10), "Session transition did not finish")
 end
 
-local function fixture(claim, change_request)
+local function fixture(claim, change_request, plan)
   local root = nvim.fn.getcwd()
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   assert(nvim.uv.fs_chmod(directory, 448))
   -- Captured Grok frame: proxy/sessions/01a15350-f134-71f0-bd33-d506e3bb2f50/log.jsonl:80.
   -- This test selects its first question; the mock controls event ordering.
-  local request =
-    nvim.json.decode(table.concat(nvim.fn.readfile(root .. "/tests/fixtures/grok_ask_user_question.json"), "\n"))
-  request.params.questions = { request.params.questions[1] }
+  local name = plan and "grok_exit_plan_mode.json" or "grok_ask_user_question.json"
+  local request = nvim.json.decode(table.concat(nvim.fn.readfile(root .. "/tests/fixtures/" .. name), "\n"))
+  if not plan then
+    request.params.questions = { request.params.questions[1] }
+  end
   if change_request ~= nil then
     change_request(request)
   end
@@ -132,6 +134,98 @@ local function fixture(claim, change_request)
       return retired
     end,
     views
+end
+
+local function structured_payload(sequence, response)
+  local bytes = {}
+  for index = 8, 1, -1 do
+    bytes[index] = string.char(sequence % 256)
+    sequence = math.floor(sequence / 256)
+  end
+  return string.char(2) .. table.concat(bytes) .. nvim.json.encode(response)
+end
+
+T["phone plan outcomes use the original responder and retire both views"] = function()
+  for _, response in ipairs({
+    { outcome = "approved" },
+    { outcome = "cancelled", feedback = "Please revise step two" },
+    { outcome = "abandoned" },
+  }) do
+    local session, events, responses, read, prompts, retired, views = fixture("views", nil, true)
+    local page = read()
+    local seq = page.current_interactions.entries[1].seq
+    local payload = structured_payload(seq, response)
+    local gate = answer_gate(session, page, seq, payload)
+    local outcome, reason = session:answer_phone(page.subject, page.revision, seq, payload, gate)
+    MiniTest.expect.equality(outcome, "sent")
+    MiniTest.expect.equality(reason, nil)
+    MiniTest.expect.equality(events[1].respond({ outcome = "approved" }), false)
+    wait_for(function()
+      return #responses == 1
+    end)
+    MiniTest.expect.equality(responses[1].result, response)
+    MiniTest.expect.equality({ prompts(), retired() }, { 1, 1 })
+    MiniTest.expect.equality(read().current_interactions, nil)
+    MiniTest.expect.equality(views[1].decisions:has_request(session, events[1].data.request_id, true), false)
+  end
+end
+
+T["plan response refuses tampering stale pages and a desktop winner"] = function()
+  local session, events, responses, read = fixture(nil, nil, true)
+  local page = read()
+  local seq = page.current_interactions.entries[1].seq
+  local payload = structured_payload(seq, { outcome = "approved" })
+  local altered = structured_payload(seq, { outcome = "cancelled" })
+  local gate = answer_gate(session, page, seq, payload)
+  MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, altered, gate) }, {
+    "not_sent",
+    "unavailable",
+  })
+  local fresh = answer_gate(session, page, seq, payload)
+  assert(events[1].respond({ outcome = "cancelled", feedback = "desktop" }))
+  MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, payload, fresh) }, {
+    "not_sent",
+    "stale_subject",
+  })
+  wait_for(function()
+    return #responses == 1
+  end)
+  MiniTest.expect.equality(responses[1].result, { outcome = "cancelled", feedback = "desktop" })
+end
+
+T["incomplete plans and malformed reviews cannot answer or approve"] = function()
+  for _, content in ipairs({ nvim.NIL, string.rep("x", 8193) }) do
+    local session, events, responses, read = fixture(nil, function(request)
+      request.params.planContent = content
+    end, true)
+    local page = read()
+    local seq = page.current_interactions.entries[1].seq
+    local payload = structured_payload(seq, { outcome = "approved" })
+    local gate = answer_gate(session, page, seq, payload)
+    MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, payload, gate) }, {
+      "not_sent",
+      "stale_subject",
+    })
+    assert(events[1].respond({ outcome = "cancelled" }))
+    wait_for(function()
+      return #responses == 1
+    end)
+    MiniTest.expect.equality(responses[1].result.outcome, "cancelled")
+  end
+  local session, events, responses, read = fixture(nil, nil, true)
+  local page = read()
+  local seq = page.current_interactions.entries[1].seq
+  local payload = structured_payload(seq, { outcome = "approved", feedback = "contradiction" })
+  local gate = answer_gate(session, page, seq, payload)
+  MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, payload, gate) }, {
+    "not_sent",
+    "unavailable",
+  })
+  assert(events[1].respond({ outcome = "abandoned" }))
+  wait_for(function()
+    return #responses == 1
+  end)
+  MiniTest.expect.equality(responses[1].result.outcome, "abandoned")
 end
 
 T["a denied final gate leaves the original question for desktop"] = function()

@@ -261,7 +261,7 @@ string|table
 - `acp_session_id: string?` -- Agent-side session identifier.
 - `admission: (louiselm.session.Admission)?` -- Admission ownership until a terminal settlement.
 - `agent_running: boolean?` -- Agent-reported processing, independent of the client prompt response; nil until observed.
-- `answer_phone: fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: integer, gate: table):string, string?` -- Answer one exact displayed question through the registered gate. Success means local transport acceptance only.
+- `answer_phone: fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: string|integer, gate: table):string, string?` -- Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
 - `attribution_error: (louiselm.session.RecordingError)?` -- Unresolved current Provider; cleared only by a confirmed correction.
 - `cancel: fun(self: louiselm.session.Session):boolean, string?`
 - `chat_views: table<table, louiselm.ui.Chat>?` -- Attached desktop view owners.
@@ -444,7 +444,7 @@ fun(page?: louiselm.session.HistoryPage, error_code?: string)
 
 ### louiselm.session.History
 
-- `current_question: fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer):(louiselm.session.InteractionEntry)?`
+- `current_question: fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer, kind?: string):(louiselm.session.InteractionEntry)?`
 - `entries: table[]` -- References to owned transcript entries or bounded interaction projections.
 - `missing: boolean`
 - `read: fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: fun(page?: louiselm.session.HistoryPage, error_code?: string)):fun()`

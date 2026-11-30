@@ -8,6 +8,7 @@ import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.UUID
 import org.json.JSONObject
+import org.json.JSONException
 
 private const val MAX_WIRE_INTEGER = 9_007_199_254_740_991L
 private val TRANSCRIPT_PREFIX = "louiselm-phone-control\u0000".toByteArray(Charsets.US_ASCII)
@@ -103,6 +104,15 @@ internal fun phoneControlAnswerPayload(sequence: Long, option: Int): ByteArray {
     return ByteBuffer.allocate(10).put(1).putLong(sequence).put(option.toByte()).array()
 }
 
+internal fun phoneControlInteractionPayload(sequence: Long, response: JSONObject): ByteArray {
+    require(sequence in 1..MAX_WIRE_INTEGER) { "invalid interaction sequence" }
+    val encoded = phoneControlSendPayload(response.toString())
+    val json = encoded.copyOfRange(1, encoded.size)
+    val payload = ByteBuffer.allocate(9 + json.size).put(2).putLong(sequence).put(json).array()
+    require(payload.size <= 4096) { "interaction answer is too large" }
+    return payload
+}
+
 private fun ByteArrayOutputStream.field(value: String, size: Int) = write(phoneControlHex(value, size))
 private fun ByteArrayOutputStream.number(value: Long) {
     require(value in 0..MAX_WIRE_INTEGER) { "invalid wire integer" }
@@ -192,11 +202,30 @@ internal class PhoneControlRequest(
             }
             4 -> {
                 require(interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&
-                    subjectId != "00".repeat(16) && this.payload.size == 10 && this.payload[0].toInt() == 1) {
+                    subjectId != "00".repeat(16) && this.payload.size in 10..4096) {
                     "invalid Answer request"
                 }
-                val decoded = ByteBuffer.wrap(this.payload, 1, 9)
-                phoneControlAnswerPayload(decoded.long, decoded.get().toInt() and 0xff)
+                val decoded = ByteBuffer.wrap(this.payload, 1, this.payload.size - 1)
+                val sequence = decoded.long
+                when (this.payload[0].toInt()) {
+                    1 -> {
+                        require(this.payload.size == 10)
+                        phoneControlAnswerPayload(sequence, decoded.get().toInt() and 0xff)
+                    }
+                    2 -> {
+                        val json = try {
+                            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(decoded).toString()
+                        } catch (_: CharacterCodingException) {
+                            throw IllegalArgumentException("invalid interaction answer")
+                        }
+                        try { JSONObject(json) } catch (_: JSONException) {
+                            throw IllegalArgumentException("invalid interaction answer")
+                        }
+                        require(sequence in 1..MAX_WIRE_INTEGER)
+                    }
+                    else -> throw IllegalArgumentException("invalid Answer version")
+                }
             }
             5, 6, 7, 8 -> {
                 require(interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&

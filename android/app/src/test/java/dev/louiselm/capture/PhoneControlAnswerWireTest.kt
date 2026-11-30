@@ -39,6 +39,14 @@ class PhoneControlAnswerWireTest {
     }
 
     @Test
+    fun structuredAnswerBindsExactReviewBytes() {
+        val payload = phoneControlHex("02000000000000000c7b226f7574636f6d65223a22617070726f766564227d")
+        val request = PhoneControlRequest("01".repeat(16), 1, "02".repeat(16), "03".repeat(32),
+            "04".repeat(16), "05".repeat(16), payload, "06".repeat(16), 7, true, action = 4)
+        assertEquals(phoneControlHex(java.security.MessageDigest.getInstance("SHA-256").digest(payload)), request.payloadHash)
+    }
+
+    @Test
     fun answerRejectsInvalidSequenceChoiceAndEnvelope() {
         for ((sequence, option) in listOf(0L to 1, 9_007_199_254_740_992L to 1, 1L to 0, 1L to 51)) {
             assertThrows(IllegalArgumentException::class.java) { phoneControlAnswerPayload(sequence, option) }

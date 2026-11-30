@@ -6,6 +6,7 @@ import android.os.PowerManager
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.RadioButton
 import android.widget.TextView
 import java.net.Socket
@@ -80,6 +81,12 @@ class PhoneAnswerEndToEndTest {
     @Test
     fun missingOwnerProofRemainsUnknownAfterRestart() = answer("unknown")
 
+    @Test
+    fun phonePlanFeedbackWins() = answer("planPhone")
+
+    @Test
+    fun desktopPlanWins() = answer("planDesktop")
+
     private fun answer(case: String) {
         assumeTrue(System.getenv("LOUISELM_E2E_ANSWER_PORT") != null)
         val app = RuntimeEnvironment.getApplication()
@@ -113,6 +120,7 @@ class PhoneAnswerEndToEndTest {
         var chosenRow = ""
         var allowHistory = false
         val interrupted = case == "lost" || case == "unknown"
+        val plan = case == "planPhone" || case == "planDesktop"
         val transport: PhoneControlTransport = { pairing, endpoint, body, maySend ->
             val request = body.optJSONObject("request")
             val action = request?.optInt("action")
@@ -175,14 +183,17 @@ class PhoneAnswerEndToEndTest {
             repeat(12) { drain() }
             assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
             val question = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
-                .first { it.startsWith("Question #") && it.endsWith(": Which QA color?") }
+                .first { if (plan) it.startsWith("Plan #") && it.contains("byvq approval QA")
+                    else it.startsWith("Question #") && it.endsWith(": Which QA color?") }
             val blue = views(activity.window.decorView).filterIsInstance<RadioButton>()
-                .singleOrNull { it.isShown && it.text.toString().contains("Blue") }
+                .singleOrNull { it.isShown && it.text.toString().contains(if (plan) "Request changes" else "Blue") }
             assertTrue("Current question must offer a selectable Blue option", blue != null)
             val openDisplay = views(activity.window.decorView).filterIsInstance<TextView>()
                 .filter { it.isShown }.joinToString(" | ") { it.text.toString() }
             assertTrue("Blue must be enabled; failures=$failures; displayed: $openDisplay", requireNotNull(blue).isEnabled)
             requireNotNull(blue).performClick()
+            if (plan) views(activity.window.decorView).filterIsInstance<EditText>()
+                .single { it.isShown && it.hint?.toString() == "Feedback (optional)" }.setText("Please revise step two")
             assertTrue("Blue must be selected", blue.isChecked)
             val answer = button("Answer")
             assertTrue(answer.isEnabled)
@@ -193,7 +204,7 @@ class PhoneAnswerEndToEndTest {
                 assertEquals(0, answersPosted)
                 return
             }
-            if (case == "desktop") coordinate("desktop", "desktop")
+            if (case == "desktop" || case == "planDesktop") coordinate("desktop", "desktop")
             if (case == "reused") coordinate("replace", "replaced")
             if (case == "revoked") coordinate("revoke", "revoked")
             if (case == "staleTarget") coordinate("restart", "restarted")
@@ -292,7 +303,7 @@ class PhoneAnswerEndToEndTest {
             val finalDisplay = views(activity.window.decorView).filterIsInstance<TextView>()
                 .filter { it.isShown }.joinToString(" | ") { it.text.toString() }
             assertTrue("Retired question missing from history; answer=$answerReply; failures=$failures; displayed: $finalDisplay", visible(question))
-            assertTrue(visible("Blue QA blue QA preview: blue"))
+            if (!plan) assertTrue(visible("Blue QA blue QA preview: blue"))
         } finally {
             if (!screenClosed) screen.close()
             executor.runAll()

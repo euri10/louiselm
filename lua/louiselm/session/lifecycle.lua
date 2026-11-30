@@ -1,6 +1,7 @@
 local Acp = require("louiselm.acp")
 local Interactions = require("louiselm.acp.interactions")
 local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
+local PhoneInteractionPayload = require("louiselm.phone_control.interaction_payload")
 local Permission = require("louiselm.permission")
 local Events = require("louiselm.session.events")
 local Transcript = require("louiselm.session.transcript")
@@ -155,7 +156,7 @@ local nvim = vim
 ---@field set_name fun(self: louiselm.session.Session, name: string): boolean, string? Rename the session.
 ---@field prompt fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string): string?, string?
 ---@field prompt_phone fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string)): string?, string? Admit phone text through the registered one-use gate.
----@field answer_phone fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: integer, gate: table): string, string? Answer one exact displayed question through the registered gate. Success means local transport acceptance only.
+---@field answer_phone fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: integer|string, gate: table): string, string? Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
 ---@field queue_inspect fun(self: louiselm.session.Session): louiselm.session.QueueState
 ---@field enqueue fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback: fun(id: string?, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]): boolean, string?
 ---@field queue_cancel fun(self: louiselm.session.Session, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
@@ -1931,13 +1932,13 @@ function Session:read_history(request, callback)
   return self.history:read(request, callback)
 end
 
----Answer one complete current single-choice question at its original ACP responder.
----The gate checks the registered receiver and signed choice without yielding.
+---Answer one complete current interaction at its original ACP responder.
+---The gate checks the registered receiver and signed answer without yielding.
 ---Local transport acceptance is not evidence of peer receipt or turn completion.
 ---@param subject string Native Session incarnation from the history page.
 ---@param revision integer Exact nonzero page revision.
----@param sequence integer History sequence of the displayed question.
----@param option_index integer One-based offered option from the signed choice.
+---@param sequence integer History sequence of the displayed interaction.
+---@param option_index integer|string One-based offered choice or exact signed structured payload.
 ---@param gate table Registered one-use admission gate.
 ---@return "sent"|"not_sent"|"unknown" outcome Local transport acceptance, pre-write refusal, or attempted write failure.
 ---@return string? error_code Closed refusal code, never proof of peer outcome.
@@ -1954,6 +1955,32 @@ function Session:answer_phone(subject, revision, sequence, option_index, gate)
     or self.owner.sessions[self.state.id] ~= self
   then
     return "not_sent", "stale_subject"
+  end
+  if type(option_index) == "string" then
+    local decoded = PhoneInteractionPayload.decode(option_index)
+    if decoded == nil or decoded.sequence ~= sequence or decoded.response == nil then
+      return "not_sent", "unavailable"
+    end
+    local pending = self.history:current_question(subject, revision, sequence, "plan_review")
+    if pending == nil then
+      return "not_sent", "stale_subject"
+    end
+    for key in pairs(decoded.response) do
+      if key ~= "outcome" and key ~= "feedback" then
+        return "not_sent", "unavailable"
+      end
+    end
+    local response = Interactions.response(pending.data, decoded.response)
+    if
+      response == nil or not PhoneAdmissionGate.check_answer(gate, self, subject, revision, sequence, option_index)
+    then
+      return "not_sent", "unavailable"
+    end
+    local sent = answer_interaction(self, pending, response)
+    if not sent then
+      return "unknown", "unavailable"
+    end
+    return "sent"
   end
   local pending = self.history:current_question(subject, revision, sequence)
   local permission = self.permission_active

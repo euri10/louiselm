@@ -135,6 +135,14 @@ fn verifies_the_exact_phone_answer_and_rejects_tampering() {
     }
     good["request"]["signature"] = answer["signature_der"].clone();
     assert_eq!(verify(&good, &receiver), Ok(()));
+    let mut structured = good.clone();
+    structured["request"]["payload"] =
+        json!("02000000000000000c7b226f7574636f6d65223a22617070726f766564227d");
+    // Valid structure must reach signature verification; the old signature cannot authorize it.
+    assert_eq!(
+        verify(&structured, &receiver),
+        Err(PhoneControlError::Unauthenticated)
+    );
     for (path, value, expected) in [
         (
             "/request/payload",
@@ -164,7 +172,7 @@ fn verifies_the_exact_phone_answer_and_rejects_tampering() {
         (
             "/request/payload",
             json!("02000000000000000c02"),
-            PhoneControlError::Unsupported,
+            PhoneControlError::Malformed,
         ),
         (
             "/request/payload",

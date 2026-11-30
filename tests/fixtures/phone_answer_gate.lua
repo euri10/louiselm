@@ -62,7 +62,8 @@ local function answer_gate(session, page, sequence, option_index)
     bytes[index] = string.char(remaining % 256)
     remaining = math.floor(remaining / 256)
   end
-  local payload = string.char(1) .. table.concat(bytes) .. string.char(option_index)
+  local payload = type(option_index) == "string" and option_index
+    or string.char(1) .. table.concat(bytes) .. string.char(option_index)
   local gate = assert(Gate.registered({
     controller = controller,
     receiver_process = process,

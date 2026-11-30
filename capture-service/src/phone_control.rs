@@ -663,17 +663,29 @@ fn validate_answer_request_shape(request: &Request) -> Result<(), PhoneControlEr
     {
         return Err(PhoneControlError::Malformed);
     }
-    let payload = fixed::<10>(&request.payload)?;
-    if payload[0] != 1 {
-        return Err(PhoneControlError::Unsupported);
+    let payload = decode_hex(&request.payload)?;
+    if payload.len() < 10 {
+        return Err(PhoneControlError::Malformed);
     }
     let sequence = u64::from_be_bytes(
         payload[1..9]
             .try_into()
             .map_err(|_| PhoneControlError::Malformed)?,
     );
-    if sequence == 0 || sequence > MAX_INTEGER || !(1..=50).contains(&payload[9]) {
+    if sequence == 0 || sequence > MAX_INTEGER {
         return Err(PhoneControlError::Malformed);
+    }
+    match payload[0] {
+        1 if payload.len() == 10 && (1..=50).contains(&payload[9]) => {}
+        1 => return Err(PhoneControlError::Malformed),
+        2 => {
+            let value: serde_json::Value =
+                serde_json::from_slice(&payload[9..]).map_err(|_| PhoneControlError::Malformed)?;
+            if !value.is_object() {
+                return Err(PhoneControlError::Malformed);
+            }
+        }
+        _ => return Err(PhoneControlError::Unsupported),
     }
     Ok(())
 }

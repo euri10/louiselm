@@ -86,6 +86,7 @@ private object PhoneScreenFixture {
     var sendCalls = 0
     var answerCalls = 0
     var answered: Pair<Long, Int>? = null
+    var reviewedPlan: Pair<Long, String>? = null
     var answerOnMain = false
     var answerOutcome = PhoneControlOutcome.UNAVAILABLE
     var sentText: String? = null
@@ -128,7 +129,7 @@ private object PhoneScreenFixture {
         selectionProjects = emptyList(); selectionAgents = emptyList()
         selectionInteractions.clear()
         preUnlockOffline = true
-        sendCalls = 0; answerCalls = 0; answered = null; answerOnMain = false; answerOutcome = PhoneControlOutcome.UNAVAILABLE
+        sendCalls = 0; answerCalls = 0; answered = null; reviewedPlan = null; answerOnMain = false; answerOutcome = PhoneControlOutcome.UNAVAILABLE
         sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
         evidenceOperationIds.clear()
         preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
@@ -388,6 +389,20 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.answerOnMain = Looper.myLooper() == Looper.getMainLooper()
         PhoneScreenFixture.answerCalls++
         PhoneScreenFixture.answered = sequence to option
+        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneScreenFixture.answerOutcome))
+    }
+
+    @Implementation(methodName = "answerInteraction")
+    internal fun answerInteraction(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, sequence: Long,
+        response: JSONObject, store: PendingPhoneActionStore, now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
+            period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlInteractionPayload(sequence, response),
+            "98".repeat(16), revision, true, 4)
+        assertEquals(PendingReservation.NEW, store.reserve(request))
+        PhoneScreenFixture.answerCalls++
+        PhoneScreenFixture.answerOnMain = Looper.myLooper() == Looper.getMainLooper()
+        PhoneScreenFixture.reviewedPlan = sequence to response.toString()
         return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneScreenFixture.answerOutcome))
     }
 }
@@ -1304,6 +1319,43 @@ class PhoneControlActivityTest {
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
             it.isShown && it.text.toString().contains("pending Answer identities")
         })
+    }
+
+    @Test
+    fun planReviewRequiresAnExplicitOutcomeAndKeepsFeedbackOutOfTheJournal() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val plan = PhoneControlEntry.Plan(12, "plan-request", "Review this exact plan", false)
+        PhoneScreenFixture.latest = listOf(plan)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains(plan.text) })
+        val answer = buttonText("Answer")
+        assertFalse(answer.isEnabled)
+        views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown && it.text.toString() == "Request changes" }.performClick()
+        views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown && it.hint?.toString() == "Feedback (optional)" }
+            .setText("Please revise step two")
+        assertTrue(answer.isEnabled)
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+        answer.performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+        assertFalse(PhoneScreenFixture.answerOnMain)
+        val (sequence, json) = requireNotNull(PhoneScreenFixture.reviewedPlan)
+        assertEquals(12L, sequence)
+        assertEquals("cancelled", JSONObject(json).getString("outcome"))
+        assertEquals("Please revise step two", JSONObject(json).getString("feedback"))
+        assertFalse(store.pending().toString().contains("Please revise"))
     }
 
     @Test

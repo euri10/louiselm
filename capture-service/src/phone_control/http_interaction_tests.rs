@@ -210,6 +210,8 @@ async fn pinned_android_and_desktop_answer_the_same_question_once() {
         "expiredPeriodCannotAnswer",
         "interruptedReplyReconcilesAfterReopen",
         "missingOwnerProofRemainsUnknownAfterRestart",
+        "phonePlanFeedbackWins",
+        "desktopPlanWins",
     ];
     let selected = std::env::var("LOUISELM_TEST_ANSWER_CASE").ok();
     assert!(
@@ -230,6 +232,7 @@ fn answer_editor(
     fault: &str,
     port: u16,
     restart: bool,
+    plan: bool,
 ) -> ChildGuard {
     ChildGuard(
         Command::new(std::env::var_os("LOUISELM_TEST_NVIM").unwrap())
@@ -246,6 +249,7 @@ fn answer_editor(
             .env("LOUISELM_TEST_ANSWER_FAULT", fault)
             .env("LOUISELM_TEST_FAULT_MARKER", root.join("owner-report.log"))
             .env("LOUISELM_TEST_ANSWER_PORT", port.to_string())
+            .env("LOUISELM_TEST_PLAN", if plan { "1" } else { "0" })
             .env(
                 "LOUISELM_TEST_RESTART_ONLY",
                 if restart { "1" } else { "0" },
@@ -351,7 +355,8 @@ async fn answer_case(case: &'static str) {
     };
     let coordinator = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = coordinator.local_addr().unwrap().port();
-    let mut child = answer_editor(&project, root.path(), fault, port, false);
+    let plan = case.contains("Plan");
+    let mut child = answer_editor(&project, root.path(), fault, port, false, plan);
     let output = BufReader::new(child.0.stdout.take().unwrap());
     let (target, mut output) = tokio::time::timeout(
         std::time::Duration::from_secs(20),
@@ -429,7 +434,8 @@ async fn answer_case(case: &'static str) {
             if restarting {
                 assert!(restarted.is_none());
                 assert_eq!(line, "stopped\n");
-                let mut next = answer_editor(&restart_project, &restart_root, fault, port, true);
+                let mut next =
+                    answer_editor(&restart_project, &restart_root, fault, port, true, plan);
                 input = next.0.stdin.take().unwrap();
                 let mut next_output = BufReader::new(next.0.stdout.take().unwrap());
                 let (ready, next_output) = tokio::time::timeout(
@@ -536,6 +542,10 @@ async fn answer_case(case: &'static str) {
         "desktopFirstAnswerWins" => {
             Some(serde_json::json!({"outcome":"accepted","answers":{"Which QA color?":["Green"]}}))
         }
+        "phonePlanFeedbackWins" => {
+            Some(serde_json::json!({"outcome":"cancelled","feedback":"Please revise step two"}))
+        }
+        "desktopPlanWins" => Some(serde_json::json!({"outcome":"approved"})),
         "cancelledCardCannotAnswerReusedRequestId"
         | "staleTargetAfterEditorRestartCannotAnswer" => {
             Some(serde_json::json!({"outcome":"cancelled"}))

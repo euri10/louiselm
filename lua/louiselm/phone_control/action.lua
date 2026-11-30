@@ -66,9 +66,10 @@ local function execute(self, identity, text, answer, callback)
     and type(answer.subject) == "string"
     and answer.subject ~= ""
     and type(answer.sequence) == "number"
-    and type(answer.option_index) == "number"
+    and (type(answer.option_index) == "number" or type(answer.option_index) == "string")
     and type(answer.payload) == "string"
-    and #answer.payload == 10
+    and #answer.payload >= 10
+    and #answer.payload <= 4096
   then
     payload = answer.payload
   end

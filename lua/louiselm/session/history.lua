@@ -95,7 +95,7 @@ local MAX_BYTES = 245760
 ---@field redacted boolean
 ---@field record fun(self: louiselm.session.History, event: louiselm.session.Event)
 ---@field read fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: louiselm.session.HistoryCallback): fun()
----@field current_question fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer): louiselm.session.InteractionEntry?
+---@field current_question fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer, kind?: string): louiselm.session.InteractionEntry?
 
 local relevant = {
   queue_changed = true,
@@ -386,12 +386,14 @@ local function page(self, request)
   }
 end
 
----Find the exact complete question shown on a current page, without yielding.
+---Find the exact complete interaction shown on a current page, without yielding.
 ---@param subject string Session incarnation from the page.
 ---@param revision integer Exact nonzero page revision.
----@param sequence integer Question history sequence.
+---@param sequence integer Interaction history sequence.
+---@param kind? string Native interaction kind; defaults to a single-choice question.
 ---@return louiselm.session.InteractionEntry? pending The original Chat-owned request.
-function History:current_question(subject, revision, sequence)
+function History:current_question(subject, revision, sequence, kind)
+  kind = kind or "question"
   if
     type(subject) ~= "string"
     or subject == ""
@@ -407,7 +409,12 @@ function History:current_question(subject, revision, sequence)
   end
   local displayed
   for _, entry in ipairs(current.entries) do
-    if entry.seq == sequence and entry.kind == "question" and not entry.multi_select and not entry.truncated then
+    if
+      entry.seq == sequence
+      and entry.kind == (kind == "plan_review" and "plan" or "question")
+      and not entry.truncated
+      and (kind == "plan_review" or not entry.multi_select)
+    then
       displayed = true
       break
     end
@@ -422,9 +429,8 @@ function History:current_question(subject, revision, sequence)
       and pending.history_first == sequence
       and pending.history_last == sequence
       and not pending.history_incomplete
-      and pending.data.kind == "question"
-      and #pending.data.questions == 1
-      and not pending.data.questions[1].multi_select
+      and pending.data.kind == kind
+      and (kind == "plan_review" or (#pending.data.questions == 1 and not pending.data.questions[1].multi_select))
     then
       return pending
     end

@@ -5,7 +5,7 @@ local Clock = require("louiselm.phone_control.boot_clock")
 local Controller = require("louiselm.phone_control.controller")
 local T = MiniTest.new_set()
 
-T["a stale Answer is durably fenced without losing the readable Session"] = function()
+local function stale_answer(payload)
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
@@ -78,7 +78,6 @@ T["a stale Answer is durably fenced without losing the readable Session"] = func
   }
   local page = read(frame)
   MiniTest.expect.equality(page.type, "session_page")
-  local payload = string.char(1, 0, 0, 0, 0, 0, 0, 0, 12, 2)
   local answer = nvim.deepcopy(frame)
   answer.type = "answer_question"
   answer.grant.groups = { "operate_sessions" }
@@ -103,6 +102,14 @@ T["a stale Answer is durably fenced without losing the readable Session"] = func
   MiniTest.expect.equality(outcome.code, "stale_subject")
   MiniTest.expect.equality(answers, 0)
   MiniTest.expect.equality(read(frame).type, "session_page")
+end
+
+T["a stale Answer is durably fenced without losing the readable Session"] = function()
+  stale_answer(string.char(1, 0, 0, 0, 0, 0, 0, 0, 12, 2))
+end
+
+T["a stale structured Answer is durably fenced without losing the readable Session"] = function()
+  stale_answer(string.char(2, 0, 0, 0, 0, 0, 0, 0, 12) .. '{"outcome":"approved"}')
 end
 
 return T

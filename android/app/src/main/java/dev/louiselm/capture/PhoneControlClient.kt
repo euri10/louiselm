@@ -549,6 +549,15 @@ internal class PhoneControlClient(
             pendingStore, nowMs, null, maySend)
     }
 
+    /** Sign and reserve an explicit response to one current interaction. */
+    fun answerInteraction(
+        period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, sequence: Long,
+        response: JSONObject, pendingStore: PendingPhoneActionStore, nowMs: Long, maySend: () -> Boolean,
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, expectedRevision, { phoneControlInteractionPayload(sequence, response) }, 4,
+            pendingStore, nowMs, null, maySend)
+    }
+
     private fun submitAction(
         period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, payload: () -> ByteArray, action: Int,
         pendingStore: PendingPhoneActionStore, nowMs: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean,

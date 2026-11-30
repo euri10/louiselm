@@ -47,6 +47,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONException
+import org.json.JSONObject
 
 private data class PendingPreparation(val token: Long, val value: PreparedPhoneControlUnlock)
 private data class PendingPeriod(val token: Long, val value: PhoneControlPeriod)
@@ -71,6 +72,10 @@ private data class PhoneAnswerCard(
 private data class PhonePermissionCard(
     val target: PhoneControlTarget, val revision: Long, val permission: PhoneCurrentPermission,
     val choices: RadioGroup, val button: Button,
+)
+private data class PhonePlanCard(
+    val target: PhoneControlTarget, val revision: Long, val plan: PhoneControlEntry.Plan,
+    val choices: RadioGroup, val feedback: EditText, val button: Button,
 )
 private fun answerableQuestion(question: PhoneControlEntry.Question, current: PhoneCurrentInteractions): Boolean =
     // ponytail: current pages contain at most 50 rows; index request IDs if that limit grows.
@@ -145,6 +150,7 @@ class PhoneControlActivity : Activity() {
     private lateinit var answerStatus: TextView
     private val answerCards = mutableListOf<PhoneAnswerCard>()
     private val permissionCards = mutableListOf<PhonePermissionCard>()
+    private val planCards = mutableListOf<PhonePlanCard>()
     private var answerNotice: Int? = null
     private var answerNoticeTarget: PhoneControlTarget? = null
     private var target: PhoneControlTarget? = null
@@ -471,6 +477,7 @@ class PhoneControlActivity : Activity() {
         openedPages = emptyList()
         conversation.removeAllViews()
         answerCards.clear()
+        planCards.clear()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
         networkExecutor.shutdown()
@@ -1869,7 +1876,8 @@ class PhoneControlActivity : Activity() {
         val answers = relatedAnswers()
         val notice = if (answerNoticeTarget == target) answerNotice else null
         val answerable = sessionPage?.currentInteractions?.let { current ->
-            current.entries.filterIsInstance<PhoneControlEntry.Question>().any { answerableQuestion(it, current) }
+            current.entries.filterIsInstance<PhoneControlEntry.Question>().any { answerableQuestion(it, current) } ||
+                (!current.incomplete && current.entries.any { it is PhoneControlEntry.Plan && !it.truncated })
         } == true && linkedRunSession == null
         val answerMessage = when {
             !answerStorageAvailable && reconciliationLoaded && answerable -> R.string.phone_answer_storage_unavailable
@@ -2492,6 +2500,86 @@ class PhoneControlActivity : Activity() {
             val available = permissionAvailable(card)
             for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
             card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
+        }
+        for (card in planCards) {
+            val available = planAvailable(card)
+            for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
+            card.feedback.isEnabled = available && card.choices.checkedRadioButtonId == card.choices.getChildAt(1).id
+            card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
+        }
+    }
+
+    private fun planAvailable(card: PhonePlanCard): Boolean {
+        val page = sessionPage ?: return false
+        if (!foreground || busy || showingOffline || showingDrafts || showingSelection || showingActionHistory ||
+            showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
+            page.revision != card.revision || page.currentInteractions?.let {
+                !it.incomplete && !card.plan.truncated && card.plan in it.entries
+            } != true || period?.isActive(SystemClock.elapsedRealtime()) != true ||
+            !reconciliationLoaded || !answerStorageAvailable) return false
+        return relatedAnswers().none { action ->
+            when (actionEvidence[action.operationId]?.state) {
+                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
+                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.expectedRevision == card.revision
+                else -> true
+            }
+        }
+    }
+
+    private fun answerPlan(card: PhonePlanCard) {
+        if (!card.button.isEnabled || !planAvailable(card)) return
+        val current = period ?: return
+        val selected = (0 until card.choices.childCount).firstOrNull {
+            card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
+        } ?: return
+        val response = JSONObject().put("outcome", listOf("approved", "cancelled", "abandoned")[selected])
+        if (selected == 1 && card.feedback.text.isNotEmpty()) response.put("feedback", card.feedback.text.toString())
+        val pairing = PairingStore(applicationContext)
+        val binding = pairing.binding() ?: run {
+            lockWorkspace()
+            render(R.string.phone_unavailable)
+            return
+        }
+        answerNoticeTarget = card.target
+        answerNotice = R.string.phone_answer_checking
+        reconciliationLoaded = false
+        answerStorageAvailable = false
+        task({ maySend ->
+            client.answerInteraction(current, card.target, card.revision, card.plan.seq, response, pendingActionsStore,
+                SystemClock.elapsedRealtime()) {
+                foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome ->
+            if (!foreground) return@task
+            if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(outcome)
+                return@task
+            }
+            answerNotice = when (outcome) {
+                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
+                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
+                else -> R.string.phone_answer_unknown
+            }
+            render()
+            scheduleReconciliation(0)
+        }) { attempt, _ ->
+            busy = false
+            if (!foreground || period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            answerNotice = when (attempt.outcome) {
+                null -> R.string.phone_answer_checking
+                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
+                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
+                else -> R.string.phone_answer_unknown
+            }
+            if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(requireNotNull(attempt.outcome))
+                return@task
+            }
+            render()
+            scheduleReconciliation(0)
         }
     }
 
@@ -3640,6 +3728,7 @@ class PhoneControlActivity : Activity() {
         conversation.removeAllViews()
         answerCards.clear()
         permissionCards.clear()
+        planCards.clear()
         fun line(value: String) {
             conversation.addView(TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) })
         }
@@ -3666,7 +3755,28 @@ class PhoneControlActivity : Activity() {
                         for (option in entry.options) line(getString(R.string.phone_option, option.label, option.description, option.preview))
                     }
                 }
-                is PhoneControlEntry.Plan -> line(getString(R.string.phone_plan, entry.seq, entry.text))
+                is PhoneControlEntry.Plan -> {
+                    line(getString(R.string.phone_plan, entry.seq, entry.text))
+                    val selected = target
+                    if (current != null && !current.incomplete && !entry.truncated && selected != null && linkedRunSession == null) {
+                        val choices = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+                        for (label in listOf(R.string.phone_plan_approve, R.string.phone_plan_changes, R.string.phone_plan_abandon)) {
+                            choices.addView(RadioButton(this).apply { id = View.generateViewId(); setText(label) })
+                        }
+                        val feedback = EditText(this).apply {
+                            setHint(R.string.phone_plan_feedback)
+                            filters = arrayOf(InputFilter.LengthFilter(500))
+                        }
+                        val answer = Button(this).apply { setText(R.string.phone_answer) }
+                        val card = PhonePlanCard(selected, page.revision, entry, choices, feedback, answer)
+                        planCards.add(card)
+                        choices.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
+                        answer.setOnClickListener { withNetwork { answerPlan(card) } }
+                        conversation.addView(choices)
+                        conversation.addView(feedback)
+                        conversation.addView(answer)
+                    }
+                }
                 else -> Unit // The validated current-state field admits only questions and plans.
             }
         }
@@ -3860,6 +3970,7 @@ class PhoneControlActivity : Activity() {
         actionHistoryPage = null
         sessionPage = null
         answerCards.clear()
+        planCards.clear()
         newerOmitted = false
         handler.removeCallbacks(refreshPoll)
         conversation.removeAllViews()
@@ -3922,6 +4033,7 @@ class PhoneControlActivity : Activity() {
         resetReconciliation()
         sessionPage = null
         answerCards.clear()
+        planCards.clear()
         answerNotice = null
         answerNoticeTarget = null
         newerOmitted = false

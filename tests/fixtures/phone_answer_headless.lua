@@ -27,6 +27,7 @@ local agent = {
   env = {
     LOUISELM_TEST_PROJECT = root,
     LOUISELM_TEST_ACP_TRACE = assert(nvim.env.LOUISELM_TEST_ACP_TRACE),
+    LOUISELM_TEST_PLAN = nvim.env.LOUISELM_TEST_PLAN,
   },
 }
 assert(Louise.setup({
@@ -125,14 +126,18 @@ input:read_start(function(err, data)
         nvim.api.nvim_win_set_cursor(0, { line, 0 })
         nvim.api.nvim_feedkeys(nvim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx!", false)
       end
-      choose("[ ] Green")
-      assert(
-        nvim.wait(10000, function()
-          return table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("[x] Green", 1, true) ~= nil
-        end),
-        "desktop Green was not selected"
-      )
-      choose("Submit answers")
+      if nvim.env.LOUISELM_TEST_PLAN == "1" then
+        choose("Approve")
+      else
+        choose("[ ] Green")
+        assert(
+          nvim.wait(10000, function()
+            return table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("[x] Green", 1, true) ~= nil
+          end),
+          "desktop Green was not selected"
+        )
+        choose("Submit answers")
+      end
       io.stdout:write("desktop\n")
       io.stdout:flush()
     end)
@@ -195,7 +200,9 @@ input:read_start(function(err, data)
       assert(page.current_interactions == nil, "question remains current in desktop history")
       local found = false
       for _, entry in ipairs(page.entries) do
-        if entry.question == "Which QA color?" then
+        if
+          entry.question == "Which QA color?" or (entry.kind == "plan" and entry.text:find("byvq approval QA", 1, true))
+        then
           found = true
         end
       end
