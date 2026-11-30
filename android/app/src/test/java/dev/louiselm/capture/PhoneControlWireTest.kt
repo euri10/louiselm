@@ -154,4 +154,14 @@ class PhoneControlWireTest {
             // Expected.
         }
     }
+
+    @Test
+    fun queueOperationsBindEntryRevisionAndReplacementText() {
+        val id = "ab".repeat(16)
+        assertArrayEquals(byteArrayOf(1) + phoneControlHex(id, 16), phoneControlQueuePayload(5, id))
+        assertArrayEquals(byteArrayOf(1) + phoneControlHex(id, 16) + byteArrayOf(0, 2), phoneControlQueuePayload(6, id, 2))
+        assertArrayEquals(byteArrayOf(1) + phoneControlHex(id, 16) + "next".toByteArray(), phoneControlQueuePayload(7, id, text = "next"))
+        assertArrayEquals(byteArrayOf(1), phoneControlQueuePayload(8))
+        assertThrows(IllegalArgumentException::class.java) { phoneControlQueuePayload(6, id, 0) }
+    }
 }

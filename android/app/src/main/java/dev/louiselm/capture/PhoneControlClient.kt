@@ -298,6 +298,24 @@ internal class PhoneControlClient(
         PhoneControlResult.Value(reply)
     }
 
+    /** Create one Session in the selected controller's existing registry. */
+    fun createSession(period: PhoneControlPeriod, controllerId: String, project: String, agent: String,
+        nowMs: Long, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionCreated> = guarded {
+        if (!period.isActive(nowMs) || !maySend()) return@guarded unavailable()
+        val config = pairingStore.load() ?: return@guarded unavailable()
+        if (currentGrant(config) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+        val operationId = phoneControlHex(ByteArray(16).also { SecureRandom().nextBytes(it) })
+        val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
+            period.grant.receiverIdentity, controllerId, "00".repeat(16),
+            phoneControlCreatePayload(project, agent), operationId, 0, true, action = 51)
+        val signature = period.sign(request, nowMs) ?: return@guarded PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+        val reply = transport(config, "request", message("request").put("request", request.json(signature)), maySend)
+        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
+        if (reply !is PhoneControlReply.SessionCreated || reply.controllerId != controllerId || reply.operationId != operationId ||
+            reply.agent != agent || reply.project != project) return@guarded refusal(reply)
+        PhoneControlResult.Value(reply)
+    }
+
     /** Read one bounded page of explicitly published drafts under current phone authority. */
     fun listPrepared(period: PhoneControlPeriod, nowMs: Long, after: String? = null,
         interaction: Boolean = true, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.PreparedPage> = guarded {
@@ -498,6 +516,26 @@ internal class PhoneControlClient(
         maySend: () -> Boolean,
     ): PhoneControlResult<PhoneActionAttempt> = guarded {
         submitAction(period, target, expectedRevision, { phoneControlSendPayload(text) }, 3, pendingStore, nowMs, draft, maySend)
+    }
+
+    fun queueAction(
+        period: PhoneControlPeriod,
+        target: PhoneControlTarget,
+        expectedRevision: Long,
+        action: Int,
+        entryId: String = "00".repeat(16),
+        position: Int = 0,
+        text: String = "",
+        nowMs: Long,
+        maySend: () -> Boolean,
+    ): PhoneControlResult<Boolean> = guarded {
+        val result = ownerRead(period, nowMs, target.subjectId, phoneControlQueuePayload(action, entryId, position, text),
+            expectedRevision, action, true, maySend, target.controllerId)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, operationId) = result.value
+        if (reply !is PhoneControlReply.QueueResult || reply.controllerId != target.controllerId ||
+            reply.subjectId != target.subjectId || reply.operationId != operationId) return@guarded malformed()
+        PhoneControlResult.Value(true)
     }
 
     /**

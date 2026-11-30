@@ -350,4 +350,11 @@
     <string name="phone_queue_cancel_completed">target completed</string>
     <string name="phone_queue_cancel_not_sent">not sent</string>
     <string name="phone_queue_cancel_unknown">unknown</string>
+    <string name="phone_queue_manage">Manage waiting instruction</string>
+    <string name="phone_queue_cancel">Cancel</string>
+    <string name="phone_queue_move_earlier">Move earlier</string>
+    <string name="phone_queue_move_later">Move later</string>
+    <string name="phone_queue_replace">Replace</string>
+    <string name="phone_queue_continue">Continue queue</string>
+    <string name="phone_queue_replace_hint">Replacement instruction</string>
 </resources>

@@ -3562,7 +3562,14 @@ class PhoneControlActivity : Activity() {
                     if (entry.truncated) line(getString(R.string.phone_truncated))
                 }
                 line(getString(R.string.phone_queue_heading))
-                if (queue.paused) line(getString(R.string.phone_queue_paused))
+                if (queue.paused && linkedRunSession == null) {
+                    line(getString(R.string.phone_queue_paused))
+                    if (linkedRunSession == null) conversation.addView(Button(this).apply {
+                        isAllCaps = false
+                        text = getString(R.string.phone_queue_continue)
+                        setOnClickListener { mutateQueue(8) }
+                    })
+                }
                 if (queue.uncertain) line(getString(R.string.phone_queue_uncertain))
                 queue.active?.let { active ->
                     queueEntry(getString(R.string.phone_queue_active, queueState(active.status)), active.entry)
@@ -3570,6 +3577,11 @@ class PhoneControlActivity : Activity() {
                 if (queue.entries.isEmpty()) line(getString(R.string.phone_queue_empty))
                 for ((index, entry) in queue.entries.withIndex()) {
                     queueEntry(getString(R.string.phone_queue_waiting, index + 1), entry)
+                    conversation.addView(Button(this).apply {
+                        isAllCaps = false
+                        text = getString(R.string.phone_queue_manage)
+                        setOnClickListener { manageQueueEntry(entry, index, queue.entries.size) }
+                    })
                 }
                 queue.replacement?.let { replacement ->
                     queueEntry(getString(R.string.phone_queue_replacement, queueState(replacement.status)), replacement.entry)
@@ -3647,6 +3659,51 @@ class PhoneControlActivity : Activity() {
         "not_sent" -> R.string.phone_queue_cancel_not_sent
         else -> R.string.phone_queue_cancel_unknown
     })
+
+    private fun mutateQueue(action: Int, entry: PhoneQueueEntry? = null, position: Int = 0, text: String = "") {
+        val current = period ?: return
+        val requested = target ?: return
+        val revision = sessionPage?.revision ?: return
+        val binding = PairingStore(applicationContext).binding() ?: return
+        task({ maySend ->
+            client.queueAction(current, requested, revision, action, entry?.id ?: "00".repeat(16), position, text,
+                SystemClock.elapsedRealtime()) {
+                foreground && maySend() && PairingStore(applicationContext).binding() == binding &&
+                    current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome -> if (foreground) showFailure(outcome) }) { _, _ ->
+            busy = false
+            if (foreground && period === current && current.isActive(SystemClock.elapsedRealtime())) readTarget()
+        }
+    }
+
+    private fun manageQueueEntry(entry: PhoneQueueEntry, index: Int, count: Int) {
+        val actions = mutableListOf<String>().apply {
+            add(getString(R.string.phone_queue_cancel))
+            if (index > 0) add(getString(R.string.phone_queue_move_earlier))
+            if (index + 1 < count) add(getString(R.string.phone_queue_move_later))
+            add(getString(R.string.phone_queue_replace))
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(R.string.phone_queue_manage).setItems(actions) { _, which ->
+            when (actions[which]) {
+                getString(R.string.phone_queue_cancel) -> mutateQueue(5, entry)
+                getString(R.string.phone_queue_move_earlier) -> mutateQueue(6, entry, index)
+                getString(R.string.phone_queue_move_later) -> mutateQueue(6, entry, index + 2)
+                getString(R.string.phone_queue_replace) -> {
+                    val input = EditText(this).apply {
+                        hint = getString(R.string.phone_queue_replace_hint)
+                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        filters = arrayOf(InputFilter.LengthFilter(4095))
+                    }
+                    AlertDialog.Builder(this).setTitle(R.string.phone_queue_replace).setView(input)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(android.R.string.ok) { _, _ ->
+                            if (input.text.isNotEmpty()) mutateQueue(7, entry, text = input.text.toString())
+                        }.show()
+                }
+            }
+        }.show()
+    }
 
     private fun sessionState(status: String): String {
         val state = when (status) {

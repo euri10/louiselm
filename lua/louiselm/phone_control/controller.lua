@@ -186,6 +186,53 @@ local function parse_answer_payload(request)
   return { sequence = sequence, option_index = option_index, payload = bytes }
 end
 
+local function parse_queue_payload(request)
+  local payload = request.payload
+  if type(payload) ~= "string" or #payload < 2 or #payload % 2 ~= 0 or payload:match("^[0-9a-f]+$") == nil
+    or payload:sub(1, 2) ~= "01" or type(request.payload_hash) ~= "string"
+  then
+    return nil
+  end
+  local bytes = payload:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end)
+  if nvim.fn.sha256(bytes) ~= request.payload_hash then return nil end
+  local action = request.action
+  if action == 5 and #bytes == 17 then return { id = payload:sub(3), action = action } end
+  if action == 6 and #bytes == 19 then
+    local position = bytes:byte(18) * 256 + bytes:byte(19)
+    return position > 0 and { id = payload:sub(3, 34), position = position, action = action } or nil
+  end
+  if action == 7 and #bytes >= 18 then
+    local text = bytes:sub(18)
+    return text ~= "" and not text:find("\0", 1, true) and { id = payload:sub(3, 34), text = text, action = action } or nil
+  end
+  if action == 8 and #bytes == 1 then return { action = action } end
+  return nil
+end
+
+local function parse_create_payload(request)
+  if
+    type(request.payload) ~= "string"
+    or #request.payload < 4
+    or #request.payload > 4096
+    or #request.payload % 2 ~= 0
+    or request.payload:match("^[0-9a-f]+$") == nil
+  then
+    return nil
+  end
+  local bytes = request.payload:gsub("..", function(pair)
+    return string.char(tonumber(pair, 16))
+  end)
+  local ok, value = pcall(nvim.json.decode, bytes)
+  if not ok or type(value) ~= "table" then
+    return nil
+  end
+  local project, agent = value.project, value.agent
+  if type(project) ~= "string" or type(agent) ~= "string" then
+    return nil
+  end
+  return { project = project, agent = agent }
+end
+
 local function current(self, subject_id)
   local subject = self.subjects[subject_id]
   if subject == nil then
@@ -742,11 +789,14 @@ function Controller:read(line, callback)
   local request, grant = message.request, message.grant
   local listing = message.type == "list_sessions" and request.action == 49
   local selecting = message.type == "list_selection" and request.action == 50
+  local creating = message.type == "create_session" and request.action == 51
   local sending = message.type == "send_prompt" and request.action == 3
   local answering = message.type == "answer_question" and request.action == 4
-  local writing = sending or answering
+  local queueing = message.type == "queue_cancel" or message.type == "queue_move"
+    or message.type == "queue_replace" or message.type == "queue_continue"
+  local writing = sending or answering or queueing
   local linked_read = message.type == "read_run_session" and request.action == 57
-  if writing and self.registration == nil then
+  if (writing or creating) and self.registration == nil then
     nvim.schedule(function()
       callback(error_result("unsupported"))
     end)
@@ -754,7 +804,7 @@ function Controller:read(line, callback)
   end
   if
     message.v ~= 1
-    or not (listing or selecting or writing or linked_read or (message.type == "read_session" and request.action == 1))
+    or not (listing or selecting or creating or writing or linked_read or (message.type == "read_session" and request.action == 1))
   then
     nvim.schedule(function()
       callback(error_result("unsupported"))
@@ -762,12 +812,19 @@ function Controller:read(line, callback)
     return
   end
   local linked = linked_read and parse_run_session_payload(request.payload) or nil
-  local before, limit = parse_payload(request.payload)
+  local before, limit
+  if creating or queueing then
+    before, limit = 0, 1
+  else
+    before, limit = parse_payload(request.payload)
+  end
   if linked ~= nil then
     before, limit = linked.before, linked.limit
   end
   local send_text = sending and parse_send_payload(request) or nil
   local answer = answering and parse_answer_payload(request) or nil
+  local queue_request = queueing and parse_queue_payload(request) or nil
+  local selection = creating and parse_create_payload(request) or nil
   if (sending and send_text ~= nil) or answer ~= nil then
     before, limit = 0, 1
   end
@@ -791,7 +848,8 @@ function Controller:read(line, callback)
   if
     before == nil
     or (linked_read and linked == nil)
-    or (writing and ((sending and send_text == nil) or (answering and answer == nil) or self.pending_action ~= nil))
+    or (creating and selection == nil)
+    or (writing and ((sending and send_text == nil) or (answering and answer == nil) or (queueing and queue_request == nil) or self.pending_action ~= nil))
     or not hex_id(request.subject_id)
     or not hex_id(request.operation_id)
     or type(expected) ~= "number"
@@ -870,6 +928,32 @@ function Controller:read(line, callback)
         end
         return
       end
+      if creating then
+        if self.controller_id ~= attached or message.controller_id ~= attached or request.controller_id ~= attached then
+          finish(error_result("stale_subject"))
+        elseif not contains(grant.groups, "operate_sessions") then
+          finish(error_result("out_of_scope"))
+        else
+          local prior = self.creations[request.operation_id]
+          if prior ~= nil then
+            if prior.project ~= selection.project or prior.agent ~= selection.agent then
+              finish(error_result("malformed"))
+            elseif prior.result ~= nil then
+              finish(prior.result)
+            else
+              finish(error_result("unavailable"))
+            end
+          else
+            prior = { project = selection.project, agent = selection.agent }
+            self.creations[request.operation_id] = prior
+            Discovery.create(self, grant, { operation_id = request.operation_id, selection = selection }, function(result)
+              prior.result = result
+              finish(result)
+            end)
+          end
+        end
+        return
+      end
       local subject, state = current(self, request.subject_id)
       if
         subject == nil
@@ -921,6 +1005,30 @@ function Controller:read(line, callback)
             finish(error_result("unavailable"))
           elseif linked == nil and not within_project(grant.projects, canonical) then
             finish(error_result("out_of_scope"))
+          elseif queueing then
+            if not contains(grant.groups, "operate_sessions") then
+              finish(error_result("out_of_scope"))
+            elseif queue_request.action == 5 then
+              subject.session:queue_cancel(queue_request.id, expected, function(changed, error_message)
+                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
+                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
+              end)
+            elseif queue_request.action == 6 then
+              subject.session:queue_move(queue_request.id, queue_request.position, expected, function(changed, error_message)
+                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
+                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
+              end)
+            elseif queue_request.action == 7 then
+              subject.session:queue_replace(queue_request.id, expected, queue_request.text, function(changed, error_message)
+                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
+                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
+              end, nil, queue_request.text, {})
+            else
+              subject.session:queue_continue(expected, function(changed, error_message)
+                finish(changed and { v = 1, type = "queue_result", controller_id = attached, subject_id = request.subject_id, operation_id = request.operation_id }
+                  or error_result(error_message == "queue changed; review it again" and "stale_subject" or "unavailable"))
+              end)
+            end
           elseif writing then
             if sending then
               local page, page_error = subject.projection:page(0, 1, expected)
@@ -1170,7 +1278,7 @@ function Controller:dispose()
 end
 
 ---Create a disconnected controller with the configured capture-service argv prefix.
----@param options {service: string[], agents?: table}
+---@param options {service: string[], agents?: table, registry?: louiselm.session.Api|fun(): louiselm.session.Api?}
 ---@return table controller
 function M.new(options)
   local agents = {}
@@ -1179,6 +1287,8 @@ function M.new(options)
   end
   return setmetatable({
     service = nvim.deepcopy(options.service),
+    registry = options.registry,
+    creations = {},
     agents = agents,
     sessions = {},
     runs = RunOwner.new(),

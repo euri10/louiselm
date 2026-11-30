@@ -29,12 +29,15 @@ internal sealed class PhoneControlReply {
         val currentInteractions: PhoneCurrentInteractions? = null,
         val queue: PhoneSessionQueue? = null,
     ) : PhoneControlReply()
+    data class QueueResult(val controllerId: String, val subjectId: String, val operationId: String) : PhoneControlReply()
     data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
         val sessions: List<PhoneControlSessionSummary>, val nextAfter: String) : PhoneControlReply()
     data class SelectionList(val controllerId: String, val operationId: String,
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
+    data class SessionCreated(val controllerId: String, val operationId: String, val subjectId: String,
+        val agent: String, val project: String, val status: String) : PhoneControlReply()
     data class PreparedPage(val requestId: String, val items: List<PhonePreparedSummary>, val nextAfter: String) : PhoneControlReply()
     data class PreparedDetail(val requestId: String, val registrationId: String, val runId: String,
         val revision: Long, val detail: PhonePreparedDraft) : PhoneControlReply()
@@ -345,6 +348,10 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 require(idle <= absolute)
                 PhoneControlReply.Unlocked(hex("grant_id", 16), revision, hex("period_id", 16), idle, absolute, sendSupported)
             }
+            "queue_result" -> {
+                keys("controller_id", "subject_id", "operation_id")
+                PhoneControlReply.QueueResult(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16))
+            }
             "session_page" -> {
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
                 require(fields.keys.containsAll(required) && (fields.keys - required).all { it in setOf("settings", "current_permission", "current_interactions", "queue") })
@@ -478,6 +485,16 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 }
                 PhoneControlReply.SelectionList(controller, hex("operation_id", 16), agents, projects, next,
                     fields.wireBoolean("operate_sessions"))
+            }
+            "session_created" -> {
+                keys("controller_id", "operation_id", "subject_id", "agent", "project", "status")
+                val agent = string("agent")
+                val project = string("project")
+                val status = string("status")
+                require(agent.isNotEmpty() && project.startsWith("/") &&
+                    status in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting", "running", "waiting_permission", "cancelling", "error"))
+                PhoneControlReply.SessionCreated(hex("controller_id", 16), hex("operation_id", 16),
+                    hex("subject_id", 16), agent, project, status)
             }
             "prepared_page" -> parsePreparedPage(fields)
             "prepared_detail" -> parsePreparedDetail(fields)

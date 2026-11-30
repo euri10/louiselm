@@ -983,6 +983,7 @@ impl Authority {
             1 => validate_request_shape(request).map_err(refusal)?,
             3 => super::validate_send_request_shape(request).map_err(refusal)?,
             4 => super::validate_answer_request_shape(request).map_err(refusal)?,
+            51 => super::validate_create_session_request_shape(request).map_err(refusal)?,
             52 => super::validate_prepared_list_request_shape(request).map_err(refusal)?,
             53 => super::validate_prepared_request_shape(request).map_err(refusal)?,
             54 => super::validate_run_list_request_shape(request).map_err(refusal)?,
@@ -1031,6 +1032,7 @@ impl Authority {
                 48 => "list_controllers",
                 49 => "list_sessions",
                 50 => "list_selection",
+                51 => "create_session",
                 52 => "list_prepared",
                 53 => "read_prepared",
                 54 => "list_runs",
@@ -1074,7 +1076,7 @@ impl Authority {
             return Err(Refusal::Expired);
         }
         lease.sleep.check(&self.sleep_now()?)?;
-        let group = if matches!(request.action, 3 | 4 | 83..=85) {
+        let group = if matches!(request.action, 3..=8 | 51 | 83..=85) {
             "operate_sessions"
         } else {
             "read"

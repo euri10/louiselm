@@ -357,8 +357,9 @@ pub fn verify_phone_control_frame(
     match header.get("type").and_then(serde_json::Value::as_str) {
         Some(kind) if !valid_string(kind) => return Err(Malformed),
         Some(
-            "read_session" | "send_prompt" | "answer_question" | "list_controllers"
-            | "list_sessions" | "list_selection" | "list_prepared" | "read_prepared" | "list_runs"
+            "read_session" | "send_prompt" | "answer_question" | "queue_cancel" | "queue_move"
+            | "queue_replace" | "queue_continue" | "list_controllers" | "list_sessions"
+            | "list_selection" | "create_session" | "list_prepared" | "read_prepared" | "list_runs"
             | "read_run" | "read_run_live" | "read_run_session" | "read_saved_review"
             | "voice_history" | "voice_result" | "voice_admit" | "voice_cancel" | "voice_retry",
         ) => {}
@@ -375,9 +376,14 @@ pub fn verify_phone_control_frame(
             ("read_session", 1)
                 | ("send_prompt", 3)
                 | ("answer_question", 4)
+                | ("queue_cancel", 5)
+                | ("queue_move", 6)
+                | ("queue_replace", 7)
+                | ("queue_continue", 8)
                 | ("list_controllers", 48)
                 | ("list_sessions", 49)
                 | ("list_selection", 50)
+                | ("create_session", 51)
                 | ("list_prepared", 52)
                 | ("read_prepared", 53)
                 | ("list_runs", 54)
@@ -411,7 +417,9 @@ impl Frame {
             }
             3 => validate_send_request_shape(request)?,
             4 => validate_answer_request_shape(request)?,
+            5..=8 => validate_queue_request_shape(request)?,
             48..=50 => validate_discovery_request_shape(request)?,
+            51 => validate_create_session_request_shape(request)?,
             52 => validate_prepared_list_request_shape(request)?,
             53 => validate_prepared_request_shape(request)?,
             54 => validate_run_list_request_shape(request)?,
@@ -559,6 +567,39 @@ fn validate_send_request_shape(request: &Request) -> Result<(), PhoneControlErro
     Ok(())
 }
 
+fn validate_queue_request_shape(request: &Request) -> Result<(), PhoneControlError> {
+    validate_common_request_shape(request)?;
+    if !(5..=8).contains(&request.action)
+        || request.interaction != 1
+        || request.expected_revision == 0
+        || fixed::<16>(&request.controller_id)? == [0; 16]
+        || fixed::<16>(&request.subject_id)? == [0; 16]
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    let payload = decode_hex(&request.payload)?;
+    let valid_size = match request.action {
+        5 => payload.len() == 17,
+        6 => payload.len() == 19,
+        7 => (18..=4112).contains(&payload.len()),
+        8 => payload.len() == 1,
+        _ => false,
+    };
+    if !valid_size || payload.first() != Some(&1) {
+        return Err(PhoneControlError::Malformed);
+    }
+    if request.action == 6 && u16::from_be_bytes([payload[17], payload[18]]) == 0 {
+        return Err(PhoneControlError::Malformed);
+    }
+    if request.action == 7 {
+        let text = std::str::from_utf8(&payload[17..]).map_err(|_| PhoneControlError::Malformed)?;
+        if text.is_empty() || text.contains('\0') {
+            return Err(PhoneControlError::Malformed);
+        }
+    }
+    Ok(())
+}
+
 fn validate_answer_request_shape(request: &Request) -> Result<(), PhoneControlError> {
     validate_common_request_shape(request)?;
     if request.action != 4 {
@@ -598,6 +639,26 @@ fn validate_discovery_request_shape(request: &Request) -> Result<(), PhoneContro
         || request.expected_revision != 0
         || (request.action == 48 && controller != [0; 16])
         || (matches!(request.action, 49 | 50) && controller == [0; 16])
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
+}
+
+fn validate_create_session_request_shape(request: &Request) -> Result<(), PhoneControlError> {
+    validate_common_request_shape(request)?;
+    if request.action != 51 || request.interaction != 1 || request.expected_revision != 0 {
+        return Err(PhoneControlError::Malformed);
+    }
+    if fixed::<16>(&request.controller_id)? == [0; 16]
+        || fixed::<16>(&request.subject_id)? != [0; 16]
+        || request.payload.len() < 2
+        || request.payload.len() > 4096
+        || !request.payload.len().is_multiple_of(2)
+        || request
+            .payload
+            .bytes()
+            .any(|byte| !byte.is_ascii_hexdigit())
     {
         return Err(PhoneControlError::Malformed);
     }

@@ -234,6 +234,21 @@ enum ReadResponse {
         complete: bool,
         source: HistorySource,
     },
+    QueueResult {
+        v: u64,
+        controller_id: String,
+        subject_id: String,
+        operation_id: String,
+    },
+    SessionCreated {
+        v: u64,
+        controller_id: String,
+        operation_id: String,
+        subject_id: String,
+        agent: String,
+        project: String,
+        status: String,
+    },
 }
 
 fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -566,6 +581,7 @@ fn valid_page_entries(entries: &[ReadEntry], before: u64, limit: usize) -> bool 
         })
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<Value, Refusal> {
     if bytes.len() >= MAX_FRAME {
         return Err(Refusal::Unavailable);
@@ -645,6 +661,56 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                         .first()
                         .and_then(ReadEntry::valid_sequence)
                         .is_none_or(|seq| next_before < seq))
+                || !matches!(
+                    status.as_str(),
+                    "starting"
+                        | "ready"
+                        | "admitting"
+                        | "configuring"
+                        | "preparing"
+                        | "prompting"
+                        | "running"
+                        | "waiting_permission"
+                        | "cancelling"
+                        | "error"
+                )
+            {
+                return Err(Refusal::Unavailable);
+            }
+            serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
+        }
+        ReadResponse::QueueResult {
+            v: 1,
+            controller_id,
+            subject_id,
+            operation_id,
+        } => {
+            if request.action < 5
+                || request.action > 8
+                || controller_id != request.controller_id
+                || subject_id != request.subject_id
+                || operation_id != request.operation_id
+            {
+                return Err(Refusal::Unavailable);
+            }
+            serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
+        }
+        ReadResponse::SessionCreated {
+            v: 1,
+            controller_id,
+            operation_id,
+            subject_id,
+            agent,
+            project,
+            status,
+        } => {
+            if request.action != 51
+                || controller_id != request.controller_id
+                || operation_id != request.operation_id
+                || fixed::<16>(&subject_id).is_err()
+                || !valid_string(&agent)
+                || !valid_string(&project)
+                || !project.starts_with('/')
                 || !matches!(
                     status.as_str(),
                     "starting"
@@ -946,7 +1012,15 @@ impl ControllerRegistry {
             }
             if matches!(
                 kind.as_deref(),
-                Some("send_prompt" | "answer_question" | "action_commit")
+                Some(
+                    "send_prompt"
+                        | "answer_question"
+                        | "queue_cancel"
+                        | "queue_move"
+                        | "queue_replace"
+                        | "queue_continue"
+                        | "action_commit"
+                )
             ) && !entry.gate_capable
             {
                 return Err(Refusal::Unavailable);
@@ -981,7 +1055,15 @@ impl ControllerRegistry {
             let sender = entry.sender.clone().ok_or(Refusal::StaleSubject)?;
             if matches!(
                 kind.as_deref(),
-                Some("send_prompt" | "answer_question" | "action_commit")
+                Some(
+                    "send_prompt"
+                        | "answer_question"
+                        | "queue_cancel"
+                        | "queue_move"
+                        | "queue_replace"
+                        | "queue_continue"
+                        | "action_commit"
+                )
             ) && !entry.gate_capable
             {
                 return Err(Refusal::Unavailable);

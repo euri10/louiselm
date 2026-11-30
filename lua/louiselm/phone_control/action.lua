@@ -206,8 +206,6 @@ local function execute(self, identity, text, answer, callback)
       local code
       if not current or page == nil then
         code = current_error or "stale_subject"
-      elseif answer == nil and state.status ~= "ready" then
-        code = "busy"
       end
       if detached or finished then
         release(self, permit)
@@ -257,6 +255,18 @@ local function execute(self, identity, text, answer, callback)
         phases:completed(err == nil and type(result) == "table" and completed[result.stopReason] == true)
       end)
       transitioning = false
+      if turn_id == "queued" then
+        table.remove(self.phases)
+        phases:dispose()
+        local released = release(self, permit)
+        if released then
+          admitted, self.admitted = true, true
+          report("accepted", "")
+        else
+          finish(failure("unavailable"))
+        end
+        return
+      end
       admitted = turn_id ~= nil
       self.admitted = admitted
       local released = release(self, permit)

@@ -358,6 +358,20 @@ prior operation still blocks dependent actions. The shared test-only
 [Answer vector](../android/app/src/test/resources/phone-control-answer-v1.json)
 uses the working test key from the existing fixture.
 
+Actions `5`–`8`, `queue_cancel`, `queue_move`, `queue_replace` and
+`queue_continue`, require `operate_sessions` and manage the exact shared queue
+of the selected live Session. Their payloads are respectively `01 | entry_id`,
+`01 | entry_id | position:u16`, `01 | entry_id | replacement:utf8`, and `01`;
+entry IDs are opaque `hex16` values, positions are one-based, and replacement
+text is 1–4095 bytes of valid UTF-8 without NUL. `interaction` is `1` and
+`expected_revision` must equal the displayed nonzero Session-page revision.
+Queue writes are admitted only at the current revision, increment that
+revision on success, and return `{v:1,type:"queue_result",controller_id,
+subject_id,operation_id}`. A stale revision or missing entry is a no-op
+refusal; retrying requires a fresh page. A Send received while the Session is
+busy is admitted to this queue by default, while Answer retains its question
+transition semantics.
+
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
 has no Session target. The payload is `after_controller_id[16] | limit:u8`;
@@ -407,6 +421,18 @@ does not start an Agent, create a Session or send an instruction.
 
 For these discovery actions, `interaction` may be one only for an explicit
 phone action; automatic page continuation and background reads use zero.
+
+Action `51`, `create_session` version 1, requires `operate_sessions`. The
+signed controller is exact and the subject is all zeroes; `expected_revision`
+is zero and `interaction` must be one. Its payload is UTF-8 JSON encoded as
+the request hex payload: `{\"project\":string,\"agent\":string}`. The phone
+may send only values returned by action 50; Neovim rechecks both against its
+current configured Agent set and approved project roots before calling its
+own registry `create_session`. No prompt is dispatched. Success is
+`{v:1,type:\"session_created\",controller_id:hex16,operation_id:hex16,
+subject_id:hex16,agent:string,project:string,status:string}`. The returned
+subject identifies that exact new Session incarnation; a failed or uncertain
+creation never authorizes retry against another identity.
 
 Action `81`, `voice_history`, requires `read`. Both signed subject fields and
 `expected_revision` are zero. The payload is `has_cursor:u8 | uuid[16] |

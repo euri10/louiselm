@@ -30,6 +30,11 @@ internal fun phoneControlDiscoveryPayload(after: String?, limit: Int): ByteArray
     return (after?.let { phoneControlHex(it, 16) } ?: ByteArray(16)) + byteArrayOf(limit.toByte())
 }
 
+internal fun phoneControlCreatePayload(project: String, agent: String): ByteArray {
+    require(project.startsWith("/") && project.length <= 512 && agent.isNotEmpty() && agent.length <= 512)
+    return JSONObject().put("project", project).put("agent", agent).toString().toByteArray(Charsets.UTF_8)
+}
+
 internal fun phoneControlRunIdBytes(value: String): ByteArray {
     val id = UUID.fromString(value)
     require(id.toString() == value) { "invalid Run UUID" }
@@ -77,6 +82,17 @@ internal fun phoneControlSendPayload(text: String): ByteArray {
     }
     require(encoded.remaining() <= 4095) { "Send text is too large" }
     return byteArrayOf(1) + ByteArray(encoded.remaining()).also { encoded.get(it) }
+}
+
+internal fun phoneControlQueuePayload(action: Int, entryId: String = "00".repeat(16), position: Int = 0, text: String = ""): ByteArray {
+    require(action in 5..8) { "invalid queue action" }
+    val id = phoneControlHex(entryId, 16)
+    return when (action) {
+        5 -> byteArrayOf(1) + id
+        6 -> byteArrayOf(1) + id + ByteBuffer.allocate(2).putShort(position.toShort()).array().also { require(position in 1..65535) }
+        7 -> byteArrayOf(1) + id + phoneControlSendPayload(text).copyOfRange(1, phoneControlSendPayload(text).size)
+        else -> byteArrayOf(1)
+    }
 }
 
 internal fun phoneControlAnswerPayload(sequence: Long, option: Int): ByteArray {
@@ -179,10 +195,34 @@ internal class PhoneControlRequest(
                 val decoded = ByteBuffer.wrap(this.payload, 1, 9)
                 phoneControlAnswerPayload(decoded.long, decoded.get().toInt() and 0xff)
             }
+            5, 6, 7, 8 -> {
+                require(interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&
+                    subjectId != "00".repeat(16)) { "invalid queue request" }
+                when (action) {
+                    5 -> require(this.payload.size == 17)
+                    6 -> require(this.payload.size == 19 && ByteBuffer.wrap(this.payload, 17, 2).short.toInt() > 0)
+                    7 -> {
+                        require(this.payload.size in 18..4112)
+                        val text = try {
+                            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                                .decode(ByteBuffer.wrap(this.payload, 17, this.payload.size - 17)).toString()
+                        } catch (_: CharacterCodingException) {
+                            throw IllegalArgumentException("invalid queue replacement")
+                        }
+                        require(phoneControlSendPayload(text).contentEquals(
+                            byteArrayOf(1) + this.payload.copyOfRange(17, this.payload.size)))
+                    }
+                    8 -> require(this.payload.size == 1)
+                }
+                require(this.payload[0].toInt() == 1)
+            }
             48, 49, 50 -> require(this.payload.size == 17 && this.payload.last().toInt() in 1..50 &&
                 expectedRevision == 0L && subjectId == "00".repeat(16) &&
                 ((action == 48 && controllerId == "00".repeat(16)) ||
                     (action in 49..50 && controllerId != "00".repeat(16)))) { "invalid discovery request" }
+            51 -> require(interaction && expectedRevision == 0L && controllerId != "00".repeat(16) &&
+                subjectId == "00".repeat(16) && this.payload.size in 2..2048) { "invalid create request" }
             52 -> require(this.payload.size == 16 && expectedRevision == 0L &&
                 controllerId == "00".repeat(16) && subjectId == "00".repeat(16)) { "invalid prepared discovery" }
             53 -> require(this.payload.isEmpty() && expectedRevision > 0 &&

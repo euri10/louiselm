@@ -111,6 +111,24 @@ T["accepts a verified exact controller and current scoped Session"] = function()
   MiniTest.expect.equality(result.operation_id, operation_id)
 end
 
+T["manages the native queue with the signed revision"] = function()
+  local controller, session, request = fixture()
+  request.type = "queue_move"
+  request.grant.groups = { "operate_sessions" }
+  request.request.action = 6
+  request.request.expected_revision = 4
+  local id = string.rep("a", 32)
+  request.request.payload = "01" .. id .. "0002"
+  request.request.payload_hash = nvim.fn.sha256((request.request.payload:gsub("..", function(pair) return string.char(tonumber(pair, 16)) end)))
+  controller.registration = { generation = string.rep("b", 32) }
+  function session:queue_move(entry_id, position, revision, callback)
+    MiniTest.expect.equality({ entry_id, position, revision }, { id, 2, 4 })
+    callback(true)
+  end
+  local result = read(controller, request)
+  MiniTest.expect.equality(result.type, "queue_result")
+end
+
 T["fails closed on verifier errors and independently checks scope and identity"] = function()
   local controller, session, request = fixture()
   request.request.operation_id = string.rep("f", 32)
