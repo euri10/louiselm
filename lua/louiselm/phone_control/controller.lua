@@ -57,7 +57,12 @@ local function fence_action(self, pending)
     if not self.actions[pending] then
       return
     end
-    if pending.action.admitted then
+    if pending.action.admitted and pending.action.queued then
+      if result.state ~= "accepted" and self.sessions[pending.subject.session] ~= nil then
+        self.uncertain_sessions[pending.subject.session] = true
+      end
+      release_action(self, pending)
+    elseif pending.action.admitted then
       if pending.retry_fence then
         pending.action:retry_phases()
       end
@@ -1346,7 +1351,7 @@ function Controller:read(line, callback)
                     prior ~= pending
                     and prior.subject.session == subject.session
                     and prior.action.admitted
-                    and not ((answering or stopping) and prior.identity.action == 3)
+                    and not ((answering or stopping or sending) and prior.identity.action == 3)
                   then
                     return false, "unavailable"
                   end
@@ -1374,11 +1379,11 @@ function Controller:read(line, callback)
               if self.pending_action == pending then
                 self.pending_action = nil
               end
-              if (answering or stopping) and action.admitted and outcome.state ~= "accepted" then
+              if (answering or stopping or action.queued) and action.admitted and outcome.state ~= "accepted" then
                 self.uncertain_sessions[subject.session] = true
               end
               if
-                (answering or (stopping and outcome.state ~= "accepted") or not action.admitted)
+                (answering or action.queued or (stopping and outcome.state ~= "accepted") or not action.admitted)
                 and not action.pending
                 and not release_action(self, pending)
               then

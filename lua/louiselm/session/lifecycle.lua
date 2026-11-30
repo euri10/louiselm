@@ -2723,7 +2723,19 @@ function Session:prompt_phone(text, gate, callback)
   if type(text) ~= "string" or type(gate) ~= "table" or self.owner.sessions[self.state.id] ~= self then
     return nil, "phone admission unavailable"
   end
-  if self.state.status ~= "ready" then
+  local queue = self.queue
+  local waiting = queue ~= nil
+    and (
+      queue.pause_requested
+      or queue.state.paused
+      or queue.state.uncertain
+      or queue.busy
+      or #queue.operations > 0
+      or #queue.state.entries > 0
+      or queue.state.active ~= nil
+      or queue.state.replacement ~= nil
+    )
+  if self.state.status ~= "ready" or waiting then
     if not PhoneAdmissionGate.check(gate, self, text) then
       return nil, "phone admission unavailable"
     end

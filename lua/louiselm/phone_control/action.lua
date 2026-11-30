@@ -312,23 +312,38 @@ local function execute(self, identity, text, answer, callback, stop_turn)
       local phases = ActionPhases.new(self.session, self.journal, identity, self.on_terminal)
       self.phases[#self.phases + 1] = phases
       transitioning = true
-      local turn_id, prompt_error = self.session:prompt_phone(text, permit.gate, function(result, err)
-        local completed = { end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true }
-        phases:completed(err == nil and type(result) == "table" and completed[result.stopReason] == true)
+      local turn_id, prompt_error, queued_released
+      turn_id, prompt_error = self.session:prompt_phone(text, permit.gate, function(result, err)
+        if turn_id == "queued" then
+          transitioning = false
+          if self.disposed then
+            return
+          end
+          if
+            not queued_released or (result == nil and (self.session.queue == nil or self.session.queue.state.uncertain))
+          then
+            admitted, self.admitted = true, true
+            self.last_error = err
+            finish(failure("unavailable"))
+          elseif result == nil then
+            report("fenced_no_effect", "unavailable")
+          else
+            admitted, self.admitted, self.queued = true, true, true
+            report("accepted", "")
+          end
+        else
+          local completed = { end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true }
+          phases:completed(err == nil and type(result) == "table" and completed[result.stopReason] == true)
+        end
       end)
-      transitioning = false
       if turn_id == "queued" then
+        self.queued = true
         table.remove(self.phases)
         phases:dispose()
-        local released = release(self, permit)
-        if released then
-          admitted, self.admitted = true, true
-          report("accepted", "")
-        else
-          finish(failure("unavailable"))
-        end
+        queued_released = release(self, permit)
         return
       end
+      transitioning = false
       admitted = turn_id ~= nil
       self.admitted = admitted
       local released = release(self, permit)

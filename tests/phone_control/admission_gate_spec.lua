@@ -339,6 +339,85 @@ T["an old phone Stop is fenced as stale after the turn changes"] = function()
   MiniTest.expect.equality({ result.state, result.code }, { "fenced_no_effect", "stale_subject" })
 end
 
+T["a queued phone Send reports the durable admission outcome"] = function()
+  for _, scenario in ipairs({ "accepted", "full", "unknown", "detached" }) do
+    local options = fixture()
+    local session, pending, reports = options.session, nil, {}
+    session.owner = { sessions = { s = session } }
+    session.queue = { state = { uncertain = false } }
+    function session:inspect()
+      return { id = "s", status = "running" }
+    end
+    function session:on()
+      return function() end
+    end
+    function session:prompt_phone(text, gate, callback)
+      assert(Gate.check(gate, self, text))
+      pending = callback
+      return "queued"
+    end
+    function options.projection:page()
+      return {}
+    end
+    local journal = {}
+    function journal:run(message, callback)
+      reports[#reports + 1] = message
+      nvim.schedule(function()
+        callback({ type = message.type == "begin" and "begun" or "recorded" })
+      end)
+    end
+    local action = Action.new({
+      journal = journal,
+      generation = string.rep("09", 16),
+      session = session,
+      projection = options.projection,
+      current = function()
+        return true
+      end,
+      authorize = function(done)
+        done({ gate = assert(Gate.registered(options)), release = function() end })
+      end,
+    })
+    MiniTest.finally(function()
+      action:dispose()
+    end)
+    local result
+    action:send(
+      { action = 3, operation_id = options.operation_id, expected_revision = 1, payload_hash = options.payload_hash },
+      "phone",
+      function(value)
+        result = value
+      end
+    )
+    assert(nvim.wait(5000, function()
+      return pending ~= nil
+    end))
+    nvim.wait(25)
+    MiniTest.expect.equality({ result, #reports }, { nil, 1 })
+    local detached
+    if scenario == "detached" then
+      action:detach(function(value)
+        detached = value
+      end)
+      nvim.wait(25)
+      MiniTest.expect.equality({ detached, #reports }, { nil, 1 })
+    end
+    session.queue.state.uncertain = scenario == "unknown"
+    local saved = scenario == "accepted" or scenario == "detached"
+    pending(saved and string.rep("ab", 16) or nil, not saved and "queue failed" or nil)
+    assert(nvim.wait(5000, function()
+      return result ~= nil or detached ~= nil
+    end))
+    if scenario == "unknown" then
+      MiniTest.expect.equality({ result.type, #reports }, { "error", 1 })
+    elseif scenario == "detached" then
+      MiniTest.expect.equality({ result, detached.state }, { nil, "accepted" })
+    else
+      MiniTest.expect.equality(result.state, scenario == "accepted" and "accepted" or "fenced_no_effect")
+    end
+  end
+end
+
 T["cutting the registered receiver socket prevents a later gate check"] = function()
   local options, _, peer = fixture()
   local gate = assert(Gate.registered(options))
