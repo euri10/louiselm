@@ -108,8 +108,9 @@ end
 ---@param journal table Asynchronous native-owner journal.
 ---@param identity table Exact payload-free action identity.
 ---@param on_terminal? fun(outcome: string) Called after all terminal evidence is durable.
+---@param stop_target? string Exact turn whose persisted Stop outcome is observed.
 ---@return table phases
-function M.new(session, journal, identity, on_terminal)
+function M.new(session, journal, identity, on_terminal, stop_target)
   local self = setmetatable({
     journal = journal,
     identity = identity,
@@ -119,6 +120,7 @@ function M.new(session, journal, identity, on_terminal)
     on_terminal = on_terminal,
     writing = false,
     disposed = false,
+    stop_target = stop_target,
   }, Phases)
   self.unsubscribe = session:on(function(event)
     if event.type == "prompt_dispatched" and type(event.data) == "table" and type(event.data.turn_id) == "string" then
@@ -128,6 +130,22 @@ function M.new(session, journal, identity, on_terminal)
           dispatched(self, turn_id)
         end
       end)
+    elseif event.type == "queue_changed" and self.stop_target ~= nil and type(event.data) == "table" then
+      local stop = event.data.stop
+      if type(stop) == "table" and stop.target_turn_id == self.stop_target then
+        local status = stop.status
+        if
+          status == "acknowledged"
+          or status == "not_sent"
+          or status == "vetoed"
+          or status == "completed"
+          or status == "failed"
+        then
+          self:completed(true)
+        elseif status == "unknown" then
+          self:completed(false)
+        end
+      end
     end
   end)
   return self

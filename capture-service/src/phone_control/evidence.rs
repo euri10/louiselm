@@ -92,7 +92,7 @@ pub enum ActionOutcome {
         /// Digest identifying the owner's dispatch evidence.
         evidence: String,
     },
-    /// The native Session reported completion of the prompt.
+    /// The native Session reported a terminal outcome for the action.
     Completed {
         /// Digest identifying the owner's completion evidence.
         evidence: String,
@@ -591,7 +591,7 @@ impl ActionEvidenceStore {
         identity: &ActionIdentity,
         independent: &[String],
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        if !matches!(identity.action, 3 | 4) {
+        if !matches!(identity.action, 3 | 4 | 9) {
             return Err(ActionEvidenceError::Malformed);
         }
         for operation in independent {
@@ -1327,7 +1327,7 @@ fn blocks_session_action(record: &ActionEvidence, identity: &ActionIdentity) -> 
             && record.identity.controller_id == identity.controller_id
             && record.identity.subject_id == identity.subject_id;
     }
-    if identity.action == 4 {
+    if matches!(identity.action, 4 | 9) {
         record.outcome == ActionOutcome::Unknown
     } else {
         blocks_prompt(record)

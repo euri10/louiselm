@@ -265,6 +265,8 @@ struct ReadQueue {
     active: Option<ReadQueueActive>,
     #[serde(default, deserialize_with = "deserialize_present")]
     replacement: Option<ReadQueueReplacement>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    stop: Option<ReadQueueStop>,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +292,13 @@ struct ReadQueueReplacement {
     cancellation: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadQueueStop {
+    target_turn_id: String,
+    status: String,
+}
+
 impl ReadQueueEntry {
     fn valid(&self) -> bool {
         fixed::<16>(&self.id).is_ok() && valid_string(&self.text) && self.text.len() <= 512
@@ -300,6 +309,20 @@ impl ReadQueue {
     fn valid(&self, complete: bool) -> bool {
         let mut ids = std::collections::HashSet::new();
         self.revision <= MAX_INTEGER
+            && self.stop.as_ref().is_none_or(|stop| {
+                matches!(fixed::<16>(&stop.target_turn_id), Ok(bytes) if bytes != [0; 16])
+                    && matches!(
+                        stop.status.as_str(),
+                        "requesting"
+                            | "requested"
+                            | "acknowledged"
+                            | "completed"
+                            | "failed"
+                            | "not_sent"
+                            | "unknown"
+                            | "vetoed"
+                    )
+            })
             && self.entries.len() <= 20
             && self.entries.iter().all(|entry| {
                 entry.valid() && (!complete || !entry.truncated) && ids.insert(&entry.id)
@@ -996,6 +1019,7 @@ impl ControllerRegistry {
                 Some(
                     "send_prompt"
                         | "answer_question"
+                        | "stop_turn"
                         | "queue_cancel"
                         | "queue_move"
                         | "queue_replace"
@@ -1039,6 +1063,7 @@ impl ControllerRegistry {
                 Some(
                     "send_prompt"
                         | "answer_question"
+                        | "stop_turn"
                         | "queue_cancel"
                         | "queue_move"
                         | "queue_replace"
@@ -3111,6 +3136,7 @@ mod tests {
         })).unwrap();
         let entry = json!({"id":"11".repeat(16),"text":"waiting","truncated":false});
         let queue = json!({"revision":4,"paused":true,"uncertain":false,"entries":[entry.clone()],
+            "stop":{"target_turn_id":"44".repeat(16),"status":"unknown"},
             "active":{"entry":{"id":"22".repeat(16),"text":"active","truncated":false},"status":"dispatched"},
             "replacement":{"entry":{"id":"33".repeat(16),"text":"replacement","truncated":false},
                 "status":"unsent","cancellation":"unknown"}});
@@ -3132,6 +3158,8 @@ mod tests {
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[{"id":"11".repeat(16),"text":"shortened","truncated":true}]}),
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"active":{"entry":entry.clone(),"status":"completed"}}),
             json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"replacement":{"entry":entry.clone(),"status":"unsent","cancellation":"completed?"}}),
+            json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"stop":{"target_turn_id":"bad","status":"unknown"}}),
+            json!({"revision":4,"paused":true,"uncertain":false,"entries":[],"stop":{"target_turn_id":"44".repeat(16),"status":"done"}}),
         ] {
             page["queue"] = invalid;
             assert_eq!(

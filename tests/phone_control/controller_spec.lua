@@ -79,6 +79,21 @@ T["a shortened queue entry makes the live page incomplete"] = function()
   MiniTest.expect.equality(page.complete, false)
 end
 
+T["the queue view preserves exact Stop outcomes"] = function()
+  local controller, session, request = fixture()
+  local target = string.rep("ab", 16)
+  function session:queue_inspect()
+    return {
+      revision = 3,
+      paused = true,
+      uncertain = false,
+      entries = {},
+      stop = { target_turn_id = target, status = "unknown" },
+    }
+  end
+  MiniTest.expect.equality(read(controller, request).queue.stop, { target_turn_id = target, status = "unknown" })
+end
+
 T["observation started during configuration does not reveal an unacknowledged value"] = function()
   local controller, session, request = fixture({
     status = "configuring",

@@ -310,6 +310,39 @@ fn signed_answer_to(
     request
 }
 
+fn signed_stop_to(
+    fixture: &Value,
+    grant: &StoredGrant,
+    period: &str,
+    operation: u128,
+    controller: &str,
+    subject: &str,
+) -> Request {
+    let mut request = signed_send_to(fixture, grant, period, operation, controller, subject);
+    request.action = 9;
+    request.payload = format!("01{}", "44".repeat(16));
+    request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
+    let mut bytes = prefix(2);
+    bytes.extend(fixed::<16>(&request.grant_id).unwrap());
+    bytes.extend(request.grant_revision.to_be_bytes());
+    bytes.extend(fixed::<16>(&request.period_id).unwrap());
+    bytes.extend(fixed::<32>(&request.receiver_identity).unwrap());
+    bytes.extend(fixed::<16>(&request.controller_id).unwrap());
+    bytes.extend(fixed::<16>(&request.subject_id).unwrap());
+    bytes.push(9);
+    bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
+    bytes.extend(fixed::<16>(&request.operation_id).unwrap());
+    bytes.extend(request.expected_revision.to_be_bytes());
+    bytes.push(1);
+    let key = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
+    )
+    .unwrap();
+    request.signature = lower_hex(key.sign(&SystemRandom::new(), &bytes).unwrap().as_ref());
+    request
+}
+
 fn signed_create_to(
     fixture: &Value,
     grant: &StoredGrant,
@@ -352,6 +385,8 @@ async fn send_authority_requires_signed_prompt_and_operate_group() {
         ("operate_sessions", 3),
         ("read", 4),
         ("operate_sessions", 4),
+        ("read", 9),
+        ("operate_sessions", 9),
     ] {
         let root = tempfile::tempdir().unwrap();
         let receiver = "01".repeat(32);
@@ -375,7 +410,16 @@ async fn send_authority_requires_signed_prompt_and_operate_group() {
             vec![group.into()],
         )
         .await;
-        let request = if action == 4 {
+        let request = if action == 9 {
+            signed_stop_to(
+                &fixture,
+                &grant,
+                &period,
+                1,
+                &"11".repeat(16),
+                &"22".repeat(16),
+            )
+        } else if action == 4 {
             signed_answer_to(
                 &fixture,
                 &grant,
@@ -1057,6 +1101,9 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         "answer_prior_accepted",
         "answer_declined",
         "answer_unknown",
+        "stop_accepted",
+        "stop_lost",
+        "stop_prior_accepted",
         "create_accepted",
         "create_lost",
         "create_revoked",
@@ -1070,9 +1117,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
     ] {
         let lose_reply = matches!(
             scenario,
-            "lost" | "answer_lost" | "answer_unknown" | "create_lost"
+            "lost" | "answer_lost" | "answer_unknown" | "stop_lost" | "create_lost"
         );
         let is_answer = scenario.starts_with("answer_");
+        let is_stop = scenario.starts_with("stop_");
         let is_create = scenario.starts_with("create_");
         let declined = scenario == "answer_declined";
         let root = tempfile::tempdir().unwrap();
@@ -1179,6 +1227,8 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 &subject,
                 &project_id,
             )
+        } else if is_stop {
+            signed_stop_to(&fixture, &grant, &period, 123, &controller, &subject)
         } else if is_answer {
             signed_answer_to(&fixture, &grant, &period, 123, &controller, &subject)
         } else {
@@ -1188,7 +1238,11 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         let old_operation = "09".repeat(16);
         if matches!(
             scenario,
-            "independent" | "dependent" | "prior_completed" | "answer_prior_accepted"
+            "independent"
+                | "dependent"
+                | "prior_completed"
+                | "answer_prior_accepted"
+                | "stop_prior_accepted"
         ) {
             let old = ActionIdentity {
                 operation_id: old_operation.clone(),
@@ -1196,7 +1250,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 controller_id: controller.clone(),
                 subject_id: if matches!(
                     scenario,
-                    "dependent" | "prior_completed" | "answer_prior_accepted"
+                    "dependent"
+                        | "prior_completed"
+                        | "answer_prior_accepted"
+                        | "stop_prior_accepted"
                 ) {
                     subject.clone()
                 } else {
@@ -1219,7 +1276,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             archive
                 .reserve_session_prompt(&generation, &old, &[])
                 .unwrap();
-            if matches!(scenario, "prior_completed" | "answer_prior_accepted") {
+            if matches!(
+                scenario,
+                "prior_completed" | "answer_prior_accepted" | "stop_prior_accepted"
+            ) {
                 let accepted = ActionOutcome::Accepted {
                     evidence: "a1".repeat(32),
                 };
@@ -1350,6 +1410,8 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             frame["type"],
             if is_create {
                 "create_session"
+            } else if is_stop {
+                "stop_turn"
             } else if is_answer {
                 "answer_question"
             } else {

@@ -4,6 +4,7 @@ local nvim = vim
 local Gate = require("louiselm.phone_control.admission_gate")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
+local Action = require("louiselm.phone_control.action")
 
 local T = MiniTest.new_set()
 
@@ -215,6 +216,127 @@ T["a Stop gate binds the exact Session turn and revision"] = function()
   end
   options.stop_turn_id = string.rep("cd", 16)
   MiniTest.expect.equality(Gate.registered(options), nil)
+end
+
+T["a phone Stop is journaled before the guarded exact Session action"] = function()
+  local options = fixture()
+  local target = string.rep("ab", 16)
+  options.payload_hash = nvim.fn.sha256(string.char(1) .. string.rep(string.char(0xab), 16))
+  options.stop_turn_id = target
+  local session, calls, stops, observer, terminal = options.session, {}, 0, nil, nil
+  session.owner = { sessions = { s = session } }
+  function session:inspect()
+    return { id = "s", status = "running", turn_id = target }
+  end
+  function session:stop(turn_id)
+    stops = stops + 1
+    MiniTest.expect.equality(turn_id, target)
+    MiniTest.expect.equality(calls[1], "begin")
+    return true
+  end
+  function session:on(callback)
+    observer = callback
+    return function() end
+  end
+  function options.projection:page()
+    return {}
+  end
+  local journal = {}
+  function journal:run(message, callback)
+    calls[#calls + 1] = message.type
+    nvim.schedule(function()
+      callback({ type = message.type == "begin" and "begun" or "recorded" })
+    end)
+  end
+  local action = Action.new({
+    journal = journal,
+    generation = string.rep("09", 16),
+    session = session,
+    projection = options.projection,
+    current = function()
+      return true
+    end,
+    on_terminal = function(outcome)
+      terminal = outcome
+    end,
+    authorize = function(done)
+      done({ gate = assert(Gate.registered(options)), release = function() end })
+    end,
+  })
+  MiniTest.finally(function()
+    action:dispose()
+  end)
+  local result
+  action:stop(
+    { action = 9, operation_id = options.operation_id, expected_revision = 1, payload_hash = options.payload_hash },
+    target,
+    function(value)
+      result = value
+    end
+  )
+  assert(nvim.wait(5000, function()
+    return result ~= nil
+  end))
+  MiniTest.expect.equality({ stops, result.state, calls }, { 1, "accepted", { "begin", "report" } })
+  assert(observer)({ type = "queue_changed", data = { stop = { target_turn_id = target, status = "acknowledged" } } })
+  assert(nvim.wait(5000, function()
+    return terminal ~= nil
+  end))
+  MiniTest.expect.equality({ terminal, calls }, { "completed", { "begin", "report", "report" } })
+end
+
+T["an old phone Stop is fenced as stale after the turn changes"] = function()
+  local options = fixture()
+  local target = string.rep("ab", 16)
+  options.payload_hash = nvim.fn.sha256(string.char(1) .. string.rep(string.char(0xab), 16))
+  options.stop_turn_id = target
+  local session = options.session
+  session.owner = { sessions = { s = session } }
+  function session:inspect()
+    return { id = "s", status = "running" }
+  end
+  function session:on()
+    return function() end
+  end
+  function session:stop()
+    return false, "turn changed; review it again"
+  end
+  function options.projection:page()
+    return {}
+  end
+  local journal = {}
+  function journal:run(message, callback)
+    nvim.schedule(function()
+      callback({ type = message.type == "begin" and "begun" or "recorded" })
+    end)
+  end
+  local action = Action.new({
+    journal = journal,
+    generation = string.rep("09", 16),
+    session = session,
+    projection = options.projection,
+    current = function()
+      return true
+    end,
+    authorize = function(done)
+      done({ gate = assert(Gate.registered(options)), release = function() end })
+    end,
+  })
+  MiniTest.finally(function()
+    action:dispose()
+  end)
+  local result
+  action:stop(
+    { action = 9, operation_id = options.operation_id, expected_revision = 1, payload_hash = options.payload_hash },
+    target,
+    function(value)
+      result = value
+    end
+  )
+  assert(nvim.wait(5000, function()
+    return result ~= nil
+  end))
+  MiniTest.expect.equality({ result.state, result.code }, { "fenced_no_effect", "stale_subject" })
 end
 
 T["cutting the registered receiver socket prevents a later gate check"] = function()

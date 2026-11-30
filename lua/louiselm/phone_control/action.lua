@@ -3,6 +3,7 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns scheduling and SHA-256.
 local nvim = vim
 local ActionPhases = require("louiselm.phone_control.action_phases")
+local AdmissionGate = require("louiselm.phone_control.admission_gate")
 local M = {}
 local Action = {}
 Action.__index = Action
@@ -41,7 +42,7 @@ local function release(self, permit)
   return ok
 end
 
-local function execute(self, identity, text, answer, callback)
+local function execute(self, identity, text, answer, callback, stop_turn)
   if self.disposed or self.pending then
     nvim.schedule(function()
       if not self.disposed then
@@ -59,7 +60,18 @@ local function execute(self, identity, text, answer, callback)
     return
   end
   local payload
-  if answer == nil and type(text) == "string" and text ~= "" and #text <= 4095 and text:find("\0", 1, true) == nil then
+  if type(stop_turn) == "string" and #stop_turn == 32 and stop_turn:match("^[0-9a-f]+$") ~= nil then
+    payload = string.char(1)
+      .. stop_turn:gsub("..", function(pair)
+        return string.char(tonumber(pair, 16))
+      end)
+  elseif
+    answer == nil
+    and type(text) == "string"
+    and text ~= ""
+    and #text <= 4095
+    and text:find("\0", 1, true) == nil
+  then
     payload = string.char(1) .. text
   elseif
     type(answer) == "table"
@@ -75,7 +87,7 @@ local function execute(self, identity, text, answer, callback)
   end
   if
     type(identity) ~= "table"
-    or identity.action ~= (answer and 4 or 3)
+    or identity.action ~= (stop_turn and 9 or (answer and 4 or 3))
     or type(identity.operation_id) ~= "string"
     or type(identity.payload_hash) ~= "string"
     or type(identity.expected_revision) ~= "number"
@@ -248,6 +260,55 @@ local function execute(self, identity, text, answer, callback)
         end
         return
       end
+      if stop_turn ~= nil then
+        if not AdmissionGate.check_stop(permit.gate, self.session, stop_turn) then
+          if release(self, permit) then
+            report("fenced_no_effect", "stale_subject")
+          else
+            finish(failure("unavailable"))
+          end
+          return
+        end
+        local phases = ActionPhases.new(self.session, self.journal, identity, self.on_terminal, stop_turn)
+        self.phases[#self.phases + 1] = phases
+        transitioning = true
+        local sent, stop_error = self.session:stop(stop_turn)
+        transitioning = false
+        local released = release(self, permit)
+        if not sent and (stop_error == "turn changed; review it again" or stop_error == "turn already completed") then
+          phases:dispose()
+          table.remove(self.phases)
+          if released then
+            report("fenced_no_effect", "stale_subject")
+          else
+            finish(failure("unavailable"))
+          end
+          return
+        end
+        admitted, self.admitted = true, true
+        if sent and released then
+          phases:admitted(stop_turn, function(evidence)
+            if evidence == nil then
+              finish(failure("unavailable"))
+            else
+              finish({
+                v = 1,
+                type = "action_result",
+                operation_id = identity.operation_id,
+                state = "accepted",
+                code = "",
+                evidence = evidence,
+              })
+            end
+          end)
+        else
+          phases:dispose()
+          table.remove(self.phases)
+          self.last_error = stop_error
+          finish(failure("unavailable"))
+        end
+        return
+      end
       local phases = ActionPhases.new(self.session, self.journal, identity, self.on_terminal)
       self.phases[#self.phases + 1] = phases
       transitioning = true
@@ -314,6 +375,14 @@ end
 ---@param callback fun(result: table) Called at most once on the main loop.
 function Action:answer(identity, answer, callback)
   execute(self, identity, nil, answer, callback)
+end
+
+---Reserve, authorize and stop one exact reviewed turn.
+---@param identity table Payload-free signed operation identity.
+---@param turn_id string Exact turn reviewed by the phone.
+---@param callback fun(result: table) Called at most once on the main loop.
+function Action:stop(identity, turn_id, callback)
+  execute(self, identity, nil, nil, callback, turn_id)
 end
 
 ---Retry unconfirmed native phase reports when storage becomes available.

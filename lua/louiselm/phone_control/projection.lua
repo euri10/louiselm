@@ -90,6 +90,9 @@ function M.queue(state)
       cancellation = state.replacement.cancellation,
     }
   end
+  if state.stop ~= nil then
+    result.stop = { target_turn_id = state.stop.target_turn_id, status = state.stop.status }
+  end
   return result
 end
 

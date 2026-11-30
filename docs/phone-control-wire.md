@@ -390,6 +390,13 @@ refusal; retrying requires a fresh page. A Send received while the Session is
 busy is admitted to this queue by default, while Answer retains its question
 transition semantics.
 
+Action `9`, `stop_turn`, requires `operate_sessions` and carries
+`01 | turn_id:hex16` for the exact displayed turn. Its signed nonzero page
+revision and one-use gate bind the current controller, Session, authority and
+target. The owner journals acceptance only after requesting Stop; acceptance is
+not Agent acknowledgement. The shared queue remains paused and retains waiting
+instructions. Lost or uncertain outcomes are reconciled without replay.
+
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
 has no Session target. The payload is `after_controller_id[16] | limit:u8`;
@@ -862,7 +869,7 @@ matches each entry to the exact pending interaction, not a reusable request ID,
 and advances the revision on response or cancellation. Saved pages discard this
 current-only field. It contains no callback or authority to respond.
 `Queue` is the live Session owner's committed snapshot, exactly
-`{revision:integer,paused:boolean,uncertain:boolean,entries:[QueueEntry],active?:QueueActive,replacement?:QueueReplacement}`.
+`{revision:integer,paused:boolean,uncertain:boolean,entries:[QueueEntry],active?:QueueActive,replacement?:QueueReplacement,stop?:QueueStop}`.
 Its revision is the native queue revision, distinct from the page revision;
 every published queue change advances the latter and invalidates older pages.
 `entries` contains at most 20 accepted ordinary waiting instructions in owner
@@ -877,7 +884,13 @@ both its entry and the page incomplete. `QueueActive` is exactly
 cancellation is `requesting`, `requested`, `acknowledged`, `completed`,
 `not_sent` or `unknown`. The replacement is separate from ordinary waiting
 places; dispatch is not completion. An uncertain snapshot does not claim an
-unacknowledged proposal was accepted. No prompt blocks, contexts, routing data,
+unacknowledged proposal was accepted. `QueueStop` is exactly
+`{target_turn_id:hex16,status:string}`. Status is `requesting`, `requested`,
+`acknowledged`, `completed`, `failed`, `not_sent`, `unknown` or `vetoed`;
+`completed` means the target completed without acknowledging cancellation.
+Unacknowledged requests restore as `unknown` after restart. Neither Stop nor
+its acknowledgement claims to undo prior changes.
+No prompt blocks, contexts, routing data,
 drafts, callbacks, or failure strings are sent. Saved pages discard the queue;
 an offline page cannot claim a current queue. Reading does not change queue or
 working-period state.
