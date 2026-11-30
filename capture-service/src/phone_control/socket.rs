@@ -453,6 +453,13 @@ enum RedactionSource {
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum QuestionMode {
+    Default,
+    Plan,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ReadEntry {
     Message {
@@ -474,6 +481,8 @@ enum ReadEntry {
         request_id: String,
         question: String,
         options: Vec<ReadOption>,
+        #[serde(rename = "mode")]
+        _mode: QuestionMode,
         #[serde(rename = "multi_select")]
         _multi_select: bool,
         truncated: bool,
@@ -3181,7 +3190,7 @@ mod tests {
             "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
         let question = json!({"kind":"question","seq":1,"request_id":"7","question":"Choose?",
-            "options":[{"label":"Yes","description":"Proceed","preview":"preview"}],"multi_select":true,"truncated":false});
+            "options":[{"label":"Yes","description":"Proceed","preview":"preview"}],"mode":"plan","multi_select":true,"truncated":false});
         let page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[question.clone()],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
@@ -3200,6 +3209,7 @@ mod tests {
             json!({"entries":[{"kind":"plan","seq":1,"request_id":"7","text":"wrong","truncated":false}],"incomplete":false}),
             json!({"entries":[question.clone()],"incomplete":true}),
             json!({"entries":vec![question.clone(); 51],"incomplete":false}),
+            json!({"entries":[{"kind":"question","seq":1,"request_id":"7","question":"Choose?","options":[],"mode":"unsupported","multi_select":false,"truncated":false}],"incomplete":false}),
         ] {
             let mut bad = page.clone();
             bad["current_interactions"] = invalid;

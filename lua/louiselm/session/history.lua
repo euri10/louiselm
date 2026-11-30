@@ -50,6 +50,7 @@ local MAX_BYTES = 245760
 ---@field request_id string
 ---@field question string
 ---@field options louiselm.session.HistoryOption[]
+---@field mode "default"|"plan"
 ---@field multi_select boolean
 ---@field truncated boolean
 
@@ -130,7 +131,7 @@ local function interaction(self, event)
   local first = #self.entries + 1
   local selected = data
   if data.kind == "question" and type(data.questions) == "table" and #data.questions > 50 then
-    selected = { kind = data.kind, request_id = data.request_id, questions = {} }
+    selected = { kind = data.kind, request_id = data.request_id, mode = data.mode, questions = {} }
     for index = 1, 50 do
       selected.questions[index] = data.questions[index]
     end
@@ -413,7 +414,7 @@ function History:current_question(subject, revision, sequence, kind)
       entry.seq == sequence
       and entry.kind == (kind == "plan_review" and "plan" or "question")
       and not entry.truncated
-      and (kind == "plan_review" or not entry.multi_select)
+      and (kind ~= "question" or not entry.multi_select)
     then
       displayed = true
       break
@@ -427,10 +428,13 @@ function History:current_question(subject, revision, sequence, kind)
       pending.claim_owner == "chat"
       and not pending.answered
       and pending.history_first == sequence
-      and pending.history_last == sequence
       and not pending.history_incomplete
-      and pending.data.kind == kind
-      and (kind == "plan_review" or (#pending.data.questions == 1 and not pending.data.questions[1].multi_select))
+      and pending.data.kind == (kind == "question_set" and "question" or kind)
+      and (
+        (kind == "plan_review" and pending.history_last == sequence)
+        or (kind == "question" and pending.history_last == sequence and #pending.data.questions == 1 and not pending.data.questions[1].multi_select)
+        or (kind == "question_set" and pending.history_last == sequence + #pending.data.questions - 1)
+      )
     then
       return pending
     end

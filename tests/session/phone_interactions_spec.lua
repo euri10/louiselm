@@ -228,6 +228,147 @@ T["incomplete plans and malformed reviews cannot answer or approve"] = function(
   MiniTest.expect.equality(responses[1].result.outcome, "abandoned")
 end
 
+local function questionnaire(request)
+  request.params.mode = "plan"
+  request.params.questions[2] = {
+    question = "Choose features?",
+    options = {
+      { label = "Fast, simple", description = "Fast" },
+      { label = "Durable", description = "Durable" },
+    },
+    multiSelect = true,
+  }
+  request.params.questions[3] = { question = "Anything else?", options = {} }
+end
+
+T["phone answers a complete multi-question request at the original responder"] = function()
+  local session, events, responses, read, prompts = fixture(nil, questionnaire)
+  local page = read()
+  MiniTest.expect.equality(page.current_interactions.entries[1].mode, "plan")
+  local seq = page.current_interactions.entries[1].seq
+  local payload = structured_payload(seq, {
+    outcome = "accepted",
+    selections = { { options = { 1 } }, { options = { 1, 2 }, notes = "Keep both" }, { options = {}, notes = "Extra" } },
+  })
+  local gate = answer_gate(session, page, seq, payload)
+  MiniTest.expect.equality(session:answer_phone(page.subject, page.revision, seq, payload, gate), "sent")
+  MiniTest.expect.equality(events[1].respond({ outcome = "cancelled" }), false)
+  wait_for(function()
+    return #responses == 1
+  end)
+  MiniTest.expect.equality(responses[1].result, {
+    outcome = "accepted",
+    answers = {
+      ["Which QA color?"] = { "Blue" },
+      ["Choose features?"] = { "Fast, simple", "Durable" },
+      ["Anything else?"] = { "Other" },
+    },
+    annotations = {
+      ["Which QA color?"] = { preview = "QA preview: blue" },
+      ["Choose features?"] = { notes = "Keep both" },
+      ["Anything else?"] = { notes = "Extra" },
+    },
+  })
+  MiniTest.expect.equality(prompts(), 1)
+  MiniTest.expect.equality(read().current_interactions, nil)
+end
+
+T["plan-mode partial answers and cancellation retain the native wire shapes"] = function()
+  for _, outcome in ipairs({ "chat_about_this", "skip_interview", "cancelled" }) do
+    local session, _, responses, read = fixture(nil, questionnaire)
+    local page = read()
+    local seq = page.current_interactions.entries[1].seq
+    local result = { outcome = outcome }
+    if outcome ~= "cancelled" then
+      result.selections = { { options = {} }, { options = { 1, 2 } }, { options = {}, notes = "Extra" } }
+    end
+    local payload = structured_payload(seq, result)
+    local gate = answer_gate(session, page, seq, payload)
+    MiniTest.expect.equality(session:answer_phone(page.subject, page.revision, seq, payload, gate), "sent")
+    wait_for(function()
+      return #responses == 1
+    end)
+    local expected = { outcome = outcome }
+    if outcome ~= "cancelled" then
+      expected.partial_answers = { ["Choose features?"] = "Fast, simple, Durable", ["Anything else?"] = "Other" }
+    end
+    MiniTest.expect.equality(responses[1].result, expected)
+  end
+end
+
+T["question-set validation refuses stale, duplicate and unsupported responses"] = function()
+  local session, events, responses, read = fixture(nil, function(request)
+    questionnaire(request)
+    request.params.mode = "default"
+  end)
+  local page = read()
+  local seq = page.current_interactions.entries[1].seq
+  for _, result in ipairs({
+    { outcome = "accepted", selections = { { options = { 1, 1 } }, { options = {} }, { options = {} } } },
+    { outcome = "accepted", selections = { { options = {} }, { options = { 1, 1 } }, { options = {} } } },
+    { outcome = "accepted", selections = { { options = { 3 } }, { options = {} }, { options = {} } } },
+    { outcome = "accepted", selections = { { options = {} } } },
+    { outcome = "chat_about_this", selections = { { options = {} }, { options = {} }, { options = {} } } },
+  }) do
+    local payload = structured_payload(seq, result)
+    local gate = answer_gate(session, page, seq, payload)
+    MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, payload, gate) }, {
+      "not_sent",
+      "unavailable",
+    })
+  end
+  local payload = structured_payload(seq, { outcome = "cancelled" })
+  local gate = answer_gate(session, page, seq, payload)
+  assert(events[1].respond({ outcome = "cancelled" }))
+  MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, payload, gate) }, {
+    "not_sent",
+    "stale_subject",
+  })
+  wait_for(function()
+    return #responses == 1
+  end)
+  MiniTest.expect.equality(responses[1].result, { outcome = "cancelled" })
+end
+
+T["a cut gate cannot admit a structured response"] = function()
+  local session, events, responses, read = fixture(nil, questionnaire)
+  local page = read()
+  local seq = page.current_interactions.entries[1].seq
+  local payload = structured_payload(seq, { outcome = "cancelled" })
+  local gate, peer = answer_gate(session, page, seq, payload)
+  local closed
+  peer:close(function()
+    closed = true
+  end)
+  wait_for(function()
+    return closed == true
+  end)
+  MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, payload, gate) }, {
+    "not_sent",
+    "unavailable",
+  })
+  assert(events[1].respond({ outcome = "cancelled" }))
+  wait_for(function()
+    return #responses == 1
+  end)
+end
+
+T["a headless owner remains exclusive for a structured question set"] = function()
+  local session, events, responses, read = fixture("headless", questionnaire)
+  local page = read()
+  local seq = page.current_interactions.entries[1].seq
+  local payload = structured_payload(seq, { outcome = "cancelled" })
+  local gate = answer_gate(session, page, seq, payload)
+  MiniTest.expect.equality({ session:answer_phone(page.subject, page.revision, seq, payload, gate) }, {
+    "not_sent",
+    "stale_subject",
+  })
+  assert(events[1].respond({ outcome = "cancelled" }))
+  wait_for(function()
+    return #responses == 1
+  end)
+end
+
 T["a denied final gate leaves the original question for desktop"] = function()
   local session, events, responses, read, prompts = fixture()
   local page = read()

@@ -6,6 +6,7 @@ import android.os.PowerManager
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.RadioButton
 import android.widget.TextView
@@ -87,6 +88,18 @@ class PhoneAnswerEndToEndTest {
     @Test
     fun desktopPlanWins() = answer("planDesktop")
 
+    @Test
+    fun phoneQuestionSetWins() = answer("setPhone")
+
+    @Test
+    fun desktopQuestionSetWins() = answer("setDesktop")
+
+    @Test
+    fun phonePartialQuestionWins() = answer("setPartial")
+
+    @Test
+    fun phoneCancelQuestionWins() = answer("setCancel")
+
     private fun answer(case: String) {
         assumeTrue(System.getenv("LOUISELM_E2E_ANSWER_PORT") != null)
         val app = RuntimeEnvironment.getApplication()
@@ -121,6 +134,7 @@ class PhoneAnswerEndToEndTest {
         var allowHistory = false
         val interrupted = case == "lost" || case == "unknown"
         val plan = case == "planPhone" || case == "planDesktop"
+        val questionSet = case.startsWith("set")
         val transport: PhoneControlTransport = { pairing, endpoint, body, maySend ->
             val request = body.optJSONObject("request")
             val action = request?.optInt("action")
@@ -194,6 +208,15 @@ class PhoneAnswerEndToEndTest {
             requireNotNull(blue).performClick()
             if (plan) views(activity.window.decorView).filterIsInstance<EditText>()
                 .single { it.isShown && it.hint?.toString() == "Feedback (optional)" }.setText("Please revise step two")
+            if (questionSet) {
+                val checks = views(activity.window.decorView).filterIsInstance<CheckBox>().filter { it.isShown }.toList()
+                checks.single { it.text.toString().contains("Circle") }.performClick()
+                checks.single { it.text.toString().contains("Square") }.performClick()
+                val notes = views(activity.window.decorView).filterIsInstance<EditText>().filter {
+                    it.isShown && it.hint?.toString() == "Other or notes (optional)"
+                }.toList()
+                notes[2].setText("Extra")
+            }
             assertTrue("Blue must be selected", blue.isChecked)
             val answer = button("Answer")
             assertTrue(answer.isEnabled)
@@ -204,11 +227,16 @@ class PhoneAnswerEndToEndTest {
                 assertEquals(0, answersPosted)
                 return
             }
-            if (case == "desktop" || case == "planDesktop") coordinate("desktop", "desktop")
+            if (case == "desktop" || case == "planDesktop" || case == "setDesktop") coordinate("desktop", "desktop")
             if (case == "reused") coordinate("replace", "replaced")
             if (case == "revoked") coordinate("revoke", "revoked")
             if (case == "staleTarget") coordinate("restart", "restarted")
-            assertTrue(answer.performClick())
+            val submit = when (case) {
+                "setPartial" -> button("Chat about this")
+                "setCancel" -> button("Cancel question")
+                else -> answer
+            }
+            assertTrue(submit.performClick())
             if (case == "phone") answer.performClick() // An immediate duplicate must not send another response.
             repeat(12) { drain() }
             if (case == "readOnly") {

@@ -17,7 +17,7 @@ internal fun encodePhoneOfflinePage(page: PhoneControlReply.SessionPage): ByteAr
                 for (option in entry.options) options.put(JSONObject().put("label", option.label)
                     .put("description", option.description).put("preview", option.preview))
                 item.put("kind", "question").put("request_id", entry.requestId).put("question", entry.question)
-                    .put("options", options).put("multi_select", entry.multiSelect)
+                    .put("options", options).put("mode", entry.mode).put("multi_select", entry.multiSelect)
             }
             is PhoneControlEntry.Plan -> item.put("kind", "plan").put("request_id", entry.requestId).put("text", entry.text)
         }

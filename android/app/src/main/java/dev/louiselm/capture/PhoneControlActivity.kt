@@ -25,6 +25,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -47,6 +49,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONException
+import org.json.JSONArray
 import org.json.JSONObject
 
 private data class PendingPreparation(val token: Long, val value: PreparedPhoneControlUnlock)
@@ -65,9 +68,10 @@ private data class PhoneReconciliation(
     val cleanup: Map<String, Boolean>,
 )
 private data class PhoneVoiceScan(val pending: Boolean, val filled: List<PhoneDraft>)
-private data class PhoneAnswerCard(
-    val target: PhoneControlTarget, val revision: Long, val question: PhoneControlEntry.Question,
-    val choices: RadioGroup, val button: Button,
+private data class PhoneQuestionInput(val question: PhoneControlEntry.Question, val choices: List<CompoundButton>, val notes: EditText)
+private data class PhoneQuestionCard(
+    val target: PhoneControlTarget, val revision: Long, val inputs: List<PhoneQuestionInput>,
+    val answer: Button, val unanswered: Button, val cancel: Button, val partial: List<Button>, val warning: TextView,
 )
 private data class PhonePermissionCard(
     val target: PhoneControlTarget, val revision: Long, val permission: PhoneCurrentPermission,
@@ -77,11 +81,14 @@ private data class PhonePlanCard(
     val target: PhoneControlTarget, val revision: Long, val plan: PhoneControlEntry.Plan,
     val choices: RadioGroup, val feedback: EditText, val button: Button,
 )
-private fun answerableQuestion(question: PhoneControlEntry.Question, current: PhoneCurrentInteractions): Boolean =
-    // ponytail: current pages contain at most 50 rows; index request IDs if that limit grows.
-    !current.incomplete && current.entries.count { it is PhoneControlEntry.Question && it.requestId == question.requestId } == 1 &&
-        !question.multiSelect && !question.truncated && question.question.isNotBlank() && question.options.size in 1..50 &&
-        question.options.all { it.label.isNotBlank() } && question.options.map { it.label }.distinct().size == question.options.size
+private fun answerableQuestions(questions: List<PhoneControlEntry.Question>, current: PhoneCurrentInteractions): Boolean =
+    !current.incomplete && questions.isNotEmpty() && questions.all { question ->
+        !question.truncated && question.question.isNotBlank() && question.mode == questions.first().mode &&
+            question.options.size <= 50 && question.options.all { it.label.isNotBlank() } &&
+            question.options.map { it.label }.distinct().size == question.options.size
+    } && questions.map { it.question }.distinct().size == questions.size &&
+        questions.zipWithNext().all { (left, right) -> right.seq == left.seq + 1 } &&
+        current.entries.none { it is PhoneControlEntry.Plan && it.requestId == questions.first().requestId }
 
 /** Owns the temporary working key and all callbacks that can expose the workspace. */
 class PhoneControlActivity : Activity() {
@@ -148,7 +155,7 @@ class PhoneControlActivity : Activity() {
     private lateinit var sendButton: Button
     private lateinit var sendStatus: TextView
     private lateinit var answerStatus: TextView
-    private val answerCards = mutableListOf<PhoneAnswerCard>()
+    private val questionCards = mutableListOf<PhoneQuestionCard>()
     private val permissionCards = mutableListOf<PhonePermissionCard>()
     private val planCards = mutableListOf<PhonePlanCard>()
     private var answerNotice: Int? = null
@@ -476,7 +483,7 @@ class PhoneControlActivity : Activity() {
         changingDraft = false
         openedPages = emptyList()
         conversation.removeAllViews()
-        answerCards.clear()
+        questionCards.clear()
         planCards.clear()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
@@ -1876,7 +1883,7 @@ class PhoneControlActivity : Activity() {
         val answers = relatedAnswers()
         val notice = if (answerNoticeTarget == target) answerNotice else null
         val answerable = sessionPage?.currentInteractions?.let { current ->
-            current.entries.filterIsInstance<PhoneControlEntry.Question>().any { answerableQuestion(it, current) } ||
+            current.entries.filterIsInstance<PhoneControlEntry.Question>().groupBy { it.requestId }.values.any { answerableQuestions(it, current) } ||
                 (!current.incomplete && current.entries.any { it is PhoneControlEntry.Plan && !it.truncated })
         } == true && linkedRunSession == null
         val answerMessage = when {
@@ -2473,12 +2480,14 @@ class PhoneControlActivity : Activity() {
             it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
     }
 
-    private fun answerAvailable(card: PhoneAnswerCard): Boolean {
+    private fun questionAvailable(card: PhoneQuestionCard): Boolean {
         val page = sessionPage ?: return false
         if (!foreground || busy || showingOffline || showingDrafts || showingSelection || showingActionHistory ||
             showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
             page.revision != card.revision || page.currentInteractions?.let { current ->
-                card.question in current.entries && answerableQuestion(card.question, current)
+                val questions = card.inputs.map { it.question }
+                current.entries.filterIsInstance<PhoneControlEntry.Question>().filter { it.requestId == questions.first().requestId } == questions &&
+                    answerableQuestions(questions, current)
             } != true ||
             period?.isActive(SystemClock.elapsedRealtime()) != true || !reconciliationLoaded || !answerStorageAvailable) return false
         return relatedAnswers().none { action ->
@@ -2491,10 +2500,22 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun updateAnswerControls() {
-        for (card in answerCards) {
-            val available = answerAvailable(card)
-            for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
-            card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
+        for (card in questionCards) {
+            val available = questionAvailable(card)
+            val answered = card.inputs.any { input -> input.notes.text.isNotEmpty() || input.choices.any { it.isChecked } }
+            val fits = try {
+                phoneControlInteractionPayload(card.inputs.first().question.seq, questionResponse(card, "accepted"))
+                true
+            } catch (_: IllegalArgumentException) { false }
+            for (input in card.inputs) {
+                input.notes.isEnabled = available
+                input.choices.forEach { it.isEnabled = available }
+            }
+            card.warning.visibility = if (available && !fits) View.VISIBLE else View.GONE
+            card.answer.isEnabled = available && answered && fits
+            card.unanswered.isEnabled = available && !answered
+            card.cancel.isEnabled = available
+            card.partial.forEach { it.isEnabled = available && fits }
         }
         for (card in permissionCards) {
             val available = permissionAvailable(card)
@@ -2528,24 +2549,28 @@ class PhoneControlActivity : Activity() {
 
     private fun answerPlan(card: PhonePlanCard) {
         if (!card.button.isEnabled || !planAvailable(card)) return
-        val current = period ?: return
         val selected = (0 until card.choices.childCount).firstOrNull {
             card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
         } ?: return
         val response = JSONObject().put("outcome", listOf("approved", "cancelled", "abandoned")[selected])
         if (selected == 1 && card.feedback.text.isNotEmpty()) response.put("feedback", card.feedback.text.toString())
+        submitInteraction(card.target, card.revision, card.plan.seq, response)
+    }
+
+    private fun submitInteraction(requested: PhoneControlTarget, revision: Long, sequence: Long, response: JSONObject) {
+        val current = period ?: return
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: run {
             lockWorkspace()
             render(R.string.phone_unavailable)
             return
         }
-        answerNoticeTarget = card.target
+        answerNoticeTarget = requested
         answerNotice = R.string.phone_answer_checking
         reconciliationLoaded = false
         answerStorageAvailable = false
         task({ maySend ->
-            client.answerInteraction(current, card.target, card.revision, card.plan.seq, response, pendingActionsStore,
+            client.answerInteraction(current, requested, revision, sequence, response, pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
                 foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
@@ -2646,62 +2671,25 @@ class PhoneControlActivity : Activity() {
         }
     }
 
-    private fun answerQuestion(card: PhoneAnswerCard) {
-        if (!card.button.isEnabled || !answerAvailable(card)) return
-        val current = period ?: return
-        val requested = card.target
-        val revision = card.revision
-        val sequence = card.question.seq
-        val option = (0 until card.choices.childCount).firstOrNull {
-            card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
-        }?.plus(1) ?: return
-        val pairing = PairingStore(applicationContext)
-        val binding = pairing.binding() ?: run {
-            lockWorkspace()
-            render(R.string.phone_unavailable)
-            return
+    private fun questionResponse(card: PhoneQuestionCard, outcome: String): JSONObject {
+        val result = JSONObject().put("outcome", outcome)
+        if (outcome != "cancelled") {
+            val selections = JSONArray()
+            for (input in card.inputs) {
+                val options = JSONArray()
+                input.choices.forEachIndexed { index, choice -> if (choice.isChecked) options.put(index + 1) }
+                val selection = JSONObject().put("options", options)
+                if (input.notes.text.isNotEmpty()) selection.put("notes", input.notes.text.toString())
+                selections.put(selection)
+            }
+            result.put("selections", selections)
         }
-        answerNoticeTarget = requested
-        answerNotice = R.string.phone_answer_checking
-        reconciliationLoaded = false
-        answerStorageAvailable = false
-        task({ maySend ->
-            client.answerQuestion(current, requested, revision, sequence, option, pendingActionsStore,
-                SystemClock.elapsedRealtime()) {
-                foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
-            }
-        }, { outcome ->
-            if (!foreground) return@task
-            if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
-                lockWorkspace()
-                showFailure(outcome)
-                return@task
-            }
-            answerNotice = when (outcome) {
-                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
-                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
-                else -> R.string.phone_answer_unknown
-            }
-            render()
-            scheduleReconciliation(0)
-        }) { attempt, _ ->
-            busy = false
-            if (!foreground || period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
-            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
-            answerNotice = when (attempt.outcome) {
-                null -> R.string.phone_answer_checking
-                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
-                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
-                else -> R.string.phone_answer_unknown
-            }
-            if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
-                lockWorkspace()
-                showFailure(requireNotNull(attempt.outcome))
-                return@task
-            }
-            render()
-            scheduleReconciliation(0)
-        }
+        return result
+    }
+
+    private fun answerQuestions(card: PhoneQuestionCard, button: Button, outcome: String) {
+        if (!button.isEnabled || !questionAvailable(card)) return
+        submitInteraction(card.target, card.revision, card.inputs.first().question.seq, questionResponse(card, outcome))
     }
 
     private fun sendPrompt() {
@@ -3726,7 +3714,7 @@ class PhoneControlActivity : Activity() {
 
     private fun displayPage(page: PhoneControlReply.SessionPage) {
         conversation.removeAllViews()
-        answerCards.clear()
+        questionCards.clear()
         permissionCards.clear()
         planCards.clear()
         fun line(value: String) {
@@ -3737,23 +3725,7 @@ class PhoneControlActivity : Activity() {
                 is PhoneControlEntry.Question -> {
                     line(getString(R.string.phone_question, entry.seq, entry.question))
                     if (entry.multiSelect) line(getString(R.string.phone_question_multiple))
-                    val selected = target
-                    if (current != null && selected != null && linkedRunSession == null && answerableQuestion(entry, current)) {
-                        val choices = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
-                        for (option in entry.options) choices.addView(RadioButton(this).apply {
-                            id = View.generateViewId()
-                            text = getString(R.string.phone_option, option.label, option.description, option.preview)
-                        })
-                        val answer = Button(this).apply { setText(R.string.phone_answer) }
-                        val card = PhoneAnswerCard(selected, page.revision, entry, choices, answer)
-                        answerCards.add(card)
-                        choices.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
-                        answer.setOnClickListener { withNetwork { answerQuestion(card) } }
-                        conversation.addView(choices)
-                        conversation.addView(answer)
-                    } else {
-                        for (option in entry.options) line(getString(R.string.phone_option, option.label, option.description, option.preview))
-                    }
+                    for (option in entry.options) line(getString(R.string.phone_option, option.label, option.description, option.preview))
                 }
                 is PhoneControlEntry.Plan -> {
                     line(getString(R.string.phone_plan, entry.seq, entry.text))
@@ -3779,6 +3751,59 @@ class PhoneControlActivity : Activity() {
                 }
                 else -> Unit // The validated current-state field admits only questions and plans.
             }
+        }
+        fun questionSet(questions: List<PhoneControlEntry.Question>, selected: PhoneControlTarget) {
+            val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val inputs = mutableListOf<PhoneQuestionInput>()
+            for (question in questions) {
+                panel.addView(TextView(this).apply { text = getString(R.string.phone_question, question.seq, question.question); textSize = 16f })
+                if (question.multiSelect) panel.addView(TextView(this).apply { setText(R.string.phone_question_multiple) })
+                val choices = mutableListOf<CompoundButton>()
+                val group = if (question.multiSelect) null else RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+                for (option in question.options) {
+                    val choice: CompoundButton = if (question.multiSelect) CheckBox(this) else RadioButton(this)
+                    choice.id = View.generateViewId()
+                    choice.text = getString(R.string.phone_option, option.label, option.description, option.preview)
+                    choice.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
+                    choices.add(choice)
+                    if (group == null) panel.addView(choice) else group.addView(choice)
+                }
+                if (group != null) panel.addView(group)
+                val notes = EditText(this).apply {
+                    setHint(R.string.phone_question_notes)
+                    filters = arrayOf(InputFilter.LengthFilter(4000))
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                        override fun afterTextChanged(s: Editable?) { updateAnswerControls() }
+                    })
+                }
+                panel.addView(notes)
+                inputs.add(PhoneQuestionInput(question, choices, notes))
+            }
+            val answer = Button(this).apply { setText(R.string.phone_answer) }
+            val unanswered = Button(this).apply { setText(R.string.phone_question_unanswered) }
+            val cancel = Button(this).apply { setText(R.string.phone_question_cancel) }
+            val partial = if (questions.first().mode == "plan") listOf(
+                Button(this).apply { setText(R.string.phone_question_discuss) },
+                Button(this).apply { setText(R.string.phone_question_skip) },
+            ) else emptyList()
+            val warning = TextView(this).apply { setText(R.string.phone_question_too_large) }
+            val card = PhoneQuestionCard(selected, page.revision, inputs, answer, unanswered, cancel, partial, warning)
+            questionCards.add(card)
+            answer.setOnClickListener { withNetwork { answerQuestions(card, answer, "accepted") } }
+            unanswered.setOnClickListener { withNetwork { answerQuestions(card, unanswered, "accepted") } }
+            cancel.setOnClickListener { withNetwork { answerQuestions(card, cancel, "cancelled") } }
+            if (partial.isNotEmpty()) {
+                partial[0].setOnClickListener { withNetwork { answerQuestions(card, partial[0], "chat_about_this") } }
+                partial[1].setOnClickListener { withNetwork { answerQuestions(card, partial[1], "skip_interview") } }
+            }
+            panel.addView(warning)
+            panel.addView(answer)
+            panel.addView(unanswered)
+            partial.forEach { panel.addView(it) }
+            panel.addView(cancel)
+            conversation.addView(panel)
         }
         if (!showingOffline) line(getString(R.string.phone_session_identity, page.controllerId, page.subjectId))
         line(getString(if (showingOffline) R.string.phone_saved_session_state else R.string.phone_session_state, sessionState(page.status)))
@@ -3841,7 +3866,22 @@ class PhoneControlActivity : Activity() {
             }
             page.currentInteractions?.let { current ->
                 line(getString(R.string.phone_current_interactions))
-                for (entry in current.entries) interaction(entry, current)
+                val groups = current.entries.filterIsInstance<PhoneControlEntry.Question>().groupBy { it.requestId }
+                val seen = mutableSetOf<String>()
+                for (entry in current.entries) {
+                    if (entry !is PhoneControlEntry.Question) {
+                        interaction(entry, current)
+                    } else if (seen.add(entry.requestId)) {
+                        val questions = requireNotNull(groups[entry.requestId])
+                        val selected = target
+                        if (selected != null && linkedRunSession == null && answerableQuestions(questions, current)) {
+                            questionSet(questions, selected)
+                        } else {
+                            questions.forEach { interaction(it) }
+                            if (!current.incomplete) line(getString(R.string.phone_question_unavailable))
+                        }
+                    }
+                }
                 if (current.incomplete) line(getString(R.string.phone_interaction_incomplete))
             }
         }
@@ -3969,7 +4009,7 @@ class PhoneControlActivity : Activity() {
         browsePage = null
         actionHistoryPage = null
         sessionPage = null
-        answerCards.clear()
+        questionCards.clear()
         planCards.clear()
         newerOmitted = false
         handler.removeCallbacks(refreshPoll)
@@ -4032,7 +4072,7 @@ class PhoneControlActivity : Activity() {
         clearPrepared()
         resetReconciliation()
         sessionPage = null
-        answerCards.clear()
+        questionCards.clear()
         planCards.clear()
         answerNotice = null
         answerNoticeTarget = null

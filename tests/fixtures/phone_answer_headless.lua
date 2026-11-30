@@ -27,7 +27,7 @@ local agent = {
   env = {
     LOUISELM_TEST_PROJECT = root,
     LOUISELM_TEST_ACP_TRACE = assert(nvim.env.LOUISELM_TEST_ACP_TRACE),
-    LOUISELM_TEST_PLAN = nvim.env.LOUISELM_TEST_PLAN,
+    LOUISELM_TEST_INTERACTION = nvim.env.LOUISELM_TEST_INTERACTION,
   },
 }
 assert(Louise.setup({
@@ -126,7 +126,7 @@ input:read_start(function(err, data)
         nvim.api.nvim_win_set_cursor(0, { line, 0 })
         nvim.api.nvim_feedkeys(nvim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx!", false)
       end
-      if nvim.env.LOUISELM_TEST_PLAN == "1" then
+      if nvim.env.LOUISELM_TEST_INTERACTION == "plan" then
         choose("Approve")
       else
         choose("[ ] Green")
@@ -136,6 +136,11 @@ input:read_start(function(err, data)
           end),
           "desktop Green was not selected"
         )
+        if nvim.env.LOUISELM_TEST_INTERACTION ~= "single" then
+          choose("Next question")
+          choose("[ ] Circle")
+          choose("Next question")
+        end
         choose("Submit answers")
       end
       io.stdout:write("desktop\n")

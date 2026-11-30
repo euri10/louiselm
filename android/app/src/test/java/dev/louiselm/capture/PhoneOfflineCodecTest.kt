@@ -16,7 +16,7 @@ class PhoneOfflineCodecTest {
             listOf(
                 PhoneControlEntry.Message(1, "user", "hello", false),
                 PhoneControlEntry.Tool(2, "id", "tool", "completed", "result", false),
-                PhoneControlEntry.Question(3, "id", "question", listOf(PhoneControlOption("yes", "", "")), false, false),
+                PhoneControlEntry.Question(3, "id", "question", listOf(PhoneControlOption("yes", "", "")), false, false, "default"),
                 PhoneControlEntry.Plan(4, "id", "plan", true),
             ), 0, false, PhoneHistorySource("unverified", "unavailable", "present", true, true))
         assertEquals(page, parsePhoneControlReply(encodePhoneOfflinePage(page)))

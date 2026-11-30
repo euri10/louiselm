@@ -1966,15 +1966,21 @@ function Session:answer_phone(subject, revision, sequence, option_index, gate)
       return "not_sent", "unavailable"
     end
     local pending = self.history:current_question(subject, revision, sequence, "plan_review")
+      or self.history:current_question(subject, revision, sequence, "question_set")
     if pending == nil then
       return "not_sent", "stale_subject"
     end
-    for key in pairs(decoded.response) do
-      if key ~= "outcome" and key ~= "feedback" then
-        return "not_sent", "unavailable"
+    local result = decoded.response
+    if pending.data.kind == "plan_review" then
+      for key in pairs(result) do
+        if key ~= "outcome" and key ~= "feedback" then
+          return "not_sent", "unavailable"
+        end
       end
+    else
+      result = PhoneInteractionPayload.question_response(pending.data, result)
     end
-    local response = Interactions.response(pending.data, decoded.response)
+    local response = result and Interactions.response(pending.data, result) or nil
     if
       response == nil or not PhoneAdmissionGate.check_answer(gate, self, subject, revision, sequence, option_index)
     then

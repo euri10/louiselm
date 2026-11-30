@@ -10,11 +10,15 @@ import sys
 # tests/mock/agent_spec.lua (Session 01a15350-f134-71f0-bd33-d506e3bb2f50:80).
 # Initialization, cancellation and race order are controlled by this fixture.
 root = Path(os.environ["LOUISELM_TEST_PROJECT"])
-plan = os.environ.get("LOUISELM_TEST_PLAN") == "1"
+interaction = os.environ.get("LOUISELM_TEST_INTERACTION", "single")
+plan = interaction == "plan"
 name = "grok_exit_plan_mode.json" if plan else "grok_ask_user_question.json"
 question = json.loads((root / "tests/fixtures" / name).read_text())
-if not plan:
+if interaction == "single":
     question["params"]["questions"] = question["params"]["questions"][:1]
+if interaction == "interview":
+    # Captured fields, with synthetic plan mode for partial outcomes.
+    question["params"]["mode"] = "plan"
 question["params"]["sessionId"] = "mock-session-1"
 question["params"]["toolCallId"] = "mock-interaction-1001"
 question["id"] = 1001

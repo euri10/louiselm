@@ -324,6 +324,7 @@ local function interaction(self, data)
         request_id = request_id,
         question = text,
         options = {},
+        mode = data.mode,
         multi_select = question.multi_select == true,
         truncated = id_truncated or truncated,
       }

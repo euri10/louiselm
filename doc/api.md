@@ -392,6 +392,7 @@ fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.Record
 ### louiselm.session.HistoryQuestion
 
 - `kind: "question"`
+- `mode: "default"|"plan"`
 - `multi_select: boolean`
 - `options: louiselm.session.HistoryOption[]`
 - `question: string`

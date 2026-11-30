@@ -152,6 +152,13 @@
     <string name="phone_answer_accepted">The Session owner recorded the previous Answer. Delivery to the Agent is not confirmed.</string>
     <string name="phone_interaction_incomplete">Some current question or plan information is unavailable or shortened.</string>
     <string name="phone_question_multiple">Multiple selections offered</string>
+    <string name="phone_question_notes">Other or notes (optional)</string>
+    <string name="phone_question_unanswered">Submit without answers</string>
+    <string name="phone_question_cancel">Cancel question</string>
+    <string name="phone_question_discuss">Chat about this</string>
+    <string name="phone_question_skip">Skip interview</string>
+    <string name="phone_question_too_large">The answer is too long. Shorten the notes or selections.</string>
+    <string name="phone_question_unavailable">This question cannot be answered from the phone.</string>
     <string name="phone_history_heading">Conversation history</string>
     <string name="phone_state_starting">Starting</string>
     <string name="phone_state_ready">Ready</string>

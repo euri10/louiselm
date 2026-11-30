@@ -354,6 +354,16 @@ plan and revision, and validates the result against the original ACP request
 before consuming the one-use admission gate. Missing or truncated plans remain
 read-only. Feedback and plan text are not written to the action journal.
 
+For a complete current question set, version 2 uses the sequence of its first
+question and an object with `outcome` and, except for `cancelled`, `selections`.
+The selections array follows the displayed question order and contains one
+`{options:[index,...],notes?:string}` per question. Indices are one-based,
+unique and in offered order. Notes without a selected option mean freeform
+`Other`. `accepted` sends the reconstructed answers and exact offered previews;
+`chat_about_this` and `skip_interview` are available only in plan mode and use
+the responder's partial-answer shape. The original Session validates the whole
+result, and the action journal retains only its digest, never the answer text.
+
 The owner durably records `accepted` only after the local transport accepts the
 response write. That write is asynchronous and proves neither Agent receipt nor
 completion. A failed or uncertain write,
@@ -897,9 +907,10 @@ Every `Entry` contains exactly the fields of one variant:
   role is `user` or `assistant`.
 - `{kind:"tool",seq:integer,id:string,title:string,status:string,content:string,truncated:boolean}`;
   status is `pending`, `in_progress`, `completed`, `failed`, or `unknown`.
-- `{kind:"question",seq:integer,request_id:string,question:string,options:[Option],multi_select:boolean,truncated:boolean}`.
+- `{kind:"question",seq:integer,request_id:string,question:string,options:[Option],mode:string,multi_select:boolean,truncated:boolean}`.
   Each `Option` is exactly `{label:string,description:string,preview:string}`;
-  empty strings represent absent descriptions/previews. Options may be empty.
+  empty strings represent absent descriptions/previews. Options may be empty;
+  mode is `default` or `plan` as advertised by the Agent.
 - `{kind:"plan",seq:integer,request_id:string,text:string,truncated:boolean}`.
 
 An entry's strings and arrays obey the common limits. If the owner must shorten

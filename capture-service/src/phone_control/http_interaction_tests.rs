@@ -212,6 +212,10 @@ async fn pinned_android_and_desktop_answer_the_same_question_once() {
         "missingOwnerProofRemainsUnknownAfterRestart",
         "phonePlanFeedbackWins",
         "desktopPlanWins",
+        "phoneQuestionSetWins",
+        "desktopQuestionSetWins",
+        "phonePartialQuestionWins",
+        "phoneCancelQuestionWins",
     ];
     let selected = std::env::var("LOUISELM_TEST_ANSWER_CASE").ok();
     assert!(
@@ -232,7 +236,7 @@ fn answer_editor(
     fault: &str,
     port: u16,
     restart: bool,
-    plan: bool,
+    interaction: &str,
 ) -> ChildGuard {
     ChildGuard(
         Command::new(std::env::var_os("LOUISELM_TEST_NVIM").unwrap())
@@ -249,7 +253,7 @@ fn answer_editor(
             .env("LOUISELM_TEST_ANSWER_FAULT", fault)
             .env("LOUISELM_TEST_FAULT_MARKER", root.join("owner-report.log"))
             .env("LOUISELM_TEST_ANSWER_PORT", port.to_string())
-            .env("LOUISELM_TEST_PLAN", if plan { "1" } else { "0" })
+            .env("LOUISELM_TEST_INTERACTION", interaction)
             .env(
                 "LOUISELM_TEST_RESTART_ONLY",
                 if restart { "1" } else { "0" },
@@ -355,8 +359,15 @@ async fn answer_case(case: &'static str) {
     };
     let coordinator = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = coordinator.local_addr().unwrap().port();
-    let plan = case.contains("Plan");
-    let mut child = answer_editor(&project, root.path(), fault, port, false, plan);
+    let interaction = match case {
+        "phonePlanFeedbackWins" | "desktopPlanWins" => "plan",
+        "phoneQuestionSetWins" | "desktopQuestionSetWins" | "phoneCancelQuestionWins" => {
+            "questions"
+        }
+        "phonePartialQuestionWins" => "interview",
+        _ => "single",
+    };
+    let mut child = answer_editor(&project, root.path(), fault, port, false, interaction);
     let output = BufReader::new(child.0.stdout.take().unwrap());
     let (target, mut output) = tokio::time::timeout(
         std::time::Duration::from_secs(20),
@@ -434,8 +445,14 @@ async fn answer_case(case: &'static str) {
             if restarting {
                 assert!(restarted.is_none());
                 assert_eq!(line, "stopped\n");
-                let mut next =
-                    answer_editor(&restart_project, &restart_root, fault, port, true, plan);
+                let mut next = answer_editor(
+                    &restart_project,
+                    &restart_root,
+                    fault,
+                    port,
+                    true,
+                    interaction,
+                );
                 input = next.0.stdin.take().unwrap();
                 let mut next_output = BufReader::new(next.0.stdout.take().unwrap());
                 let (ready, next_output) = tokio::time::timeout(
@@ -546,6 +563,14 @@ async fn answer_case(case: &'static str) {
             Some(serde_json::json!({"outcome":"cancelled","feedback":"Please revise step two"}))
         }
         "desktopPlanWins" => Some(serde_json::json!({"outcome":"approved"})),
+        "phoneQuestionSetWins" => Some(serde_json::json!({"outcome":"accepted",
+            "answers":{"Which QA color?":["Blue"],"Which QA shapes?":["Circle","Square"],"Which QA note?":["Other"]},
+            "annotations":{"Which QA color?":{"preview":"QA preview: blue"},"Which QA note?":{"notes":"Extra"}}})),
+        "desktopQuestionSetWins" => Some(serde_json::json!({"outcome":"accepted",
+            "answers":{"Which QA color?":["Green"],"Which QA shapes?":["Circle"]}})),
+        "phonePartialQuestionWins" => Some(serde_json::json!({"outcome":"chat_about_this",
+            "partial_answers":{"Which QA color?":"Blue","Which QA shapes?":"Circle, Square","Which QA note?":"Other"}})),
+        "phoneCancelQuestionWins" => Some(serde_json::json!({"outcome":"cancelled"})),
         "cancelledCardCannotAnswerReusedRequestId"
         | "staleTargetAfterEditorRestartCannotAnswer" => {
             Some(serde_json::json!({"outcome":"cancelled"}))

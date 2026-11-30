@@ -223,6 +223,7 @@ T["projects only sent conversation and closed interaction fields"] = function()
     data = {
       kind = "question",
       request_id = 42,
+      mode = "default",
       questions = {
         { question = "Pick?", options = { { label = "One", description = "First" } }, multi_select = false },
       },
@@ -246,6 +247,7 @@ T["projects only sent conversation and closed interaction fields"] = function()
       seq = 4,
       request_id = "42",
       question = "Pick?",
+      mode = "default",
       options = { { label = "One", description = "First", preview = "" } },
       multi_select = false,
       truncated = false,

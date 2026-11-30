@@ -99,7 +99,7 @@ internal data class PhoneSessionQueue(val revision: Long, val paused: Boolean, v
 internal sealed class PhoneControlEntry(open val seq: Long, open val truncated: Boolean) {
     data class Message(override val seq: Long, val role: String, val text: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
     data class Tool(override val seq: Long, val id: String, val title: String, val status: String, val content: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
-    data class Question(override val seq: Long, val requestId: String, val question: String, val options: List<PhoneControlOption>, val multiSelect: Boolean, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
+    data class Question(override val seq: Long, val requestId: String, val question: String, val options: List<PhoneControlOption>, val multiSelect: Boolean, override val truncated: Boolean, val mode: String) : PhoneControlEntry(seq, truncated)
     data class Plan(override val seq: Long, val requestId: String, val text: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
 }
 
@@ -239,13 +239,15 @@ private fun parseEntry(value: Any): PhoneControlEntry {
             PhoneControlEntry.Tool(seq, entry.wireString("id"), entry.wireString("title"), status, entry.wireString("content"), truncated)
         }
         "question" -> {
-            entry.wireKeys("kind", "seq", "request_id", "question", "options", "multi_select", "truncated")
+            entry.wireKeys("kind", "seq", "request_id", "question", "options", "mode", "multi_select", "truncated")
             val options = entry.wireArray("options").map { item ->
                 val option = requireNotNull(item).wireObject()
                 option.wireKeys("label", "description", "preview")
                 PhoneControlOption(option.wireString("label"), option.wireString("description"), option.wireString("preview"))
             }
-            PhoneControlEntry.Question(seq, entry.wireString("request_id"), entry.wireString("question"), options, entry.wireBoolean("multi_select"), truncated)
+            val mode = entry.wireString("mode")
+            if (mode !in setOf("default", "plan")) throw UnsupportedReply()
+            PhoneControlEntry.Question(seq, entry.wireString("request_id"), entry.wireString("question"), options, entry.wireBoolean("multi_select"), truncated, mode)
         }
         "plan" -> {
             entry.wireKeys("kind", "seq", "request_id", "text", "truncated")

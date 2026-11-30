@@ -202,6 +202,7 @@ T["reports withheld, missing and oversized content without copying raw tool data
     data = {
       kind = "question",
       request_id = 7,
+      mode = "default",
       questions = {
         { question = "Choose?", options = { { label = "Yes", description = "Proceed" } }, multi_select = false },
       },
