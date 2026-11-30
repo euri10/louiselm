@@ -922,10 +922,12 @@ function Controller:read(line, callback)
           elseif linked == nil and not within_project(grant.projects, canonical) then
             finish(error_result("out_of_scope"))
           elseif writing then
-            local page, page_error = subject.projection:page(0, 1, expected)
-            if page == nil then
-              finish(error_result(page_error or "unavailable"))
-              return
+            if sending then
+              local page, page_error = subject.projection:page(0, 1, expected)
+              if page == nil then
+                finish(error_result(page_error or "unavailable"))
+                return
+              end
             end
             if answer ~= nil then
               if type(subject.history_subject) ~= "string" or subject.history_subject == "" then
