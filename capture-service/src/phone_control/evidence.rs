@@ -116,6 +116,11 @@ pub enum ActionOutcome {
         /// Digest identifying the owner's completion evidence.
         evidence: String,
     },
+    /// An admitted queued Send was removed before any dispatch.
+    Removed {
+        /// Digest identifying the owner's durable queue removal.
+        evidence: String,
+    },
     /// The owner reports rejection, with an opaque evidence digest.
     Rejected {
         /// Digest identifying the owner's evidence.
@@ -744,7 +749,8 @@ impl ActionEvidenceStore {
                 }
                 match record.outcome {
                     ActionOutcome::DetailsRemoved => return Ok((DetailRemoval::Removed, false)),
-                    ActionOutcome::Completed { .. } if record.identity.action == 3 => {}
+                    ActionOutcome::Completed { .. } | ActionOutcome::Removed { .. }
+                        if record.identity.action == 3 => {}
                     ActionOutcome::FencedNoEffect { .. } => {
                         let path = self
                             .owner_journal_path()
@@ -911,6 +917,7 @@ impl ActionEvidenceStore {
                 ActionOutcome::Completed { .. }
                     | ActionOutcome::Rejected { .. }
                     | ActionOutcome::FencedNoEffect { .. }
+                    | ActionOutcome::Removed { .. }
                     | ActionOutcome::DetailsRemoved
             ) {
                 return Err(ActionEvidenceError::Conflict);
@@ -931,6 +938,20 @@ impl ActionEvidenceStore {
                     return Err(ActionEvidenceError::Conflict);
                 }
                 record.phases.push(outcome.clone());
+            } else if matches!(outcome, ActionOutcome::Removed { .. }) {
+                if identity.action != 3
+                    || !matches!(
+                        record.outcome,
+                        ActionOutcome::Queued { .. } | ActionOutcome::Unknown
+                    )
+                    || !matches!(record.phases.first(), Some(ActionOutcome::Queued { .. }))
+                    || record
+                        .phases
+                        .iter()
+                        .any(|phase| matches!(phase, ActionOutcome::Dispatched { .. }))
+                {
+                    return Err(ActionEvidenceError::Conflict);
+                }
             } else if !matches!(outcome, ActionOutcome::Unknown) && !record.phases.is_empty() {
                 return Err(ActionEvidenceError::Conflict);
             }
@@ -1234,7 +1255,10 @@ fn preserves_evidence(
                 && (old.outcome == ActionOutcome::DetailsRemoved
                     || matches!(old.outcome, ActionOutcome::FencedNoEffect { .. })
                     || (old.identity.action == 3
-                        && matches!(old.outcome, ActionOutcome::Completed { .. })))
+                        && matches!(
+                            old.outcome,
+                            ActionOutcome::Completed { .. } | ActionOutcome::Removed { .. }
+                        )))
                 && old.updated_at_ms == new.updated_at_ms
                 && new.phases.is_empty();
         }
@@ -1246,6 +1270,7 @@ fn preserves_evidence(
             ActionOutcome::Rejected { .. }
                 | ActionOutcome::FencedNoEffect { .. }
                 | ActionOutcome::Completed { .. }
+                | ActionOutcome::Removed { .. }
         ) && old.outcome != new.outcome
         {
             return false;
@@ -1354,6 +1379,7 @@ fn validate_outcome(outcome: &ActionOutcome) -> Result<(), ActionEvidenceError> 
         | ActionOutcome::Queued { evidence }
         | ActionOutcome::Dispatched { evidence }
         | ActionOutcome::Completed { evidence }
+        | ActionOutcome::Removed { evidence }
         | ActionOutcome::Rejected { evidence }
         | ActionOutcome::FencedNoEffect { evidence } => fixed::<32>(evidence)
             .map(|_| ())
@@ -1441,6 +1467,11 @@ fn valid_phases(record: &ActionEvidence) -> bool {
             removable_action(record.identity.action) && record.phases.is_empty()
         }
         ActionOutcome::Rejected { .. } | ActionOutcome::FencedNoEffect { .. } => previous == 0,
+        ActionOutcome::Removed { .. } => {
+            record.identity.action == 3
+                && previous == 1
+                && matches!(record.phases.first(), Some(ActionOutcome::Queued { .. }))
+        }
         outcome => record.phases.is_empty() || record.phases.last() == Some(outcome),
     }
 }
@@ -1960,6 +1991,98 @@ mod tests {
             store.reserve_session_prompt_inner(&identity, &[]),
             Ok(ActionReservation::New)
         );
+    }
+
+    #[test]
+    fn removed_queued_send_is_terminal_without_claiming_no_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("actions");
+        let store = ActionEvidenceStore::open(&directory).unwrap();
+        let mut identity = ActionIdentity {
+            operation_id: "01".repeat(16),
+            receiver_identity: "02".repeat(32),
+            controller_id: "03".repeat(16),
+            subject_id: "04".repeat(16),
+            action: 3,
+            payload_hash: "05".repeat(32),
+            grant_id: "06".repeat(16),
+            grant_revision: 1,
+            period_id: "07".repeat(16),
+            expected_revision: 1,
+            project: std::fs::canonicalize(root.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+            agent: "codex".into(),
+            recorded_at_ms: 1,
+        };
+        let queued = ActionOutcome::Queued {
+            evidence: "11".repeat(32),
+        };
+        let removed: ActionOutcome =
+            serde_json::from_value(serde_json::json!({"removed":{"evidence":"22".repeat(32)}}))
+                .unwrap();
+        store.reserve_session_prompt_inner(&identity, &[]).unwrap();
+        store.report_fixture(&identity, &queued, 2).unwrap();
+        store.report_fixture(&identity, &removed, 3).unwrap();
+        store.report_fixture(&identity, &removed, 4).unwrap();
+        assert_eq!(
+            store.lookup(&identity.operation_id).unwrap().phases,
+            vec![queued.clone()]
+        );
+        assert_eq!(
+            store.report_fixture(
+                &identity,
+                &ActionOutcome::Dispatched {
+                    evidence: "33".repeat(32)
+                },
+                5
+            ),
+            Err(ActionEvidenceError::Conflict)
+        );
+        assert_eq!(
+            store.reserve_session_prompt_inner(&identity, &[]),
+            Ok(ActionReservation::Existing)
+        );
+        drop(store);
+        let store = ActionEvidenceStore::open(&directory).unwrap();
+        assert_eq!(
+            store.lookup(&identity.operation_id).unwrap().outcome,
+            removed
+        );
+        identity.operation_id = "08".repeat(16);
+        store.reserve_session_prompt_inner(&identity, &[]).unwrap();
+        store.report_fixture(&identity, &queued, 2).unwrap();
+        store
+            .report_fixture(
+                &identity,
+                &ActionOutcome::Dispatched {
+                    evidence: "33".repeat(32),
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(
+            store.report_fixture(&identity, &removed, 4),
+            Err(ActionEvidenceError::Conflict)
+        );
+        store
+            .report_fixture(
+                &identity,
+                &ActionOutcome::Completed {
+                    evidence: "44".repeat(32),
+                },
+                5,
+            )
+            .unwrap();
+        identity.operation_id = "09".repeat(16);
+        store.reserve_session_prompt_inner(&identity, &[]).unwrap();
+        store.report_fixture(&identity, &queued, 2).unwrap();
+        store
+            .report_fixture(&identity, &ActionOutcome::Unknown, 3)
+            .unwrap();
+        store.report_fixture(&identity, &removed, 4).unwrap();
     }
 
     #[test]

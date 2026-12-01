@@ -1880,7 +1880,7 @@ class PhoneControlActivity : Activity() {
         renderDraftContext()
         val related = relatedPendingActions()
         val acceptedStates = setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
-        val resolvedStates = acceptedStates + PhoneActionState.FENCED_NO_EFFECT
+        val resolvedStates = acceptedStates + setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REMOVED)
         val unresolved = related.any { actionEvidence[it.operationId]?.state !in resolvedStates }
         val reviewNeeded = related.any { actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reviewedFences }
         val acceptedDraft = related.any { actionEvidence[it.operationId]?.state in acceptedStates &&
@@ -1901,6 +1901,7 @@ class PhoneControlActivity : Activity() {
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_action_completed
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.DISPATCHED } -> R.string.phone_action_dispatched
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.QUEUED } -> R.string.phone_action_queued
+            related.any { actionEvidence[it.operationId]?.state == PhoneActionState.REMOVED } -> R.string.phone_queue_entry_removed
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_action_accepted
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT } -> R.string.phone_send_fenced
             sendNotice in setOf(R.string.phone_send_pending, R.string.phone_send_unknown, R.string.phone_send_unsupported) -> R.string.phone_send_ready
@@ -3915,6 +3916,7 @@ class PhoneControlActivity : Activity() {
                     PhoneActionState.QUEUED -> R.string.phone_action_queued
                     PhoneActionState.DISPATCHED -> R.string.phone_action_dispatched
                     PhoneActionState.COMPLETED -> if (record.action == 10) R.string.phone_replacement_cancel_acknowledged else R.string.phone_action_completed
+                    PhoneActionState.REMOVED -> R.string.phone_queue_entry_removed
                     PhoneActionState.REJECTED -> R.string.phone_action_rejected
                     PhoneActionState.FENCED_NO_EFFECT -> R.string.phone_action_fenced
                     PhoneActionState.DETAILS_REMOVED -> R.string.phone_action_removed

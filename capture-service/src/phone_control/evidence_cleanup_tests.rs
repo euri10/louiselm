@@ -150,6 +150,55 @@ fn completed_send_cleanup_keeps_the_guard_across_restart() {
 }
 
 #[test]
+fn removed_queued_send_cleanup_preserves_the_permanent_replay_guard() {
+    let mut fixture = Fixture::new();
+    let identity = fixture.identity(12, 3);
+    let queued = ActionOutcome::Queued {
+        evidence: "11".repeat(32),
+    };
+    let removed = ActionOutcome::Removed {
+        evidence: "22".repeat(32),
+    };
+    let store = fixture.store();
+    assert_eq!(
+        store.reserve(&fixture.generation, &identity),
+        Ok(ActionReservation::New)
+    );
+    store.report(&identity, &queued, 2).unwrap();
+    assert_eq!(
+        store.remove_action_details(&identity.operation_id),
+        Ok(DetailRemoval::NotCompleted)
+    );
+    store.report(&identity, &removed, 3).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            store.remove_action_details(&identity.operation_id),
+            Ok(DetailRemoval::Removed)
+        );
+    }
+    fixture.reopen();
+    let store = fixture.store();
+    assert_eq!(
+        store.lookup(&identity.operation_id).unwrap().outcome,
+        ActionOutcome::DetailsRemoved
+    );
+    assert_eq!(
+        store.reserve(&fixture.generation, &identity),
+        Ok(ActionReservation::Existing)
+    );
+    assert_eq!(
+        store.report(&identity, &removed, 4),
+        Err(ActionEvidenceError::Conflict)
+    );
+    let mut changed = identity.clone();
+    changed.payload_hash = "ff".repeat(32);
+    assert_eq!(
+        store.reserve(&fixture.generation, &changed),
+        Err(ActionEvidenceError::Conflict)
+    );
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario compares owner proof and storage refusals"

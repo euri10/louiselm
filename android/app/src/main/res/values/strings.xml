@@ -109,6 +109,7 @@
     <string name="phone_action_queued">Accepted into the Session queue; check the queue for its current state</string>
     <string name="phone_action_dispatched">Dispatched; completion is not proven</string>
     <string name="phone_action_completed">Completed</string>
+    <string name="phone_queue_entry_removed">Removed from queue before dispatch</string>
     <string name="phone_replacement_cancel_acknowledged">Cancellation acknowledged; replacement delivery is reported separately</string>
     <string name="phone_action_accepted_unknown">Accepted; later outcome unknown</string>
     <string name="phone_action_dispatched_unknown">Dispatched; later outcome unknown</string>

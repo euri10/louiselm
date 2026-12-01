@@ -70,7 +70,7 @@ internal data class PhoneControlSessionSummary(
 
 internal data class PhoneSelectionProject(val id: String, val path: String)
 
-internal enum class PhoneActionState { UNKNOWN, ACCEPTED, QUEUED, DISPATCHED, COMPLETED, REJECTED, FENCED_NO_EFFECT, DETAILS_REMOVED }
+internal enum class PhoneActionState { UNKNOWN, ACCEPTED, QUEUED, DISPATCHED, COMPLETED, REMOVED, REJECTED, FENCED_NO_EFFECT, DETAILS_REMOVED }
 
 internal data class PhoneReplacementLink(val targetTurnId: String, val entryId: String?, val originalOperationId: String?)
 
@@ -192,6 +192,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
         PhoneActionState.ACCEPTED, PhoneActionState.QUEUED -> require(evidence == accepted && dispatched.isEmpty() && completed.isEmpty())
         PhoneActionState.DISPATCHED -> require(evidence == dispatched && completed.isEmpty())
         PhoneActionState.COMPLETED -> require(evidence == completed)
+        PhoneActionState.REMOVED -> require(accepted.isNotEmpty() && dispatched.isEmpty() && completed.isEmpty())
         PhoneActionState.REJECTED, PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.DETAILS_REMOVED ->
             require(accepted.isEmpty() && dispatched.isEmpty() && completed.isEmpty())
     }
@@ -199,7 +200,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     val grantRevision = record.wireNumber("grant_revision")
     val recorded = record.wireNumber("recorded_at_ms")
     val updated = record.wireNumber("updated_at_ms")
-    require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state != PhoneActionState.QUEUED || action == 3L) &&
+    require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state !in setOf(PhoneActionState.QUEUED, PhoneActionState.REMOVED) || action == 3L) &&
         (state != PhoneActionState.DETAILS_REMOVED || action in setOf(3L, 4L, 9L, 51L)))
     val replacement = record["replacement"]?.let { value ->
         val link = value.wireObject()

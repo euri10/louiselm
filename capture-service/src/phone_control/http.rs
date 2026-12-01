@@ -822,6 +822,7 @@ fn history_record(record: &ActionEvidence) -> Value {
         ActionOutcome::Queued { evidence } => ("queued", evidence.as_str()),
         ActionOutcome::Dispatched { evidence } => ("dispatched", evidence.as_str()),
         ActionOutcome::Completed { evidence } => ("completed", evidence.as_str()),
+        ActionOutcome::Removed { evidence } => ("removed", evidence.as_str()),
         ActionOutcome::Rejected { evidence } => ("rejected", evidence.as_str()),
         ActionOutcome::FencedNoEffect { evidence } => ("fenced_no_effect", evidence.as_str()),
         ActionOutcome::DetailsRemoved => ("details_removed", ""),

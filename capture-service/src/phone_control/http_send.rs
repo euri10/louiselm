@@ -644,6 +644,7 @@ pub(super) fn archive_owner_phases(
         ActionOutcome::Completed { .. }
             | ActionOutcome::Rejected { .. }
             | ActionOutcome::FencedNoEffect { .. }
+            | ActionOutcome::Removed { .. }
     ) && archived.outcome != owner.outcome
     {
         return Err(Refusal::Unavailable);
@@ -686,6 +687,7 @@ pub(super) fn refresh_history(
                     ActionOutcome::Completed { .. }
                         | ActionOutcome::Rejected { .. }
                         | ActionOutcome::FencedNoEffect { .. }
+                        | ActionOutcome::Removed { .. }
                         | ActionOutcome::DetailsRemoved
                 )
         })
