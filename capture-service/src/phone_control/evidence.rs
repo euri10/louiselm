@@ -749,9 +749,20 @@ impl ActionEvidenceStore {
                 }
                 match record.outcome {
                     ActionOutcome::DetailsRemoved => return Ok((DetailRemoval::Removed, false)),
-                    ActionOutcome::Completed { .. } | ActionOutcome::Removed { .. }
-                        if record.identity.action == 3 => {}
-                    ActionOutcome::FencedNoEffect { .. } => {
+                    ActionOutcome::Completed { .. } if record.identity.action == 3 => {}
+                    ActionOutcome::FencedNoEffect { .. }
+                    | ActionOutcome::Completed { .. }
+                    | ActionOutcome::Removed { .. } => {
+                        if matches!(record.outcome, ActionOutcome::Completed { .. })
+                            && !matches!(record.identity.action, 5..=8)
+                        {
+                            return Ok((DetailRemoval::Unsupported, false));
+                        }
+                        if matches!(record.outcome, ActionOutcome::Removed { .. })
+                            && record.identity.action != 3
+                        {
+                            return Ok((DetailRemoval::Unsupported, false));
+                        }
                         let path = self
                             .owner_journal_path()
                             .ok_or(ActionEvidenceError::Unavailable)?;
@@ -769,9 +780,6 @@ impl ActionEvidenceStore {
                         if owner.outcome != record.outcome || owner.phases != record.phases {
                             return Err(ActionEvidenceError::Conflict);
                         }
-                    }
-                    ActionOutcome::Completed { .. } => {
-                        return Ok((DetailRemoval::Unsupported, false));
                     }
                     _ => return Ok((DetailRemoval::NotCompleted, false)),
                 }
@@ -1258,7 +1266,9 @@ fn preserves_evidence(
                         && matches!(
                             old.outcome,
                             ActionOutcome::Completed { .. } | ActionOutcome::Removed { .. }
-                        )))
+                        ))
+                    || (matches!(old.identity.action, 5..=8)
+                        && matches!(old.outcome, ActionOutcome::Completed { .. })))
                 && old.updated_at_ms == new.updated_at_ms
                 && new.phases.is_empty();
         }
@@ -1397,7 +1407,7 @@ fn phase_rank(outcome: &ActionOutcome) -> Option<u8> {
 }
 
 fn removable_action(action: u8) -> bool {
-    matches!(action, 3 | 4 | 9 | 51)
+    matches!(action, 3..=9 | 51)
 }
 
 fn blocks_prompt(record: &ActionEvidence) -> bool {

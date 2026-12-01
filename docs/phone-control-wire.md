@@ -773,16 +773,20 @@ instead of evicting existing records.
 
 The desktop operator may use `phone-control remove-action-details --operation-id HEX16`
 with the receiver running. An ordinary Send qualifies when its native Session
-positively completed or its queued entry was removed before dispatch. Send, question or permission Answer, ordinary Stop and
-Session creation also qualify when the native owner durably proved no effect
-and fenced later execution. For a fence, cleanup requires the archive and the
+positively completed or its queued entry was removed before dispatch. Queue
+controls qualify after their own native outcome completed. Send, question or
+permission Answer, queue controls, ordinary Stop and Session creation also
+qualify when the native owner durably proved no effect and fenced later
+execution. For removed queued Sends, queue controls and fences, cleanup requires the archive and the
 exact native-owner evidence to agree. Other action types, incomplete,
 unconfirmed and rejected records remain intact.
 The command retains the original identity, request bindings and read scope as
 a permanent duplicate guard, removes archived phase evidence, and reports
 `details_removed` with all evidence fields empty. Repeating the command is safe.
 This state does not mean no effect, permit retry, change a phone grant or remove
-the separate native-owner journal. Interrupted cleanup recovers under the
+the separate native-owner journal. A later queue change uses a fresh queue
+revision and explicit review; cleanup never repeats the original operation.
+Interrupted cleanup recovers under the
 receiver's archive guard before reads or actions resume.
 
 ## Local controller channel

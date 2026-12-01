@@ -201,7 +201,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     val recorded = record.wireNumber("recorded_at_ms")
     val updated = record.wireNumber("updated_at_ms")
     require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state !in setOf(PhoneActionState.QUEUED, PhoneActionState.REMOVED) || action == 3L) &&
-        (state != PhoneActionState.DETAILS_REMOVED || action in setOf(3L, 4L, 9L, 51L)))
+        (state != PhoneActionState.DETAILS_REMOVED || action in 3L..9L || action == 51L))
     val replacement = record["replacement"]?.let { value ->
         val link = value.wireObject()
         if (action == 10L) link.wireKeys("target_turn_id")

@@ -4143,7 +4143,9 @@ class PhoneControlActivity : Activity() {
             if (interaction) openedPages = result.pages
             if (interaction) {
                 for (action in relatedPendingActions() + relatedAnswers() + relatedSettings() + relatedQueueActions()) {
-                    if (actionEvidence[action.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT) reviewedFences.add(action.operationId)
+                    val state = actionEvidence[action.operationId]?.state
+                    if (state == PhoneActionState.FENCED_NO_EFFECT ||
+                        action.action in 5..8 && state == PhoneActionState.DETAILS_REMOVED) reviewedFences.add(action.operationId)
                 }
             }
             scheduleExpiry()
@@ -4433,6 +4435,7 @@ class PhoneControlActivity : Activity() {
     private fun queueBlocked(): Boolean = relatedQueueActions().any { action ->
         when (actionEvidence[action.operationId]?.state) {
             PhoneActionState.COMPLETED -> action.expectedRevision == sessionPage?.queue?.revision
+            PhoneActionState.DETAILS_REMOVED -> action.expectedRevision == sessionPage?.queue?.revision && action.operationId !in reviewedFences
             PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
             else -> true
         }
@@ -4446,7 +4449,11 @@ class PhoneControlActivity : Activity() {
 
     private fun updateQueueControls() {
         if (!::conversation.isInitialized) return
-        val review = relatedQueueActions().any { actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reviewedFences }
+        val review = relatedQueueActions().any { action ->
+            val state = actionEvidence[action.operationId]?.state
+            action.operationId !in reviewedFences && (state == PhoneActionState.FENCED_NO_EFFECT ||
+                state == PhoneActionState.DETAILS_REMOVED && action.expectedRevision == sessionPage?.queue?.revision)
+        }
         val waiting = !reconciliationLoaded || !answerStorageAvailable || queueBlocked()
         for (index in 0 until conversation.childCount) {
             val view = conversation.getChildAt(index)

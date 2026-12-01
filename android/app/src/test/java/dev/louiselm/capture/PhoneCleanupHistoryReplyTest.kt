@@ -25,13 +25,13 @@ class PhoneCleanupHistoryReplyTest {
             val invalid = page.replace("\"$field\":\"\"", "\"$field\":\"${"11".repeat(32)}\"")
             assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parse(invalid))
         }
-        for (action in listOf(4, 9, 51)) {
+        for (action in listOf(4, 5, 6, 7, 8, 9, 51)) {
             val actionPage = page.replace("\"action\":3", "\"action\":$action")
             val response = parse(if (action == 51) actionPage.replace("\"expected_revision\":2", "\"expected_revision\":0") else actionPage)
             assertTrue("action $action", response is PhoneControlReply.ActionHistoryPage)
             assertEquals(PhoneActionState.DETAILS_REMOVED, (response as PhoneControlReply.ActionHistoryPage).records.single().state)
         }
-        for (action in listOf(5, 10, 11, 13)) {
+        for (action in listOf(10, 11, 13)) {
             assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parse(page.replace("\"action\":3", "\"action\":$action")))
         }
     }

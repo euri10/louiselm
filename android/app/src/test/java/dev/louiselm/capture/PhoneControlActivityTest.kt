@@ -1656,6 +1656,28 @@ class PhoneControlActivityTest {
         assertEquals(1, PhoneScreenFixture.queueCalls)
         assertTrue(PhoneScreenFixture.evidenceOperationIds.contains(store.pending().single().operationId))
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        PhoneScreenFixture.evidenceState = PhoneActionState.DETAILS_REMOVED
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(5) { drainBackground() }
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        button(R.string.phone_refresh).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(button(R.string.phone_queue_manage).isEnabled)
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        PhoneScreenFixture.sessionQueue = requireNotNull(PhoneScreenFixture.sessionQueue).copy(revision = 8)
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(button(R.string.phone_queue_manage).isEnabled)
+        assertEquals(1, PhoneScreenFixture.queueCalls)
     }
 
     @Test
