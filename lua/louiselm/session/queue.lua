@@ -120,12 +120,61 @@ local function valid_phone_authority(value)
     and value.grant_revision % 1 == 0
 end
 
+local function valid_phone_action(value)
+  if type(value) ~= "table" or value.action ~= 3 then
+    return false
+  end
+  local fields = {
+    operation_id = true,
+    controller_id = true,
+    subject_id = true,
+    grant_id = true,
+    grant_revision = true,
+    period_id = true,
+    receiver_identity = true,
+    action = true,
+    expected_revision = true,
+    recorded_at_ms = true,
+    payload_hash = true,
+    project = true,
+    agent = true,
+  }
+  for key in pairs(value) do
+    if not fields[key] then
+      return false
+    end
+  end
+  if not valid_phone_authority(value) then
+    return false
+  end
+  for _, name in ipairs({ "expected_revision", "recorded_at_ms" }) do
+    local number = value[name]
+    if
+      type(number) ~= "number"
+      or number < (name == "expected_revision" and 1 or 0)
+      or number > 9007199254740991
+      or number % 1 ~= 0
+    then
+      return false
+    end
+  end
+  return type(value.payload_hash) == "string"
+    and #value.payload_hash == 64
+    and value.payload_hash:match("^[0-9a-f]+$") ~= nil
+    and type(value.project) == "string"
+    and value.project:sub(1, 1) == "/"
+    and not value.project:find("\0", 1, true)
+    and type(value.agent) == "string"
+    and value.agent ~= ""
+    and not value.agent:find("\0", 1, true)
+end
+
 local function valid_phone_origin(value)
   if type(value) ~= "table" then
     return false
   end
   for key in pairs(value) do
-    if key ~= "grant_id" and key ~= "grant_revision" and key ~= "receiver_identity" then
+    if key ~= "grant_id" and key ~= "grant_revision" and key ~= "receiver_identity" and key ~= "action_identity" then
       return false
     end
   end
@@ -141,6 +190,34 @@ local function valid_phone_origin(value)
     and #value.receiver_identity == 64
     and value.receiver_identity:match("^[0-9a-f]+$") ~= nil
     and value.receiver_identity ~= string.rep("0", 64)
+    and (
+      value.action_identity == nil
+      or (
+        valid_phone_action(value.action_identity)
+        and value.action_identity.grant_id == value.grant_id
+        and value.action_identity.grant_revision == value.grant_revision
+        and value.action_identity.receiver_identity == value.receiver_identity
+      )
+    )
+end
+
+local function phone_origin_matches(value, prompt)
+  return value == nil
+    or (
+      valid_phone_origin(value)
+      and (
+        value.action_identity == nil
+        or (type(prompt) == "string" and nvim.fn.sha256(string.char(1) .. prompt) == value.action_identity.payload_hash)
+      )
+    )
+end
+
+local function phone_report(entry, outcome, turn_id)
+  local action = entry and entry.phone_origin and entry.phone_origin.action_identity
+  if action == nil then
+    return nil
+  end
+  return { identity = nvim.deepcopy(action), entry_id = entry.id, outcome = outcome, turn_id = turn_id or "" }
 end
 
 ---@param session louiselm.session.Session
@@ -203,7 +280,7 @@ function M.restore(session, store, records, error_message)
         and type(entry.contexts) == "table"
         and nvim.islist(entry.contexts)
         and Routing.valid_metadata(entry.metadata)
-        and (entry.phone_origin == nil or valid_phone_origin(entry.phone_origin))
+        and phone_origin_matches(entry.phone_origin, entry.prompt)
     end
     for _, entry in ipairs(valid and state.entries or {}) do
       valid = valid and valid_entry(entry)
@@ -468,7 +545,7 @@ end
 
 -- Persist before publishing admission, edits, or dispatch. A lost write reply
 -- is unknown: do not retry it or dispatch any later entry.
-local function commit(self, state, callback)
+local function commit(self, state, callback, reports)
   self.busy = true
   local session = self.session:inspect()
   local snapshot = {
@@ -478,6 +555,7 @@ local function commit(self, state, callback)
     working_dir = session.working_dir,
     agent_running = self.session.agent_running == true,
     state = state,
+    phone_reports = reports,
   }
   self.store:save(self.id, self.state.revision, snapshot, function(err)
     self.busy = false
@@ -665,7 +743,7 @@ function Queue:enqueue(prompt, metadata, display_text, contexts, callback, phone
   if
     not valid_entry(prompt, metadata, display_text, contexts)
     or type(callback) ~= "function"
-    or (phone_origin ~= nil and not valid_phone_origin(phone_origin))
+    or not phone_origin_matches(phone_origin, prompt)
   then
     return false, "invalid queue submission"
   end
@@ -696,7 +774,7 @@ function Queue:enqueue(prompt, metadata, display_text, contexts, callback, phone
     state.entries[#state.entries + 1] = entry
     commit(self, state, function(error_message)
       callback(error_message == nil and id or nil, error_message)
-    end)
+    end, { phone_report(entry, "queued") })
   end, function(error_message)
     callback(nil, error_message)
   end)
@@ -1019,7 +1097,7 @@ local function change(self, revision, callback, apply, phone)
       return
     end
     local state = self:inspect()
-    local ok, err = apply(state)
+    local ok, err, report = apply(state)
     if not ok then
       callback(false, err)
       next_operation(self)
@@ -1033,7 +1111,7 @@ local function change(self, revision, callback, apply, phone)
     state.revision = state.revision + 1
     commit(self, state, function(error_message)
       callback(error_message == nil, error_message)
-    end)
+    end, { report })
   end, function(error_message)
     callback(false, error_message)
   end)
@@ -1069,13 +1147,14 @@ function Queue:cancel(id, revision, callback, phone)
     local index = find(state.entries, id)
     if index == nil then
       if state.active ~= nil and state.active.id == id and state.active_status == "not_sent" then
+        local report = phone_report(state.active, "removed")
         state.active, state.active_status, state.active_turn_id = nil, nil, nil
-        return true
+        return true, nil, report
       end
       return false, "waiting entry no longer exists"
     end
-    table.remove(state.entries, index)
-    return true
+    local entry = table.remove(state.entries, index)
+    return true, nil, phone_report(entry, "removed")
   end, phone)
 end
 
@@ -1113,10 +1192,7 @@ end
 ---@return boolean started
 ---@return string? error_message
 function Queue:replace(id, revision, prompt, metadata, display_text, contexts, callback, phone_origin, phone)
-  if
-    not valid_entry(prompt, metadata, display_text, contexts)
-    or (phone_origin ~= nil and not valid_phone_origin(phone_origin))
-  then
+  if not valid_entry(prompt, metadata, display_text, contexts) or not phone_origin_matches(phone_origin, prompt) then
     return false, "invalid queue submission"
   end
   local new_id, err = identity()
@@ -1138,14 +1214,16 @@ function Queue:replace(id, revision, prompt, metadata, display_text, contexts, c
         if #state.entries >= 20 then
           return false, "Session queue is full (20 waiting instructions)"
         end
+        local report = phone_report(state.active, "removed")
         table.insert(state.entries, 1, replacement)
         state.active, state.active_status, state.active_turn_id = nil, nil, nil
-        return true
+        return true, nil, report
       end
       return false, "waiting entry no longer exists"
     end
+    local report = phone_report(state.entries[index], "removed")
     state.entries[index] = replacement
-    return true
+    return true, nil, report
   end, phone)
 end
 

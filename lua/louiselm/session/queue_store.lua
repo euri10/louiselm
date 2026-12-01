@@ -231,6 +231,8 @@ function Store:save(id, expected, snapshot, callback)
   process_identity(self, function(owner)
     snapshot = nvim.deepcopy(snapshot)
     snapshot.owner = owner
+    local reports = snapshot.phone_reports or {}
+    snapshot.phone_reports = nil
     local encoded, value = pcall(nvim.json.encode, snapshot)
     if not encoded then
       callback("queue payload cannot be encoded")
@@ -255,6 +257,7 @@ function Store:save(id, expected, snapshot, callback)
           .. " AND (SELECT synchronous=3 FROM pragma_synchronous)"
           .. " AND (SELECT user_version IN (0,1) FROM pragma_user_version);",
         "CREATE TABLE IF NOT EXISTS queues (id TEXT PRIMARY KEY, agent TEXT NOT NULL, acp_id TEXT NOT NULL, cwd TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL) STRICT;",
+        "CREATE TABLE IF NOT EXISTS phone_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL) STRICT;",
         "PRAGMA user_version=1;",
       }
       if expected == 0 then
@@ -280,6 +283,17 @@ function Store:save(id, expected, snapshot, callback)
           .. expected
           .. ";"
         sql[#sql + 1] = "INSERT INTO queue_guard SELECT changes();"
+      end
+      for _, report in ipairs(reports) do
+        local ok, payload = pcall(nvim.json.encode, report)
+        if not ok then
+          callback("queue phone evidence cannot be encoded")
+          return
+        end
+        sql[#sql + 1] = "INSERT INTO phone_outbox(payload) VALUES(" .. text(payload) .. ");"
+      end
+      if #reports > 0 then
+        sql[#sql + 1] = "INSERT INTO queue_guard SELECT count(*)<=4096 FROM phone_outbox;"
       end
       sql[#sql + 1] = "COMMIT;"
       local started, process = pcall(
@@ -308,6 +322,111 @@ function Store:save(id, expected, snapshot, callback)
         callback("queue storage is unavailable")
       end
     end)
+  end)
+end
+
+---Read the oldest payload-free phone report committed with a queue transition.
+---@param callback fun(report: table?, error_message?: string)
+function Store:next_phone_report(callback)
+  nvim.uv.fs_lstat(self.path, function(stat_error)
+    if has_code(stat_error, "ENOENT") then
+      nvim.schedule(function()
+        callback(nil)
+      end)
+      return
+    end
+    if stat_error ~= nil then
+      nvim.schedule(function()
+        callback(nil, "queue phone evidence is unavailable")
+      end)
+      return
+    end
+    private_store(self, false, function(private)
+      if not private then
+        callback(nil, "queue phone evidence is unavailable")
+        return
+      end
+      local sql = [[
+.timeout 1000
+PRAGMA trusted_schema=OFF;
+SELECT id,payload FROM phone_outbox ORDER BY id LIMIT 1;
+]]
+      local started, process = pcall(nvim.system, {
+        "sqlite3",
+        "-readonly",
+        "-batch",
+        "-bail",
+        "-json",
+        "-nofollow",
+        "-init",
+        "/dev/null",
+        self.path,
+      }, { cwd = self.directory, env = {}, text = true, stdin = sql, timeout = 5000 }, function(result)
+        nvim.schedule(function()
+          if result.code ~= 0 then
+            callback(nil, "queue phone evidence could not be read")
+            return
+          end
+          local ok, rows = pcall(nvim.json.decode, result.stdout ~= "" and result.stdout or "[]")
+          if not ok or type(rows) ~= "table" or not nvim.islist(rows) or #rows > 1 then
+            callback(nil, "queue phone evidence is malformed")
+            return
+          end
+          if #rows == 0 then
+            callback(nil)
+            return
+          end
+          local row = rows[1]
+          local decoded, report = pcall(nvim.json.decode, row.payload)
+          if not decoded or type(report) ~= "table" or type(row.id) ~= "number" or row.id < 1 or row.id % 1 ~= 0 then
+            callback(nil, "queue phone evidence is malformed")
+            return
+          end
+          report.outbox_id = row.id
+          callback(report)
+        end)
+      end)
+      if not started or process == nil then
+        callback(nil, "queue phone evidence is unavailable")
+      end
+    end)
+  end)
+end
+
+---Acknowledge one report only after the owner journal confirmed it durable.
+---@param id integer
+---@param callback fun(error_message?: string)
+function Store:ack_phone_report(id, callback)
+  if type(id) ~= "number" or id < 1 or id % 1 ~= 0 or id > 9007199254740991 then
+    nvim.schedule(function()
+      callback("invalid queue phone evidence identity")
+    end)
+    return
+  end
+  private_store(self, false, function(private)
+    if not private then
+      callback("queue phone evidence is unavailable")
+      return
+    end
+    local sql = ".timeout 1000\nPRAGMA trusted_schema=OFF;\nPRAGMA synchronous=EXTRA;\nDELETE FROM phone_outbox WHERE id="
+      .. id
+      .. ";"
+    local started, process = pcall(nvim.system, {
+      "sqlite3",
+      "-batch",
+      "-bail",
+      "-nofollow",
+      "-init",
+      "/dev/null",
+      self.path,
+    }, { cwd = self.directory, env = {}, text = true, stdin = sql, timeout = 5000 }, function(result)
+      nvim.schedule(function()
+        callback(result.code ~= 0 and "queue phone evidence acknowledgement is uncertain" or nil)
+      end)
+    end)
+    if not started or process == nil then
+      callback("queue phone evidence is unavailable")
+    end
   end)
 end
 

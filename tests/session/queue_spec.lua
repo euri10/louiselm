@@ -99,6 +99,80 @@ T["a forged phone queue gate cannot change waiting work"] = function()
   MiniTest.expect.equality(session:queue_inspect().revision, revision)
 end
 
+T["removing a queued phone Send retains its exact payload-free outcome"] = function()
+  local _, session = fixture()
+  session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))
+  session.queue:pause("review")
+  local text = "private queued instruction"
+  local identity = {
+    operation_id = string.rep("01", 16),
+    controller_id = string.rep("02", 16),
+    subject_id = string.rep("03", 16),
+    grant_id = string.rep("04", 16),
+    grant_revision = 1,
+    period_id = string.rep("05", 16),
+    receiver_identity = string.rep("06", 32),
+    action = 3,
+    expected_revision = 1,
+    recorded_at_ms = 1,
+    payload_hash = nvim.fn.sha256(string.char(1) .. text),
+    project = nvim.fn.getcwd(),
+    agent = "mock",
+  }
+  local origin = {
+    grant_id = identity.grant_id,
+    grant_revision = 1,
+    receiver_identity = identity.receiver_identity,
+    action_identity = identity,
+  }
+  local entry
+  assert(session.queue:enqueue(text, nil, text, {}, function(id)
+    entry = id
+  end, origin))
+  wait_for(function()
+    return entry ~= nil
+  end)
+  assert(change(function(callback)
+    return session:queue_cancel(entry, session:queue_inspect().revision, callback)
+  end))
+  local state = session:queue_inspect()
+  MiniTest.expect.equality(#state.entries, 0)
+  local store = session.owner.queue_store
+  local function next_report()
+    local done, report, err
+    store:next_phone_report(function(value, cause)
+      done, report, err = true, value, cause
+    end)
+    wait_for(function()
+      return done
+    end)
+    assert(err == nil, err)
+    return report
+  end
+  local queued = assert(next_report())
+  MiniTest.expect.equality({ queued.identity, queued.entry_id, queued.outcome }, { identity, entry, "queued" })
+  local acknowledged
+  store:ack_phone_report(queued.outbox_id, function(err)
+    assert(err == nil, err)
+    acknowledged = true
+  end)
+  wait_for(function()
+    return acknowledged
+  end)
+  local removed = assert(next_report())
+  MiniTest.expect.equality({ removed.identity, removed.entry_id, removed.outcome }, { identity, entry, "removed" })
+  MiniTest.expect.equality(nvim.json.encode(removed):find(text, 1, true), nil)
+  local reloaded = require("louiselm.session.queue_store").new(store.directory)
+  local persisted
+  reloaded:next_phone_report(function(value)
+    persisted = value
+  end)
+  wait_for(function()
+    return persisted ~= nil
+  end)
+  MiniTest.expect.equality(persisted, removed)
+end
+
 T["phone work waits when its durable authority cannot be checked"] = function()
   local _, session = fixture()
   session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))

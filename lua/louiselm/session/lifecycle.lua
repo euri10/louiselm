@@ -2803,6 +2803,7 @@ function Session:prompt_phone(text, gate, callback, identity)
           grant_id = identity.grant_id,
           grant_revision = identity.grant_revision,
           receiver_identity = identity.receiver_identity,
+          action_identity = nvim.deepcopy(identity),
         }
       or nil
     if phone_origin == nil then
