@@ -146,6 +146,8 @@ local nvim = vim
 ---@field queue? louiselm.session.Queue Session-owned submitted instructions.
 ---@field queue_pause_reason? string Pause retained if a queue identity could not yet be allocated.
 ---@field chat_views? table<table, louiselm.ui.Chat> Attached desktop view owners.
+---@field turn_config_id? string Identity of the last dispatched turn.
+---@field turn_config_options? louiselm.session.ConfigOption[] Advertisement used for the last dispatched turn.
 ---@field disposal_callbacks? fun(disposed: boolean, error_message?: string)[] In-flight Disposal observers.
 ---@field start fun(self: louiselm.session.Session): boolean, string?
 ---@field on fun(self: louiselm.session.Session, callback: louiselm.session.EventCallback): fun()
@@ -2261,6 +2263,7 @@ local function prepare_prompt(self, prompt, turn_id, provider)
     return
   end
   local values = option_values(self.state.config_options)
+  local prepared_config_options = nvim.deepcopy(self.state.config_options)
   self.state.turn_identity = {
     agent = self.state.agent,
     provider = provider,
@@ -2356,6 +2359,8 @@ local function prepare_prompt(self, prompt, turn_id, provider)
         return
       end
       turn.dispatched = true
+      self.turn_config_id = turn_id
+      self.turn_config_options = prepared_config_options
       self.transcript_turn = self.transcript_turn + 1
       record_observation(self, "dispatch", { request_id = request_id, transcript_turn = self.transcript_turn })
       local display_text = self.admission and self.admission.display_text or nil

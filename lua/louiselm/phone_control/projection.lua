@@ -171,6 +171,13 @@ local function settings(options)
   return result
 end
 
+---Project the labels from a dispatched turn's retained advertisement.
+---@param options louiselm.session.ConfigOption[] Exact options used at dispatch.
+---@return table settings Model, effort and mode labels, or empty strings when unavailable.
+function M.turn_settings(options)
+  return settings(options)
+end
+
 -- The displayed order and selection lookup must be derived from the same
 -- complete advertisement; a revision binds the phone's indices to it.
 local function setting_entries(options)

@@ -147,6 +147,8 @@ T["a registered phone changes only the reviewed Session option and records its a
       blocked_turn = select(2, session:prompt("must not race"))
     end
   end)
+  MiniTest.expect.equality(read(request).code, "out_of_scope")
+  request.grant.groups = { "read", "operate_sessions" }
   MiniTest.expect.equality(read(request).type, "action_prepared")
   MiniTest.expect.equality(commit(request.request.operation_id, "06").state, "accepted")
   assert(nvim.wait(6000, function()

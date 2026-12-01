@@ -1468,7 +1468,9 @@ function Controller:read(line, callback)
         return
       end
       if
-        not contains(grant.groups, writing and "operate_sessions" or "read") or not contains(grant.agents, state.agent)
+        not contains(grant.groups, writing and "operate_sessions" or "read")
+        or not contains(grant.agents, state.agent)
+        or (changing_setting and not contains(grant.groups, "read"))
       then
         finish(error_result("out_of_scope"))
         return
@@ -1510,18 +1512,23 @@ function Controller:read(line, callback)
           elseif reading_settings then
             if expected ~= subject.projection.revision then
               finish(error_result("stale_subject"))
-            elseif latest.status ~= "ready" then
-              finish(error_result("unavailable"))
             else
-              finish({
+              local result = {
                 v = 1,
                 type = "session_settings",
                 controller_id = attached,
                 subject_id = request.subject_id,
                 operation_id = request.operation_id,
                 revision = expected,
-                options = Projection.setting_choices(latest.config_options or {}),
-              })
+                options = latest.status == "ready" and Projection.setting_choices(latest.config_options or {}) or {},
+              }
+              if hex_id(subject.session.turn_config_id) and type(subject.session.turn_config_options) == "table" then
+                result.turn = {
+                  id = subject.session.turn_config_id,
+                  settings = Projection.turn_settings(subject.session.turn_config_options),
+                }
+              end
+              finish(result)
             end
           elseif queue_request ~= nil then
             if not contains(grant.groups, "operate_sessions") then

@@ -145,7 +145,20 @@ T["reads supported setting choices only at the exact idle Session revision"] = f
   MiniTest.expect.equality(read(controller, request).code, "out_of_scope")
   request.grant.groups = { "read" }
   session.state.status = "configuring"
-  MiniTest.expect.equality(read(controller, request).code, "unavailable")
+  MiniTest.expect.equality(read(controller, request).options, {})
+  session.state.status = "running"
+  session.state.turn_id = string.rep("a", 32)
+  session.turn_config_id = session.state.turn_id
+  session.turn_config_options = nvim.deepcopy(session.state.config_options)
+  session.state.config_options[1].current_value = "b"
+  local running = read(controller, request)
+  MiniTest.expect.equality(running.options, {})
+  MiniTest.expect.equality(
+    running.turn,
+    { id = session.state.turn_id, settings = { model = "A", effort = "", mode = "" } }
+  )
+  session.state.turn_id = string.rep("b", 32)
+  MiniTest.expect.equality(read(controller, request).turn.id, session.turn_config_id)
   session.state.status = "ready"
   request.request.expected_revision = request.request.expected_revision + 1
   MiniTest.expect.equality(read(controller, request).code, "stale_subject")

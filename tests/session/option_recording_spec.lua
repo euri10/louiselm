@@ -707,6 +707,20 @@ T["mid-turn changes keep the starting tuple and disqualify fixed comparisons"] =
   )
 end
 
+T["the dispatched turn retains its advertised settings after later changes"] = function()
+  local session = start()
+  assert(session:prompt("turn settings"))
+  wait_for(function()
+    return session:inspect().status == "prompting" and session.turn_config_options ~= nil
+  end)
+  MiniTest.expect.equality(session.turn_config_id, session:inspect().turn_id)
+  notify(options("high", "model-b"))
+  MiniTest.expect.equality(session.turn_config_options[1].current_value, "medium")
+  MiniTest.expect.equality(session.turn_config_options[2].current_value, "model-a")
+  respond(process.writes[#process.writes].id, { stopReason = "end_turn" })
+  MiniTest.expect.equality(session:inspect().status, "ready")
+end
+
 T["replay establishes a baseline without collecting historical transitions"] = function()
   start(nil, true)
   notify(options("medium"))

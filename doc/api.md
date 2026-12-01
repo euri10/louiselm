@@ -321,6 +321,8 @@ string|table
 - `stop_and_send: fun(self: louiselm.session.Session, turn_id: string, prompt: string|table, callback: fun(id?: string, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?` -- Reserve one replacement and stop the exact turn.
 - `transcript: louiselm.session.Transcript` -- Conversation owned for this Session's lifetime.
 - `transcript_turn: integer` -- Observed replay turns plus locally dispatched prompts, excluding unsent attempts.
+- `turn_config_id: string?` -- Identity of the last dispatched turn.
+- `turn_config_options: louiselm.session.ConfigOption[]?` -- Advertisement used for the last dispatched turn.
 - `turn_done_turn: integer?` -- Turn for which the completion event was emitted.
 - `usage_history: fun(self: louiselm.session.Session, callback: fun(records?: louiselm.session.ReplayUsage[], error?: louiselm.session.RecordingError))`
 
