@@ -43,7 +43,7 @@ local function release(self, permit)
   return ok
 end
 
-local function execute(self, identity, text, answer, callback, stop_turn, replacement, setting)
+local function execute(self, identity, text, answer, callback, stop_turn, replacement, setting, queue)
   if self.disposed or self.pending then
     nvim.schedule(function()
       if not self.disposed then
@@ -69,7 +69,9 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
       return string.char(tonumber(pair, 16))
     end))
   end
-  if setting ~= nil then
+  if queue ~= nil then
+    payload = type(queue) == "table" and queue.payload or nil
+  elseif setting ~= nil then
     if
       type(setting.option_index) == "number"
       and setting.option_index >= 1
@@ -116,7 +118,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
   end
   if
     type(identity) ~= "table"
-    or identity.action ~= (setting and 13 or (replacement and (replacement.text and 10 or 11) or (stop_turn and 9 or (answer and 4 or 3))))
+    or identity.action ~= (queue and queue.action or (setting and 13 or (replacement and (replacement.text and 10 or 11) or (stop_turn and 9 or (answer and 4 or 3)))))
     or type(identity.operation_id) ~= "string"
     or type(identity.payload_hash) ~= "string"
     or type(identity.expected_revision) ~= "number"
@@ -242,7 +244,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
         return
       end
       local state = self.session:inspect()
-      local page = self.projection:page(0, 1, identity.expected_revision)
+      local page = queue ~= nil or self.projection:page(0, 1, identity.expected_revision)
       local current, current_error = self.current()
       current = current and state.status ~= "disposed" and self.session.owner.sessions[state.id] == self.session
       local code
@@ -258,6 +260,41 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
           report("fenced_no_effect", code)
         else
           finish(failure("unavailable"))
+        end
+        return
+      end
+      if queue ~= nil then
+        transitioning, admitted, self.admitted = true, true, true
+        local started, queue_error = self.session:queue_phone(
+          queue,
+          identity.expected_revision,
+          permit.gate,
+          identity,
+          function(changed, err)
+            transitioning = false
+            if self.disposed then
+              return
+            end
+            local released = release(self, permit)
+            if not released or (not changed and self.session.queue ~= nil and self.session.queue.state.uncertain) then
+              self.last_error = err
+              finish(failure("unavailable"))
+            elseif changed then
+              report("completed", "")
+            else
+              admitted, self.admitted = false, false
+              report("fenced_no_effect", err == "queue changed; review it again" and "stale_subject" or "unavailable")
+            end
+          end
+        )
+        if not started then
+          transitioning, admitted, self.admitted = false, false, false
+          self.last_error = queue_error
+          if release(self, permit) then
+            report("fenced_no_effect", "unavailable")
+          else
+            finish(failure("unavailable"))
+          end
         end
         return
       end
@@ -577,6 +614,11 @@ end
 
 function Action:replacement(identity, replacement, callback)
   execute(self, identity, nil, nil, callback, nil, replacement)
+end
+
+---Reserve and apply one reviewed queue mutation through a one-use gate.
+function Action:queue(identity, queue, callback)
+  execute(self, identity, nil, nil, callback, nil, nil, nil, queue)
 end
 
 ---Retry unconfirmed native phase reports when storage becomes available.

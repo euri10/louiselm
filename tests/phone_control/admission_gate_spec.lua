@@ -148,6 +148,31 @@ T["the registered receiver socket is a one-use, operation-bound gate"] = functio
   })
 end
 
+T["a queue gate binds the reviewed queue revision and exact mutation"] = function()
+  local options = fixture()
+  local entry = string.rep("ab", 16)
+  local queue = { action = 6, id = entry, position = 2 }
+  options.queue = queue
+  options.expected_revision = 4
+  options.projection.revision = 9
+  options.payload_hash = nvim.fn.sha256(string.char(1) .. string.rep(string.char(0xab), 16) .. string.char(0, 2))
+  local gate = assert(Gate.registered(options))
+  MiniTest.expect.equality(Gate.check_queue(gate, options.session, queue, 4), true)
+  MiniTest.expect.equality(Gate.check_queue(gate, options.session, queue, 4), false)
+  for _, changed in ipairs({
+    { action = 6, id = entry, position = 1 },
+    { action = 6, id = string.rep("cd", 16), position = 2 },
+    { action = 5, id = entry },
+  }) do
+    gate = assert(Gate.registered(options))
+    MiniTest.expect.equality(Gate.check_queue(gate, options.session, changed, 4), false)
+  end
+  gate = assert(Gate.registered(options))
+  MiniTest.expect.equality(Gate.check_queue(gate, options.session, queue, 5), false)
+  options.queue.position = 1
+  MiniTest.expect.equality(Gate.registered(options), nil)
+end
+
 T["an Answer gate binds the current question, offered index and signed bytes"] = function()
   local options = fixture()
   local payload = string.char(1, 0, 0, 0, 0, 0, 0, 0, 12, 2)

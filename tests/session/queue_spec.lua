@@ -85,6 +85,20 @@ local function change(start)
   return changed, failure
 end
 
+T["a forged phone queue gate cannot change waiting work"] = function()
+  local _, session = fixture()
+  session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))
+  session.queue:pause("review")
+  local entry = assert(admit(session, "waiting"))
+  local revision = session:queue_inspect().revision
+  local changed = change(function(callback)
+    return session:queue_phone({ action = 5, id = entry, payload = string.char(1) }, revision, {}, {}, callback)
+  end)
+  MiniTest.expect.equality(changed, false)
+  MiniTest.expect.equality(session:queue_inspect().entries[1].id, entry)
+  MiniTest.expect.equality(session:queue_inspect().revision, revision)
+end
+
 T["phone work waits when its durable authority cannot be checked"] = function()
   local _, session = fixture()
   session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))

@@ -79,6 +79,9 @@ private object PhoneScreenFixture {
     var stopTurnId: String? = null
     var stoppedTurnId: String? = null
     var stopCalls = 0
+    var queueCalls = 0
+    var queueRevision: Long? = null
+    var queueOnMain = false
     var stopOnMain = false
     var replacementCalls = 0
     var replacementDispatches = 0
@@ -150,6 +153,7 @@ private object PhoneScreenFixture {
         actionHistoryReads = 0; moreActionHistory = false; replacementCancellationHistory = false; actionHistoryCursors.clear()
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
         currentInteractions = null; sessionStatus = "ready"; sessionQueue = null; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
+        queueCalls = 0; queueRevision = null; queueOnMain = false
         replacementCalls = 0; replacementDispatches = 0; replacementText = null; replacementTarget = null
         older = emptyList(); nextBefore = 0; olderNextBefore = 0; staleOlder = false; olderOutcome = null; readRequests.clear()
         latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false); olderSource = latestSource
@@ -392,6 +396,21 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.stopOnMain = Looper.myLooper() == Looper.getMainLooper()
         PhoneScreenFixture.stopCalls++
         PhoneScreenFixture.stoppedTurnId = turnId
+        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneControlOutcome.UNAVAILABLE))
+    }
+
+    @Implementation(methodName = "queueAction")
+    internal fun queueAction(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, action: Int,
+        entry: String, position: Int, text: String, store: PendingPhoneActionStore, now: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
+            period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlQueuePayload(action, entry, position, text),
+            "96".repeat(16), revision, true, action)
+        assertEquals(PendingReservation.NEW, store.reserve(request))
+        PhoneScreenFixture.queueCalls++
+        PhoneScreenFixture.queueRevision = revision
+        PhoneScreenFixture.queueOnMain = Looper.myLooper() == Looper.getMainLooper()
         return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneControlOutcome.UNAVAILABLE))
     }
 
@@ -1598,6 +1617,45 @@ class PhoneControlActivityTest {
         buttonText("Stop Session").performClick()
         assertEquals(1, PhoneScreenFixture.stopCalls)
         assertEquals(1, store.pending().size)
+    }
+
+    @Test
+    fun queueChangeUsesQueueRevisionAndLostReplyNeverReplays() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.revision = 2
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        button(R.string.phone_queue_manage).performClick()
+        val choices = ShadowAlertDialog.getLatestAlertDialog().listView
+        choices.performItemClick(choices.getChildAt(0), 0, choices.getItemIdAtPosition(0))
+        repeat(5) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertEquals(7L, PhoneScreenFixture.queueRevision)
+        assertFalse(PhoneScreenFixture.queueOnMain)
+        assertEquals(5, store.pending().single().action)
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertTrue(PhoneScreenFixture.evidenceOperationIds.contains(store.pending().single().operationId))
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
     }
 
     @Test

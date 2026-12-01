@@ -314,12 +314,6 @@ enum ReadResponse {
         #[serde(default, deserialize_with = "deserialize_present")]
         turn: Option<ReadTurnSettings>,
     },
-    QueueResult {
-        v: u64,
-        controller_id: String,
-        subject_id: String,
-        operation_id: String,
-    },
 }
 
 fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -871,22 +865,6 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                     last = rank;
                     valid
                 })
-            {
-                return Err(Refusal::Unavailable);
-            }
-            serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
-        }
-        ReadResponse::QueueResult {
-            v: 1,
-            controller_id,
-            subject_id,
-            operation_id,
-        } => {
-            if request.action < 5
-                || request.action > 8
-                || controller_id != request.controller_id
-                || subject_id != request.subject_id
-                || operation_id != request.operation_id
             {
                 return Err(Refusal::Unavailable);
             }

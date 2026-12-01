@@ -23,6 +23,40 @@ local function id_bytes(value)
   end))
 end
 
+local function queue_payload(queue)
+  if type(queue) ~= "table" then
+    return nil
+  end
+  if queue.action == 8 then
+    return string.char(1)
+  end
+  local id = id_bytes(queue.id)
+  if id == nil then
+    return nil
+  end
+  if queue.action == 5 then
+    return string.char(1) .. id
+  end
+  if
+    queue.action == 6
+    and type(queue.position) == "number"
+    and queue.position % 1 == 0
+    and queue.position >= 1
+    and queue.position <= 65535
+  then
+    return string.char(1) .. id .. string.char(math.floor(queue.position / 256), queue.position % 256)
+  end
+  if
+    queue.action == 7
+    and type(queue.text) == "string"
+    and #queue.text > 0
+    and #queue.text <= 4095
+    and not queue.text:find("\0", 1, true)
+  then
+    return string.char(1) .. id .. queue.text
+  end
+end
+
 local function write(self, stream, bytes)
   local ok, count, cause = pcall(nvim.uv.try_write, stream, bytes)
   if not ok then
@@ -199,11 +233,27 @@ function M.registered(options)
     end
     setting = { option_index = setting.option_index, choice_index = setting.choice_index }
   end
+  local queue = options.queue
+  if queue ~= nil then
+    local payload = queue_payload(queue)
+    if
+      answer ~= nil
+      or stop ~= nil
+      or replacement ~= nil
+      or setting ~= nil
+      or payload == nil
+      or nvim.fn.sha256(payload) ~= options.payload_hash
+    then
+      return nil, "unavailable"
+    end
+    queue = nvim.deepcopy(queue)
+  end
   gate.session, gate.projection, gate.expected_revision, gate.answer =
     options.session, options.projection, options.expected_revision, answer
   gate.stop_turn_id = stop
   gate.replacement = replacement
   gate.setting = setting
+  gate.queue = queue
   return setmetatable(gate, Gate), nil
 end
 
@@ -290,6 +340,7 @@ function M.check(gate, session, text)
     and gate.stop_turn_id == nil
     and gate.replacement == nil
     and gate.setting == nil
+    and gate.queue == nil
     and gate.session == session
     and rawget(gate.projection, "revision") == gate.expected_revision
     and type(text) == "string"
@@ -297,6 +348,22 @@ function M.check(gate, session, text)
     and #text <= 4095
     and text:find("\0", 1, true) == nil
     and nvim.fn.sha256(string.char(1) .. text) == gate.payload_hash
+    and consume(gate)
+end
+
+---Consume a signed queue mutation at its serialized revision boundary.
+function M.check_queue(gate, session, queue, revision)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  local payload = queue_payload(queue)
+  return gate.session == session
+    and gate.queue ~= nil
+    and revision == gate.expected_revision
+    and nvim.deep_equal(gate.queue, queue)
+    and payload ~= nil
+    and nvim.fn.sha256(payload) == gate.payload_hash
     and consume(gate)
 end
 

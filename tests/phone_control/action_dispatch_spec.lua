@@ -9,6 +9,70 @@ local Chat = require("louiselm.ui.chat")
 
 local T = MiniTest.new_set()
 
+T["queue changes report only durable results and retain uncertainty"] = function()
+  for _, scenario in ipairs({ "completed", "stale", "unknown" }) do
+    local reports, owner = {}, { sessions = {} }
+    local session = { owner = owner, queue = { state = { uncertain = scenario == "unknown" } } }
+    function session:inspect()
+      return { id = "s", status = "ready" }
+    end
+    function session:queue_phone(queue, revision, gate, identity, callback)
+      MiniTest.expect.equality({ queue.action, revision, gate, identity.action }, { 8, 4, {}, 8 })
+      nvim.schedule(function()
+        callback(scenario == "completed", scenario == "stale" and "queue changed; review it again" or nil)
+      end)
+      return true
+    end
+    owner.sessions.s = session
+    local journal = {}
+    function journal:run(message, callback)
+      reports[#reports + 1] = message
+      nvim.schedule(function()
+        callback({ v = message.v, type = message.type == "begin" and "begun" or "recorded" })
+      end)
+    end
+    local action = Action.new({
+      journal = journal,
+      generation = string.rep("09", 16),
+      session = session,
+      projection = {
+        page = function()
+          error("queue revision is not a Session page revision")
+        end,
+      },
+      current = function()
+        return true
+      end,
+      authorize = function(done)
+        nvim.schedule(function()
+          done({ gate = {}, release = function() end })
+        end)
+      end,
+    })
+    local identity = {
+      action = 8,
+      operation_id = string.rep("01", 16),
+      expected_revision = 4,
+      payload_hash = nvim.fn.sha256(string.char(1)),
+    }
+    local result
+    action:queue(identity, { action = 8, payload = string.char(1) }, function(value)
+      result = value
+    end)
+    assert(nvim.wait(5000, function()
+      return result ~= nil
+    end))
+    if scenario == "unknown" then
+      MiniTest.expect.equality({ result.code, #reports }, { "unavailable", 1 })
+    else
+      local state = scenario == "completed" and "completed" or "fenced_no_effect"
+      MiniTest.expect.equality(result.state, state)
+      MiniTest.expect.equality(reports[2].outcome[state].evidence, result.evidence)
+    end
+    action:dispose()
+  end
+end
+
 T["Answer records only a successful local write and leaves failed writes unknown"] = function()
   for _, result in ipairs({ "sent", "not_sent", "unknown" }) do
     local calls, responses = {}, 0

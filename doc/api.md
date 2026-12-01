@@ -301,6 +301,7 @@ string|table
 - `queue_inspect: fun(self: louiselm.session.Session):louiselm.session.QueueState`
 - `queue_move: fun(self: louiselm.session.Session, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string)):boolean, string?`
 - `queue_pause_reason: string?` -- Pause retained if a queue identity could not yet be allocated.
+- `queue_phone: fun(self: louiselm.session.Session, request: table, revision: integer, gate: table, identity: table, callback: fun(changed: boolean, error_message?: string)):boolean, string?` -- Apply a reviewed phone queue action through its registered gate.
 - `queue_replace: fun(self: louiselm.session.Session, id: string, revision: integer, prompt: string|table, callback: fun(changed: boolean, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?`
 - `read_history: fun(self: louiselm.session.Session, request: louiselm.session.HistoryRequest, callback: fun(page?: louiselm.session.HistoryPage, error_code?: string)):fun()`
 - `ready_callback: fun(session?: louiselm.session.Session, error?: string)?` -- Session startup callback.

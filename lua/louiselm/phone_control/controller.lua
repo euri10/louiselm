@@ -232,19 +232,21 @@ local function parse_queue_payload(request)
   end
   local action = request.action
   if action == 5 and #bytes == 17 then
-    return { id = payload:sub(3), action = action }
+    return { id = payload:sub(3), action = action, payload = bytes }
   end
   if action == 6 and #bytes == 19 then
     local position = bytes:byte(18) * 256 + bytes:byte(19)
-    return position > 0 and { id = payload:sub(3, 34), position = position, action = action } or nil
+    return position > 0 and { id = payload:sub(3, 34), position = position, action = action, payload = bytes } or nil
   end
   if action == 7 and #bytes >= 18 then
     local text = bytes:sub(18)
-    return text ~= "" and not text:find("\0", 1, true) and { id = payload:sub(3, 34), text = text, action = action }
+    return text ~= ""
+        and not text:find("\0", 1, true)
+        and { id = payload:sub(3, 34), text = text, action = action, payload = bytes }
       or nil
   end
   if action == 8 and #bytes == 1 then
-    return { action = action }
+    return { action = action, payload = bytes }
   end
   return nil
 end
@@ -728,6 +730,7 @@ local function action_commit(self, message, line, callback)
     gate_options.setting = pending.setting
     gate_options.stop_turn_id = pending.stop_turn_id
     gate_options.replacement = pending.replacement
+    gate_options.queue = pending.queue
     gate = AdmissionGate.registered(gate_options)
   end
   if gate == nil then
@@ -1294,10 +1297,10 @@ function Controller:read(line, callback)
   local stopping = message.type == "stop_turn" and request.action == 9
   local replacing = (message.type == "stop_and_send" and request.action == 10)
     or (message.type == "dispatch_replacement" and request.action == 11)
-  local queueing = message.type == "queue_cancel"
-    or message.type == "queue_move"
-    or message.type == "queue_replace"
-    or message.type == "queue_continue"
+  local queueing = (message.type == "queue_cancel" and request.action == 5)
+    or (message.type == "queue_move" and request.action == 6)
+    or (message.type == "queue_replace" and request.action == 7)
+    or (message.type == "queue_continue" and request.action == 8)
   local writing = sending or answering or stopping or replacing or queueing or changing_setting
   local linked_read = message.type == "read_run_session" and request.action == 57
   if (writing or creating) and self.registration == nil then
@@ -1530,89 +1533,6 @@ function Controller:read(line, callback)
               end
               finish(result)
             end
-          elseif queue_request ~= nil then
-            if not contains(grant.groups, "operate_sessions") then
-              finish(error_result("out_of_scope"))
-            elseif queue_request.action == 5 then
-              subject.session:queue_cancel(queue_request.id, expected, function(changed, error_message)
-                finish(
-                  changed
-                      and {
-                        v = 1,
-                        type = "queue_result",
-                        controller_id = attached,
-                        subject_id = request.subject_id,
-                        operation_id = request.operation_id,
-                      }
-                    or error_result(
-                      error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
-                    )
-                )
-              end)
-            elseif queue_request.action == 6 then
-              subject.session:queue_move(
-                queue_request.id,
-                queue_request.position,
-                expected,
-                function(changed, error_message)
-                  finish(
-                    changed
-                        and {
-                          v = 1,
-                          type = "queue_result",
-                          controller_id = attached,
-                          subject_id = request.subject_id,
-                          operation_id = request.operation_id,
-                        }
-                      or error_result(
-                        error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
-                      )
-                  )
-                end
-              )
-            elseif queue_request.action == 7 then
-              subject.session:queue_replace_phone(
-                queue_request.id,
-                expected,
-                queue_request.text,
-                function(changed, error_message)
-                  finish(
-                    changed
-                        and {
-                          v = 1,
-                          type = "queue_result",
-                          controller_id = attached,
-                          subject_id = request.subject_id,
-                          operation_id = request.operation_id,
-                        }
-                      or error_result(
-                        error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
-                      )
-                  )
-                end,
-                {
-                  grant_id = request.grant_id,
-                  grant_revision = request.grant_revision,
-                  receiver_identity = request.receiver_identity,
-                }
-              )
-            else
-              subject.session:queue_continue(expected, function(changed, error_message)
-                finish(
-                  changed
-                      and {
-                        v = 1,
-                        type = "queue_result",
-                        controller_id = attached,
-                        subject_id = request.subject_id,
-                        operation_id = request.operation_id,
-                      }
-                    or error_result(
-                      error_message == "queue changed; review it again" and "stale_subject" or "unavailable"
-                    )
-                )
-              end)
-            end
           elseif writing then
             if sending then
               local page, page_error = subject.projection:page(0, 1, expected)
@@ -1653,6 +1573,7 @@ function Controller:read(line, callback)
               setting = setting,
               stop_turn_id = stop_turn_id,
               replacement = replacement,
+              queue = queue_request,
               registration = self.registration,
             }
             self.pending_action = pending
@@ -1684,7 +1605,7 @@ function Controller:read(line, callback)
                     prior ~= pending
                     and prior.subject.session == subject.session
                     and prior.action.admitted
-                    and not ((answering or stopping or replacing) and prior.identity.action == 3)
+                    and not ((answering or stopping or replacing or queueing) and prior.identity.action == 3)
                     and not (sending and prior.identity.action == 3 and subject.session:inspect().status ~= "ready")
                     and not (
                       replacement ~= nil
@@ -1727,9 +1648,13 @@ function Controller:read(line, callback)
               then
                 self.uncertain_sessions[subject.session] = true
               end
+              if queueing and action.admitted and outcome.state ~= "completed" then
+                self.uncertain_sessions[subject.session] = true
+              end
               if
                 (
                   answering
+                  or queueing
                   or action.queued
                   or ((stopping or changing_setting) and outcome.state ~= "accepted")
                   or not action.admitted
@@ -1749,7 +1674,9 @@ function Controller:read(line, callback)
                 finish(outcome)
               end
             end
-            if replacement ~= nil then
+            if queue_request ~= nil then
+              action:queue(identity, queue_request, completed)
+            elseif replacement ~= nil then
               action:replacement(identity, replacement, completed)
             elseif stop_turn_id ~= nil then
               action:stop(identity, stop_turn_id, completed)

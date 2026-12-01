@@ -220,7 +220,7 @@ impl Authority {
                 return Err(Refusal::Revoked);
             }
             let (frame, grant) = self.check_voice_request(&mut state, permit, now, now)?;
-            if !matches!(frame.request.action, 3 | 4 | 9..=11 | 13) {
+            if !matches!(frame.request.action, 3..=11 | 13) {
                 return Err(Refusal::Unsupported);
             }
             if frame.request.action == 13 && !grant.scope.groups.iter().any(|group| group == "read")

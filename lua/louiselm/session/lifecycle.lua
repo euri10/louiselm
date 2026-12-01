@@ -166,6 +166,7 @@ local nvim = vim
 ---@field queue_move fun(self: louiselm.session.Session, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_replace fun(self: louiselm.session.Session, id: string, revision: integer, prompt: louiselm.session.Prompt, callback: fun(changed: boolean, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]): boolean, string?
 ---@field queue_continue fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
+---@field queue_phone fun(self: louiselm.session.Session, request: table, revision: integer, gate: table, identity: table, callback: fun(changed: boolean, error_message?: string)): boolean, string? Apply a reviewed phone queue action through its registered gate.
 ---@field set_auto fun(self: louiselm.session.Session, enabled: boolean, callback?: fun(error?: string)): boolean, string?
 ---@field cancel fun(self: louiselm.session.Session): boolean, string?
 ---@field stop fun(self: louiselm.session.Session, turn_id: string): boolean, string? Stop an exact reviewed turn.
@@ -1902,7 +1903,7 @@ end
 ---@param contexts? table[]
 ---@return boolean started
 ---@return string? error_message
-local function queue_replace(self, id, revision, prompt, callback, correlation, display_text, contexts, phone_origin)
+local function queue_replace(self, id, revision, prompt, callback, correlation, display_text, contexts)
   if self.queue == nil then
     return false, "waiting entry no longer exists"
   end
@@ -1913,17 +1914,12 @@ local function queue_replace(self, id, revision, prompt, callback, correlation, 
     correlation,
     display_text or (type(prompt) == "string" and prompt or ""),
     contexts or {},
-    callback,
-    phone_origin
+    callback
   )
 end
 
 function Session:queue_replace(id, revision, prompt, callback, correlation, display_text, contexts)
   return queue_replace(self, id, revision, prompt, callback, correlation, display_text, contexts)
-end
-
-function Session:queue_replace_phone(id, revision, prompt, callback, phone_origin)
-  return queue_replace(self, id, revision, prompt, callback, nil, prompt, {}, phone_origin)
 end
 
 ---Continue a paused, reviewed queue only when its outcome is known.
@@ -1937,6 +1933,36 @@ function Session:queue_continue(revision, callback)
     return false, "Session has no queue"
   end
   return self.queue:continue(revision, callback)
+end
+
+---Apply one reviewed phone queue mutation at the serialized authority boundary.
+function Session:queue_phone(request, revision, gate, identity, callback)
+  if
+    self.queue == nil
+    or type(request) ~= "table"
+    or type(gate) ~= "table"
+    or type(identity) ~= "table"
+    or self.owner.sessions[self.state.id] ~= self
+  then
+    return false, "phone queue unavailable"
+  end
+  local reviewed = nvim.deepcopy(request)
+  local phone = { gate = gate, request = reviewed }
+  if reviewed.action == 5 then
+    return self.queue:cancel(reviewed.id, revision, callback, phone)
+  elseif reviewed.action == 6 then
+    return self.queue:move(reviewed.id, reviewed.position, revision, callback, phone)
+  elseif reviewed.action == 7 then
+    local origin = {
+      grant_id = identity.grant_id,
+      grant_revision = identity.grant_revision,
+      receiver_identity = identity.receiver_identity,
+    }
+    return self.queue:replace(reviewed.id, revision, reviewed.text, nil, reviewed.text, {}, callback, origin, phone)
+  elseif reviewed.action == 8 then
+    return self.queue:continue(revision, callback, phone)
+  end
+  return false, "invalid phone queue action"
 end
 
 ---Read a bounded, closed history page from this exact live Session.

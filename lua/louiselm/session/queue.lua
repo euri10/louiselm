@@ -69,10 +69,10 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field disposal_callback? fun(error_message?: string)
 ---@field inspect fun(self: louiselm.session.Queue): louiselm.session.QueueState
 ---@field enqueue fun(self: louiselm.session.Queue, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), phone_origin?: table): boolean, string?
----@field cancel fun(self: louiselm.session.Queue, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
----@field move fun(self: louiselm.session.Queue, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
----@field replace fun(self: louiselm.session.Queue, id: string, revision: integer, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(changed: boolean, error_message?: string), phone_origin?: table): boolean, string?
----@field continue fun(self: louiselm.session.Queue, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
+---@field cancel fun(self: louiselm.session.Queue, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string), phone?: table): boolean, string?
+---@field move fun(self: louiselm.session.Queue, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string), phone?: table): boolean, string?
+---@field replace fun(self: louiselm.session.Queue, id: string, revision: integer, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(changed: boolean, error_message?: string), phone_origin?: table, phone?: table): boolean, string?
+---@field continue fun(self: louiselm.session.Queue, revision: integer, callback: fun(changed: boolean, error_message?: string), phone?: table): boolean, string?
 ---@field pause fun(self: louiselm.session.Queue, reason: string)
 ---@field observe fun(self: louiselm.session.Queue, event: louiselm.session.Event)
 ---@field reconcile fun(self: louiselm.session.Queue, snapshot: table, callback: fun())
@@ -1005,7 +1005,7 @@ function Queue:authorize_phone_replacement(target, entry, operation, authority, 
   return true
 end
 
-local function change(self, revision, callback, apply)
+local function change(self, revision, callback, apply, phone)
   if self.stopped or self.state.uncertain then
     return false, self.state.reason or "queue is unavailable"
   end
@@ -1022,6 +1022,11 @@ local function change(self, revision, callback, apply)
     local ok, err = apply(state)
     if not ok then
       callback(false, err)
+      next_operation(self)
+      return
+    end
+    if phone ~= nil and not PhoneAdmissionGate.check_queue(phone.gate, self.session, phone.request, revision) then
+      callback(false, "phone admission unavailable")
       next_operation(self)
       return
     end
@@ -1050,7 +1055,7 @@ end
 ---@param callback fun(changed: boolean, error_message?: string)
 ---@return boolean started
 ---@return string? error_message
-function Queue:cancel(id, revision, callback)
+function Queue:cancel(id, revision, callback, phone)
   return change(self, revision, function(changed, err)
     if changed and self.state.replacement == nil then
       self.replacement_target, self.replacement_turn_id = nil, nil
@@ -1071,7 +1076,7 @@ function Queue:cancel(id, revision, callback)
     end
     table.remove(state.entries, index)
     return true
-  end)
+  end, phone)
 end
 
 ---Move one exact waiting entry to a one-based position at the reviewed revision.
@@ -1082,7 +1087,7 @@ end
 ---@param callback fun(changed: boolean, error_message?: string)
 ---@return boolean started
 ---@return string? error_message
-function Queue:move(id, position, revision, callback)
+function Queue:move(id, position, revision, callback, phone)
   return change(self, revision, callback, function(state)
     local index = find(state.entries, id)
     if index == nil then
@@ -1093,7 +1098,7 @@ function Queue:move(id, position, revision, callback)
     end
     table.insert(state.entries, position, table.remove(state.entries, index))
     return true
-  end)
+  end, phone)
 end
 
 ---Replace a waiting entry with a new frozen identity in the same position.
@@ -1107,7 +1112,7 @@ end
 ---@param callback fun(changed: boolean, error_message?: string)
 ---@return boolean started
 ---@return string? error_message
-function Queue:replace(id, revision, prompt, metadata, display_text, contexts, callback, phone_origin)
+function Queue:replace(id, revision, prompt, metadata, display_text, contexts, callback, phone_origin, phone)
   if
     not valid_entry(prompt, metadata, display_text, contexts)
     or (phone_origin ~= nil and not valid_phone_origin(phone_origin))
@@ -1141,7 +1146,7 @@ function Queue:replace(id, revision, prompt, metadata, display_text, contexts, c
     end
     state.entries[index] = replacement
     return true
-  end)
+  end, phone)
 end
 
 ---Pause draining immediately and persist the pause in operation order.
@@ -1173,8 +1178,13 @@ end
 ---@param callback fun(changed: boolean, error_message?: string)
 ---@return boolean started
 ---@return string? error_message
-function Queue:continue(revision, callback)
-  return change(self, revision, callback, function(state)
+function Queue:continue(revision, callback, phone)
+  return change(self, revision, function(changed, err)
+    if changed then
+      self.pause_requested = false
+    end
+    callback(changed, err)
+  end, function(state)
     if state.uncertain then
       return false, "queue outcome requires reconciliation"
     end
@@ -1191,9 +1201,8 @@ function Queue:continue(revision, callback)
       return false, "cancellation outcome requires reconciliation"
     end
     state.paused, state.reason = false, nil
-    self.pause_requested = false
     return true
-  end)
+  end, phone)
 end
 
 local function dispatch_replacement(self)

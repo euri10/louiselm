@@ -588,6 +588,11 @@ jobs:
           LOUISELM_TEST_NVIM="$(command -v nvim)" \
             LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$setting_test" -- --exact --ignored
+          queue_test=phone_control::http::queue_tests::personal_android_changes_the_session_queue
+          cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$queue_test" -- --exact --ignored --list | grep -Fx "$queue_test: test"
+          LOUISELM_TEST_NVIM="$(command -v nvim)" \
+            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
+            cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$queue_test" -- --exact --ignored
           LOUISELM_TEST_NVIM="$(command -v nvim)" \
             LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             cargo test --manifest-path capture-service/Cargo.toml --locked --lib \

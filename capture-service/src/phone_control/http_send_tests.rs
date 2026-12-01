@@ -418,6 +418,99 @@ fn signed_answer_to(
     request
 }
 
+fn signed_queue_to(
+    fixture: &Value,
+    grant: &StoredGrant,
+    period: &str,
+    action: u8,
+    operation: u128,
+    controller: &str,
+    subject: &str,
+) -> Request {
+    let mut request = signed_send_to(fixture, grant, period, operation, controller, subject);
+    request.action = u64::from(action);
+    request.payload = match action {
+        5 => format!("01{}", "44".repeat(16)),
+        6 => format!("01{}0001", "44".repeat(16)),
+        7 => format!("01{}{}", "44".repeat(16), lower_hex(b"replacement")),
+        8 => "01".into(),
+        _ => panic!("invalid fixture action"),
+    };
+    request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
+    let mut bytes = prefix(2);
+    bytes.extend(fixed::<16>(&request.grant_id).unwrap());
+    bytes.extend(request.grant_revision.to_be_bytes());
+    bytes.extend(fixed::<16>(&request.period_id).unwrap());
+    bytes.extend(fixed::<32>(&request.receiver_identity).unwrap());
+    bytes.extend(fixed::<16>(&request.controller_id).unwrap());
+    bytes.extend(fixed::<16>(&request.subject_id).unwrap());
+    bytes.push(action);
+    bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
+    bytes.extend(fixed::<16>(&request.operation_id).unwrap());
+    bytes.extend(request.expected_revision.to_be_bytes());
+    bytes.push(1);
+    let key = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
+    )
+    .unwrap();
+    request.signature = lower_hex(key.sign(&SystemRandom::new(), &bytes).unwrap().as_ref());
+    request
+}
+
+#[tokio::test]
+async fn signed_queue_actions_reach_the_owner_route() {
+    for action in 5..=8 {
+        let root = tempfile::tempdir().unwrap();
+        let receiver = "01".repeat(32);
+        let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+        let offer = pairing
+            .issue("https://127.0.0.1:7391", &receiver, 1_000, 10_000)
+            .unwrap();
+        let phone = pairing.consume(&offer.token, "fixture", 1_001).unwrap();
+        let service = Service::open(&root.path().join("phone/grants"), &receiver, pairing).unwrap();
+        let app = service.router();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/phone-control-v1.json"
+        ))
+        .unwrap();
+        let (grant, period) = history_grant(
+            &service,
+            &app,
+            &phone,
+            &fixture,
+            root.path(),
+            vec!["operate_sessions".into()],
+        )
+        .await;
+        let request = signed_queue_to(
+            &fixture,
+            &grant,
+            &period,
+            action,
+            u128::from(action),
+            &"11".repeat(16),
+            &"22".repeat(16),
+        );
+        let mut malformed = request.clone();
+        malformed.payload = match action {
+            5 => "01".into(),
+            6 => format!("01{}0000", "44".repeat(16)),
+            7 => format!("01{}00", "44".repeat(16)),
+            8 => "0100".into(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            crate::phone_control::validate_queue_request_shape(&malformed),
+            Err(crate::phone_control::PhoneControlError::Malformed),
+            "queue action {action} must reject malformed payload before effect"
+        );
+        let body = json!({"v":1,"type":"request","request":request}).to_string();
+        let (_, reply) = post(app, "/v1/phone-control/request", &phone.credential, &body).await;
+        assert_eq!(reply["code"], "stale_subject", "queue action {action}");
+    }
+}
+
 fn signed_stop_to(
     fixture: &Value,
     grant: &StoredGrant,
@@ -537,6 +630,14 @@ async fn send_authority_requires_signed_prompt_and_operate_group() {
         ("operate_sessions", 3),
         ("read", 4),
         ("operate_sessions", 4),
+        ("read", 5),
+        ("operate_sessions", 5),
+        ("read", 6),
+        ("operate_sessions", 6),
+        ("read", 7),
+        ("operate_sessions", 7),
+        ("read", 8),
+        ("operate_sessions", 8),
         ("read", 9),
         ("operate_sessions", 9),
     ] {
@@ -562,7 +663,17 @@ async fn send_authority_requires_signed_prompt_and_operate_group() {
             vec![group.into()],
         )
         .await;
-        let request = if action == 9 {
+        let request = if (5..=8).contains(&action) {
+            signed_queue_to(
+                &fixture,
+                &grant,
+                &period,
+                action,
+                1,
+                &"11".repeat(16),
+                &"22".repeat(16),
+            )
+        } else if action == 9 {
             signed_stop_to(
                 &fixture,
                 &grant,
@@ -1299,8 +1410,8 @@ async fn history_imports_durable_native_phases_for_the_original_action() {
 )]
 async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
     use crate::phone_control::{
-        ActionEvidenceKind, ActionEvidenceStore, ActionIdentity, ActionOutcome, barrier::Barrier,
-        personal_startup, socket::ControllerSocket,
+        ActionEvidenceError, ActionEvidenceKind, ActionEvidenceStore, ActionIdentity,
+        ActionOutcome, barrier::Barrier, personal_startup, socket::ControllerSocket,
     };
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -1323,6 +1434,13 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         "replacement_start",
         "replacement_dispatch",
         "replacement_lost",
+        "queue_cancel",
+        "queue_move",
+        "queue_replace",
+        "queue_continue",
+        "queue_lost",
+        "queue_revoked",
+        "queue_cutoff",
         "create_accepted",
         "create_lost",
         "create_revoked",
@@ -1341,10 +1459,18 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 | "answer_unknown"
                 | "stop_lost"
                 | "replacement_lost"
+                | "queue_lost"
                 | "create_lost"
         );
         let is_answer = scenario.starts_with("answer_");
         let is_stop = scenario.starts_with("stop_");
+        let queue_action = match scenario {
+            "queue_cancel" | "queue_lost" | "queue_revoked" => Some(5),
+            "queue_move" => Some(6),
+            "queue_replace" => Some(7),
+            "queue_continue" | "queue_cutoff" => Some(8),
+            _ => None,
+        };
         let replacement_action = match scenario {
             "replacement_start" => Some(10),
             "replacement_dispatch" | "replacement_lost" => Some(11),
@@ -1456,6 +1582,16 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 &subject,
                 &project_id,
             )
+        } else if let Some(action) = queue_action {
+            signed_queue_to(
+                &fixture,
+                &grant,
+                &period,
+                action,
+                123,
+                &controller,
+                &subject,
+            )
         } else if let Some(action) = replacement_action {
             signed_replacement_to(
                 &fixture,
@@ -1563,7 +1699,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             }
         }
         let body = json!({"v":1,"type":"request","request":request}).to_string();
-        if matches!(scenario, "revoked" | "create_revoked") {
+        if matches!(scenario, "revoked" | "create_revoked" | "queue_revoked") {
             service
                 .controllers
                 .cutoff(
@@ -1654,6 +1790,14 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             frame["type"],
             if is_create {
                 "create_session"
+            } else if let Some(action) = queue_action {
+                match action {
+                    5 => "queue_cancel",
+                    6 => "queue_move",
+                    7 => "queue_replace",
+                    8 => "queue_continue",
+                    _ => unreachable!(),
+                }
             } else if replacement_action == Some(10) {
                 "stop_and_send"
             } else if replacement_action == Some(11) {
@@ -1738,7 +1882,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         assert_eq!(commit["v"], 2);
         assert_eq!(commit["operation_id"], request.operation_id);
         assert!((1..=5_000).contains(&commit["remaining_ms"].as_u64().unwrap()));
-        if scenario == "create_cutoff" {
+        if matches!(scenario, "create_cutoff" | "queue_cutoff") {
             service
                 .controllers
                 .cutoff(
@@ -1779,6 +1923,10 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             ActionOutcome::FencedNoEffect {
                 evidence: "88".repeat(32),
             }
+        } else if queue_action.is_some() {
+            ActionOutcome::Completed {
+                evidence: "88".repeat(32),
+            }
         } else if scenario == "queued" {
             ActionOutcome::Queued {
                 evidence: "88".repeat(32),
@@ -1812,7 +1960,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             drop(reader);
         } else {
             let result = json!({"v":1,"type":"action_result","operation_id":request.operation_id,
-                "state":if declined {"fenced_no_effect"} else if scenario == "queued" {"queued"} else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {"dispatched"} else {"accepted"},
+                "state":if declined {"fenced_no_effect"} else if queue_action.is_some() {"completed"} else if scenario == "queued" {"queued"} else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {"dispatched"} else {"accepted"},
                 "code":if declined {"stale_subject"} else {""},"evidence":"88".repeat(32)});
             reader
                 .get_mut()
@@ -1834,6 +1982,8 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 response["record"]["state"],
                 if declined {
                     "fenced_no_effect"
+                } else if queue_action.is_some() {
+                    "completed"
                 } else if scenario == "queued" {
                     "queued"
                 } else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {
@@ -1871,6 +2021,8 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             "unknown"
         } else if declined {
             "fenced_no_effect"
+        } else if queue_action.is_some() {
+            "completed"
         } else if scenario == "queued" {
             "queued"
         } else if scenario == "replacement_dispatch" || scenario == "replacement_lost" {
@@ -1892,9 +2044,32 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             if scenario == "answer_unknown" {
                 ActionOutcome::Unknown
             } else {
-                outcome
+                outcome.clone()
             }
         );
+        if queue_action.is_some() {
+            let mut altered = reserved.identity.clone();
+            altered.payload_hash = "ab".repeat(32);
+            assert_eq!(
+                archive.reserve_session_prompt(&generation, &altered, &[]),
+                Err(ActionEvidenceError::Conflict)
+            );
+        }
         server_task.abort();
+        if queue_action.is_some() {
+            assert!(server_task.await.unwrap_err().is_cancelled());
+            drop(service);
+            let reopened = ActionEvidenceStore::open_bound(
+                capture.join("phone-control/action-evidence"),
+                tls.join("phone-action-evidence.json"),
+                &receiver,
+                ActionEvidenceKind::Archive,
+            )
+            .unwrap();
+            assert_eq!(
+                reopened.lookup(&request.operation_id).unwrap().outcome,
+                outcome
+            );
+        }
     }
 }

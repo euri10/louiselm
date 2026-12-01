@@ -637,7 +637,7 @@ impl ActionEvidenceStore {
         independent: &[String],
         replacement: Option<&ReplacementLink>,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        if !matches!(identity.action, 3 | 4 | 9..=11 | 13) {
+        if !matches!(identity.action, 3..=11 | 13) {
             return Err(ActionEvidenceError::Malformed);
         }
         for operation in independent {

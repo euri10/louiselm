@@ -1934,6 +1934,7 @@ class PhoneControlActivity : Activity() {
         updateStopControl()
         updateStopAndSendControl()
         updateSettingControl()
+        updateQueueControls()
         enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
         unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && !unlocked) View.VISIBLE else View.GONE
@@ -4139,7 +4140,7 @@ class PhoneControlActivity : Activity() {
             }
             if (interaction) openedPages = result.pages
             if (interaction) {
-                for (action in relatedPendingActions() + relatedAnswers() + relatedSettings()) {
+                for (action in relatedPendingActions() + relatedAnswers() + relatedSettings() + relatedQueueActions()) {
                     if (actionEvidence[action.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT) reviewedFences.add(action.operationId)
                 }
             }
@@ -4296,12 +4297,15 @@ class PhoneControlActivity : Activity() {
                     if (entry.truncated) line(getString(R.string.phone_truncated))
                 }
                 line(getString(R.string.phone_queue_heading))
+                line(getString(R.string.phone_queue_pending)).apply { tag = R.string.phone_queue_pending; visibility = View.GONE }
+                val queueTarget = target
                 if (queue.paused && linkedRunSession == null) {
                     line(getString(R.string.phone_queue_paused))
-                    if (linkedRunSession == null) conversation.addView(Button(this).apply {
+                    if (queueTarget != null) conversation.addView(Button(this).apply {
                         isAllCaps = false
                         text = getString(R.string.phone_queue_continue)
-                        setOnClickListener { mutateQueue(8) }
+                        tag = R.string.phone_queue_manage
+                        setOnClickListener { mutateQueue(8, queueTarget, queue.revision) }
                     })
                 }
                 if (queue.uncertain) line(getString(R.string.phone_queue_uncertain))
@@ -4315,7 +4319,8 @@ class PhoneControlActivity : Activity() {
                     conversation.addView(Button(this).apply {
                         isAllCaps = false
                         text = getString(R.string.phone_queue_manage)
-                        setOnClickListener { manageQueueEntry(entry, index, queue.entries.size) }
+                        tag = R.string.phone_queue_manage
+                        setOnClickListener { if (queueTarget != null) manageQueueEntry(entry, index, queue.entries.size, queueTarget, queue.revision) }
                     })
                 }
                 queue.replacement?.let { replacement ->
@@ -4392,6 +4397,7 @@ class PhoneControlActivity : Activity() {
         updateStopControl()
         updateStopAndSendControl()
         updateSettingControl()
+        updateQueueControls()
     }
 
     private fun queueState(status: String): String = getString(when (status) {
@@ -4415,24 +4421,79 @@ class PhoneControlActivity : Activity() {
         else -> R.string.phone_queue_cancel_unknown
     })
 
-    private fun mutateQueue(action: Int, entry: PhoneQueueEntry? = null, position: Int = 0, text: String = "") {
-        val current = period ?: return
-        val requested = target ?: return
-        val revision = sessionPage?.revision ?: return
-        val binding = PairingStore(applicationContext).binding() ?: return
-        task({ maySend ->
-            client.queueAction(current, requested, revision, action, entry?.id ?: "00".repeat(16), position, text,
-                SystemClock.elapsedRealtime()) {
-                foreground && maySend() && PairingStore(applicationContext).binding() == binding &&
-                    current.isActive(SystemClock.elapsedRealtime())
-            }
-        }, { outcome -> if (foreground) showFailure(outcome) }) { _, _ ->
-            busy = false
-            if (foreground && period === current && current.isActive(SystemClock.elapsedRealtime())) readTarget()
+    private fun relatedQueueActions(): List<PendingPhoneAction> {
+        val selected = target ?: return emptyList()
+        val receiver = period?.grant?.receiverIdentity ?: return emptyList()
+        return pendingActions.filter { it.action in 5..8 && it.receiverIdentity == receiver &&
+            it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+    }
+
+    private fun queueBlocked(): Boolean = relatedQueueActions().any { action ->
+        when (actionEvidence[action.operationId]?.state) {
+            PhoneActionState.COMPLETED -> action.expectedRevision == sessionPage?.queue?.revision
+            PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
+            else -> true
         }
     }
 
-    private fun manageQueueEntry(entry: PhoneQueueEntry, index: Int, count: Int) {
+    private fun queueAvailable(): Boolean = foreground && !busy && !showingOffline && !showingDrafts &&
+        !showingSelection && !showingActionHistory && !showingPrepared && !showingRuns && !showingVoice &&
+        linkedRunSession == null && target != null && sessionPage?.queue?.uncertain == false &&
+        period?.isActive(SystemClock.elapsedRealtime()) == true && period?.sendSupported == true &&
+        reconciliationLoaded && answerStorageAvailable && !queueBlocked()
+
+    private fun updateQueueControls() {
+        if (!::conversation.isInitialized) return
+        val review = relatedQueueActions().any { actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reviewedFences }
+        val waiting = !reconciliationLoaded || !answerStorageAvailable || queueBlocked()
+        for (index in 0 until conversation.childCount) {
+            val view = conversation.getChildAt(index)
+            if (view is Button && view.tag == R.string.phone_queue_manage) view.isEnabled = queueAvailable()
+            if (view is TextView && view.tag == R.string.phone_queue_pending) {
+                view.visibility = if (waiting) View.VISIBLE else View.GONE
+                view.setText(if (review) R.string.phone_queue_review else R.string.phone_queue_pending)
+            }
+        }
+    }
+
+    private fun mutateQueue(action: Int, requested: PhoneControlTarget, revision: Long,
+        entry: PhoneQueueEntry? = null, position: Int = 0, text: String = "") {
+        if (!queueAvailable() || target != requested || sessionPage?.queue?.revision != revision) {
+            render(R.string.phone_queue_changed)
+            return
+        }
+        val current = period ?: return
+        val binding = PairingStore(applicationContext).binding() ?: return
+        reconciliationLoaded = false
+        task({ maySend ->
+            client.queueAction(current, requested, revision, action, entry?.id ?: "00".repeat(16), position, text,
+                pendingActionsStore, SystemClock.elapsedRealtime()) {
+                foreground && maySend() && PairingStore(applicationContext).binding() == binding &&
+                    current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome ->
+            if (foreground) {
+                showFailure(outcome)
+                scheduleReconciliation(0)
+            }
+        }) { attempt, _ ->
+            busy = false
+            if (!foreground || period !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            attempt.record?.let { actionEvidence[it.operationId] = it }
+            if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(requireNotNull(attempt.outcome))
+            } else {
+                render()
+                scheduleReconciliation(0)
+                if (attempt.record?.state == PhoneActionState.COMPLETED) readTarget(interaction = false) else scheduleRefresh()
+            }
+        }
+    }
+
+    private fun manageQueueEntry(entry: PhoneQueueEntry, index: Int, count: Int, target: PhoneControlTarget, revision: Long) {
+        if (!queueAvailable() || this.target != target || sessionPage?.queue?.revision != revision) return
         val actions = mutableListOf<String>().apply {
             add(getString(R.string.phone_queue_cancel))
             if (index > 0) add(getString(R.string.phone_queue_move_earlier))
@@ -4441,9 +4502,9 @@ class PhoneControlActivity : Activity() {
         }.toTypedArray()
         AlertDialog.Builder(this).setTitle(R.string.phone_queue_manage).setItems(actions) { _, which ->
             when (actions[which]) {
-                getString(R.string.phone_queue_cancel) -> mutateQueue(5, entry)
-                getString(R.string.phone_queue_move_earlier) -> mutateQueue(6, entry, index)
-                getString(R.string.phone_queue_move_later) -> mutateQueue(6, entry, index + 2)
+                getString(R.string.phone_queue_cancel) -> mutateQueue(5, target, revision, entry)
+                getString(R.string.phone_queue_move_earlier) -> mutateQueue(6, target, revision, entry, index)
+                getString(R.string.phone_queue_move_later) -> mutateQueue(6, target, revision, entry, index + 2)
                 getString(R.string.phone_queue_replace) -> {
                     val input = EditText(this).apply {
                         hint = getString(R.string.phone_queue_replace_hint)
@@ -4453,7 +4514,7 @@ class PhoneControlActivity : Activity() {
                     AlertDialog.Builder(this).setTitle(R.string.phone_queue_replace).setView(input)
                         .setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(android.R.string.ok) { _, _ ->
-                            if (input.text.isNotEmpty()) mutateQueue(7, entry, text = input.text.toString())
+                            if (input.text.isNotEmpty()) mutateQueue(7, target, revision, entry, text = input.text.toString())
                         }.show()
                 }
             }

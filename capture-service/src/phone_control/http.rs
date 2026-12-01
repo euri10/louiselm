@@ -48,6 +48,9 @@ mod permission_tests;
 #[path = "http_prepared_tests.rs"]
 mod prepared_tests;
 #[cfg(test)]
+#[path = "http_queue_tests.rs"]
+mod queue_tests;
+#[cfg(test)]
 #[path = "http_run_e2e.rs"]
 mod run_e2e;
 #[cfg(test)]
@@ -373,7 +376,7 @@ fn begin_http(
     }
     if path == "/v1/phone-control/request" {
         let signed: SignedRequest = decode(body, "request")?;
-        if matches!(signed.request.action, 3 | 4 | 9..=11 | 13 | 51) {
+        if matches!(signed.request.action, 3..=11 | 13 | 51) {
             let permit = state
                 .authority
                 .begin_read(&device, &signed.request, Instant::now())?;

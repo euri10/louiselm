@@ -550,16 +550,12 @@ internal class PhoneControlClient(
         entryId: String = "00".repeat(16),
         position: Int = 0,
         text: String = "",
+        pendingStore: PendingPhoneActionStore,
         nowMs: Long,
         maySend: () -> Boolean,
-    ): PhoneControlResult<Boolean> = guarded {
-        val result = ownerRead(period, nowMs, target.subjectId, phoneControlQueuePayload(action, entryId, position, text),
-            expectedRevision, action, true, maySend, target.controllerId)
-        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
-        val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.QueueResult || reply.controllerId != target.controllerId ||
-            reply.subjectId != target.subjectId || reply.operationId != operationId) return@guarded malformed()
-        PhoneControlResult.Value(true)
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, expectedRevision, { phoneControlQueuePayload(action, entryId, position, text) },
+            action, pendingStore, nowMs, null, maySend)
     }
 
     /** Read only the current Session's advertised setting choices at the reviewed revision. */
@@ -616,7 +612,7 @@ internal class PhoneControlClient(
         if (!maySend()) return unavailable()
         val config = pairingStore.load() ?: return unavailable()
         if (currentGrant(config) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (action in setOf(3, 9, 10, 11, 13, 51)) when (period.sendSupported) {
+        if (action in 5..11 || action in setOf(3, 13, 51)) when (period.sendSupported) {
             false -> return PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
             null -> return unavailable()
             true -> Unit

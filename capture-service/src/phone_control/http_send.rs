@@ -390,6 +390,7 @@ async fn send_receipt(
                 ActionOutcome::Accepted { .. }
                     | ActionOutcome::Queued { .. }
                     | ActionOutcome::Dispatched { .. }
+                    | ActionOutcome::Completed { .. }
             )
         );
         if let Some(outcome) = outcome {
@@ -520,7 +521,7 @@ pub(super) fn validate_independence(
         if !seen.insert(operation)
             || !unknown.iter().any(|old| {
                 old.operation_id == *operation
-                    && matches!(old.action, 3 | 4 | 9..=11 | 13)
+                    && matches!(old.action, 3..=11 | 13)
                     && (old.controller_id != request.controller_id
                         || old.subject_id != request.subject_id)
             })
@@ -536,7 +537,7 @@ async fn owner_independence(
     request: &Request,
     unknown: &[ActionIdentity],
 ) -> Result<Vec<String>, Refusal> {
-    let candidates: Vec<_> = unknown.iter().filter(|old| matches!(old.action, 3 | 4 | 9..=11 | 13)).map(|old| {
+    let candidates: Vec<_> = unknown.iter().filter(|old| matches!(old.action, 3..=11 | 13)).map(|old| {
         json!({"operation_id":old.operation_id,"controller_id":old.controller_id,"subject_id":old.subject_id})
     }).collect();
     if candidates.is_empty() {
@@ -618,6 +619,9 @@ pub(super) fn owner_outcome(
         ("dispatched", "") if action == 11 => Ok(ActionOutcome::Dispatched {
             evidence: result.evidence,
         }),
+        ("completed", "") if (5..=8).contains(&action) => Ok(ActionOutcome::Completed {
+            evidence: result.evidence,
+        }),
         ("fenced_no_effect", "expired" | "stale_subject" | "busy" | "unavailable") => {
             Ok(ActionOutcome::FencedNoEffect {
                 evidence: result.evidence,
@@ -676,7 +680,7 @@ pub(super) fn refresh_history(
         .iter()
         .enumerate()
         .filter(|(_, record)| {
-            matches!(record.identity.action, 3 | 4 | 9..=11 | 13 | 51)
+            matches!(record.identity.action, 3..=11 | 13 | 51)
                 && !matches!(
                     record.outcome,
                     ActionOutcome::Completed { .. }

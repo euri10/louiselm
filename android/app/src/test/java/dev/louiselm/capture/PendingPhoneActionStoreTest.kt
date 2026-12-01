@@ -110,6 +110,32 @@ class PendingPhoneActionStoreTest {
     }
 
     @Test
+    fun queueReservationsSurviveRestartWithoutReplacementText() {
+        val store = PendingPhoneActionStore(context, keys)
+        for (action in 5..8) {
+            val request = PhoneControlRequest(
+                grantId = "06".repeat(16), grantRevision = 1, periodId = "07".repeat(16),
+                receiverIdentity = "02".repeat(32), controllerId = "03".repeat(16), subjectId = "04".repeat(16),
+                payload = phoneControlQueuePayload(action, "ab".repeat(16), 1, "private replacement"),
+                operationId = "%02x".format(action).repeat(16), expectedRevision = 7, interaction = true, action = action,
+            )
+            assertEquals(PendingReservation.NEW, store.reserve(request))
+            assertEquals(PendingReservation.EXISTING, PendingPhoneActionStore(context, keys).reserve(request))
+        }
+        val pending = PendingPhoneActionStore(context, keys).pending()
+        assertEquals(listOf(5, 6, 7, 8), pending.map { it.action })
+        assertTrue(pending.all { it.expectedRevision == 7L && it.draft == null })
+        val encrypted = snapshot.readBytes()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, encrypted.copyOfRange(0, 12)))
+            updateAAD("louiselm-phone-action-pending-v1".toByteArray(Charsets.UTF_8))
+        }
+        val plaintext = cipher.doFinal(encrypted, 12, encrypted.size - 12).toString(Charsets.UTF_8)
+        assertFalse(plaintext.contains("private replacement"))
+        assertFalse(plaintext.contains(phoneControlHex(phoneControlQueuePayload(7, "ab".repeat(16), 1, "private replacement"))))
+    }
+
+    @Test
     fun submittedDraftReferenceSurvivesRestartAndCannotBeRebound() {
         val draft = PhoneSubmittedDraft("aa".repeat(32), "bb".repeat(32))
         val store = PendingPhoneActionStore(context, keys)

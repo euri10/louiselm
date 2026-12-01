@@ -269,6 +269,10 @@ pub(crate) fn verify_native_frame(
         frame.kind.as_str(),
         "send_prompt"
             | "answer_question"
+            | "queue_cancel"
+            | "queue_move"
+            | "queue_replace"
+            | "queue_continue"
             | "stop_turn"
             | "stop_and_send"
             | "dispatch_replacement"
@@ -993,6 +997,7 @@ impl Authority {
             1 => validate_request_shape(request).map_err(refusal)?,
             3 => super::validate_send_request_shape(request).map_err(refusal)?,
             4 => super::validate_answer_request_shape(request).map_err(refusal)?,
+            5..=8 => super::validate_queue_request_shape(request).map_err(refusal)?,
             9 => super::validate_stop_request_shape(request).map_err(refusal)?,
             10 | 11 => super::validate_replacement_request_shape(request).map_err(refusal)?,
             12 | 13 => super::validate_setting_request_shape(request).map_err(refusal)?,
@@ -1042,6 +1047,10 @@ impl Authority {
                 1 => "read_session",
                 3 => "send_prompt",
                 4 => "answer_question",
+                5 => "queue_cancel",
+                6 => "queue_move",
+                7 => "queue_replace",
+                8 => "queue_continue",
                 9 => "stop_turn",
                 10 => "stop_and_send",
                 11 => "dispatch_replacement",

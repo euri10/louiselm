@@ -180,7 +180,7 @@ T["exposes only the exact currently stoppable turn"] = function()
   MiniTest.expect.equality(read(controller, request).stop_turn_id, nil)
 end
 
-T["manages the native queue with the signed revision"] = function()
+T["refuses a queue change without a durable owner journal"] = function()
   local controller, session, request = fixture()
   request.type = "queue_move"
   request.grant.groups = { "operate_sessions" }
@@ -192,12 +192,12 @@ T["manages the native queue with the signed revision"] = function()
     return string.char(tonumber(pair, 16))
   end)))
   controller.registration = { generation = string.rep("b", 32) }
-  function session:queue_move(entry_id, position, revision, callback)
-    MiniTest.expect.equality({ entry_id, position, revision }, { id, 2, 4 })
-    callback(true)
+  local changed = false
+  function session:queue_phone()
+    changed = true
   end
   local result = read(controller, request)
-  MiniTest.expect.equality(result.type, "queue_result")
+  MiniTest.expect.equality({ result.type, result.code, changed }, { "error", "unavailable", false })
 end
 
 T["fails closed on verifier errors and independently checks scope and identity"] = function()

@@ -360,6 +360,9 @@
     <string name="phone_queue_unavailable">Session queue unavailable.</string>
     <string name="phone_queue_paused">Queue paused for review.</string>
     <string name="phone_queue_uncertain">Queue outcome is uncertain; review on the computer.</string>
+    <string name="phone_queue_pending">A queue change is unresolved. Check action history before another change.</string>
+    <string name="phone_queue_review">Refresh this Session and review the queue before another change.</string>
+    <string name="phone_queue_changed">The queue changed. Refresh and review it again.</string>
     <string name="phone_queue_empty">No waiting instructions.</string>
     <string name="phone_queue_waiting">Waiting %1$d</string>
     <string name="phone_queue_active">Active · %1$s</string>
