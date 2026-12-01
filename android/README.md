@@ -193,6 +193,11 @@ payload-free operation identity before sending and checks retained owner evidenc
 while the workspace is open and unlocked. A lost response is not confirmation,
 and reopening never resends. Another attempt requires owner evidence that the
 original had no effect and was fenced, followed by a Session refresh and review.
+Queue Replace text has a separate **Recover queue replacement** control after
+editing. It remains in memory through an Activity configuration change and can
+be copied or explicitly discarded, including while its action is uncertain.
+It is lost on workspace lock or app process death; it is not a saved phone
+draft. Recovery never sends it or bypasses the pending-action check.
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. **Unlock phone drafts** opens its independent local key; it
 does not grant online authority. Edits save in the background: wait for saving

@@ -401,4 +401,8 @@
     <string name="phone_queue_replace">Replace</string>
     <string name="phone_queue_continue">Continue queue</string>
     <string name="phone_queue_replace_hint">Replacement instruction</string>
+    <string name="phone_queue_recover">Recover queue replacement</string>
+    <string name="phone_queue_temporary">This text is temporary and is lost when the workspace locks or the app process ends. Check action history before submitting it again.</string>
+    <string name="phone_queue_keep">Keep</string>
+    <string name="phone_queue_discard">Discard</string>
 </resources>

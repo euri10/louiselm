@@ -20,6 +20,7 @@ import java.io.IOException
 import java.security.Signature
 import java.time.Duration
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
@@ -82,6 +83,7 @@ private object PhoneScreenFixture {
     var queueCalls = 0
     var queueRevision: Long? = null
     var queueOnMain = false
+    var queueFailure: PhoneControlOutcome? = null
     var stopOnMain = false
     var replacementCalls = 0
     var replacementDispatches = 0
@@ -153,7 +155,7 @@ private object PhoneScreenFixture {
         actionHistoryReads = 0; moreActionHistory = false; replacementCancellationHistory = false; actionHistoryCursors.clear()
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
         currentInteractions = null; sessionStatus = "ready"; sessionQueue = null; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
-        queueCalls = 0; queueRevision = null; queueOnMain = false
+        queueCalls = 0; queueRevision = null; queueOnMain = false; queueFailure = null
         replacementCalls = 0; replacementDispatches = 0; replacementText = null; replacementTarget = null
         older = emptyList(); nextBefore = 0; olderNextBefore = 0; staleOlder = false; olderOutcome = null; readRequests.clear()
         latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false); olderSource = latestSource
@@ -404,6 +406,7 @@ class PhoneScreenClientFixture {
         entry: String, position: Int, text: String, store: PendingPhoneActionStore, now: Long,
         maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.queueFailure?.let { return PhoneControlResult.Failure(it) }
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlQueuePayload(action, entry, position, text),
             "96".repeat(16), revision, true, action)
@@ -1616,6 +1619,116 @@ class PhoneControlActivityTest {
         assertFalse(buttonText("Stop Session").isEnabled)
         buttonText("Stop Session").performClick()
         assertEquals(1, PhoneScreenFixture.stopCalls)
+        assertEquals(1, store.pending().size)
+    }
+
+    @Test
+    fun refusedQueueReplacementKeepsTextSeparateFromComposer() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        val composer = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        composer.setText("composer remains")
+        repeat(4) { drainBackground() }
+        button(R.string.phone_queue_manage).performClick()
+        val choices = ShadowAlertDialog.getLatestAlertDialog().listView
+        choices.performItemClick(choices.getChildAt(1), 1, choices.getItemIdAtPosition(1))
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        views(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>().single().setText("replacement to recover")
+        PhoneScreenFixture.queueFailure = PhoneControlOutcome.UNAVAILABLE
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(5) { drainBackground() }
+        assertEquals("composer remains", composer.text.toString())
+        assertTrue(store.pendingForAdmission().isEmpty())
+        buttonText("Recover queue replacement").performClick()
+        val recovered = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals("replacement to recover", views(requireNotNull(recovered.window).decorView)
+            .filterIsInstance<EditText>().single().text.toString())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        recovered.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        button(R.string.phone_lock).performClick()
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        assertFalse(views(activity.window.decorView).filterIsInstance<Button>()
+            .any { it.isShown && it.text.toString() == "Recover queue replacement" })
+    }
+
+    @Test
+    fun uncertainQueueReplacementSurvivesRecreationWithoutReplayOrLosingNewerEdits() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        button(R.string.phone_queue_manage).performClick()
+        val choices = ShadowAlertDialog.getLatestAlertDialog().listView
+        choices.performItemClick(choices.getChildAt(1), 1, choices.getItemIdAtPosition(1))
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        views(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>().single().setText("submitted text")
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        var failure: Throwable? = null
+        val thread = Thread { try { executor.runAll() } catch (error: Throwable) { failure = error } }
+        thread.start()
+        thread.join()
+        failure?.let { throw AssertionError(it) }
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertEquals(7, store.pending().single().action)
+        assertFalse(store.pending().toString().contains("submitted text"))
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        buttonText("Recover queue replacement").performClick()
+        val recovery = ShadowAlertDialog.getLatestAlertDialog()
+        views(requireNotNull(recovery.window).decorView).filterIsInstance<EditText>().single().setText("newer edit")
+
+        controller.recreate()
+        activity = controller.get()
+        val startup = ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor")
+        startup.shutdown()
+        assertTrue(startup.awaitTermination(5, TimeUnit.SECONDS))
+        executor = PausedExecutorService()
+        ReflectionHelpers.setField(activity, "networkExecutor", executor)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        shadowOf(Looper.getMainLooper()).idle()
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        buttonText("Recover queue replacement").performClick()
+        val reopened = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals("newer edit", views(requireNotNull(reopened.window).decorView)
+            .filterIsInstance<EditText>().single().text.toString())
+        reopened.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(views(activity.window.decorView).filterIsInstance<Button>()
+            .any { it.isShown && it.text.toString() == "Recover queue replacement" })
+        assertEquals(1, PhoneScreenFixture.queueCalls)
         assertEquals(1, store.pending().size)
     }
 

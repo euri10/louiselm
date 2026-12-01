@@ -93,6 +93,9 @@ private data class PhoneSettingCard(
 private data class PhoneReplacementFlight(
     val target: PhoneControlTarget, val turnId: String, val operationId: String, val period: PhoneControlPeriod,
 )
+private data class PhoneQueueEdit(
+    val receiver: String, val target: PhoneControlTarget, val entryId: String, var text: String,
+)
 private fun answerableQuestions(questions: List<PhoneControlEntry.Question>, current: PhoneCurrentInteractions): Boolean =
     !current.incomplete && questions.isNotEmpty() && questions.all { question ->
         !question.truncated && question.question.isNotBlank() && question.mode == questions.first().mode &&
@@ -168,6 +171,7 @@ class PhoneControlActivity : Activity() {
     private lateinit var stopAndSendButton: Button
     private lateinit var sendStatus: TextView
     private lateinit var answerStatus: TextView
+    private lateinit var queueEditButton: Button
     private val questionCards = mutableListOf<PhoneQuestionCard>()
     private val permissionCards = mutableListOf<PhonePermissionCard>()
     private val planCards = mutableListOf<PhonePlanCard>()
@@ -175,6 +179,8 @@ class PhoneControlActivity : Activity() {
     private var settingCard: PhoneSettingCard? = null
     private var settingValues: List<TextView> = emptyList()
     private var replacementFlight: PhoneReplacementFlight? = null
+    private var queueEdit: PhoneQueueEdit? = null
+    private var queueEditDialog: AlertDialog? = null
     private var answerNotice: Int? = null
     private var answerNoticeTarget: PhoneControlTarget? = null
     private var target: PhoneControlTarget? = null
@@ -294,6 +300,7 @@ class PhoneControlActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        queueEdit = lastNonConfigurationInstance as? PhoneQueueEdit
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         attentionNavigation = intent.getBooleanExtra(ATTENTION, false) || intent.hasExtra(CONTROLLER_ID) ||
             intent.hasExtra(SUBJECT_ID) || intent.hasExtra(RUN_ID) || intent.hasExtra(RESULT_ID)
@@ -426,6 +433,8 @@ class PhoneControlActivity : Activity() {
         sendReview = null
         stopVoicePlayback()
         foreground = false
+        queueEditDialog?.dismiss()
+        queueEditDialog = null
         reconciliationLoaded = false
         answerStorageAvailable = false
         handler.removeCallbacks(refreshPoll)
@@ -511,6 +520,9 @@ class PhoneControlActivity : Activity() {
         networkExecutor.shutdown()
         super.onDestroy()
     }
+
+    // Keep only process-memory state across a configuration change; never put text in a Bundle.
+    override fun onRetainNonConfigurationInstance(): Any? = queueEdit?.takeIf { it.text.isNotEmpty() }
 
     private fun contentView(): ScrollView {
         val padding = (16 * resources.displayMetrics.density).toInt()
@@ -669,6 +681,11 @@ class PhoneControlActivity : Activity() {
         add(moreActionHistoryButton)
         conversation = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         add(conversation)
+        queueEditButton = Button(this).apply {
+            setText(R.string.phone_queue_recover)
+            setOnClickListener { queueEdit?.let { showQueueEdit(it) } }
+        }
+        add(queueEditButton)
         add(moreSessionsButton)
         answerStatus = TextView(this)
         add(answerStatus)
@@ -1862,6 +1879,7 @@ class PhoneControlActivity : Activity() {
         val unlocked = period?.isActive(SystemClock.elapsedRealtime()) == true
         val offlineUnlocked = offlinePeriod?.isActive(SystemClock.elapsedRealtime()) == true
         val draftUnlocked = draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true && draftsReady
+        queueEditButton.visibility = if (foreground && unlocked && !queueEdit?.text.isNullOrEmpty()) View.VISIBLE else View.GONE
         introView.visibility = if (unlocked) View.GONE else View.VISIBLE
         renderWorkspaceTools(unlocked)
         val showComposer = foreground && !showingSelection && draftUnlocked && draftSource != null
@@ -4515,19 +4533,49 @@ class PhoneControlActivity : Activity() {
                 getString(R.string.phone_queue_move_earlier) -> mutateQueue(6, target, revision, entry, index)
                 getString(R.string.phone_queue_move_later) -> mutateQueue(6, target, revision, entry, index + 2)
                 getString(R.string.phone_queue_replace) -> {
-                    val input = EditText(this).apply {
-                        hint = getString(R.string.phone_queue_replace_hint)
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                        filters = arrayOf(InputFilter.LengthFilter(4095))
+                    val receiver = period?.grant?.receiverIdentity ?: return@setItems
+                    val existing = queueEdit
+                    if (existing != null && (existing.receiver != receiver || existing.target != target || existing.entryId != entry.id)) {
+                        showQueueEdit(existing)
+                    } else {
+                        val edit = existing ?: PhoneQueueEdit(receiver, target, entry.id, "").also { queueEdit = it }
+                        showQueueEdit(edit) { text -> mutateQueue(7, target, revision, entry, text = text) }
                     }
-                    AlertDialog.Builder(this).setTitle(R.string.phone_queue_replace).setView(input)
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(android.R.string.ok) { _, _ ->
-                            if (input.text.isNotEmpty()) mutateQueue(7, target, revision, entry, text = input.text.toString())
-                        }.show()
                 }
             }
         }.show()
+    }
+
+    private fun showQueueEdit(edit: PhoneQueueEdit, submit: ((String) -> Unit)? = null) {
+        val input = EditText(this).apply {
+            hint = getString(R.string.phone_queue_replace_hint)
+            isSaveEnabled = false
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            filters = arrayOf(InputFilter.LengthFilter(4095))
+            setText(edit.text)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    if (!s.isNullOrEmpty()) edit.text = s.toString()
+                }
+            })
+        }
+        val builder = AlertDialog.Builder(this).setTitle(R.string.phone_queue_replace)
+            .setMessage(R.string.phone_queue_temporary).setView(input)
+            .setNegativeButton(R.string.phone_queue_discard) { _, _ -> if (queueEdit === edit) queueEdit = null }
+            .setNeutralButton(R.string.phone_queue_keep, null)
+        if (submit != null) builder.setPositiveButton(android.R.string.ok) { _, _ ->
+            if (input.text.isNotEmpty()) submit(input.text.toString())
+        }
+        queueEditDialog = builder.create().apply {
+            setOnDismissListener {
+                queueEditDialog = null
+                if (queueEdit === edit && edit.text.isEmpty()) queueEdit = null
+                if (foreground && !isDestroyed && !isFinishing) render()
+            }
+            show()
+        }
     }
 
     private fun sessionState(status: String): String {
@@ -4602,6 +4650,9 @@ class PhoneControlActivity : Activity() {
     private fun lockWorkspace() {
         generation.incrementAndGet()
         replacementFlight = null
+        queueEdit = null
+        queueEditDialog?.dismiss()
+        queueEditDialog = null
         pendingNetworkAction = null
         pendingPreparation.getAndSet(null)?.value?.discard()
         pendingPeriod.getAndSet(null)?.value?.lock()
@@ -4662,6 +4713,9 @@ class PhoneControlActivity : Activity() {
         handler.removeCallbacks(expiryCheck)
         val remaining = period?.remainingMs(SystemClock.elapsedRealtime()) ?: return
         if (remaining == 0L) {
+            queueEdit = null
+            queueEditDialog?.dismiss()
+            queueEditDialog = null
             clearVoiceReview()
             if (voiceRecorder != null) stopVoice(false)
             cancelVoicePreparation()
