@@ -42,6 +42,8 @@ async fn personal_android_changes_the_session_queue() {
     let android = std::env::var_os("LOUISELM_TEST_ANDROID_ROOT")
         .map_or_else(|| project.join("android"), PathBuf::from);
     let root = tempfile::tempdir().unwrap();
+    let sync_dir = root.path().join("queue-cleanup-sync");
+    std::fs::create_dir(&sync_dir).unwrap();
     let capture_state = root.path().join("louiselm/capture");
     let pairing = Arc::new(PairingRegistry::open(capture_state.join("pairing")).unwrap());
     let receiver = pairing
@@ -95,7 +97,14 @@ async fn personal_android_changes_the_session_queue() {
         &fixture,
         Scope {
             projects: vec![project.to_str().unwrap().into()],
-            agents: vec!["codex".into(), "missing".into(), "queue".into()],
+            agents: vec![
+                "codex".into(),
+                "missing".into(),
+                "permission".into(),
+                "question".into(),
+                "queue".into(),
+                "stop".into(),
+            ],
             groups: vec!["read".into(), "operate_sessions".into()],
         },
     );
@@ -114,6 +123,8 @@ async fn personal_android_changes_the_session_queue() {
             .env("LOUISELM_CAPTURE_STATE_DIR", root.path())
             .env("LOUISELM_TEST_PROJECT", &project)
             .env("LOUISELM_TEST_USAGE", root.path().join("usage"))
+            .env("LOUISELM_TEST_CLEANUP_OWNERS", "1")
+            .env("LOUISELM_TEST_CLEANUP_SYNC", &sync_dir)
             .env(
                 "LOUISELM_TEST_CAPTURE",
                 std::env::var_os("LOUISELM_TEST_CAPTURE").unwrap(),
@@ -166,10 +177,17 @@ async fn personal_android_changes_the_session_queue() {
             .unwrap()
             .serve(app.into_make_service()),
     );
-    let sync_dir = root.path().join("queue-cleanup-sync");
-    std::fs::create_dir(&sync_dir).unwrap();
     let verify_dir = sync_dir.clone();
     let reopened_receiver = receiver.clone();
+    let expected_grant = grant.grant_id.clone();
+    let expected_device = phone.device_id.clone();
+    let expected_scope = serde_json::to_value(
+        service
+            .authority
+            .inspect_grant(&pairing, &expected_device)
+            .unwrap(),
+    )
+    .unwrap();
     let worker_dir = sync_dir.clone();
     let admin_path = workflow.join("admin.sock");
     let capability = std::fs::read_to_string(workflow.join("operator-capability")).unwrap();
@@ -199,6 +217,11 @@ async fn personal_android_changes_the_session_queue() {
             .env("LOUISELM_E2E_GRANT", grant.grant_id)
             .env("LOUISELM_E2E_CONTROLLER", target["controller_id"].as_str().unwrap())
             .env("LOUISELM_E2E_SUBJECT", target["queue_subject_id"].as_str().unwrap())
+            .env("LOUISELM_E2E_PERMISSION_SUBJECT", target["permission_subject_id"].as_str().unwrap())
+            .env("LOUISELM_E2E_QUESTION_SUBJECT", target["question_subject_id"].as_str().unwrap())
+            .env("LOUISELM_E2E_STOP_SUBJECT", target["stop_subject_id"].as_str().unwrap())
+            .env("LOUISELM_E2E_DESKTOP_PERMISSION_SUBJECT", target["desktop_permission_subject_id"].as_str().unwrap())
+            .env("LOUISELM_E2E_DESKTOP_QUESTION_SUBJECT", target["desktop_question_subject_id"].as_str().unwrap())
             .env("LOUISELM_E2E_QUEUE_SYNC", sync_dir)
             .status().unwrap();
         let report = std::fs::read_to_string(android.join("app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneQueueEndToEndTest.xml")).unwrap();
@@ -225,9 +248,19 @@ async fn personal_android_changes_the_session_queue() {
     let reopened = Service::open(
         &capture_state.join("phone-control/grants.json"),
         &reopened_receiver,
-        pairing,
+        pairing.clone(),
     )
     .unwrap();
+    assert_eq!(
+        serde_json::to_value(
+            reopened
+                .authority
+                .inspect_grant(&pairing, &expected_device)
+                .unwrap()
+        )
+        .unwrap(),
+        expected_scope
+    );
     let archive = reopened.evidence.as_ref().as_ref().unwrap();
     let mut cleaned = Vec::new();
     for sequence in 0_u32..32 {
@@ -258,5 +291,67 @@ async fn personal_android_changes_the_session_queue() {
             archive.reserve(archive.bound_generation().unwrap(), &record.identity),
             Ok(crate::phone_control::ActionReservation::Existing)
         );
+    }
+    let retained: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(verify_dir.join("retained.json")).unwrap()).unwrap();
+    assert_eq!(retained.len(), 6);
+    let owner = crate::phone_control::ActionEvidenceStore::open_existing(
+        &workflow.join("phone-action-owner"),
+    )
+    .unwrap();
+    for expected in retained {
+        let operation = expected["operation_id"].as_str().unwrap();
+        let record = archive.lookup(operation).unwrap();
+        let actual = super::history_record(&record);
+        for field in [
+            "operation_id",
+            "action",
+            "state",
+            "evidence",
+            "accepted_evidence",
+            "dispatched_evidence",
+            "completed_evidence",
+            "replacement",
+        ] {
+            assert_eq!(
+                actual.get(field),
+                expected.get(field),
+                "changed {field} for phone action"
+            );
+        }
+        assert_eq!(record.identity.grant_id, expected_grant);
+        let reservation = if let Some(link) = &record.replacement {
+            archive.reserve_replacement_prompt(
+                archive.bound_generation().unwrap(),
+                &record.identity,
+                &[],
+                link,
+            )
+        } else {
+            archive.reserve(archive.bound_generation().unwrap(), &record.identity)
+        };
+        assert_eq!(
+            reservation,
+            Ok(crate::phone_control::ActionReservation::Existing)
+        );
+        let mut changed = record.identity.clone();
+        changed.payload_hash = "ff".repeat(32);
+        let conflict = if let Some(link) = &record.replacement {
+            archive.reserve_replacement_prompt(
+                archive.bound_generation().unwrap(),
+                &changed,
+                &[],
+                link,
+            )
+        } else {
+            archive.reserve(archive.bound_generation().unwrap(), &changed)
+        };
+        assert!(
+            conflict.is_err(),
+            "changed phone request became executable after restart"
+        );
+        let native = owner.lookup(operation).unwrap();
+        assert_eq!(native.outcome, record.outcome);
+        assert_eq!(native.phases, record.phases);
     }
 }

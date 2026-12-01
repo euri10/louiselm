@@ -15,6 +15,7 @@ import java.nio.file.Paths
 import java.time.Duration
 import java.util.concurrent.ExecutorService
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -63,11 +64,13 @@ class PhoneQueueEndToEndTest {
         val writes = mutableListOf<Pair<Int, Long>>()
         var originalSend: JSONObject? = null
         val originalControls = mutableMapOf<String, JSONObject>()
+        val originalOwners = mutableMapOf<String, JSONObject>()
         val transport: PhoneControlTransport = { config, endpoint, body, maySend ->
             val request = body.optJSONObject("request")
             val action = request?.optInt("action") ?: 0
             if (endpoint == "request" && action in 5..8) writes.add(action to requireNotNull(request).getLong("expected_revision"))
             if (endpoint == "request" && action in 5..8) originalControls[requireNotNull(request).getString("operation_id")] = JSONObject(body.toString())
+            if (endpoint == "request" && action in setOf(4, 9, 10, 11, 51)) originalOwners[requireNotNull(request).getString("operation_id")] = JSONObject(body.toString())
             if (endpoint == "request" && action == 3) originalSend = JSONObject(body.toString())
             PinnedHttps.phoneControl(config, endpoint, body, maySend)
         }
@@ -108,6 +111,15 @@ class PhoneQueueEndToEndTest {
                 Thread.sleep(20)
             }
             return JSONObject(Files.readString(response))
+        }
+        fun desktop(command: String) {
+            Files.writeString(sync.resolve(command), "")
+            val done = sync.resolve("$command.done")
+            val deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos()
+            while (!Files.exists(done)) {
+                check(System.nanoTime() < deadline) { "Desktop action timed out" }
+                Thread.sleep(20)
+            }
         }
         fun buttons(id: Int) = views(activity.window.decorView).filterIsInstance<Button>()
             .filter { it.isShown && it.text.toString() == activity.getString(id) }.toList()
@@ -163,7 +175,58 @@ class PhoneQueueEndToEndTest {
             }
             val queue = requireNotNull(withSend.queue)
             val queued = queue.entries.single { it.text == "private queued end-to-end Send" }
-            for (control in store.pending().filter { it.action in 5..8 }) {
+            val permissionTarget = PhoneControlTarget(target.controllerId, requireNotNull(System.getenv("LOUISELM_E2E_PERMISSION_SUBJECT")))
+            val permissionPage = background {
+                (client.readSession(period, permissionTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertTrue(requireNotNull(permissionPage.currentPermission).options.isNotEmpty())
+            val permission = background {
+                (client.answerQuestion(period, permissionTarget, permissionPage.revision, permissionPage.revision, 1,
+                    store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.ACCEPTED, requireNotNull(permission.record).state)
+            val questionTarget = PhoneControlTarget(target.controllerId, requireNotNull(System.getenv("LOUISELM_E2E_QUESTION_SUBJECT")))
+            val questionPage = background {
+                (client.readSession(period, questionTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val questions = requireNotNull(questionPage.currentInteractions).entries.filterIsInstance<PhoneControlEntry.Question>()
+            assertTrue(questions.isNotEmpty())
+            val selections = JSONArray()
+            questions.forEach { selections.put(JSONObject().put("options", JSONArray().put(1))) }
+            val question = background {
+                (client.answerInteraction(period, questionTarget, questionPage.revision, questions.first().seq,
+                    JSONObject().put("outcome", "accepted").put("selections", selections), store,
+                    SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.ACCEPTED, requireNotNull(question.record).state)
+            val selection = background {
+                (client.listSelection(period, SystemClock.elapsedRealtime(), target.controllerId) { true } as PhoneControlResult.Value).value
+            }
+            assertTrue(selection.agents.contains("codex"))
+            val created = background {
+                (client.createSession(period, target.controllerId, selection.projects.single().id, "codex", store,
+                    SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.ACCEPTED, requireNotNull(created.record).state)
+            fun history(action: PendingPhoneAction): PhoneActionRecord = background {
+                (client.readActionHistory(period, action, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            var creation = history(created.pending)
+            var creationRetries = 0
+            while (creation.state != PhoneActionState.COMPLETED && creationRetries++ < 50) {
+                Thread.sleep(100)
+                creation = history(created.pending)
+            }
+            assertEquals(PhoneActionState.COMPLETED, creation.state)
+            val protected = listOf(permission.pending, question.pending, created.pending)
+            val protectedBefore = protected.associate { it.operationId to history(it) }
+            for (action in protected) {
+                val code = cleanup(action.operationId).getString("code")
+                assertTrue(code == "not_completed" || code == "unsupported")
+            }
+            val controls = store.pending().filter { it.action in 5..8 }
+            val deferredControl = controls.last()
+            for (control in controls.dropLast(1)) {
                 val before = background {
                     (client.readActionHistory(period, control, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
                 }
@@ -176,6 +239,12 @@ class PhoneQueueEndToEndTest {
                 val duplicate = background { PinnedHttps.phoneControl(pairing, "request", requireNotNull(originalControls[control.operationId])) { true } }
                 assertTrue(duplicate is PhoneControlReply.Failure ||
                     duplicate is PhoneControlReply.ActionHistory && duplicate.record.state == PhoneActionState.DETAILS_REMOVED)
+            }
+            for (action in protected) {
+                assertEquals(protectedBefore[action.operationId], history(action))
+                val repeated = background { PinnedHttps.phoneControl(pairing, "request", requireNotNull(originalOwners[action.operationId])) { true } }
+                assertTrue(repeated is PhoneControlReply.Failure ||
+                    repeated is PhoneControlReply.ActionHistory && repeated.record.operationId == action.operationId)
             }
             val afterControlCleanup = background {
                 (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
@@ -209,6 +278,159 @@ class PhoneQueueEndToEndTest {
                 (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertTrue(requireNotNull(afterDuplicate.queue).entries.none { it.text == "private queued end-to-end Send" })
+            val stopTarget = PhoneControlTarget(target.controllerId, requireNotNull(System.getenv("LOUISELM_E2E_STOP_SUBJECT")))
+            val stopPage = background {
+                (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val targetTurn = requireNotNull(stopPage.stopTurnId)
+            val replacement = background {
+                (client.stopAndSend(period, stopTarget, stopPage.revision, targetTurn, "private replacement instruction",
+                    store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.ACCEPTED, requireNotNull(replacement.record).state)
+            assertEquals("unsupported", cleanup(replacement.pending.operationId).getString("code"))
+            var replacementPage = background {
+                (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            var replacementRetries = 0
+            while (replacementPage.queue?.replacement?.cancellation != "requested" && replacementRetries++ < 50) {
+                Thread.sleep(100)
+                replacementPage = background {
+                    (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+            }
+            assertEquals("requested", requireNotNull(replacementPage.queue?.replacement).cancellation)
+            val beforeLateOutcome = history(replacement.pending)
+            assertEquals(PhoneActionState.ACCEPTED, beforeLateOutcome.state)
+            repeat(2) { assertEquals("action_details_removed", cleanup(deferredControl.operationId).getString("type")) }
+            assertEquals(beforeLateOutcome, history(replacement.pending))
+            desktop("release-cancel")
+            replacementRetries = 0
+            while (replacementPage.queue?.replacement?.cancellation != "acknowledged" && replacementRetries++ < 50) {
+                Thread.sleep(100)
+                replacementPage = background {
+                    (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+            }
+            val reservation = requireNotNull(replacementPage.queue?.replacement)
+            assertEquals("acknowledged", reservation.cancellation)
+            assertEquals(targetTurn, reservation.targetTurnId)
+            assertEquals(replacement.pending.operationId, reservation.phoneOperationId)
+            var replacementHistory = history(replacement.pending)
+            var replacementHistoryRetries = 0
+            while (replacementHistory.state != PhoneActionState.COMPLETED && replacementHistoryRetries++ < 50) {
+                Thread.sleep(100)
+                replacementHistory = history(replacement.pending)
+            }
+            assertEquals(PhoneActionState.COMPLETED, replacementHistory.state)
+            assertEquals(targetTurn, requireNotNull(replacementHistory.replacement).targetTurnId)
+            assertEquals(replacementHistory, history(replacement.pending))
+            val stillReserved = background {
+                (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(reservation, requireNotNull(stillReserved.queue).replacement)
+            val dispatched = background {
+                (client.dispatchReplacement(period, stopTarget, stillReserved.revision, targetTurn, reservation.entry.id,
+                    replacement.pending.operationId, store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.DISPATCHED, requireNotNull(dispatched.record).state)
+            val dispatchHistory = history(dispatched.pending)
+            val dispatchLink = requireNotNull(dispatchHistory.replacement)
+            assertEquals(targetTurn, dispatchLink.targetTurnId)
+            assertEquals(reservation.entry.id, dispatchLink.entryId)
+            assertEquals(replacement.pending.operationId, dispatchLink.originalOperationId)
+            var dispatchPage = background {
+                (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            var dispatchRetries = 0
+            while ((dispatchPage.stopTurnId == null || dispatchPage.stopTurnId == targetTurn) && dispatchRetries++ < 50) {
+                Thread.sleep(100)
+                dispatchPage = background {
+                    (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+            }
+            val replacementTurn = requireNotNull(dispatchPage.stopTurnId)
+            assertNotEquals(targetTurn, replacementTurn)
+            val stop = background {
+                (client.stopTurn(period, stopTarget, dispatchPage.revision, replacementTurn, store,
+                    SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.ACCEPTED, requireNotNull(stop.record).state)
+            var stopHistory = history(stop.pending)
+            var stopRetries = 0
+            while (stopHistory.state != PhoneActionState.COMPLETED && stopRetries++ < 50) {
+                Thread.sleep(100)
+                stopHistory = history(stop.pending)
+            }
+            assertEquals(PhoneActionState.COMPLETED, stopHistory.state)
+            assertEquals("unsupported", cleanup(stop.pending.operationId).getString("code"))
+            for (action in listOf(replacement.pending, dispatched.pending, stop.pending)) {
+                val repeated = background { PinnedHttps.phoneControl(pairing, "request", requireNotNull(originalOwners[action.operationId])) { true } }
+                assertTrue(repeated is PhoneControlReply.Failure ||
+                    repeated is PhoneControlReply.ActionHistory && repeated.record.operationId == action.operationId)
+            }
+            val desktopPermissionTarget = PhoneControlTarget(target.controllerId, requireNotNull(System.getenv("LOUISELM_E2E_DESKTOP_PERMISSION_SUBJECT")))
+            val desktopQuestionTarget = PhoneControlTarget(target.controllerId, requireNotNull(System.getenv("LOUISELM_E2E_DESKTOP_QUESTION_SUBJECT")))
+            val oldPermission = background {
+                (client.readSession(period, desktopPermissionTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val oldQuestion = background {
+                (client.readSession(period, desktopQuestionTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val oldQuestions = requireNotNull(oldQuestion.currentInteractions).entries.filterIsInstance<PhoneControlEntry.Question>()
+            assertTrue(oldQuestions.isNotEmpty())
+            desktop("desktop-permission")
+            desktop("desktop-question")
+            val stalePermission = background {
+                (client.answerQuestion(period, desktopPermissionTarget, oldPermission.revision, oldPermission.revision,
+                    1, store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val oldSelections = JSONArray()
+            oldQuestions.forEach { oldSelections.put(JSONObject().put("options", JSONArray().put(1))) }
+            val staleQuestion = background {
+                (client.answerInteraction(period, desktopQuestionTarget, oldQuestion.revision, oldQuestions.first().seq,
+                    JSONObject().put("outcome", "accepted").put("selections", oldSelections), store,
+                    SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            for (stale in listOf(stalePermission, staleQuestion)) {
+                assertTrue(stale.outcome != null || stale.record?.state == PhoneActionState.FENCED_NO_EFFECT)
+                assertTrue(stale.record?.state != PhoneActionState.ACCEPTED && stale.record?.state != PhoneActionState.COMPLETED)
+                val repeated = background { PinnedHttps.phoneControl(pairing, "request", requireNotNull(originalOwners[stale.pending.operationId])) { true } }
+                assertTrue(repeated is PhoneControlReply.Failure || repeated is PhoneControlReply.ActionHistory &&
+                    repeated.record.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED))
+            }
+            assertEquals("action_details_removed", cleanup(cancelled.pending.operationId).getString("type"))
+            val retiredPermission = background {
+                (client.readSession(period, desktopPermissionTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val retiredQuestion = background {
+                (client.readSession(period, desktopQuestionTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(null, retiredPermission.currentPermission)
+            assertEquals(null, retiredQuestion.currentInteractions)
+            assertEquals(replacementHistory, history(replacement.pending))
+            assertEquals(dispatchHistory, history(dispatched.pending))
+            val selectionAfter = background {
+                (client.listSelection(period, SystemClock.elapsedRealtime(), target.controllerId) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(selection.projects, selectionAfter.projects)
+            assertEquals(selection.agents, selectionAfter.agents)
+            val retained = JSONArray()
+            (protected + listOf(replacement.pending, dispatched.pending, stop.pending)).forEach { pending ->
+                val record = history(pending)
+                val item = JSONObject().put("operation_id", record.operationId).put("action", record.action)
+                    .put("state", record.state.name.lowercase()).put("evidence", record.evidence)
+                    .put("accepted_evidence", record.acceptedEvidence).put("dispatched_evidence", record.dispatchedEvidence)
+                    .put("completed_evidence", record.completedEvidence)
+                record.replacement?.let { link ->
+                    val fields = JSONObject().put("target_turn_id", link.targetTurnId)
+                    link.entryId?.let { fields.put("entry_id", it) }
+                    link.originalOperationId?.let { fields.put("original_operation_id", it) }
+                    item.put("replacement", fields)
+                }
+                retained.put(item)
+            }
+            Files.writeString(sync.resolve("retained.json"), retained.toString())
         } finally {
             screen.close()
             executor.runAll()
