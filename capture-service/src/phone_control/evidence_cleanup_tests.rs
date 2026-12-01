@@ -109,7 +109,7 @@ fn completed_send_cleanup_keeps_the_guard_across_restart() {
     );
     for _ in 0..2 {
         assert_eq!(
-            store.remove_send_details(&identity.operation_id),
+            store.remove_action_details(&identity.operation_id),
             Ok(DetailRemoval::Removed)
         );
     }
@@ -247,7 +247,7 @@ fn fenced_send_cleanup_requires_matching_durable_owner_evidence() {
             assert_eq!(before.outcome, fence);
         }
         if !matches!(case, "match" | "lagged_archive") {
-            let result = store.remove_send_details(&identity.operation_id);
+            let result = store.remove_action_details(&identity.operation_id);
             let expected = if matches!(case, "missing" | "damaged") {
                 ActionEvidenceError::Unavailable
             } else {
@@ -260,7 +260,7 @@ fn fenced_send_cleanup_requires_matching_durable_owner_evidence() {
         let obstruction = directory.join("pending-before.json");
         fs::create_dir(&obstruction).unwrap();
         assert_eq!(
-            store.remove_send_details(&identity.operation_id),
+            store.remove_action_details(&identity.operation_id),
             Err(ActionEvidenceError::Unavailable)
         );
         drop(store);
@@ -290,7 +290,7 @@ fn fenced_send_cleanup_requires_matching_durable_owner_evidence() {
                         scope.spawn(|| {
                             started_tx.send(()).unwrap();
                             done_tx
-                                .send(store.remove_send_details(&identity.operation_id))
+                                .send(store.remove_action_details(&identity.operation_id))
                                 .unwrap();
                         });
                         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -310,7 +310,7 @@ fn fenced_send_cleanup_requires_matching_durable_owner_evidence() {
             assert_eq!(store.lookup(&identity.operation_id).unwrap(), before);
         }
         assert_eq!(
-            store.remove_send_details(&identity.operation_id),
+            store.remove_action_details(&identity.operation_id),
             Ok(DetailRemoval::Removed)
         );
         assert_eq!(
@@ -318,7 +318,7 @@ fn fenced_send_cleanup_requires_matching_durable_owner_evidence() {
             ActionOutcome::DetailsRemoved
         );
         assert_eq!(
-            store.remove_send_details(&identity.operation_id),
+            store.remove_action_details(&identity.operation_id),
             Ok(DetailRemoval::Removed)
         );
         drop(store);
@@ -396,7 +396,7 @@ fn cleanup_refuses_unresolved_and_other_action_types_without_changing_them() {
         store.report(&identity, &outcome, 2).unwrap();
         let before = store.lookup(&identity.operation_id).unwrap();
         assert_eq!(
-            store.remove_send_details(&identity.operation_id),
+            store.remove_action_details(&identity.operation_id),
             Ok(if action == 3 {
                 DetailRemoval::NotCompleted
             } else {
@@ -489,7 +489,9 @@ fn storage_failure_does_not_remove_the_original_evidence() {
     let obstruction = fixture.root.path().join("actions/pending-before.json");
     fs::create_dir(&obstruction).unwrap();
     assert_eq!(
-        fixture.store().remove_send_details(&identity.operation_id),
+        fixture
+            .store()
+            .remove_action_details(&identity.operation_id),
         Err(ActionEvidenceError::Unavailable)
     );
     fixture.store = None;
@@ -527,7 +529,7 @@ fn restart_discards_staged_details_left_after_a_committed_cleanup() {
     let old = fs::read(directory.join("actions.json")).unwrap();
     fixture
         .store()
-        .remove_send_details(&identity.operation_id)
+        .remove_action_details(&identity.operation_id)
         .unwrap();
     let marker = fs::read(directory.join("actions.json")).unwrap();
     replace(&directory, "pending-before.json", &old).unwrap();
@@ -686,7 +688,11 @@ fn cleanup_waits_for_the_same_barrier_as_delivery_and_reports() {
                 scope.spawn(|| {
                     started_tx.send(()).unwrap();
                     done_tx
-                        .send(fixture.store().remove_send_details(&identity.operation_id))
+                        .send(
+                            fixture
+                                .store()
+                                .remove_action_details(&identity.operation_id),
+                        )
                         .unwrap();
                 });
                 started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -701,4 +707,173 @@ fn cleanup_waits_for_the_same_barrier_as_delivery_and_reports() {
             Ok(DetailRemoval::Removed)
         );
     });
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one owner and archive lifecycle spans fencing, cleanup and restart"
+)]
+fn fenced_personal_actions_cleanup_preserves_owner_and_refuses_replay() {
+    use super::super::owner_journal::{Begin, Fence, OwnerJournal};
+
+    for action in [4, 9, 51] {
+        let root = tempfile::tempdir().unwrap();
+        let capture = root.path().join("louiselm/capture");
+        let tls = capture.join("tls");
+        fs::create_dir_all(&tls).unwrap();
+        let (receiver, generation, _registrar) = super::super::barrier::receiver_fixture(&tls);
+        let directory = capture.join("phone-control/action-evidence");
+        let guard = tls.join("phone-action-evidence.json");
+        initialize_receiver_fixture(&directory, &guard, &receiver);
+        bind_receiver_fixture(&directory, &guard, &receiver, &generation);
+        let mut store = ActionEvidenceStore::open_bound(
+            &directory,
+            &guard,
+            &receiver,
+            ActionEvidenceKind::Archive,
+        )
+        .unwrap();
+        let identity = ActionIdentity {
+            operation_id: "01".repeat(16),
+            receiver_identity: receiver.clone(),
+            controller_id: "03".repeat(16),
+            subject_id: "04".repeat(16),
+            action,
+            payload_hash: "05".repeat(32),
+            grant_id: "06".repeat(16),
+            grant_revision: 1,
+            period_id: "07".repeat(16),
+            expected_revision: u64::from(action != 51),
+            project: fs::canonicalize(root.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+            agent: "test-agent".into(),
+            recorded_at_ms: 1,
+        };
+        let mut unrelated = identity.clone();
+        unrelated.operation_id = "02".repeat(16);
+        unrelated.action = 3;
+        unrelated.expected_revision = 1;
+        let mut late = identity.clone();
+        late.operation_id = "03".repeat(16);
+        late.agent = "other-agent".into();
+        store.reserve(&generation, &identity).unwrap();
+        store.reserve(&generation, &unrelated).unwrap();
+        store.reserve(&generation, &late).unwrap();
+        let unknown = parse_snapshot(&fs::read(directory.join("actions.json")).unwrap()).unwrap();
+        let mut interrupted = parse_snapshot(&snapshot_bytes(&unknown).unwrap()).unwrap();
+        interrupted
+            .actions
+            .get_mut(&identity.operation_id)
+            .unwrap()
+            .outcome = ActionOutcome::DetailsRemoved;
+        assert!(!preserves_evidence(
+            &unknown,
+            &interrupted,
+            &receiver,
+            ActionEvidenceKind::Archive
+        ));
+        assert_eq!(
+            store.remove_action_details(&identity.operation_id),
+            Ok(DetailRemoval::NotCompleted)
+        );
+        let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
+        let owner = OwnerJournal::open(&owner_path).unwrap();
+        assert_eq!(owner.begin(&unrelated), Ok(Begin::New));
+        let Fence::Fenced(evidence) = owner.fence(&identity, 2).unwrap() else {
+            panic!("fence must win")
+        };
+        drop(owner);
+        super::super::http::refresh_action_for_cleanup(&store, &identity.operation_id).unwrap();
+        let fence = ActionOutcome::FencedNoEffect { evidence };
+        assert_eq!(store.lookup(&identity.operation_id).unwrap().outcome, fence);
+        let fenced = parse_snapshot(&fs::read(directory.join("actions.json")).unwrap()).unwrap();
+        interrupted = parse_snapshot(&snapshot_bytes(&fenced).unwrap()).unwrap();
+        interrupted
+            .actions
+            .get_mut(&identity.operation_id)
+            .unwrap()
+            .outcome = ActionOutcome::DetailsRemoved;
+        assert!(preserves_evidence(
+            &fenced,
+            &interrupted,
+            &receiver,
+            ActionEvidenceKind::Archive
+        ));
+        assert!(!preserves_evidence(
+            &fenced,
+            &interrupted,
+            &receiver,
+            ActionEvidenceKind::Owner
+        ));
+        let other_before = store.lookup(&unrelated.operation_id).unwrap();
+        let held_owner = root.path().join("louiselm/workflow/held-owner");
+        fs::rename(&owner_path, &held_owner).unwrap();
+        assert_eq!(
+            store.remove_action_details(&identity.operation_id),
+            Err(ActionEvidenceError::Unavailable)
+        );
+        assert_eq!(store.lookup(&identity.operation_id).unwrap().outcome, fence);
+        fs::rename(&held_owner, &owner_path).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                store.remove_action_details(&identity.operation_id),
+                Ok(DetailRemoval::Removed)
+            );
+        }
+        let owner = OwnerJournal::open(&owner_path).unwrap();
+        let Fence::Fenced(late_evidence) = owner.fence(&late, 3).unwrap() else {
+            panic!("late fence must win")
+        };
+        drop(owner);
+        super::super::http::refresh_action_for_cleanup(&store, &late.operation_id).unwrap();
+        drop(store);
+        store = ActionEvidenceStore::open_bound(
+            &directory,
+            &guard,
+            &receiver,
+            ActionEvidenceKind::Archive,
+        )
+        .unwrap();
+        let removed = store.lookup(&identity.operation_id).unwrap();
+        assert_eq!(removed.identity, identity);
+        assert_eq!(removed.outcome, ActionOutcome::DetailsRemoved);
+        assert_eq!(removed.phases, Vec::<ActionOutcome>::new());
+        assert_eq!(store.lookup(&unrelated.operation_id).unwrap(), other_before);
+        assert_eq!(
+            store.lookup(&late.operation_id).unwrap().outcome,
+            ActionOutcome::FencedNoEffect {
+                evidence: late_evidence.clone()
+            }
+        );
+        assert_eq!(
+            store.reserve(&generation, &identity),
+            Ok(ActionReservation::Existing)
+        );
+        let mut changed = identity.clone();
+        changed.payload_hash = "ff".repeat(32);
+        assert_eq!(
+            store.reserve(&generation, &changed),
+            Err(ActionEvidenceError::Conflict)
+        );
+        assert_eq!(
+            store.report(&identity, &fence, 3),
+            Err(ActionEvidenceError::Conflict)
+        );
+        let owner = OwnerJournal::open(&owner_path).unwrap();
+        assert_eq!(owner.begin(&identity), Ok(Begin::Existing(fence)));
+        assert_eq!(
+            owner.begin(&late),
+            Ok(Begin::Existing(ActionOutcome::FencedNoEffect {
+                evidence: late_evidence
+            }))
+        );
+        assert_eq!(
+            owner.begin(&unrelated),
+            Ok(Begin::Existing(ActionOutcome::Unknown))
+        );
+    }
 }

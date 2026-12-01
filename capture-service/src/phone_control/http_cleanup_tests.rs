@@ -275,3 +275,114 @@ async fn removed_details_remain_readable_only_to_a_currently_authorized_phone() 
     .await;
     assert_eq!(denied["code"], "out_of_scope");
 }
+
+#[tokio::test]
+#[allow(clippy::panic, reason = "the fixture requires a winning native fence")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scoped phone reads each native-fenced action after desktop cleanup"
+)]
+async fn native_fenced_personal_actions_are_readable_after_admin_cleanup() {
+    use crate::phone_control::owner_journal::{Begin, Fence, OwnerJournal};
+
+    let root = tempfile::tempdir().unwrap();
+    let capture = root.path().join("louiselm/capture");
+    let tls = capture.join("tls");
+    std::fs::create_dir_all(&tls).unwrap();
+    let (receiver, generation, _registrar) = barrier::receiver_fixture(&tls);
+    let archive = capture.join("phone-control/action-evidence");
+    let guard = tls.join("phone-action-evidence.json");
+    evidence::initialize_receiver_fixture(&archive, &guard, &receiver);
+    evidence::bind_receiver_fixture(&archive, &guard, &receiver, &generation);
+    let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+    let offer = pairing
+        .issue("https://192.168.1.2:7391", &receiver, 1_000, 10_000)
+        .unwrap();
+    let phone = pairing
+        .consume(&offer.token, "fixture phone", 1_001)
+        .unwrap();
+    let service = Service::open(&capture.join("phone-control/grants"), &receiver, pairing).unwrap();
+    let app = service.router();
+    let workflow = root.path().join("louiselm/workflow");
+    let admin_path = workflow.join("admin.sock");
+    let capability_path = workflow.join("capability");
+    let sockets = service
+        .bind(
+            &admin_path,
+            &workflow.join("controller.sock"),
+            &capability_path,
+        )
+        .await
+        .unwrap();
+    let server = tokio::spawn(sockets.serve());
+    let capability = std::fs::read_to_string(capability_path).unwrap();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../android/app/src/test/resources/phone-control-v1.json"
+    ))
+    .unwrap();
+    let (grant, period) = history_grant(
+        &service,
+        &app,
+        &phone,
+        &fixture,
+        root.path(),
+        vec!["read".into()],
+    )
+    .await;
+    for (number, action) in [(1_u8, 4), (2, 9), (3, 51)] {
+        let identity = ActionIdentity {
+            operation_id: format!("{number:02x}").repeat(16),
+            receiver_identity: receiver.clone(),
+            controller_id: "11".repeat(16),
+            subject_id: "12".repeat(16),
+            action,
+            payload_hash: "13".repeat(32),
+            grant_id: grant.grant_id.clone(),
+            grant_revision: grant.grant_revision,
+            period_id: period.clone(),
+            expected_revision: u64::from(action != 51),
+            project: std::fs::canonicalize(root.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+            agent: "codex".into(),
+            recorded_at_ms: 1,
+        };
+        let store = service.evidence.as_ref().as_ref().unwrap();
+        store.reserve(&generation, &identity).unwrap();
+        let owner = OwnerJournal::open(workflow.join("phone-action-owner")).unwrap();
+        let Fence::Fenced(evidence) = owner.fence(&identity, 2).unwrap() else {
+            panic!("fence must win")
+        };
+        drop(owner);
+        assert_eq!(
+            admin(&admin_path, capability.trim(), &identity.operation_id).await["type"],
+            "action_details_removed"
+        );
+        let lookup = signed_history(
+            &fixture,
+            &grant,
+            &period,
+            &identity,
+            100 + u128::from(number),
+        );
+        let (_, reply) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &lookup.to_string(),
+        )
+        .await;
+        assert_eq!(reply["record"]["operation_id"], identity.operation_id);
+        assert_eq!(reply["record"]["state"], "details_removed");
+        assert_eq!(reply["record"]["evidence"], "");
+        let owner = OwnerJournal::open(workflow.join("phone-action-owner")).unwrap();
+        assert_eq!(
+            owner.begin(&identity),
+            Ok(Begin::Existing(ActionOutcome::FencedNoEffect { evidence }))
+        );
+    }
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}

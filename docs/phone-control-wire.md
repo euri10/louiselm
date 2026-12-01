@@ -740,10 +740,11 @@ instead of evicting existing records.
 
 The desktop operator may use `phone-control remove-action-details --operation-id HEX16`
 with the receiver running. An ordinary Send qualifies when its native Session
-positively completed, or when the native owner durably proved no effect and
-fenced later execution. For the latter, cleanup requires the archive and the
-exact native-owner evidence to agree. Other action types, incomplete and
-rejected records remain intact.
+positively completed. Send, question or permission Answer, ordinary Stop and
+Session creation also qualify when the native owner durably proved no effect
+and fenced later execution. For a fence, cleanup requires the archive and the
+exact native-owner evidence to agree. Other action types, incomplete,
+unconfirmed and rejected records remain intact.
 The command retains the original identity, request bindings and read scope as
 a permanent duplicate guard, removes archived phase evidence, and reports
 `details_removed` with all evidence fields empty. Repeating the command is safe.

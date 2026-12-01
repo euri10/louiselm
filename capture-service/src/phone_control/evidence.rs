@@ -126,7 +126,7 @@ pub enum ActionOutcome {
         /// Digest identifying that owner's proof and durable fence.
         evidence: String,
     },
-    /// Details were explicitly removed after an ordinary Send completed.
+    /// Archive details were removed after a supported terminal outcome.
     DetailsRemoved,
 }
 
@@ -723,9 +723,8 @@ impl ActionEvidenceStore {
         })
     }
 
-    // A completed or owner-fenced ordinary Send may lose details. The unchanged
-    // identity remains the permanent reservation and original read scope.
-    pub(super) fn remove_send_details(
+    // The unchanged identity remains the permanent reservation and read scope.
+    pub(super) fn remove_action_details(
         &self,
         operation_id: &str,
     ) -> Result<DetailRemoval, ActionEvidenceError> {
@@ -740,12 +739,12 @@ impl ActionEvidenceStore {
                     .actions
                     .get_mut(operation_id)
                     .ok_or(ActionEvidenceError::Unavailable)?;
-                if record.identity.action != 3 {
+                if !removable_action(record.identity.action) {
                     return Ok((DetailRemoval::Unsupported, false));
                 }
                 match record.outcome {
                     ActionOutcome::DetailsRemoved => return Ok((DetailRemoval::Removed, false)),
-                    ActionOutcome::Completed { .. } => {}
+                    ActionOutcome::Completed { .. } if record.identity.action == 3 => {}
                     ActionOutcome::FencedNoEffect { .. } => {
                         let path = self
                             .owner_journal_path()
@@ -764,6 +763,9 @@ impl ActionEvidenceStore {
                         if owner.outcome != record.outcome || owner.phases != record.phases {
                             return Err(ActionEvidenceError::Conflict);
                         }
+                    }
+                    ActionOutcome::Completed { .. } => {
+                        return Ok((DetailRemoval::Unsupported, false));
                     }
                     _ => return Ok((DetailRemoval::NotCompleted, false)),
                 }
@@ -1228,12 +1230,11 @@ fn preserves_evidence(
         }
         if new.outcome == ActionOutcome::DetailsRemoved {
             return kind == ActionEvidenceKind::Archive
-                && old.identity.action == 3
+                && removable_action(old.identity.action)
                 && (old.outcome == ActionOutcome::DetailsRemoved
-                    || matches!(
-                        old.outcome,
-                        ActionOutcome::Completed { .. } | ActionOutcome::FencedNoEffect { .. }
-                    ))
+                    || matches!(old.outcome, ActionOutcome::FencedNoEffect { .. })
+                    || (old.identity.action == 3
+                        && matches!(old.outcome, ActionOutcome::Completed { .. })))
                 && old.updated_at_ms == new.updated_at_ms
                 && new.phases.is_empty();
         }
@@ -1369,6 +1370,10 @@ fn phase_rank(outcome: &ActionOutcome) -> Option<u8> {
     }
 }
 
+fn removable_action(action: u8) -> bool {
+    matches!(action, 3 | 4 | 9 | 51)
+}
+
 fn blocks_prompt(record: &ActionEvidence) -> bool {
     record.outcome == ActionOutcome::Unknown
         || (record.identity.action == 3
@@ -1427,7 +1432,9 @@ fn valid_phases(record: &ActionEvidence) -> bool {
     }
     match &record.outcome {
         ActionOutcome::Unknown => previous < 3,
-        ActionOutcome::DetailsRemoved => record.identity.action == 3 && record.phases.is_empty(),
+        ActionOutcome::DetailsRemoved => {
+            removable_action(record.identity.action) && record.phases.is_empty()
+        }
         ActionOutcome::Rejected { .. } | ActionOutcome::FencedNoEffect { .. } => previous == 0,
         outcome => record.phases.is_empty() || record.phases.last() == Some(outcome),
     }
