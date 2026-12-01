@@ -169,6 +169,7 @@ local nvim = vim
 ---@field stop fun(self: louiselm.session.Session, turn_id: string): boolean, string? Stop an exact reviewed turn.
 ---@field stop_and_send fun(self: louiselm.session.Session, turn_id: string, prompt: louiselm.session.Prompt, callback: fun(id: string?, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]): boolean, string? Reserve one replacement and stop the exact turn.
 ---@field set_config_option fun(self: louiselm.session.Session, id: string, value: string|boolean, callback?: fun(options: louiselm.session.ConfigOption[]?, error?: string)): string|number?, string?
+---@field set_config_option_phone fun(self: louiselm.session.Session, id: string, value: string|boolean, gate: table?, callback: fun(options: louiselm.session.ConfigOption[]?, error?: string)): string|number?, string?, boolean? Submit a reviewed phone option through its one-use gate.
 ---@field dispose fun(self: louiselm.session.Session, reason?: string, callback?: fun(disposed: boolean, error_message?: string)): boolean, string?
 ---@field abandon fun(self: louiselm.session.Session): boolean, string? Stop this editor's Session while retaining its saved queue.
 
@@ -662,7 +663,8 @@ local function accept_options(self, options, request)
   if self.state.context ~= nil and previous_model ~= Validation.model_value(options) then
     self.state.context.stale = true
   end
-  if self.state.status == "starting" or nvim.deep_equal(previous, values) then
+  local changed = not nvim.deep_equal(previous, values)
+  if self.state.status == "starting" or (not changed and request == nil) then
     return
   end
   local provider, provider_error = Provider.resolve(self.definition.provider, values)
@@ -677,7 +679,7 @@ local function accept_options(self, options, request)
   self.option_sequence = self.option_sequence + 1
   local turn = self.recording_turn
   local turn_id = turn ~= nil and not turn.finished and turn.id or nil
-  if turn_id ~= nil then
+  if turn_id ~= nil and changed then
     self.state.turn_options_changed = true
   end
   local observed_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
@@ -3044,14 +3046,7 @@ function Session:authorize_phone_replacement(target, entry, operation, authority
   return self.queue:authorize_phone_replacement(target, entry, operation, authority, gate, callback)
 end
 
----Change a supported option while the session is idle and replace all local options from the response.
----@param self louiselm.session.Session
----@param id string Option identifier.
----@param value string|boolean New value matching the advertised option kind.
----@param callback? fun(options: louiselm.session.ConfigOption[]?, error?: string) Called with the confirmed replacement list or an error.
----@return string|number? request_id ACP request identifier.
----@return string? error_message Validation, lifecycle, or write error.
-function Session:set_config_option(id, value, callback)
+local function set_config_option(self, id, value, callback, phone_gate)
   if self.state.status ~= "ready" then
     return nil, "session is not idle"
   end
@@ -3085,13 +3080,25 @@ function Session:set_config_option(id, value, callback)
   if client == nil then
     return nil, "session has no ACP client"
   end
+  if phone_gate ~= nil and not PhoneAdmissionGate.prepare_setting(phone_gate, self, id, value) then
+    return nil, "phone admission unavailable", false
+  end
   local params = { sessionId = self.acp_session_id, configId = id, value = value }
   if option.type == "boolean" then
     params.type = "boolean"
   end
   set_status(self, "configuring")
   if self.state.status ~= "configuring" then
-    return nil, "session is no longer configuring"
+    return nil, "session is no longer configuring", false
+  end
+  if
+    phone_gate ~= nil
+    and (
+      self.owner.sessions[self.state.id] ~= self or not PhoneAdmissionGate.check_setting(phone_gate, self, id, value)
+    )
+  then
+    set_status(self, settled_status(self))
+    return nil, "phone admission unavailable", false
   end
   local request_id, request_error
   request_id, request_error = client:set_config_option(params, function(result, rpc_error)
@@ -3169,9 +3176,35 @@ function Session:set_config_option(id, value, callback)
   end)
   if request_id == nil then
     set_status(self, settled_status(self))
-    return nil, request_error or "ACP config option request could not be sent"
+    return nil, request_error or "ACP config option request could not be sent", true
   end
-  return request_id
+  return request_id, nil, true
+end
+
+---Change a supported option while the session is idle and replace all local options from the response.
+---@param id string Option identifier.
+---@param value string|boolean New value matching the advertised option kind.
+---@param callback? fun(options: louiselm.session.ConfigOption[]?, error?: string) Called with the confirmed replacement list or an error.
+---@return string|number? request_id ACP request identifier.
+---@return string? error_message Validation, lifecycle, or write error.
+function Session:set_config_option(id, value, callback)
+  local request, err = set_config_option(self, id, value, callback)
+  return request, err
+end
+
+---Apply an exact phone-reviewed option at the registered admission boundary.
+---@param id string Agent-advertised option identifier.
+---@param value string|boolean Reviewed value.
+---@param gate table? One-use current phone authority; nil is refused.
+---@param callback fun(options: louiselm.session.ConfigOption[]?, error?: string) Agent acknowledgement.
+---@return string|number? request_id ACP request identifier.
+---@return string? error_message Validation, lifecycle, or write error.
+---@return boolean? attempted True if an ACP write was attempted and its effect may be uncertain.
+function Session:set_config_option_phone(id, value, gate, callback)
+  if type(gate) ~= "table" or self.owner.sessions[self.state.id] ~= self then
+    return nil, "phone admission unavailable", false
+  end
+  return set_config_option(self, id, value, callback, gate)
 end
 
 ---Persist Auto baseline admission or pin the current effective pair in this Session.

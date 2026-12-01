@@ -110,8 +110,9 @@ end
 ---@param on_terminal? fun(outcome: string) Called after all terminal evidence is durable.
 ---@param stop_target? string Exact turn whose persisted Stop outcome is observed.
 ---@param replacement_operation? string Exact phone reservation whose cancellation is observed.
+---@param setting? boolean Whether disposal before an option acknowledgement leaves it unknown.
 ---@return table phases
-function M.new(session, journal, identity, on_terminal, stop_target, replacement_operation)
+function M.new(session, journal, identity, on_terminal, stop_target, replacement_operation, setting)
   local self = setmetatable({
     journal = journal,
     identity = identity,
@@ -123,6 +124,7 @@ function M.new(session, journal, identity, on_terminal, stop_target, replacement
     disposed = false,
     stop_target = stop_target,
     replacement_operation = replacement_operation,
+    setting = setting,
   }, Phases)
   self.unsubscribe = session:on(function(event)
     if event.type == "prompt_dispatched" and type(event.data) == "table" and type(event.data.turn_id) == "string" then
@@ -132,6 +134,12 @@ function M.new(session, journal, identity, on_terminal, stop_target, replacement
           dispatched(self, turn_id)
         end
       end)
+    elseif
+      self.setting
+      and event.type == "state_changed"
+      and (event.data.status == "disposed" or event.data.status == "error")
+    then
+      self:completed(false)
     elseif event.type == "queue_changed" and self.stop_target ~= nil and type(event.data) == "table" then
       local replacement = event.data.replacement
       if

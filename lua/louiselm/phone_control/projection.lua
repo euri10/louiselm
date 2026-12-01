@@ -171,6 +171,83 @@ local function settings(options)
   return result
 end
 
+-- The displayed order and selection lookup must be derived from the same
+-- complete advertisement; a revision binds the phone's indices to it.
+local function setting_entries(options)
+  local categories = { "model", "thought_level", "mode" }
+  local selected = {}
+  for _, option in ipairs(options or {}) do
+    for _, category in ipairs(categories) do
+      if option.category == category then
+        selected[category] = selected[category] == nil and option or false
+      end
+    end
+  end
+  local result = {}
+  local function label(value)
+    local text, invalid = bounded(value)
+    if invalid or text == "" or #text > 256 or text:find("%c") then
+      return nil
+    end
+    return text
+  end
+  for _, category in ipairs(categories) do
+    local option = selected[category]
+    if option and type(option.id) == "string" and option.id ~= "" then
+      local name = label(option.name)
+      local choices, values, current, seen = {}, {}, nil, {}
+      if option.type == "boolean" and type(option.current_value) == "boolean" then
+        choices, values = { "true", "false" }, { true, false }
+        current = option.current_value and 1 or 2
+      elseif option.type == "select" and type(option.options) == "table" and #option.options <= 50 then
+        for index, choice in ipairs(option.options) do
+          local text = type(choice) == "table" and label(choice.name) or nil
+          if text == nil or seen[text] or type(choice.value) ~= "string" or choice.value == "" then
+            choices = {}
+            break
+          end
+          choices[index], values[index], seen[text] = text, choice.value, true
+          if choice.value == option.current_value then
+            current = index
+          end
+        end
+      end
+      if name ~= nil and current ~= nil and #choices > 0 then
+        result[#result + 1] = {
+          display = { category = category, name = name, choices = choices, selected = current },
+          id = option.id,
+          values = values,
+        }
+      end
+    end
+  end
+  return result
+end
+
+---Project the supported, unambiguous choices for one confirmed advertisement.
+---@param options louiselm.session.ConfigOption[] Agent-advertised options.
+---@return table[] choices Display-only choices, ordered Model, effort, mode.
+function M.setting_choices(options)
+  local result = {}
+  for _, entry in ipairs(setting_entries(options)) do
+    result[#result + 1] = entry.display
+  end
+  return result
+end
+
+---Resolve indices from the same advertisement used for the displayed choices.
+---@param options louiselm.session.ConfigOption[] Agent-advertised options.
+---@param option_index integer One-based displayed option index.
+---@param choice_index integer One-based displayed choice index.
+---@return table? selection Exact native option id and value, or nil when invalid.
+function M.setting_selection(options, option_index, choice_index)
+  local entry = setting_entries(options)[option_index]
+  if entry == nil or entry.values[choice_index] == nil then
+    return nil
+  end
+  return { id = entry.id, value = entry.values[choice_index] }
+end
+
 local function add(self, entry)
   entry.seq = self.next_sequence
   self.next_sequence = self.next_sequence + 1

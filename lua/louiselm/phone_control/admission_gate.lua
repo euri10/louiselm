@@ -5,6 +5,7 @@ local nvim = vim
 local BootClock = require("louiselm.phone_control.boot_clock")
 local ProcessIdentity = require("louiselm.phone_control.process_identity")
 local InteractionPayload = require("louiselm.phone_control.interaction_payload")
+local Projection = require("louiselm.phone_control.projection")
 local M = {}
 local Gate = {}
 Gate.__index = Gate
@@ -177,10 +178,32 @@ function M.registered(options)
       return nil, "unavailable"
     end
   end
+  local setting = options.setting
+  if setting ~= nil then
+    if
+      type(setting) ~= "table"
+      or type(setting.option_index) ~= "number"
+      or setting.option_index < 1
+      or setting.option_index > 3
+      or setting.option_index % 1 ~= 0
+      or type(setting.choice_index) ~= "number"
+      or setting.choice_index < 1
+      or setting.choice_index > 50
+      or setting.choice_index % 1 ~= 0
+      or answer ~= nil
+      or stop ~= nil
+      or replacement ~= nil
+      or nvim.fn.sha256(string.char(1, setting.option_index, setting.choice_index)) ~= options.payload_hash
+    then
+      return nil, "unavailable"
+    end
+    setting = { option_index = setting.option_index, choice_index = setting.choice_index }
+  end
   gate.session, gate.projection, gate.expected_revision, gate.answer =
     options.session, options.projection, options.expected_revision, answer
   gate.stop_turn_id = stop
   gate.replacement = replacement
+  gate.setting = setting
   return setmetatable(gate, Gate), nil
 end
 
@@ -266,6 +289,7 @@ function M.check(gate, session, text)
   return gate.answer == nil
     and gate.stop_turn_id == nil
     and gate.replacement == nil
+    and gate.setting == nil
     and gate.session == session
     and rawget(gate.projection, "revision") == gate.expected_revision
     and type(text) == "string"
@@ -320,6 +344,54 @@ function M.check_replacement(gate, session, target, entry, operation)
     and replacement.target == target
     and replacement.entry == entry
     and replacement.operation == operation
+    and consume(gate)
+end
+
+---Prepare a setting change at the reviewed revision before entering configuring state.
+function M.prepare_setting(gate, session, id, value)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used or gate.prepared then
+    return false
+  end
+  local setting, state = gate.setting, session.state
+  if
+    setting == nil
+    or gate.session ~= session
+    or type(state) ~= "table"
+    or state.status ~= "ready"
+    or gate.expected_revision >= 9007199254740991
+    or rawget(gate.projection, "revision") ~= gate.expected_revision
+  then
+    return false
+  end
+  local selected = Projection.setting_selection(state.config_options, setting.option_index, setting.choice_index)
+  if selected == nil or selected.id ~= id or selected.value ~= value then
+    return false
+  end
+  for _, option in ipairs(state.config_options) do
+    if option.id == id and option.current_value == value then
+      return false
+    end
+  end
+  gate.prepared = nvim.deepcopy(state.config_options)
+  return true
+end
+
+---Consume current authority immediately before writing the exact ACP option request.
+function M.check_setting(gate, session, id, value)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used or type(gate.prepared) ~= "table" then
+    return false
+  end
+  gate.used = true
+  local state = session.state
+  local selected = Projection.setting_selection(gate.prepared, gate.setting.option_index, gate.setting.choice_index)
+  return gate.session == session
+    and type(state) == "table"
+    and state.status == "configuring"
+    and rawget(gate.projection, "revision") == gate.expected_revision + 1
+    and nvim.deep_equal(gate.prepared, state.config_options)
+    and selected ~= nil
+    and selected.id == id
+    and selected.value == value
     and consume(gate)
 end
 

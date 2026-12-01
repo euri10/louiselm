@@ -729,6 +729,20 @@ T["unsolicited changes during a request do not inherit its identity"] = function
   MiniTest.expect.equality(nvim.json.decode(rows[2].previous_options).reasoning_effort, "high")
 end
 
+T["an acknowledgement retains its request link after an identical earlier notification"] = function()
+  local session = start()
+  local id = assert(session:set_config_option("reasoning_effort", "high"))
+  notify(options("high"))
+  respond(id, { configOptions = options("high") })
+  MiniTest.expect.equality(flush(), nil)
+  local rows = query("SELECT * FROM option_events ORDER BY sequence")
+  MiniTest.expect.equality(#rows, 2)
+  MiniTest.expect.equality(rows[1].source, "notification")
+  MiniTest.expect.equality(rows[2].source, "response")
+  MiniTest.expect.equality(nvim.json.decode(rows[2].request).id, id)
+  MiniTest.expect.equality(nvim.json.decode(rows[2].options).reasoning_effort, "high")
+end
+
 T["failed requests and unchanged advertisements create no transition"] = function()
   local session = start()
   local failed
@@ -762,6 +776,15 @@ T["an unconfirmed manual option response reports failure and publishes actual va
   MiniTest.expect.equality(session:inspect().config_options[2].current_value, "model-a")
   MiniTest.expect.equality(observed, session:inspect().config_options)
   MiniTest.expect.equality(observed[1].current_value, "high")
+end
+
+T["phone configuration never bypasses its one-use admission gate"] = function()
+  local session = start()
+  local writes = #process.writes
+  local request, err, attempted = session:set_config_option_phone("model", "model-b", nil, function() end)
+  MiniTest.expect.equality({ request, err, attempted }, { nil, "phone admission unavailable", false })
+  MiniTest.expect.equality(#process.writes, writes)
+  MiniTest.expect.equality(session:inspect().status, "ready")
 end
 
 T["unresolved Provider keeps accepted values and a visible error until correction"] = function()

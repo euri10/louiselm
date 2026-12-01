@@ -118,6 +118,16 @@ T["reads the exact Session's confirmed options after a real ACP acknowledgement"
   local page = read()
   MiniTest.expect.equality(page.settings, { model = "Model A", effort = "High", mode = "Full access" })
   MiniTest.expect.equality(nvim.json.encode(page):find("PRIVATE CONFIG", 1, true), nil)
+  request.type, request.request.action, request.request.payload = "read_settings", 12, "01"
+  request.request.expected_revision = page.revision
+  local choices = read()
+  MiniTest.expect.equality(choices.options, {
+    { category = "model", name = "Model", choices = { "Model A", "Model B" }, selected = 1 },
+    { category = "thought_level", name = "Effort", choices = { "High" }, selected = 1 },
+    { category = "mode", name = "Access", choices = { "Full access" }, selected = 1 },
+  })
+  request.type, request.request.action, request.request.payload = "read_session", 1, "00000000000000000014"
+  request.request.expected_revision = 0
   local acknowledged = false
   assert(first:set_config_option("model", "b", function(_, err)
     assert(err == nil, err)
@@ -132,6 +142,10 @@ T["reads the exact Session's confirmed options after a real ACP acknowledgement"
   assert(nvim.wait(6000, function()
     return acknowledged
   end))
+  request.type, request.request.action, request.request.payload = "read_settings", 12, "01"
+  request.request.expected_revision = choices.revision
+  MiniTest.expect.equality(read().code, "stale_subject")
+  request.type, request.request.action, request.request.payload = "read_session", 1, "00000000000000000014"
   request.request.expected_revision = page.revision
   MiniTest.expect.equality(read().code, "stale_subject")
   request.request.expected_revision = 0

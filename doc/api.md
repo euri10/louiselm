@@ -311,6 +311,7 @@ string|table
 - `schedule: fun(delay_ms: integer, callback: fun())` -- Testable scheduling boundary.
 - `set_auto: fun(self: louiselm.session.Session, enabled: boolean, callback?: fun(error?: string)):boolean, string?`
 - `set_config_option: fun(self: louiselm.session.Session, id: string, value: boolean|string, callback?: fun(options?: louiselm.session.ConfigOption[], error?: string)):(string|number)?, string?`
+- `set_config_option_phone: fun(self: louiselm.session.Session, id: string, value: boolean|string, gate?: table, callback: fun(options?: louiselm.session.ConfigOption[], error?: string)):(string|number)?, string?, boolean?` -- Submit a reviewed phone option through its one-use gate.
 - `set_name: fun(self: louiselm.session.Session, name: string):boolean, string?` -- Rename the session.
 - `start: fun(self: louiselm.session.Session):boolean, string?`
 - `start_timeout_ms: integer` -- Milliseconds to wait for the ACP handshake before failing a Session stuck "starting".

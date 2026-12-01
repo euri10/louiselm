@@ -218,6 +218,51 @@ T["a Stop gate binds the exact Session turn and revision"] = function()
   MiniTest.expect.equality(Gate.registered(options), nil)
 end
 
+T["a settings gate binds the advertised value and stays cuttable until the write"] = function()
+  local options, _, peer = fixture()
+  local payload = string.char(1, 1, 2)
+  options.payload_hash = nvim.fn.sha256(payload)
+  options.setting = { option_index = 1, choice_index = 2 }
+  options.session.state = {
+    status = "ready",
+    config_options = {
+      {
+        id = "model",
+        name = "Model",
+        category = "model",
+        type = "select",
+        current_value = "a",
+        options = { { value = "a", name = "A" }, { value = "b", name = "B" } },
+      },
+    },
+  }
+  local gate = assert(Gate.registered(options))
+  MiniTest.expect.equality(Gate.prepare_setting(gate, options.session, "model", "b"), true)
+  options.session.state.status, options.projection.revision = "configuring", 2
+  MiniTest.expect.equality(Gate.check_setting(gate, options.session, "model", "b"), true)
+  MiniTest.expect.equality(Gate.check_setting(gate, options.session, "model", "b"), false)
+
+  options.session.state.status, options.projection.revision = "ready", 1
+  gate = assert(Gate.registered(options))
+  MiniTest.expect.equality(Gate.prepare_setting(gate, options.session, "model", "a"), false)
+  gate = assert(Gate.registered(options))
+  MiniTest.expect.equality(Gate.prepare_setting(gate, options.session, "model", "b"), true)
+  options.session.state.status, options.projection.revision = "configuring", 2
+  options.session.state.config_options[1].options[2].value = "different"
+  MiniTest.expect.equality(Gate.check_setting(gate, options.session, "model", "b"), false)
+  options.session.state.config_options[1].options[2].value = "b"
+
+  options.session.state.status, options.projection.revision = "ready", 1
+  gate = assert(Gate.registered(options))
+  MiniTest.expect.equality(Gate.prepare_setting(gate, options.session, "model", "b"), true)
+  options.session.state.status, options.projection.revision = "configuring", 2
+  peer:close()
+  nvim.wait(25)
+  MiniTest.expect.equality(Gate.check_setting(gate, options.session, "model", "b"), false)
+  options.setting.choice_index = 1
+  MiniTest.expect.equality(Gate.registered(options), nil)
+end
+
 T["a replacement gate is one-use and cuttable after preparation"] = function()
   local options, _, controller_peer = fixture()
   local target, entry, operation = string.rep("ab", 16), string.rep("cd", 16), string.rep("ef", 16)
@@ -318,6 +363,108 @@ T["a phone Stop is journaled before the guarded exact Session action"] = functio
     return terminal ~= nil
   end))
   MiniTest.expect.equality({ terminal, calls }, { "completed", { "begin", "report", "report" } })
+end
+
+T["a setting remains pending until its acknowledgement and option record are durable"] = function()
+  for _, scenario in ipairs({ "unconfirmed", "confirmed", "storage_failure" }) do
+    local options = fixture()
+    options.payload_hash = nvim.fn.sha256(string.char(1, 1, 2))
+    options.setting = { option_index = 1, choice_index = 2 }
+    local session, pending, terminal, reports, flush = options.session, nil, nil, {}, nil
+    session.state = {
+      id = "s",
+      status = "ready",
+      config_options = {
+        {
+          id = "model",
+          name = "Model",
+          category = "model",
+          type = "select",
+          current_value = "a",
+          options = { { value = "a", name = "A" }, { value = "b", name = "B" } },
+        },
+      },
+    }
+    session.owner =
+      { sessions = { s = session }, recording = {
+        flush = function(_, done)
+          flush = done
+        end,
+      } }
+    function session:inspect()
+      return nvim.deepcopy(self.state)
+    end
+    function session:on()
+      return function() end
+    end
+    function session:set_config_option_phone(id, value, gate, callback)
+      MiniTest.expect.equality({ id, value }, { "model", "b" })
+      assert(Gate.prepare_setting(gate, self, id, value))
+      self.state.status, options.projection.revision = "configuring", 2
+      assert(Gate.check_setting(gate, self, id, value))
+      pending = callback
+      return 3, nil, true
+    end
+    function options.projection:page()
+      return {}
+    end
+    local journal = {}
+    function journal:run(message, callback)
+      reports[#reports + 1] = message
+      nvim.schedule(function()
+        callback({ type = message.type == "begin" and "begun" or "recorded" })
+      end)
+    end
+    local action = Action.new({
+      journal = journal,
+      generation = string.rep("09", 16),
+      session = session,
+      projection = options.projection,
+      current = function()
+        return true
+      end,
+      on_terminal = function(outcome)
+        terminal = outcome
+      end,
+      authorize = function(done)
+        done({ gate = assert(Gate.registered(options)), release = function() end })
+      end,
+    })
+    MiniTest.finally(function()
+      action:dispose()
+    end)
+    local result
+    action:setting(
+      { action = 13, operation_id = options.operation_id, expected_revision = 1, payload_hash = options.payload_hash },
+      options.setting,
+      function(value)
+        result = value
+      end
+    )
+    assert(nvim.wait(5000, function()
+      return result ~= nil
+    end))
+    MiniTest.expect.equality({ result.state, #reports }, { "accepted", 2 })
+    if scenario == "unconfirmed" then
+      assert(pending)(nil, "unconfirmed")
+    else
+      assert(pending)(session.state.config_options)
+    end
+    if scenario ~= "unconfirmed" then
+      assert(flush ~= nil)
+      MiniTest.expect.equality(terminal, nil)
+      flush(scenario == "storage_failure" and { code = "storage" } or nil)
+    end
+    assert(nvim.wait(5000, function()
+      return terminal ~= nil
+    end))
+    if scenario == "confirmed" then
+      MiniTest.expect.equality(terminal, "completed")
+      MiniTest.expect.equality(type(reports[3].outcome.completed.evidence), "string")
+    else
+      MiniTest.expect.equality({ terminal, reports[3].outcome }, { "unknown", "unknown" })
+    end
+  end
 end
 
 T["an old phone Stop is fenced as stale after the turn changes"] = function()

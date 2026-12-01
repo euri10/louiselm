@@ -190,6 +190,28 @@ local function parse_answer_payload(request)
   return { sequence = decoded.sequence, option_index = decoded.option_index or bytes, payload = bytes }
 end
 
+local function parse_setting_payload(request)
+  local payload = request.payload
+  if
+    type(payload) ~= "string"
+    or #payload ~= 6
+    or payload:sub(1, 2) ~= "01"
+    or payload:match("^[0-9a-f]+$") == nil
+    or request.interaction ~= 1
+    or type(request.payload_hash) ~= "string"
+  then
+    return nil
+  end
+  local option_index, choice_index = tonumber(payload:sub(3, 4), 16), tonumber(payload:sub(5, 6), 16)
+  if option_index < 1 or option_index > 3 or choice_index < 1 or choice_index > 50 then
+    return nil
+  end
+  if nvim.fn.sha256(string.char(1, option_index, choice_index)) ~= request.payload_hash then
+    return nil
+  end
+  return { option_index = option_index, choice_index = choice_index }
+end
+
 local function parse_queue_payload(request)
   local payload = request.payload
   if
@@ -703,6 +725,7 @@ local function action_commit(self, message, line, callback)
     gate_options.projection = pending.subject.projection
     gate_options.expected_revision = pending.identity.expected_revision
     gate_options.answer = pending.answer
+    gate_options.setting = pending.setting
     gate_options.stop_turn_id = pending.stop_turn_id
     gate_options.replacement = pending.replacement
     gate = AdmissionGate.registered(gate_options)
@@ -1264,6 +1287,8 @@ function Controller:read(line, callback)
   local listing = message.type == "list_sessions" and request.action == 49
   local selecting = message.type == "list_selection" and request.action == 50
   local creating = message.type == "create_session" and request.action == 51
+  local reading_settings = message.type == "read_settings" and request.action == 12
+  local changing_setting = message.type == "set_setting" and request.action == 13
   local sending = message.type == "send_prompt" and request.action == 3
   local answering = message.type == "answer_question" and request.action == 4
   local stopping = message.type == "stop_turn" and request.action == 9
@@ -1273,7 +1298,7 @@ function Controller:read(line, callback)
     or message.type == "queue_move"
     or message.type == "queue_replace"
     or message.type == "queue_continue"
-  local writing = sending or answering or stopping or replacing or queueing
+  local writing = sending or answering or stopping or replacing or queueing or changing_setting
   local linked_read = message.type == "read_run_session" and request.action == 57
   if (writing or creating) and self.registration == nil then
     nvim.schedule(function()
@@ -1287,6 +1312,7 @@ function Controller:read(line, callback)
       listing
       or selecting
       or creating
+      or reading_settings
       or writing
       or linked_read
       or (message.type == "read_session" and request.action == 1)
@@ -1307,13 +1333,17 @@ function Controller:read(line, callback)
   if linked ~= nil then
     before, limit = linked.before, linked.limit
   end
+  if reading_settings and request.payload == "01" then
+    before, limit = 0, 1
+  end
   local send_text = sending and parse_send_payload(request) or nil
   local answer = answering and parse_answer_payload(request) or nil
+  local setting = changing_setting and parse_setting_payload(request) or nil
   local stop_turn_id = stopping and parse_stop_payload(request) or nil
   local replacement = replacing and parse_replacement_payload(request, request.action == 11) or nil
   local queue_request = queueing and parse_queue_payload(request) or nil
   local selection = creating and parse_create_payload(request, message.create_project) or nil
-  if (sending and send_text ~= nil) or answer ~= nil or stop_turn_id ~= nil or replacement ~= nil then
+  if (sending and send_text ~= nil) or answer ~= nil or setting ~= nil or stop_turn_id ~= nil or replacement ~= nil then
     before, limit = 0, 1
   end
   if listing or selecting then
@@ -1338,7 +1368,8 @@ function Controller:read(line, callback)
     or (linked_read and linked == nil)
     or (creating and selection == nil)
     or (creating and (request.subject_id == string.rep("0", 32) or expected ~= 0 or self.pending_action ~= nil))
-    or (writing and ((sending and send_text == nil) or (answering and answer == nil) or (stopping and stop_turn_id == nil) or (replacing and replacement == nil) or (queueing and queue_request == nil) or self.pending_action ~= nil))
+    or (reading_settings and (request.payload ~= "01" or expected == 0))
+    or (writing and ((sending and send_text == nil) or (answering and answer == nil) or (changing_setting and setting == nil) or (stopping and stop_turn_id == nil) or (replacing and replacement == nil) or (queueing and queue_request == nil) or self.pending_action ~= nil))
     or not hex_id(request.subject_id)
     or not hex_id(request.operation_id)
     or type(expected) ~= "number"
@@ -1476,6 +1507,22 @@ function Controller:read(line, callback)
             finish(error_result("unavailable"))
           elseif linked == nil and not within_project(grant.projects, canonical) then
             finish(error_result("out_of_scope"))
+          elseif reading_settings then
+            if expected ~= subject.projection.revision then
+              finish(error_result("stale_subject"))
+            elseif latest.status ~= "ready" then
+              finish(error_result("unavailable"))
+            else
+              finish({
+                v = 1,
+                type = "session_settings",
+                controller_id = attached,
+                subject_id = request.subject_id,
+                operation_id = request.operation_id,
+                revision = expected,
+                options = Projection.setting_choices(latest.config_options or {}),
+              })
+            end
           elseif queue_request ~= nil then
             if not contains(grant.groups, "operate_sessions") then
               finish(error_result("out_of_scope"))
@@ -1596,6 +1643,7 @@ function Controller:read(line, callback)
               subject = subject,
               identity = identity,
               answer = answer,
+              setting = setting,
               stop_turn_id = stop_turn_id,
               replacement = replacement,
               registration = self.registration,
@@ -1664,7 +1712,7 @@ function Controller:read(line, callback)
                 self.pending_action = nil
               end
               if
-                (answering or stopping or action.queued)
+                (answering or stopping or changing_setting or action.queued)
                 and action.admitted
                 and outcome.state ~= "accepted"
                 and outcome.state ~= "queued"
@@ -1673,7 +1721,12 @@ function Controller:read(line, callback)
                 self.uncertain_sessions[subject.session] = true
               end
               if
-                (answering or action.queued or (stopping and outcome.state ~= "accepted") or not action.admitted)
+                (
+                  answering
+                  or action.queued
+                  or ((stopping or changing_setting) and outcome.state ~= "accepted")
+                  or not action.admitted
+                )
                 and not action.pending
                 and not release_action(self, pending)
               then
@@ -1695,6 +1748,8 @@ function Controller:read(line, callback)
               action:stop(identity, stop_turn_id, completed)
             elseif answer ~= nil then
               action:answer(identity, answer, completed)
+            elseif setting ~= nil then
+              action:setting(identity, setting, completed)
             else
               action:send(identity, send_text, completed)
             end

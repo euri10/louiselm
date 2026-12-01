@@ -4,6 +4,7 @@
 local nvim = vim
 local ActionPhases = require("louiselm.phone_control.action_phases")
 local AdmissionGate = require("louiselm.phone_control.admission_gate")
+local Projection = require("louiselm.phone_control.projection")
 local M = {}
 local Action = {}
 Action.__index = Action
@@ -42,7 +43,7 @@ local function release(self, permit)
   return ok
 end
 
-local function execute(self, identity, text, answer, callback, stop_turn, replacement)
+local function execute(self, identity, text, answer, callback, stop_turn, replacement, setting)
   if self.disposed or self.pending then
     nvim.schedule(function()
       if not self.disposed then
@@ -68,7 +69,20 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
       return string.char(tonumber(pair, 16))
     end))
   end
-  if replacement ~= nil and id_bytes(replacement.target) ~= nil then
+  if setting ~= nil then
+    if
+      type(setting.option_index) == "number"
+      and setting.option_index >= 1
+      and setting.option_index <= 3
+      and setting.option_index % 1 == 0
+      and type(setting.choice_index) == "number"
+      and setting.choice_index >= 1
+      and setting.choice_index <= 50
+      and setting.choice_index % 1 == 0
+    then
+      payload = string.char(1, setting.option_index, setting.choice_index)
+    end
+  elseif replacement ~= nil and id_bytes(replacement.target) ~= nil then
     local target = id_bytes(replacement.target)
     if type(replacement.text) == "string" and replacement.text ~= "" and #replacement.text <= 4079 then
       payload = string.char(1) .. target .. replacement.text
@@ -102,7 +116,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
   end
   if
     type(identity) ~= "table"
-    or identity.action ~= (replacement and (replacement.text and 10 or 11) or (stop_turn and 9 or (answer and 4 or 3)))
+    or identity.action ~= (setting and 13 or (replacement and (replacement.text and 10 or 11) or (stop_turn and 9 or (answer and 4 or 3))))
     or type(identity.operation_id) ~= "string"
     or type(identity.payload_hash) ~= "string"
     or type(identity.expected_revision) ~= "number"
@@ -272,6 +286,66 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
           admitted, self.admitted = true, true
           self.last_error = answer_error
           finish(failure("unavailable"))
+        end
+        return
+      end
+      if setting ~= nil then
+        local selected = Projection.setting_selection(state.config_options, setting.option_index, setting.choice_index)
+        if state.status ~= "ready" or selected == nil then
+          if release(self, permit) then
+            report("fenced_no_effect", state.status ~= "ready" and "busy" or "stale_subject")
+          else
+            finish(failure("unavailable"))
+          end
+          return
+        end
+        local phases = ActionPhases.new(self.session, self.journal, identity, self.on_terminal, nil, nil, true)
+        self.phases[#self.phases + 1] = phases
+        transitioning = true
+        local request, option_error, attempted = self.session:set_config_option_phone(
+          selected.id,
+          selected.value,
+          permit.gate,
+          function(options, err)
+            if err ~= nil or options == nil then
+              phases:completed(false)
+            else
+              self.session.owner.recording:flush(function(recording_error)
+                phases:completed(recording_error == nil)
+              end)
+            end
+          end
+        )
+        transitioning = false
+        local released = release(self, permit)
+        if request == nil then
+          phases:dispose()
+          table.remove(self.phases)
+          if attempted then
+            admitted, self.admitted = true, true
+            self.last_error = option_error
+            finish(failure("unavailable"))
+          elseif released then
+            report("fenced_no_effect", "unavailable")
+          else
+            finish(failure("unavailable"))
+          end
+        else
+          admitted, self.admitted = true, true
+          phases:admitted(tostring(request), function(evidence)
+            if evidence == nil or not released then
+              finish(failure("unavailable"))
+            else
+              finish({
+                v = 1,
+                type = "action_result",
+                operation_id = identity.operation_id,
+                state = "accepted",
+                code = "",
+                evidence = evidence,
+              })
+            end
+          end)
         end
         return
       end
@@ -486,6 +560,11 @@ end
 ---@param callback fun(result: table) Called at most once on the main loop.
 function Action:answer(identity, answer, callback)
   execute(self, identity, nil, answer, callback)
+end
+
+---Reserve, authorize and submit one exact advertised setting choice.
+function Action:setting(identity, setting, callback)
+  execute(self, identity, nil, nil, callback, nil, nil, setting)
 end
 
 ---Reserve, authorize and stop one exact reviewed turn.

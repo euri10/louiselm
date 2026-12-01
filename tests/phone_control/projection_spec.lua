@@ -5,6 +5,66 @@ local Projection = require("louiselm.phone_control.projection")
 
 local T = MiniTest.new_set()
 
+T["projects only unambiguous supported choices in Model effort mode order"] = function()
+  local options = {
+    { id = "secret", name = "Private", category = "other", type = "boolean", current_value = true },
+    { id = "access", name = "Access", category = "mode", type = "boolean", current_value = false },
+    {
+      id = "effort",
+      name = "Effort",
+      category = "thought_level",
+      type = "select",
+      current_value = "high",
+      options = { { value = "low", name = "Low" }, { value = "high", name = "High" } },
+    },
+    {
+      id = "model-id",
+      name = "Model",
+      category = "model",
+      type = "select",
+      current_value = "b",
+      options = { { value = "a", name = "Model A" }, { value = "b", name = "Model B" } },
+    },
+  }
+  MiniTest.expect.equality(Projection.setting_choices(options), {
+    { category = "model", name = "Model", choices = { "Model A", "Model B" }, selected = 2 },
+    { category = "thought_level", name = "Effort", choices = { "Low", "High" }, selected = 2 },
+    { category = "mode", name = "Access", choices = { "true", "false" }, selected = 2 },
+  })
+  MiniTest.expect.equality(Projection.setting_selection(options, 1, 1), { id = "model-id", value = "a" })
+  MiniTest.expect.equality(Projection.setting_selection(options, 3, 1), { id = "access", value = true })
+  MiniTest.expect.equality(Projection.setting_selection(options, 3, 2), { id = "access", value = false })
+  MiniTest.expect.equality(Projection.setting_selection(options, 4, 1), nil)
+  MiniTest.expect.equality(nvim.json.encode(Projection.setting_choices(options)):find("secret", 1, true), nil)
+end
+
+T["does not expose ambiguous or incomplete option choices"] = function()
+  local duplicate = {
+    {
+      id = "m1",
+      name = "Model",
+      category = "model",
+      type = "select",
+      current_value = "a",
+      options = { { value = "a", name = "Same" }, { value = "b", name = "Same" } },
+    },
+    { id = "m2", name = "Other", category = "model", type = "boolean", current_value = true },
+    {
+      id = "e",
+      name = "Effort",
+      category = "thought_level",
+      type = "select",
+      current_value = "a",
+      options = { { value = "a", name = string.rep("x", 257) } },
+    },
+  }
+  MiniTest.expect.equality(Projection.setting_choices(duplicate), {})
+  MiniTest.expect.equality(Projection.setting_selection(duplicate, 1, 1), nil)
+  duplicate[2] = nil
+  duplicate[3] = nil
+  MiniTest.expect.equality(Projection.setting_choices(duplicate), {})
+end
+
 T["projects only committed queue display fields"] = function()
   local state = {
     revision = 3,

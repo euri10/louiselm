@@ -118,6 +118,39 @@ T["observation started during configuration does not reveal an unacknowledged va
   MiniTest.expect.equality(read(controller, request).settings.model, "Model B")
 end
 
+T["reads supported setting choices only at the exact idle Session revision"] = function()
+  local controller, session, request = fixture({
+    config_options = {
+      {
+        id = "m",
+        name = "Model",
+        category = "model",
+        type = "select",
+        current_value = "a",
+        options = { { value = "a", name = "A" }, { value = "b", name = "B" } },
+      },
+      { id = "secret", name = "Hidden", category = "other", type = "boolean", current_value = true },
+    },
+  })
+  request.type, request.request.action, request.request.payload = "read_settings", 12, "01"
+  request.request.expected_revision = controller.subjects[request.request.subject_id].projection.revision
+  local page = read(controller, request)
+  MiniTest.expect.equality(page.type, "session_settings")
+  MiniTest.expect.equality(page.revision, request.request.expected_revision)
+  MiniTest.expect.equality(page.options, {
+    { category = "model", name = "Model", choices = { "A", "B" }, selected = 1 },
+  })
+  MiniTest.expect.equality(nvim.json.encode(page):find("secret", 1, true), nil)
+  request.grant.groups = { "operate_sessions" }
+  MiniTest.expect.equality(read(controller, request).code, "out_of_scope")
+  request.grant.groups = { "read" }
+  session.state.status = "configuring"
+  MiniTest.expect.equality(read(controller, request).code, "unavailable")
+  session.state.status = "ready"
+  request.request.expected_revision = request.request.expected_revision + 1
+  MiniTest.expect.equality(read(controller, request).code, "stale_subject")
+end
+
 T["accepts a verified exact controller and current scoped Session"] = function()
   local controller, _, request = fixture()
   local result = read(controller, request)
