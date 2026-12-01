@@ -5,6 +5,7 @@ local Controller = require("louiselm.phone_control.controller")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
 local Session = require("louiselm.session")
+local Permission = require("louiselm.permission")
 
 local T = MiniTest.new_set()
 
@@ -49,6 +50,14 @@ T["a registered phone changes only the reviewed Session option and records its a
       currentValue = "a",
       options = { { value = "a", name = "A" }, { value = "b", name = "B" } },
     },
+    {
+      id = "access",
+      name = "Access",
+      category = "mode",
+      type = "select",
+      currentValue = "safe",
+      options = { { value = "safe", name = "Ask first" }, { value = "full", name = "Full access" } },
+    },
   }
   local api = assert(Session.new({
     mock = {
@@ -60,7 +69,9 @@ T["a registered phone changes only the reviewed Session option and records its a
         "-u",
         root .. "/tests/mock/init.lua",
         "-c",
-        "lua require('louiselm.dev.mock_agent').run(" .. nvim.inspect({ config_options = advertised }) .. ")",
+        "lua require('louiselm.dev.mock_agent').run("
+          .. nvim.inspect({ config_options = advertised, mode = "permission" })
+          .. ")",
       },
     },
   }, nil, { usage_directory = directory .. "/usage" }))
@@ -177,6 +188,62 @@ T["a registered phone changes only the reviewed Session option and records its a
   local stale = commit(request.request.operation_id, "08")
   MiniTest.expect.equality({ stale.state, stale.code }, { "fenced_no_effect", "stale_subject" })
   MiniTest.expect.equality(session:inspect().config_options[1].current_value, "b")
+
+  local function select_full_access(target, subject_id, operation, gate)
+    request.request.subject_id = subject_id
+    request.request.operation_id = string.rep(operation, 16)
+    request.request.expected_revision = controller.subjects[subject_id].projection.revision
+    request.request.payload = "010202"
+    request.request.payload_hash = nvim.fn.sha256(string.char(1, 2, 2))
+    MiniTest.expect.equality(read(request).type, "action_prepared")
+    MiniTest.expect.equality(commit(request.request.operation_id, gate).state, "accepted")
+    assert(nvim.wait(6000, function()
+      return target:inspect().status == "ready" and target:inspect().config_options[2].current_value == "full"
+    end))
+  end
+
+  select_full_access(session, subject, "0a", "0b")
+  local manual
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      manual = event
+    end
+  end)
+  assert(session:prompt("manual policy"))
+  assert(
+    nvim.wait(6000, function()
+      return manual ~= nil
+    end),
+    "Full access must not bypass LouiseLM's manual permission policy"
+  )
+  assert(manual.respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
+
+  local prompted, completed = false, false
+  local auto = assert(api:create_session("mock", {
+    cwd = root,
+    permission_policy = assert(Permission.policy("auto-approve-scoped", { paths = { "mock.txt" } })),
+    on_event = function(event)
+      if event.type == "permission_requested" then
+        prompted = true
+      end
+    end,
+  }))
+  assert(nvim.wait(6000, function()
+    return auto:inspect().status == "ready"
+  end))
+  local auto_subject = assert(controller:track(auto))
+  select_full_access(auto, auto_subject, "0c", "0d")
+  assert(auto:prompt("automatic policy", function(_, err)
+    assert(err == nil, err)
+    completed = true
+  end))
+  assert(
+    nvim.wait(6000, function()
+      return completed
+    end),
+    "Full access must preserve scoped automatic approval"
+  )
+  MiniTest.expect.equality(prompted, false)
 end
 
 return T
