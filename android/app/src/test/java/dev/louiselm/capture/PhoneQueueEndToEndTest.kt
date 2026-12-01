@@ -10,6 +10,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.time.Duration
 import java.util.concurrent.ExecutorService
 import javax.crypto.spec.SecretKeySpec
@@ -60,10 +62,12 @@ class PhoneQueueEndToEndTest {
         val store = PendingPhoneActionStore(app, key = { create -> if (create) initialized = true; if (initialized) key else null })
         val writes = mutableListOf<Pair<Int, Long>>()
         var originalSend: JSONObject? = null
+        val originalControls = mutableMapOf<String, JSONObject>()
         val transport: PhoneControlTransport = { config, endpoint, body, maySend ->
             val request = body.optJSONObject("request")
             val action = request?.optInt("action") ?: 0
             if (endpoint == "request" && action in 5..8) writes.add(action to requireNotNull(request).getLong("expected_revision"))
+            if (endpoint == "request" && action in 5..8) originalControls[requireNotNull(request).getString("operation_id")] = JSONObject(body.toString())
             if (endpoint == "request" && action == 3) originalSend = JSONObject(body.toString())
             PinnedHttps.phoneControl(config, endpoint, body, maySend)
         }
@@ -91,6 +95,19 @@ class PhoneQueueEndToEndTest {
             thread.start()
             thread.join()
             return requireNotNull(result).getOrThrow()
+        }
+        val sync = Paths.get(requireNotNull(System.getenv("LOUISELM_E2E_QUEUE_SYNC")))
+        var cleanupSequence = 0
+        fun cleanup(operation: String): JSONObject {
+            val sequence = cleanupSequence++
+            val response = sync.resolve("response-$sequence")
+            Files.writeString(sync.resolve("request-$sequence"), operation)
+            val deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos()
+            while (!Files.exists(response)) {
+                check(System.nanoTime() < deadline) { "Desktop cleanup timed out" }
+                Thread.sleep(20)
+            }
+            return JSONObject(Files.readString(response))
         }
         fun buttons(id: Int) = views(activity.window.decorView).filterIsInstance<Button>()
             .filter { it.isShown && it.text.toString() == activity.getString(id) }.toList()
@@ -140,11 +157,30 @@ class PhoneQueueEndToEndTest {
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(PhoneActionState.QUEUED, requireNotNull(send.record).state)
+            assertEquals("not_completed", cleanup(send.pending.operationId).getString("code"))
             val withSend = background {
                 (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             val queue = requireNotNull(withSend.queue)
             val queued = queue.entries.single { it.text == "private queued end-to-end Send" }
+            for (control in store.pending().filter { it.action in 5..8 }) {
+                val before = background {
+                    (client.readActionHistory(period, control, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+                assertEquals(PhoneActionState.COMPLETED, before.state)
+                repeat(2) { assertEquals("action_details_removed", cleanup(control.operationId).getString("type")) }
+                val after = background {
+                    (client.readActionHistory(period, control, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+                assertEquals(PhoneActionState.DETAILS_REMOVED, after.state)
+                val duplicate = background { PinnedHttps.phoneControl(pairing, "request", requireNotNull(originalControls[control.operationId])) { true } }
+                assertTrue(duplicate is PhoneControlReply.Failure ||
+                    duplicate is PhoneControlReply.ActionHistory && duplicate.record.state == PhoneActionState.DETAILS_REMOVED)
+            }
+            val afterControlCleanup = background {
+                (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(queue, afterControlCleanup.queue)
             val cancelled = background {
                 (client.queueAction(period, target, queue.revision, 5, queued.id, pendingStore = store,
                     nowMs = SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
@@ -161,9 +197,14 @@ class PhoneQueueEndToEndTest {
             assertEquals(PhoneActionState.REMOVED, requireNotNull(outcome).state)
             assertTrue(requireNotNull(outcome).acceptedEvidence.isNotEmpty())
             assertEquals("", requireNotNull(outcome).dispatchedEvidence)
+            repeat(2) { assertEquals("action_details_removed", cleanup(send.pending.operationId).getString("type")) }
+            val cleaned = background {
+                (client.readActionHistory(period, send.pending, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.DETAILS_REMOVED, cleaned.state)
             val duplicate = background { PinnedHttps.phoneControl(pairing, "request", requireNotNull(originalSend)) { true } }
             assertTrue(duplicate is PhoneControlReply.Failure ||
-                duplicate is PhoneControlReply.ActionHistory && duplicate.record.state == PhoneActionState.REMOVED)
+                duplicate is PhoneControlReply.ActionHistory && duplicate.record.state == PhoneActionState.DETAILS_REMOVED)
             val afterDuplicate = background {
                 (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }

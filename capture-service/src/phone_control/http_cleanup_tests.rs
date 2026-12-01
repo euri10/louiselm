@@ -36,7 +36,7 @@ fn fresh_phone_fixture(template: &Value) -> Value {
     fixture
 }
 
-async fn admin(socket: &std::path::Path, capability: &str, operation_id: &str) -> Value {
+pub(super) async fn admin(socket: &std::path::Path, capability: &str, operation_id: &str) -> Value {
     let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
     let request = json!({"v":1,"type":"remove_action_details","capability":capability,"operation_id":operation_id});
     stream

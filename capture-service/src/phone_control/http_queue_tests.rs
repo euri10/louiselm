@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use super::cleanup_tests::admin;
 use super::tests::approve_scoped_grant;
 use crate::{
     PairingRegistry,
@@ -77,7 +78,7 @@ async fn personal_android_changes_the_session_queue() {
     let controller_task = tokio::spawn(sockets.serve());
     let app = crate::Receiver::new(
         crate::Store::new(root.path().join("captures")).unwrap(),
-        pairing,
+        pairing.clone(),
         root.path().join("uploads"),
         &receiver,
     )
@@ -165,6 +166,28 @@ async fn personal_android_changes_the_session_queue() {
             .unwrap()
             .serve(app.into_make_service()),
     );
+    let sync_dir = root.path().join("queue-cleanup-sync");
+    std::fs::create_dir(&sync_dir).unwrap();
+    let verify_dir = sync_dir.clone();
+    let reopened_receiver = receiver.clone();
+    let worker_dir = sync_dir.clone();
+    let admin_path = workflow.join("admin.sock");
+    let capability = std::fs::read_to_string(workflow.join("operator-capability")).unwrap();
+    let cleanup_worker = tokio::spawn(async move {
+        for sequence in 0_u32..32 {
+            let request = worker_dir.join(format!("request-{sequence}"));
+            while !request.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let operation = std::fs::read_to_string(&request).unwrap();
+            let response = admin(&admin_path, capability.trim(), operation.trim()).await;
+            std::fs::write(
+                worker_dir.join(format!("response-{sequence}")),
+                response.to_string(),
+            )
+            .unwrap();
+        }
+    });
     let status = tokio::task::spawn_blocking(move || {
         let status = Command::new(android.join("gradlew")).current_dir(&android)
             .args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
@@ -176,12 +199,15 @@ async fn personal_android_changes_the_session_queue() {
             .env("LOUISELM_E2E_GRANT", grant.grant_id)
             .env("LOUISELM_E2E_CONTROLLER", target["controller_id"].as_str().unwrap())
             .env("LOUISELM_E2E_SUBJECT", target["queue_subject_id"].as_str().unwrap())
+            .env("LOUISELM_E2E_QUEUE_SYNC", sync_dir)
             .status().unwrap();
         let report = std::fs::read_to_string(android.join("app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneQueueEndToEndTest.xml")).unwrap();
         assert!(report.contains("tests=\"1\"") && report.contains("skipped=\"0\"")
             && report.contains("failures=\"0\"") && report.contains("errors=\"0\""));
         status
     }).await.unwrap();
+    cleanup_worker.abort();
+    let _ = cleanup_worker.await;
     assert!(status.success(), "Android queue integration failed");
     input.write_all(b"stop\n").unwrap();
     drop(output);
@@ -193,4 +219,44 @@ async fn personal_android_changes_the_session_queue() {
     );
     https.abort();
     controller_task.abort();
+    let _ = https.await;
+    let _ = controller_task.await;
+    drop(service);
+    let reopened = Service::open(
+        &capture_state.join("phone-control/grants.json"),
+        &reopened_receiver,
+        pairing,
+    )
+    .unwrap();
+    let archive = reopened.evidence.as_ref().as_ref().unwrap();
+    let mut cleaned = Vec::new();
+    for sequence in 0_u32..32 {
+        let response = verify_dir.join(format!("response-{sequence}"));
+        if !response.exists() {
+            break;
+        }
+        let value: Value = serde_json::from_slice(&std::fs::read(response).unwrap()).unwrap();
+        if value["type"] == "action_details_removed" {
+            cleaned.push(
+                std::fs::read_to_string(verify_dir.join(format!("request-{sequence}"))).unwrap(),
+            );
+        }
+    }
+    cleaned.sort();
+    cleaned.dedup();
+    assert!(
+        cleaned.len() >= 5,
+        "the real phone actions were not cleaned"
+    );
+    for operation in cleaned {
+        let record = archive.lookup(operation.trim()).unwrap();
+        assert_eq!(
+            record.outcome,
+            crate::phone_control::ActionOutcome::DetailsRemoved
+        );
+        assert_eq!(
+            archive.reserve(archive.bound_generation().unwrap(), &record.identity),
+            Ok(crate::phone_control::ActionReservation::Existing)
+        );
+    }
 }
