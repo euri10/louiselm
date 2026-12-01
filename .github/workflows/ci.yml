@@ -583,6 +583,11 @@ jobs:
             LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
               phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings -- --exact --ignored
+          setting_test=phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting
+          cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$setting_test" -- --exact --ignored --list | grep -Fx "$setting_test: test"
+          LOUISELM_TEST_NVIM="$(command -v nvim)" \
+            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
+            cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$setting_test" -- --exact --ignored
           LOUISELM_TEST_NVIM="$(command -v nvim)" \
             LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             cargo test --manifest-path capture-service/Cargo.toml --locked --lib \

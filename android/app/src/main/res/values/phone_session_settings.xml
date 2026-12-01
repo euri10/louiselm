@@ -3,4 +3,13 @@
     <string name="phone_setting_effort">Reasoning effort: %1$s</string>
     <string name="phone_setting_access">Agent access mode: %1$s</string>
     <string name="phone_setting_unavailable">Unavailable</string>
+    <string name="phone_setting_change">Change settings</string>
+    <string name="phone_setting_turn">View last turn settings</string>
+    <string name="phone_setting_apply">Apply</string>
+    <string name="phone_setting_pending">Waiting for the Agent to confirm this setting.</string>
+    <string name="phone_setting_unknown">Setting outcome unknown. Check action history before trying again.</string>
+    <string name="phone_setting_rejected">The setting request was refused. Check action history.</string>
+    <string name="phone_setting_review">Refresh this Session before trying again.</string>
+    <string name="phone_setting_confirmed">Setting confirmed.</string>
+    <string name="phone_setting_read_only">Changing settings is unavailable for this phone.</string>
 </resources>

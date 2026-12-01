@@ -151,8 +151,15 @@ the snapshot and recover the visible range when possible; the screen reports
 when older messages must be loaded again. It keeps at most 500 entries at once
 and offers Refresh to return to the newest messages.
 The selected live Session also shows the Agent-confirmed Model, reasoning effort
-and access mode when advertised. Unavailable values are identified as such;
-these labels do not change Agent settings or LouiseLM permission policy.
+and access mode when advertised. With Read content and Operate Sessions, use
+**Change settings** while the Session is idle to select an advertised value and
+tap **Apply**. Change the Model first when choosing an effort for that Model;
+the next selection uses the Agent's refreshed choices. A change stays pending
+until the Agent confirms it. An unknown outcome is not resent: inspect action
+history and refresh after a proven no-effect fence. Unavailable values remain
+unavailable, and Agent access mode does not override LouiseLM permission policy.
+**View last turn settings** shows the values retained when the most recent turn
+was dispatched, even if the current settings have since changed.
 Current structured questions and plan reviews awaiting a response appear
 above the conversation history, including offered options and available previews.
 For a complete current single-choice question in an ordinary Session, select one

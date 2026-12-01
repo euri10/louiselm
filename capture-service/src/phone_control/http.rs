@@ -60,6 +60,9 @@ mod selection_tests;
 #[path = "http_send_tests.rs"]
 mod send_tests;
 #[cfg(test)]
+#[path = "http_setting_write_tests.rs"]
+mod setting_write_tests;
+#[cfg(test)]
 #[path = "http_settings_tests.rs"]
 mod settings_tests;
 #[cfg(test)]

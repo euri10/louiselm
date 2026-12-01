@@ -87,6 +87,9 @@ private data class PhonePlanCard(
 private data class PhoneStopCard(
     val target: PhoneControlTarget, val revision: Long, val turnId: String, val button: Button, val status: TextView,
 )
+private data class PhoneSettingCard(
+    val target: PhoneControlTarget, val revision: Long, val button: Button, val status: TextView,
+)
 private data class PhoneReplacementFlight(
     val target: PhoneControlTarget, val turnId: String, val operationId: String, val period: PhoneControlPeriod,
 )
@@ -169,6 +172,7 @@ class PhoneControlActivity : Activity() {
     private val permissionCards = mutableListOf<PhonePermissionCard>()
     private val planCards = mutableListOf<PhonePlanCard>()
     private var stopCard: PhoneStopCard? = null
+    private var settingCard: PhoneSettingCard? = null
     private var replacementFlight: PhoneReplacementFlight? = null
     private var answerNotice: Int? = null
     private var answerNoticeTarget: PhoneControlTarget? = null
@@ -499,6 +503,7 @@ class PhoneControlActivity : Activity() {
         questionCards.clear()
         planCards.clear()
         stopCard = null
+        settingCard = null
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
         networkExecutor.shutdown()
@@ -1885,6 +1890,7 @@ class PhoneControlActivity : Activity() {
             draftSaveNotice != null -> requireNotNull(draftSaveNotice)
             currentDraftKey != null && currentDraftKey in drafts && !saved -> R.string.phone_draft_save_failed
             draftSource?.let { draftStore.id(it) } in failedDraftCleanup -> R.string.phone_draft_cleanup_failed
+            settingBlocked() -> settingStatus()
             wrongTarget -> R.string.phone_send_other_session
             reviewNeeded -> R.string.phone_send_review
             unresolved && related.any { actionEvidence[it.operationId]?.state == PhoneActionState.REJECTED } -> R.string.phone_send_rejected
@@ -1900,6 +1906,7 @@ class PhoneControlActivity : Activity() {
         })
         sendButton.isEnabled = saved && unlocked && draftUnlocked && !showingDrafts && !busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
             reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
+            !settingBlocked() &&
             linkedRunSession == null && sendInput.text.isNotEmpty() &&
             sessionPage?.status in setOf("ready", "admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling") &&
             target != null && !showingOffline && !showingActionHistory
@@ -1924,6 +1931,7 @@ class PhoneControlActivity : Activity() {
         updateAnswerControls()
         updateStopControl()
         updateStopAndSendControl()
+        updateSettingControl()
         enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
         unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && !unlocked) View.VISIBLE else View.GONE
@@ -2510,6 +2518,153 @@ class PhoneControlActivity : Activity() {
         val receiver = period?.grant?.receiverIdentity ?: return emptyList()
         return pendingActions.filter { it.action == 9 && it.receiverIdentity == receiver &&
             it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+    }
+
+    private fun relatedSettings(): List<PendingPhoneAction> {
+        val selected = target ?: return emptyList()
+        val receiver = period?.grant?.receiverIdentity ?: return emptyList()
+        return pendingActions.filter { it.action == 13 && it.receiverIdentity == receiver &&
+            it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+    }
+
+    private fun settingBlocked(): Boolean = relatedSettings().any { action ->
+        when (actionEvidence[action.operationId]?.state) {
+            PhoneActionState.COMPLETED -> false
+            PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
+            else -> true
+        }
+    }
+
+    private fun settingAvailable(card: PhoneSettingCard): Boolean = foreground && !busy && !showingOffline &&
+        !showingDrafts && !showingSelection && !showingActionHistory && !showingPrepared && !showingRuns && !showingVoice &&
+        linkedRunSession == null && target == card.target && sessionPage?.revision == card.revision &&
+        sessionPage?.status == "ready" && period?.isActive(SystemClock.elapsedRealtime()) == true &&
+        period?.sendSupported == true && reconciliationLoaded && answerStorageAvailable && !settingBlocked()
+
+    private fun updateSettingControl() {
+        val card = settingCard ?: return
+        card.button.isEnabled = settingAvailable(card)
+        card.status.setText(settingStatus())
+    }
+
+    private fun settingStatus(): Int {
+        val related = relatedSettings()
+        return when {
+            period?.sendSupported != true -> R.string.phone_setting_read_only
+            related.any { actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reviewedFences } -> R.string.phone_setting_review
+            related.any { actionEvidence[it.operationId]?.state == PhoneActionState.REJECTED } -> R.string.phone_setting_rejected
+            related.any { actionEvidence[it.operationId]?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED, PhoneActionState.FENCED_NO_EFFECT) } -> R.string.phone_setting_unknown
+            related.any { actionEvidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_setting_pending
+            settingBlocked() -> R.string.phone_setting_unknown
+            related.any { actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_setting_confirmed
+            else -> R.string.phone_setting_change
+        }
+    }
+
+    private fun readSettingChoices(card: PhoneSettingCard) {
+        if (!settingAvailable(card)) return
+        val current = period ?: return
+        val pairing = PairingStore(applicationContext)
+        val binding = pairing.binding() ?: run { lockWorkspace(); return }
+        task({ maySend ->
+            client.readSettings(current, card.target, card.revision, SystemClock.elapsedRealtime()) {
+                foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome -> if (foreground) showFailure(outcome) }) { settings, _ ->
+            busy = false
+            if (!foreground || period !== current || pairing.binding() != binding) return@task
+            if (!current.confirmInteraction(SystemClock.elapsedRealtime())) { lockWorkspace(); return@task }
+            if (!settingAvailable(card)) return@task
+            if (settings.options.isEmpty()) { render(R.string.phone_setting_unavailable); return@task }
+            val dialog = AlertDialog.Builder(this).setTitle(R.string.phone_setting_change)
+                .setItems(settings.options.map { it.name }.toTypedArray()) { _, option ->
+                    showSettingChoices(card, settings, option)
+                }.setNegativeButton(android.R.string.cancel, null).create()
+            sendReview?.dismiss()
+            sendReview = dialog
+            dialog.setOnDismissListener { if (sendReview === dialog) sendReview = null }
+            dialog.show()
+        }
+    }
+
+    private fun readTurnSettings(selected: PhoneControlTarget, revision: Long, activeTurn: String?) {
+        val current = period ?: return
+        if (!foreground || busy || showingOffline || linkedRunSession != null || target != selected ||
+            sessionPage?.revision != revision || sessionPage?.stopTurnId != activeTurn ||
+            !current.isActive(SystemClock.elapsedRealtime())) return
+        val pairing = PairingStore(applicationContext)
+        val binding = pairing.binding() ?: run { lockWorkspace(); return }
+        task({ maySend ->
+            client.readSettings(current, selected, revision, SystemClock.elapsedRealtime()) {
+                foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome -> if (foreground) showFailure(outcome) }) { reply, _ ->
+            busy = false
+            if (!foreground || period !== current || pairing.binding() != binding || target != selected ||
+                sessionPage?.revision != revision || sessionPage?.stopTurnId != activeTurn || linkedRunSession != null) return@task
+            if (!current.confirmInteraction(SystemClock.elapsedRealtime())) { lockWorkspace(); return@task }
+            val turn = reply.turn
+            if (turn == null || (activeTurn != null && turn.id != activeTurn)) {
+                render(R.string.phone_setting_unavailable)
+                return@task
+            }
+            fun value(text: String) = text.ifEmpty { getString(R.string.phone_setting_unavailable) }
+            val labels = listOf(
+                getString(R.string.phone_setting_model, value(turn.settings.model)),
+                getString(R.string.phone_setting_effort, value(turn.settings.effort)),
+                getString(R.string.phone_setting_access, value(turn.settings.mode)),
+            )
+            sendReview = AlertDialog.Builder(this).setTitle(R.string.phone_setting_turn)
+                .setMessage(labels.joinToString("\n"))
+                .setPositiveButton(android.R.string.ok, null).show()
+        }
+    }
+
+    private fun showSettingChoices(card: PhoneSettingCard, settings: PhoneControlReply.SessionSettings, index: Int) {
+        if (!settingAvailable(card) || settings.revision != card.revision) return
+        val option = settings.options.getOrNull(index) ?: return
+        var choice = option.selected - 1
+        val dialog = AlertDialog.Builder(this).setTitle(option.name)
+            .setSingleChoiceItems(option.choices.toTypedArray(), choice) { _, selected -> choice = selected }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.phone_setting_apply) { _, _ ->
+                if (choice + 1 != option.selected) submitSetting(card, index + 1, choice + 1)
+            }.create()
+        sendReview?.dismiss()
+        sendReview = dialog
+        dialog.setOnDismissListener { if (sendReview === dialog) sendReview = null }
+        dialog.show()
+    }
+
+    private fun submitSetting(card: PhoneSettingCard, option: Int, choice: Int) {
+        if (!settingAvailable(card)) return
+        val current = period ?: return
+        val pairing = PairingStore(applicationContext)
+        val binding = pairing.binding() ?: run { lockWorkspace(); return }
+        reconciliationLoaded = false
+        answerStorageAvailable = false
+        task({ maySend ->
+            client.changeSetting(current, card.target, card.revision, option, choice, pendingActionsStore,
+                SystemClock.elapsedRealtime()) {
+                foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            }
+        }, { outcome ->
+            if (foreground) showFailure(outcome)
+            scheduleReconciliation(0)
+        }) { attempt, _ ->
+            busy = false
+            if (!foreground || period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            attempt.record?.let { actionEvidence[it.operationId] = it }
+            if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
+                lockWorkspace()
+                showFailure(requireNotNull(attempt.outcome))
+                return@task
+            }
+            render()
+            scheduleReconciliation(0)
+            scheduleRefresh()
+        }
     }
 
     private fun stopDigest(turn: String): String = phoneControlHex(
@@ -3949,7 +4104,7 @@ class PhoneControlActivity : Activity() {
             }
             if (interaction) openedPages = result.pages
             if (interaction) {
-                for (action in relatedPendingActions() + relatedAnswers()) {
+                for (action in relatedPendingActions() + relatedAnswers() + relatedSettings()) {
                     if (actionEvidence[action.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT) reviewedFences.add(action.operationId)
                 }
             }
@@ -3969,6 +4124,7 @@ class PhoneControlActivity : Activity() {
         permissionCards.clear()
         planCards.clear()
         stopCard = null
+        settingCard = null
         fun line(value: String) {
             conversation.addView(TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) })
         }
@@ -4083,6 +4239,18 @@ class PhoneControlActivity : Activity() {
             line(getString(R.string.phone_setting_model, value(page.settings.model)))
             line(getString(R.string.phone_setting_effort, value(page.settings.effort)))
             line(getString(R.string.phone_setting_access, value(page.settings.mode)))
+            if (selected != null && linkedRunSession == null) {
+                val turnSettings = Button(this).apply { setText(R.string.phone_setting_turn) }
+                turnSettings.setOnClickListener { withNetwork { readTurnSettings(selected, page.revision, page.stopTurnId) } }
+                conversation.addView(turnSettings)
+                val button = Button(this).apply { setText(R.string.phone_setting_change) }
+                val status = TextView(this)
+                val card = PhoneSettingCard(selected, page.revision, button, status)
+                settingCard = card
+                button.setOnClickListener { withNetwork { readSettingChoices(card) } }
+                conversation.addView(button)
+                conversation.addView(status)
+            }
             page.queue?.let { queue ->
                 fun queueEntry(label: String, entry: PhoneQueueEntry) {
                     line(getString(R.string.phone_queue_entry, label, entry.text))
@@ -4184,6 +4352,7 @@ class PhoneControlActivity : Activity() {
         updateAnswerControls()
         updateStopControl()
         updateStopAndSendControl()
+        updateSettingControl()
     }
 
     private fun queueState(status: String): String = getString(when (status) {
@@ -4288,6 +4457,7 @@ class PhoneControlActivity : Activity() {
         questionCards.clear()
         planCards.clear()
         stopCard = null
+        settingCard = null
         newerOmitted = false
         handler.removeCallbacks(refreshPoll)
         conversation.removeAllViews()
@@ -4354,6 +4524,7 @@ class PhoneControlActivity : Activity() {
         planCards.clear()
         stopCard = null
         answerNotice = null
+        settingCard = null
         answerNoticeTarget = null
         newerOmitted = false
         historyChanged = false

@@ -562,6 +562,24 @@ internal class PhoneControlClient(
         PhoneControlResult.Value(true)
     }
 
+    /** Read only the current Session's advertised setting choices at the reviewed revision. */
+    fun readSettings(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, nowMs: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionSettings> = guarded {
+        val result = ownerRead(period, nowMs, target.subjectId, byteArrayOf(1), revision, 12, true, maySend, target.controllerId)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, operationId) = result.value
+        if (reply !is PhoneControlReply.SessionSettings) return@guarded refusal(reply)
+        if (reply.controllerId != target.controllerId || reply.subjectId != target.subjectId ||
+            reply.operationId != operationId || reply.revision != revision) return@guarded malformed()
+        PhoneControlResult.Value(reply)
+    }
+
+    /** Reserve a reviewed choice before transport; completion requires its native acknowledgement. */
+    fun changeSetting(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, option: Int, choice: Int,
+        pendingStore: PendingPhoneActionStore, nowMs: Long, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, revision, { phoneControlSettingPayload(option, choice) }, 13, pendingStore, nowMs, null, maySend)
+    }
+
     /**
      * Sign and reserve one displayed choice before transport, off the main thread.
      * [maySend] is rechecked around storage and network I/O. An attempted result retains
@@ -598,7 +616,7 @@ internal class PhoneControlClient(
         if (!maySend()) return unavailable()
         val config = pairingStore.load() ?: return unavailable()
         if (currentGrant(config) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (action in setOf(3, 9, 10, 11, 51)) when (period.sendSupported) {
+        if (action in setOf(3, 9, 10, 11, 13, 51)) when (period.sendSupported) {
             false -> return PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
             null -> return unavailable()
             true -> Unit

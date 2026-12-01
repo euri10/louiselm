@@ -385,12 +385,14 @@ T["a setting remains pending until its acknowledgement and option record are dur
         },
       },
     }
-    session.owner =
-      { sessions = { s = session }, recording = {
+    session.owner = {
+      sessions = { s = session },
+      recording = {
         flush = function(_, done)
           flush = done
         end,
-      } }
+      },
+    }
     function session:inspect()
       return nvim.deepcopy(self.state)
     end

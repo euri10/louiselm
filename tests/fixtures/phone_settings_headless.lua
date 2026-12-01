@@ -128,6 +128,22 @@ input:read_start(function(err, data)
   assert(not err, err)
   if data == nil or data:find("stop", 1, true) then
     closed = true
+  elseif data:find("observe_model", 1, true) then
+    nvim.schedule(function()
+      local function observed()
+        local state = session:inspect()
+        if state.status == "ready" and state.config_options[1].current_value == "b" then
+          session.owner.recording:flush(function(flush_error)
+            assert(flush_error == nil)
+            io.stdout:write("model confirmed\n")
+            io.stdout:flush()
+          end)
+        else
+          nvim.defer_fn(observed, 10)
+        end
+      end
+      observed()
+    end)
   elseif data:find("change", 1, true) then
     nvim.schedule(function()
       local changes = { { "model", "b" }, { "effort", "medium" }, { "access", "safe" } }

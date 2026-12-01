@@ -31,6 +31,8 @@ internal sealed class PhoneControlReply {
         val queue: PhoneSessionQueue? = null,
         val stopTurnId: String? = null,
     ) : PhoneControlReply()
+    data class SessionSettings(val controllerId: String, val subjectId: String, val operationId: String,
+        val revision: Long, val options: List<PhoneSettingChoice>, val turn: PhoneTurnSettings? = null) : PhoneControlReply()
     data class QueueResult(val controllerId: String, val subjectId: String, val operationId: String) : PhoneControlReply()
     data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
@@ -93,6 +95,8 @@ internal data class PhoneHistorySource(
 )
 
 internal data class PhoneSessionSettings(val model: String = "", val effort: String = "", val mode: String = "")
+internal data class PhoneTurnSettings(val id: String, val settings: PhoneSessionSettings)
+internal data class PhoneSettingChoice(val category: String, val name: String, val choices: List<String>, val selected: Int)
 
 internal data class PhoneQueueEntry(val id: String, val text: String, val truncated: Boolean)
 internal data class PhoneQueueActive(val entry: PhoneQueueEntry, val status: String)
@@ -160,6 +164,15 @@ internal fun Map<String, Any>.wireBoolean(name: String): Boolean = this[name] as
 internal fun Map<String, Any>.wireArray(name: String): List<*> = this[name] as? List<*> ?: throw IllegalArgumentException("invalid $name")
 internal fun Map<String, Any>.wireKeys(vararg names: String) = require(keys == names.toSet()) { "invalid fields" }
 internal fun Map<String, Any>.wireHex(name: String, size: Int): String = wireString(name).also { phoneControlHex(it, size) }
+
+private fun parseSessionSettings(value: Any): PhoneSessionSettings {
+    val values = value.wireObject()
+    values.wireKeys("model", "effort", "mode")
+    fun label(name: String) = values.wireString(name, 256).also {
+        require(it.none { char -> char.code < 32 || char.code == 127 })
+    }
+    return PhoneSessionSettings(label("model"), label("effort"), label("mode"))
+}
 
 private fun parseActionRecord(value: Any): PhoneActionRecord {
     val record = value.wireObject()
@@ -391,16 +404,42 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 keys("controller_id", "subject_id", "operation_id")
                 PhoneControlReply.QueueResult(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16))
             }
+            "session_settings" -> {
+                val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "options")
+                require(fields.keys == required || fields.keys == required + "turn")
+                val revision = number("revision")
+                require(revision > 0)
+                val options = fields.wireArray("options").map { item ->
+                    val option = requireNotNull(item).wireObject()
+                    option.wireKeys("category", "name", "choices", "selected")
+                    val name = option.wireString("name", 256)
+                    fun validLabel(value: String) = value.isNotEmpty() && validWireString(value, 256) &&
+                        value.none { it.code < 32 || it.code == 127 }
+                    val choices = option.wireArray("choices").map {
+                        (it as? String ?: throw IllegalArgumentException("invalid choice")).also { label -> require(validLabel(label)) }
+                    }
+                    val selected = option.wireNumber("selected")
+                    require(validLabel(name) && choices.size in 1..50 && choices.distinct().size == choices.size &&
+                        selected in 1..choices.size.toLong())
+                    PhoneSettingChoice(option.wireString("category"), name, choices, selected.toInt())
+                }
+                val ranks = options.map { listOf("model", "thought_level", "mode").indexOf(it.category) }
+                require(options.size <= 3 && ranks.all { it >= 0 } && ranks.zipWithNext().all { (a, b) -> a < b })
+                val turn = if ("turn" in fields) {
+                    val value = requireNotNull(fields["turn"]).wireObject()
+                    value.wireKeys("id", "settings")
+                    val id = value.wireHex("id", 16)
+                    require(id != "00".repeat(16))
+                    PhoneTurnSettings(id, parseSessionSettings(requireNotNull(value["settings"])))
+                } else null
+                PhoneControlReply.SessionSettings(hex("controller_id", 16), hex("subject_id", 16),
+                    hex("operation_id", 16), revision, options, turn)
+            }
             "session_page" -> {
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
                 require(fields.keys.containsAll(required) && (fields.keys - required).all { it in setOf("settings", "current_permission", "current_interactions", "queue", "stop_turn_id") })
                 val settings = if ("settings" in fields) {
-                    val values = requireNotNull(fields["settings"]).wireObject()
-                    values.wireKeys("model", "effort", "mode")
-                    fun label(name: String) = values.wireString(name, 256).also {
-                        require(it.none { char -> char.code < 32 || char.code == 127 })
-                    }
-                    PhoneSessionSettings(label("model"), label("effort"), label("mode"))
+                    parseSessionSettings(requireNotNull(fields["settings"]))
                 } else PhoneSessionSettings()
                 val revision = number("revision")
                 require(revision > 0)

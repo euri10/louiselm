@@ -117,6 +117,11 @@ internal fun phoneControlAnswerPayload(sequence: Long, option: Int): ByteArray {
     return ByteBuffer.allocate(10).put(1).putLong(sequence).put(option.toByte()).array()
 }
 
+internal fun phoneControlSettingPayload(option: Int, choice: Int): ByteArray {
+    require(option in 1..3 && choice in 1..50) { "invalid setting choice" }
+    return byteArrayOf(1, option.toByte(), choice.toByte())
+}
+
 internal fun phoneControlInteractionPayload(sequence: Long, response: JSONObject): ByteArray {
     require(sequence in 1..MAX_WIRE_INTEGER) { "invalid interaction sequence" }
     val encoded = phoneControlSendPayload(response.toString())
@@ -283,6 +288,16 @@ internal class PhoneControlRequest(
                     require(this.payload.size == 49)
                     require(phoneControlReplacementDispatchPayload(target, phoneControlHex(this.payload.copyOfRange(17, 33)),
                         phoneControlHex(this.payload.copyOfRange(33, 49))).contentEquals(this.payload))
+                }
+            }
+            12, 13 -> {
+                require(expectedRevision > 0 && controllerId != "00".repeat(16) && subjectId != "00".repeat(16) &&
+                    (action != 13 || interaction)) { "invalid settings request" }
+                if (action == 12) require(this.payload.contentEquals(byteArrayOf(1)))
+                else {
+                    require(this.payload.size == 3 && this.payload[0].toInt() == 1)
+                    require(phoneControlSettingPayload(this.payload[1].toInt() and 0xff,
+                        this.payload[2].toInt() and 0xff).contentEquals(this.payload))
                 }
             }
             48, 49, 50 -> require(this.payload.size == 17 && this.payload.last().toInt() in 1..50 &&
