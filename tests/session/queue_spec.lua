@@ -140,7 +140,7 @@ T["removing a queued phone Send retains its exact payload-free outcome"] = funct
   local store = session.owner.queue_store
   local function next_report()
     local done, report, err
-    store:next_phone_report(function(value, cause)
+    store:next_phone_report(0, function(value, cause)
       done, report, err = true, value, cause
     end)
     wait_for(function()
@@ -164,13 +164,164 @@ T["removing a queued phone Send retains its exact payload-free outcome"] = funct
   MiniTest.expect.equality(nvim.json.encode(removed):find(text, 1, true), nil)
   local reloaded = require("louiselm.session.queue_store").new(store.directory)
   local persisted
-  reloaded:next_phone_report(function(value)
+  reloaded:next_phone_report(0, function(value)
     persisted = value
   end)
   wait_for(function()
     return persisted ~= nil
   end)
   MiniTest.expect.equality(persisted, removed)
+end
+
+T["Disposal records removed queued phone Sends in the durable outbox"] = function()
+  local _, session = fixture()
+  session.queue = assert(require("louiselm.session.queue").new(session, session.owner.queue_store))
+  session.queue:pause("review")
+  local text = "private disposal instruction"
+  local identity = {
+    operation_id = string.rep("11", 16),
+    controller_id = string.rep("12", 16),
+    subject_id = string.rep("13", 16),
+    grant_id = string.rep("14", 16),
+    grant_revision = 1,
+    period_id = string.rep("15", 16),
+    receiver_identity = string.rep("16", 32),
+    action = 3,
+    expected_revision = 1,
+    recorded_at_ms = 1,
+    payload_hash = nvim.fn.sha256(string.char(1) .. text),
+    project = nvim.fn.getcwd(),
+    agent = "mock",
+  }
+  local origin = {
+    grant_id = identity.grant_id,
+    grant_revision = 1,
+    receiver_identity = identity.receiver_identity,
+    action_identity = identity,
+  }
+  local entry
+  assert(session.queue:enqueue(text, nil, text, {}, function(id)
+    entry = id
+  end, origin))
+  wait_for(function()
+    return entry ~= nil
+  end)
+  local store = session.owner.queue_store
+  local first
+  store:next_phone_report(0, function(value)
+    first = value
+  end)
+  wait_for(function()
+    return first ~= nil
+  end)
+  MiniTest.expect.equality(first.outcome, "queued")
+  local acknowledged
+  store:ack_phone_report(first.outbox_id, function(err)
+    assert(err == nil, err)
+    acknowledged = true
+  end)
+  wait_for(function()
+    return acknowledged
+  end)
+  local disposed
+  assert(session:dispose("test", function(ok)
+    disposed = ok
+  end))
+  wait_for(function()
+    return disposed ~= nil
+  end)
+  assert(disposed)
+  local finished, report
+  store:next_phone_report(0, function(value)
+    finished, report = true, value
+  end)
+  wait_for(function()
+    return finished
+  end)
+  assert(report ~= nil, "Disposal lost the queued Send outcome")
+  MiniTest.expect.equality({ report.identity, report.entry_id, report.outcome }, { identity, entry, "removed" })
+end
+
+T["restart retains unknown phone dispatch evidence without adopting the unresolved queue"] = function()
+  local _, session = fixture()
+  local text = "private active instruction"
+  local identity = {
+    operation_id = string.rep("21", 16),
+    controller_id = string.rep("22", 16),
+    subject_id = string.rep("23", 16),
+    grant_id = string.rep("24", 16),
+    grant_revision = 1,
+    period_id = string.rep("25", 16),
+    receiver_identity = string.rep("26", 32),
+    action = 3,
+    expected_revision = 1,
+    recorded_at_ms = 1,
+    payload_hash = nvim.fn.sha256(string.char(1) .. text),
+    project = nvim.fn.getcwd(),
+    agent = "mock",
+  }
+  local origin = {
+    grant_id = identity.grant_id,
+    grant_revision = 1,
+    receiver_identity = identity.receiver_identity,
+    action_identity = identity,
+  }
+  local id, turn = string.rep("27", 16), string.rep("28", 16)
+  local state = {
+    revision = 1,
+    entries = {},
+    paused = false,
+    uncertain = false,
+    active = { id = id, prompt = text, display_text = text, contexts = {}, phone_origin = origin },
+    active_status = "dispatched",
+    active_turn_id = turn,
+  }
+  local owner_state = session:inspect()
+  local snapshot = {
+    queue_id = string.rep("29", 16),
+    agent = owner_state.agent,
+    acp_session_id = owner_state.acp_session_id,
+    working_dir = owner_state.working_dir,
+    agent_running = true,
+    state = state,
+  }
+  local store = session.owner.queue_store
+  local saved
+  store:save(snapshot.queue_id, 0, snapshot, function(err)
+    assert(err == nil, err)
+    saved = true
+  end)
+  wait_for(function()
+    return saved
+  end)
+  local owner_dead = store.owner_dead
+  store.owner_dead = function(_, _, callback)
+    nvim.schedule(function()
+      callback(true)
+    end)
+  end
+  MiniTest.finally(function()
+    store.owner_dead = owner_dead
+  end)
+  local restored = assert(require("louiselm.session.queue").restore(session, store, { snapshot }))
+  local reconciled
+  restored:reconcile(snapshot, function()
+    reconciled = true
+  end)
+  wait_for(function()
+    return reconciled
+  end)
+  local read, report
+  store:next_phone_report(0, function(value)
+    read, report = true, value
+  end)
+  wait_for(function()
+    return read
+  end)
+  assert(report ~= nil, "restart lost the uncertain Send outcome")
+  MiniTest.expect.equality({ report.identity, report.entry_id, report.outcome }, { identity, id, "unknown" })
+  MiniTest.expect.equality(restored:inspect().revision, 1)
+  MiniTest.expect.equality(session:inspect().current_turn, 0)
 end
 
 T["phone work waits when its durable authority cannot be checked"] = function()

@@ -44,7 +44,7 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
     mock = {
       provider = "test-service",
       command = nvim.v.progpath,
-      env = { LOUISELM_MOCK_MODE = "hold" },
+      env = { LOUISELM_MOCK_MODE = "echo" },
       args = {
         "--headless",
         "--noplugin",
@@ -154,6 +154,71 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
       remaining_ms = 5000,
     })
   end
+  local send_operation = string.rep("20", 16)
+  local send_text = "phone queued instruction"
+  local send_bytes = string.char(1) .. send_text
+  local send = {
+    v = 1,
+    type = "send_prompt",
+    controller_id = controller_id,
+    grant = { projects = { assert(nvim.uv.fs_realpath(root)) }, agents = { "mock" }, groups = { "operate_sessions" } },
+    period = {},
+    proof = {},
+    request = {
+      controller_id = controller_id,
+      subject_id = subject,
+      operation_id = send_operation,
+      receiver_identity = string.rep("03", 32),
+      grant_id = string.rep("04", 16),
+      grant_revision = 1,
+      period_id = string.rep("05", 16),
+      action = 3,
+      interaction = 1,
+      expected_revision = controller.subjects[subject].projection.revision,
+      payload = send_bytes:gsub(".", function(byte)
+        return string.format("%02x", byte:byte())
+      end),
+      payload_hash = nvim.fn.sha256(send_bytes),
+    },
+  }
+  MiniTest.expect.equality(read(send).type, "action_prepared")
+  MiniTest.expect.equality(
+    read({
+      v = 2,
+      type = "action_commit",
+      controller_id = controller_id,
+      operation_id = send_operation,
+      gate_id = string.rep("21", 16),
+      remaining_ms = 5000,
+    }).state,
+    "queued"
+  )
+  local queued = session:queue_inspect()
+  local entry = queued.entries[#queued.entries]
+  MiniTest.expect.equality(entry.display_text, send_text)
+  local removed
+  assert(session:queue_cancel(entry.id, queued.revision, function(changed)
+    removed = changed
+  end))
+  assert(nvim.wait(6000, function()
+    return removed ~= nil
+  end) and removed)
+  assert(
+    nvim.wait(6000, function()
+      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
+        local report = nvim.json.decode(line)
+        if
+          report.identity.operation_id == send_operation
+          and type(report.outcome) == "table"
+          and report.outcome.removed
+        then
+          return true
+        end
+      end
+      return false
+    end),
+    "removed queued Send has no durable owner outcome"
+  )
   local revision = session:queue_inspect().revision
   assert(revision ~= controller.subjects[subject].projection.revision)
   MiniTest.expect.equality(mutate(6, "01" .. entries[3] .. "0001", revision, string.rep("10", 16)).state, "completed")
@@ -167,7 +232,64 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
   local queue = session:queue_inspect()
   MiniTest.expect.equality(queue.entries[2].display_text, "new")
   MiniTest.expect.equality(queue.entries[2].phone_origin.grant_id, string.rep("04", 16))
-  MiniTest.expect.equality(mutate(8, "01", queue.revision, string.rep("14", 16)).state, "completed")
+  send.request.operation_id = string.rep("22", 16)
+  send.request.expected_revision = controller.subjects[subject].projection.revision
+  MiniTest.expect.equality(read(send).type, "action_prepared")
+  MiniTest.expect.equality(
+    read({
+      v = 2,
+      type = "action_commit",
+      controller_id = controller_id,
+      operation_id = send.request.operation_id,
+      gate_id = string.rep("23", 16),
+      remaining_ms = 5000,
+    }).state,
+    "queued"
+  )
+  local queued_entry = session:queue_inspect().entries[#session:queue_inspect().entries]
+  local moved
+  assert(session:queue_move(queued_entry.id, 1, session:queue_inspect().revision, function(ok)
+    moved = ok
+  end))
+  assert(nvim.wait(6000, function()
+    return moved ~= nil
+  end) and moved)
+  MiniTest.expect.equality(mutate(8, "01", session:queue_inspect().revision, string.rep("14", 16)).state, "completed")
+  assert(nvim.wait(6000, function()
+    return nvim.uv.fs_stat(directory .. "/queue-helper-started") ~= nil
+  end))
+  MiniTest.expect.equality(
+    read({
+      v = 2,
+      type = "queued_commit",
+      controller_id = controller_id,
+      subject_id = subject,
+      operation_id = queued_entry.id,
+      gate_id = string.rep("24", 16),
+      remaining_ms = 5000,
+      grant_id = send.request.grant_id,
+      grant_revision = send.request.grant_revision,
+      receiver_identity = send.request.receiver_identity,
+    }).type,
+    "queued_dispatched"
+  )
+  assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
+  assert(
+    nvim.wait(6000, function()
+      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
+        local report = nvim.json.decode(line)
+        if
+          report.identity.operation_id == send.request.operation_id
+          and type(report.outcome) == "table"
+          and report.outcome.completed
+        then
+          return true
+        end
+      end
+      return false
+    end),
+    "completed queued Send has no durable owner outcome"
+  )
   local reports = table.concat(nvim.fn.readfile(directory .. "/owner-reports.jsonl"), "\n")
   MiniTest.expect.equality(reports:find("new", 1, true), nil)
 end

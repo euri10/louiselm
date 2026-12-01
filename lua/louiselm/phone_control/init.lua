@@ -7,6 +7,7 @@ local Controller = require("louiselm.phone_control.controller")
 local Transport = require("louiselm.phone_control.transport")
 local Registry = require("louiselm.session.registry")
 local Paths = require("louiselm.paths")
+local QueueStore = require("louiselm.session.queue_store")
 local M = {}
 local Owner = {}
 Owner.__index = Owner
@@ -75,6 +76,7 @@ function M.start(config, registry, on_created)
   ---@cast service string[] -- The validated capture schema defines this default as an argv array.
   local controller =
     Controller.new({ service = service, agents = config.agents, registry = registry, on_created = on_created })
+  controller:recover_queue_reports(QueueStore.new(nvim.fs.joinpath(Paths.state(), "queues")))
   local unsubscribe = Registry.observe_sessions(function(session, present)
     if present then
       controller:track(session)

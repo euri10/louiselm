@@ -5,6 +5,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -58,10 +59,12 @@ class PhoneQueueEndToEndTest {
         var initialized = false
         val store = PendingPhoneActionStore(app, key = { create -> if (create) initialized = true; if (initialized) key else null })
         val writes = mutableListOf<Pair<Int, Long>>()
+        var originalSend: JSONObject? = null
         val transport: PhoneControlTransport = { config, endpoint, body, maySend ->
             val request = body.optJSONObject("request")
             val action = request?.optInt("action") ?: 0
             if (endpoint == "request" && action in 5..8) writes.add(action to requireNotNull(request).getLong("expected_revision"))
+            if (endpoint == "request" && action == 3) originalSend = JSONObject(body.toString())
             PinnedHttps.phoneControl(config, endpoint, body, maySend)
         }
         val intent = Intent(app, PhoneControlActivity::class.java)
@@ -81,6 +84,13 @@ class PhoneQueueEndToEndTest {
         fun settle() = repeat(5) {
             drain()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        }
+        fun <T> background(block: () -> T): T {
+            var result: Result<T>? = null
+            val thread = Thread { result = runCatching(block) }
+            thread.start()
+            thread.join()
+            return requireNotNull(result).getOrThrow()
         }
         fun buttons(id: Int) = views(activity.window.decorView).filterIsInstance<Button>()
             .filter { it.isShown && it.text.toString() == activity.getString(id) }.toList()
@@ -103,7 +113,8 @@ class PhoneQueueEndToEndTest {
         }
         try {
             screen.setup()
-            ReflectionHelpers.setField(activity, "client", PhoneControlClient(app, transport = transport))
+            val client = PhoneControlClient(app, transport = transport)
+            ReflectionHelpers.setField(activity, "client", client)
             ReflectionHelpers.setField(activity, "pendingActionsStore", store)
             drain()
             buttons(R.string.phone_unlock).single().performClick()
@@ -120,6 +131,43 @@ class PhoneQueueEndToEndTest {
             assertEquals(revision, writes.last().second)
             assertEquals(listOf(5, 6, 7, 8), store.pending().map { it.action }.sorted())
             assertEquals(4, store.pending().map { it.operationId }.toSet().size)
+            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+            val current = background {
+                (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val send = background {
+                (client.sendPrompt(period, target, current.revision, "private queued end-to-end Send", store,
+                    SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.QUEUED, requireNotNull(send.record).state)
+            val withSend = background {
+                (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val queue = requireNotNull(withSend.queue)
+            val queued = queue.entries.single { it.text == "private queued end-to-end Send" }
+            val cancelled = background {
+                (client.queueAction(period, target, queue.revision, 5, queued.id, pendingStore = store,
+                    nowMs = SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertEquals(PhoneActionState.COMPLETED, requireNotNull(cancelled.record).state)
+            var outcome: PhoneActionRecord? = null
+            var retries = 0
+            while (outcome?.state != PhoneActionState.REMOVED && retries++ < 50) {
+                outcome = background {
+                    (client.readActionHistory(period, send.pending, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+                if (outcome?.state != PhoneActionState.REMOVED) Thread.sleep(100)
+            }
+            assertEquals(PhoneActionState.REMOVED, requireNotNull(outcome).state)
+            assertTrue(requireNotNull(outcome).acceptedEvidence.isNotEmpty())
+            assertEquals("", requireNotNull(outcome).dispatchedEvidence)
+            val duplicate = background { PinnedHttps.phoneControl(pairing, "request", requireNotNull(originalSend)) { true } }
+            assertTrue(duplicate is PhoneControlReply.Failure ||
+                duplicate is PhoneControlReply.ActionHistory && duplicate.record.state == PhoneActionState.REMOVED)
+            val afterDuplicate = background {
+                (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            assertTrue(requireNotNull(afterDuplicate.queue).entries.none { it.text == "private queued end-to-end Send" })
         } finally {
             screen.close()
             executor.runAll()

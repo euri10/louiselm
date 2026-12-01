@@ -220,6 +220,33 @@ local function phone_report(entry, outcome, turn_id)
   return { identity = nvim.deepcopy(action), entry_id = entry.id, outcome = outcome, turn_id = turn_id or "" }
 end
 
+-- A saved in-flight entry can become unknown only after its former owner is
+-- proven dead and the queue revision is fenced by the store.
+function M.recovery_phone_report(snapshot)
+  if type(snapshot) ~= "table" or type(snapshot.state) ~= "table" then
+    return nil
+  end
+  local state, entry = snapshot.state, snapshot.state.active
+  if
+    state.disposed == true
+    or type(entry) ~= "table"
+    or (state.active_status ~= "admitting" and state.active_status ~= "dispatched" and state.active_status ~= "uncertain")
+    or type(entry.id) ~= "string"
+    or #entry.id ~= 32
+    or entry.id:match("^[0-9a-f]+$") == nil
+    or not phone_origin_matches(entry.phone_origin, entry.prompt)
+    or type(entry.phone_origin) ~= "table"
+    or type(entry.phone_origin.action_identity) ~= "table"
+  then
+    return nil
+  end
+  local action = entry.phone_origin.action_identity
+  if action.project ~= snapshot.working_dir or action.agent ~= snapshot.agent then
+    return nil
+  end
+  return phone_report(entry, "unknown")
+end
+
 ---@param session louiselm.session.Session
 ---@param store louiselm.session.QueueStore
 ---@return louiselm.session.Queue? queue
@@ -419,9 +446,24 @@ function Queue:reconcile(snapshot, callback)
       callback()
       return
     end
+    local function uncertain(reason)
+      self.state.reason = reason
+      local report = self.state.active_status ~= "not_sent" and phone_report(self.state.active, "unknown") or nil
+      if report == nil then
+        callback()
+        return
+      end
+      self.store:record_phone_report(self.id, self.state.revision, report, function(err)
+        if err ~= nil then
+          self.state.reason = "queue recovery evidence could not be retained"
+        elseif not self.stopped then
+          publish(self)
+        end
+        callback()
+      end)
+    end
     if type(snapshot.agent_running) ~= "boolean" or snapshot.agent_running then
-      self.state.reason = "former Agent activity has no settled outcome"
-      callback()
+      uncertain("former Agent activity has no settled outcome")
       return
     end
     local state = self:inspect()
@@ -431,22 +473,19 @@ function Queue:reconcile(snapshot, callback)
         and state.replacement.status ~= "acknowledged"
         and state.replacement.status ~= "unsent"
       then
-        self.state.reason = "replacement dispatch outcome requires reconciliation"
-        callback()
+        uncertain("replacement dispatch outcome requires reconciliation")
         return
       end
       state.replacement.status = "unsent"
       state.replacement.reason = "replacement was not dispatched before restart"
     end
     if state.active ~= nil and state.active_status ~= "not_sent" and state.active_turn_id == nil then
-      self.state.reason = "queued dispatch outcome requires reconciliation"
-      callback()
+      uncertain("queued dispatch outcome requires reconciliation")
       return
     end
     local unresolved_stop = state.stop ~= nil and state.stop.status == "unknown" and state.stop.target_turn_id or nil
     if unresolved_stop ~= nil and state.active_turn_id ~= nil and state.active_turn_id ~= unresolved_stop then
-      self.state.reason = "multiple turn outcomes require reconciliation"
-      callback()
+      uncertain("multiple turn outcomes require reconciliation")
       return
     end
     local session = self.session:inspect()
@@ -465,8 +504,7 @@ function Queue:reconcile(snapshot, callback)
           or (state.active ~= nil and state.active_status ~= "not_sent" and outcome == nil)
           or (unresolved_stop ~= nil and outcome == nil)
         then
-          self.state.reason = "saved queue has unresolved turn outcomes"
-          callback()
+          uncertain("saved queue has unresolved turn outcomes")
           return
         end
         if
@@ -476,14 +514,19 @@ function Queue:reconcile(snapshot, callback)
           and outcome ~= "cancelled"
           and outcome ~= "failed"
         then
-          self.state.reason = "saved queue has an unsupported turn outcome"
-          callback()
+          uncertain("saved queue has an unsupported turn outcome")
           return
         end
+        local report
         if state.active ~= nil and state.active_status ~= "not_sent" then
           if outcome == "not_sent" then
             state.active_status = "not_sent"
           else
+            report = phone_report(
+              state.active,
+              outcome == "completed" and "completed" or "unknown",
+              outcome == "completed" and state.active_turn_id or nil
+            )
             state.active, state.active_status, state.active_turn_id = nil, nil, nil
           end
         end
@@ -501,11 +544,13 @@ function Queue:reconcile(snapshot, callback)
           working_dir = session.working_dir,
           agent_running = false,
           state = state,
+          phone_reports = { report },
         }, function(save_error)
           if save_error == nil and not self.stopped then
             self.state = state
             self.recovered = false
             self.pause_requested = true
+            publish(self)
           elseif save_error ~= nil then
             self.state.reason = "former queue ownership could not be fenced"
           end
@@ -628,6 +673,19 @@ persist_disposal = function(self)
   end
   local state = self:inspect()
   state.disposed, state.paused = true, true
+  local reports = {}
+  for _, entry in ipairs(state.entries) do
+    local report = phone_report(entry, "removed")
+    if report ~= nil then
+      reports[#reports + 1] = report
+    end
+  end
+  if state.active ~= nil then
+    local report = phone_report(state.active, state.active_status == "not_sent" and "removed" or "unknown")
+    if report ~= nil then
+      reports[#reports + 1] = report
+    end
+  end
   if state.stop ~= nil and (state.stop.status == "requesting" or state.stop.status == "requested") then
     state.stop.status = "unknown"
   end
@@ -656,10 +714,12 @@ persist_disposal = function(self)
     working_dir = session.working_dir,
     agent_running = self.session.agent_running == true,
     state = state,
+    phone_reports = reports,
   }, function(err)
     self.busy = false
     if err == nil then
       self.state = state
+      publish(self)
     else
       self.state.paused = true
       self.state.uncertain = true
@@ -1467,6 +1527,17 @@ pump = function(self)
           local not_sent = turn_error ~= nil
             and not delivery_unknown
             and (session.recording_turn == nil or not session.recording_turn.dispatched)
+          local successful = turn_error == nil
+            and type(result) == "table"
+            and ({ end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true })[result.stopReason]
+              == true
+          local report = not not_sent
+              and phone_report(
+                completed.active,
+                successful and "completed" or "unknown",
+                successful and completed.active_turn_id or nil
+              )
+            or nil
           if delivery_unknown or not_sent then
             completed.active_status = delivery_unknown and "uncertain" or "not_sent"
             completed.uncertain = delivery_unknown
@@ -1480,7 +1551,7 @@ pump = function(self)
             self.pause_requested = true
           end
           completed.revision = completed.revision + 1
-          commit(self, completed)
+          commit(self, completed, nil, { report })
         end)
       end, entry.metadata, entry.display_text)
       self.phone_queue_starting = false
@@ -1587,12 +1658,14 @@ function Queue:observe(event)
       local state = self:inspect()
       state.active_status = data.result == "dispatched" and "dispatched"
         or (data.result == "uncertain" and "uncertain" or "not_sent")
+      local report = data.result == "dispatched" and phone_report(state.active, "dispatched", data.turn_id)
+        or (data.result == "uncertain" and phone_report(state.active, "unknown") or nil)
       state.revision = state.revision + 1
       commit(self, state, function(err)
         if self.phone_queue_turn_id == data.turn_id then
           finish_phone_queue(self, err == nil and data.result == "dispatched")
         end
-      end)
+      end, { report })
     end)
   elseif event.type == "turn_done" or (event.type == "state_changed" and event.data.status == "ready") then
     nvim.schedule(function()

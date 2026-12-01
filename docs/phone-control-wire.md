@@ -745,12 +745,13 @@ recorded_at_ms:integer,updated_at_ms:integer,state:string,
 evidence:hex32-or-empty-string,accepted_evidence:hex32-or-empty-string,
 dispatched_evidence:hex32-or-empty-string,completed_evidence:hex32-or-empty-string}`.
 Its operation ID is the original write.
-State is `unknown`, `accepted`, `queued`, `dispatched`, `completed`, `rejected`,
+State is `unknown`, `accepted`, `queued`, `dispatched`, `completed`, `removed`, `rejected`,
 `fenced_no_effect`, or `details_removed`. Empty evidence is used for `unknown`
 and `details_removed`; the other states carry the native owner's
 opaque evidence digest. `queued` is durable admission to the Session queue,
 not a claim about its current contents or Agent delivery; consult the queue for
-its current state. Acceptance does not mean dispatch; dispatch records
+its current state. `removed` means the exact admitted Send was removed from the
+queue before dispatch; its admission evidence remains present. Acceptance does not mean dispatch; dispatch records
 local transport acceptance, not peer receipt. Completion is a successful
 native Session callback with a recognized non-cancelled stop reason. Cancelled,
 failed or malformed callbacks are recorded as unknown; this format has no
@@ -760,6 +761,9 @@ retains each known phase's evidence even when the current outcome becomes
 unknown. A living owner retries its
 unconfirmed phase or no-effect fence report on controller reattachment, without
 repeating the action or changing the original fence evidence.
+For a queued Send, the Session commits payload-free reports with queue changes
+and retries journal delivery after interruption or editor restart. Unsettled
+dispatch remains unknown; recovery never resends the instruction.
 `fenced_no_effect` may be archived only after the native owner has proved no
 effect and durably fenced late execution. Capture-service neither supplies
 that proof nor authorizes a new attempt. Missing or damaged evidence returns
@@ -769,7 +773,7 @@ instead of evicting existing records.
 
 The desktop operator may use `phone-control remove-action-details --operation-id HEX16`
 with the receiver running. An ordinary Send qualifies when its native Session
-positively completed. Send, question or permission Answer, ordinary Stop and
+positively completed or its queued entry was removed before dispatch. Send, question or permission Answer, ordinary Stop and
 Session creation also qualify when the native owner durably proved no effect
 and fenced later execution. For a fence, cleanup requires the archive and the
 exact native-owner evidence to agree. Other action types, incomplete,
@@ -1123,7 +1127,7 @@ The journal helper alone does not authorize Send or recovery.
 `recorded_at_ms`, using the bounds and encodings above. The project and Agent
 come from the native owner, never phone claims. `OwnerOutcome` is exactly
 `"unknown"`, `{accepted:{evidence:hex32}}`, `{queued:{evidence:hex32}}`, `{dispatched:{evidence:hex32}}`,
-`{completed:{evidence:hex32}}`, `{rejected:{evidence:hex32}}`, or
+`{completed:{evidence:hex32}}`, `{removed:{evidence:hex32}}`, `{rejected:{evidence:hex32}}`, or
 `{fenced_no_effect:{evidence:hex32}}`. The fence form is permitted only after
 the living native owner proves that a begun attempt had no effect and cannot
 execute later; its durable begin prevents another begin but does not invalidate

@@ -10,6 +10,10 @@ local M = {}
 ---@field save fun(self: louiselm.session.QueueStore, id: string, expected: integer, snapshot: table, callback: fun(error_message?: string))
 ---@field load fun(self: louiselm.session.QueueStore, agent: string, acp_id: string, cwd: string, callback: fun(records: table[]?, error_message?: string))
 ---@field owner_dead fun(self: louiselm.session.QueueStore, owner: table?, callback: fun(dead: boolean))
+---@field next_phone_report fun(self: louiselm.session.QueueStore, after: integer, callback: fun(report: table?, error_message?: string))
+---@field ack_phone_report fun(self: louiselm.session.QueueStore, id: integer, callback: fun(error_message?: string))
+---@field record_phone_report fun(self: louiselm.session.QueueStore, id: string, revision: integer, report: table, callback: fun(error_message?: string))
+---@field next_phone_recovery fun(self: louiselm.session.QueueStore, after: string, callback: fun(snapshot: table?, error_message?: string))
 
 local Store = {}
 Store.__index = Store
@@ -326,8 +330,15 @@ function Store:save(id, expected, snapshot, callback)
 end
 
 ---Read the oldest payload-free phone report committed with a queue transition.
+---@param after integer Last observed outbox ID, or zero to start a pass.
 ---@param callback fun(report: table?, error_message?: string)
-function Store:next_phone_report(callback)
+function Store:next_phone_report(after, callback)
+  if type(after) ~= "number" or after < 0 or after % 1 ~= 0 or after > 9007199254740991 then
+    nvim.schedule(function()
+      callback(nil, "invalid queue phone evidence cursor")
+    end)
+    return
+  end
   nvim.uv.fs_lstat(self.path, function(stat_error)
     if has_code(stat_error, "ENOENT") then
       nvim.schedule(function()
@@ -349,7 +360,7 @@ function Store:next_phone_report(callback)
       local sql = [[
 .timeout 1000
 PRAGMA trusted_schema=OFF;
-SELECT id,payload FROM phone_outbox ORDER BY id LIMIT 1;
+SELECT id,payload FROM phone_outbox WHERE id>]] .. after .. [[ ORDER BY id LIMIT 1;
 ]]
       local started, process = pcall(nvim.system, {
         "sqlite3",
@@ -364,7 +375,11 @@ SELECT id,payload FROM phone_outbox ORDER BY id LIMIT 1;
       }, { cwd = self.directory, env = {}, text = true, stdin = sql, timeout = 5000 }, function(result)
         nvim.schedule(function()
           if result.code ~= 0 then
-            callback(nil, "queue phone evidence could not be read")
+            if type(result.stderr) == "string" and result.stderr:find("no such table: phone_outbox", 1, true) then
+              callback(nil)
+            else
+              callback(nil, "queue phone evidence could not be read")
+            end
             return
           end
           local ok, rows = pcall(nvim.json.decode, result.stdout ~= "" and result.stdout or "[]")
@@ -427,6 +442,166 @@ function Store:ack_phone_report(id, callback)
     if not started or process == nil then
       callback("queue phone evidence is unavailable")
     end
+  end)
+end
+
+---Retain uncertainty about a dead owner's active entry without adopting its queue.
+---The revision guard prevents a concurrent recovery from being overwritten.
+---@param id string
+---@param revision integer
+---@param report table
+---@param callback fun(error_message?: string)
+function Store:record_phone_report(id, revision, report, callback)
+  if
+    type(id) ~= "string"
+    or #id ~= 32
+    or id:match("^[0-9a-f]+$") == nil
+    or type(revision) ~= "number"
+    or revision < 1
+    or revision % 1 ~= 0
+    or revision > 9007199254740991
+  then
+    nvim.schedule(function()
+      callback("invalid queue recovery evidence")
+    end)
+    return
+  end
+  local encoded, payload = pcall(nvim.json.encode, report)
+  if not encoded then
+    nvim.schedule(function()
+      callback("queue phone evidence cannot be encoded")
+    end)
+    return
+  end
+  private_store(self, false, function(private)
+    if not private then
+      callback("queue phone evidence is unavailable")
+      return
+    end
+    local sql = {
+      ".timeout 1000",
+      "PRAGMA trusted_schema=OFF;",
+      "PRAGMA synchronous=EXTRA;",
+      "BEGIN IMMEDIATE;",
+      "CREATE TEMP TABLE queue_guard(ok INTEGER NOT NULL CHECK(ok=1));",
+      "INSERT INTO queue_guard SELECT count(*)=1 FROM queues WHERE id="
+        .. text(id)
+        .. " AND revision="
+        .. revision
+        .. ";",
+      "INSERT INTO phone_outbox(payload) VALUES(" .. text(payload) .. ");",
+      "INSERT INTO queue_guard SELECT count(*)<=4096 FROM phone_outbox;",
+      "COMMIT;",
+    }
+    local started, process = pcall(
+      nvim.system,
+      {
+        "sqlite3",
+        "-batch",
+        "-bail",
+        "-nofollow",
+        "-init",
+        "/dev/null",
+        self.path,
+      },
+      { cwd = self.directory, env = {}, text = true, stdin = table.concat(sql, "\n"), timeout = 5000 },
+      function(result)
+        nvim.schedule(function()
+          callback(result.code ~= 0 and "queue recovery evidence is unavailable" or nil)
+        end)
+      end
+    )
+    if not started or process == nil then
+      callback("queue recovery evidence is unavailable")
+    end
+  end)
+end
+
+---Read one saved queue for dead-owner evidence recovery, without opening it.
+---@param after string Last queue ID, or empty at the start of a pass.
+---@param callback fun(snapshot: table?, error_message?: string)
+function Store:next_phone_recovery(after, callback)
+  if type(after) ~= "string" or (after ~= "" and (#after ~= 32 or after:match("^[0-9a-f]+$") == nil)) then
+    nvim.schedule(function()
+      callback(nil, "invalid queue recovery cursor")
+    end)
+    return
+  end
+  nvim.uv.fs_lstat(self.path, function(stat_error)
+    if has_code(stat_error, "ENOENT") then
+      nvim.schedule(function()
+        callback(nil)
+      end)
+      return
+    end
+    if stat_error ~= nil then
+      nvim.schedule(function()
+        callback(nil, "queue recovery storage is unavailable")
+      end)
+      return
+    end
+    private_store(self, false, function(private)
+      if not private then
+        callback(nil, "queue recovery storage is unavailable")
+        return
+      end
+      local sql = ".timeout 1000\nPRAGMA trusted_schema=OFF;\nSELECT id,revision,payload FROM queues WHERE id>"
+        .. text(after)
+        .. " AND CASE WHEN json_valid(payload) THEN"
+        .. " json_extract(payload,'$.state.active.phone_origin.action_identity.action')=3"
+        .. " AND json_extract(payload,'$.state.active_status') IN ('admitting','dispatched','uncertain')"
+        .. " AND coalesce(json_extract(payload,'$.state.disposed'),0)<>1 ELSE 0 END"
+        .. " ORDER BY id LIMIT 1;"
+      local started, process = pcall(nvim.system, {
+        "sqlite3",
+        "-readonly",
+        "-batch",
+        "-bail",
+        "-json",
+        "-nofollow",
+        "-init",
+        "/dev/null",
+        self.path,
+      }, { cwd = self.directory, env = {}, text = true, stdin = sql, timeout = 5000 }, function(result)
+        nvim.schedule(function()
+          if result.code ~= 0 then
+            callback(nil, "queue recovery storage could not be read")
+            return
+          end
+          local ok, rows = pcall(nvim.json.decode, result.stdout ~= "" and result.stdout or "[]")
+          if not ok or type(rows) ~= "table" or not nvim.islist(rows) or #rows > 1 then
+            callback(nil, "queue recovery storage is malformed")
+            return
+          end
+          if #rows == 0 then
+            callback(nil)
+            return
+          end
+          local row = rows[1]
+          local decoded, snapshot = pcall(nvim.json.decode, row.payload)
+          if
+            not decoded
+            or type(snapshot) ~= "table"
+            or type(row.id) ~= "string"
+            or #row.id ~= 32
+            or row.id:match("^[0-9a-f]+$") == nil
+            or snapshot.queue_id ~= row.id
+            or type(row.revision) ~= "number"
+            or row.revision < 1
+            or row.revision % 1 ~= 0
+            or type(snapshot.state) ~= "table"
+            or snapshot.state.revision ~= row.revision
+          then
+            callback(nil, "queue recovery storage is malformed")
+            return
+          end
+          callback(snapshot)
+        end)
+      end)
+      if not started or process == nil then
+        callback(nil, "queue recovery storage is unavailable")
+      end
+    end)
   end)
 end
 

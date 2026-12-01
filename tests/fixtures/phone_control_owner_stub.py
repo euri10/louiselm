@@ -35,7 +35,7 @@ else:
         deadline = time.monotonic() + 4
         while os.path.exists(hold_fence) and time.monotonic() < deadline:
             time.sleep(0.01)
-    for state in ("completed", "fenced_no_effect"):
+    for state in ("completed", "fenced_no_effect", "removed"):
         fail_once = os.path.join(os.environ["LOUISELM_CAPTURE_STATE_DIR"], "fail-once-" + state)
         if state not in outcome or not os.path.exists(fail_once):
             continue

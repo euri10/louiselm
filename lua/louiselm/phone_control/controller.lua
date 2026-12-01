@@ -8,6 +8,7 @@ local Scope = require("louiselm.phone_control.scope")
 local Action = require("louiselm.phone_control.action")
 local Creation = require("louiselm.phone_control.creation")
 local ActionJournal = require("louiselm.phone_control.action_journal")
+local QueueReports = require("louiselm.phone_control.queue_reports")
 local AdmissionGate = require("louiselm.phone_control.admission_gate")
 local InteractionPayload = require("louiselm.phone_control.interaction_payload")
 local BootClock = require("louiselm.phone_control.boot_clock")
@@ -31,6 +32,30 @@ local codes = {
 
 local function error_result(code)
   return { v = 1, type = "error", code = code }
+end
+
+local function report_store(self, store)
+  if type(store) ~= "table" or type(store.path) ~= "string" or type(store.next_phone_report) ~= "function" then
+    return
+  end
+  local reporter = self.queue_reports[store.path]
+  if reporter == nil then
+    reporter = QueueReports.new(store, self.service)
+    if reporter == nil then
+      self.last_error = { code = "unavailable", cause = "queue evidence timer unavailable" }
+      return
+    end
+    self.queue_reports[store.path] = reporter
+  end
+  reporter:kick()
+end
+
+local function report_queue(self, session)
+  report_store(self, session and session.owner and session.owner.queue_store)
+end
+
+function Controller:recover_queue_reports(store)
+  report_store(self, store)
 end
 
 local function release_action(self, pending)
@@ -1041,6 +1066,9 @@ function Controller:track(session)
     session.phone_queue_authorizers[self] = subject.queue_authorizer
     if type(session.on) == "function" then
       subject.unsubscribe = session:on(function(event)
+        if event.type == "queue_changed" then
+          report_queue(self, session)
+        end
         if event.type == "config_options_changed" and session:inspect().status == "configuring" then
           -- An unsolicited update cannot acknowledge an outstanding desktop request.
           subject.projection:record({ type = "config_options_changed", data = {} })
@@ -1054,6 +1082,7 @@ function Controller:track(session)
         subject.projection.revision = session.history.revision
       end)
     end
+    report_queue(self, session)
   end
   if self.controller_id == nil then
     return nil, "controller is not attached"
@@ -1832,6 +1861,13 @@ function Controller:dispose()
       detached, detach_error = false, detach_error or "could not stop action journal"
     end
   end
+  for _, reporter in pairs(self.queue_reports) do
+    local stopped, cause = reporter:dispose()
+    if not stopped then
+      detached, detach_error = false, detach_error or cause
+    end
+  end
+  self.queue_reports = {}
   for _, subject in pairs(self.sessions) do
     local authorizers = subject.session.phone_queue_authorizers
     if authorizers ~= nil then
@@ -1877,6 +1913,7 @@ function M.new(options)
     subjects = {},
     actions = {},
     queued_actions = {},
+    queue_reports = {},
     uncertain_sessions = {},
     seen_subjects = {},
     seen_controllers = {},

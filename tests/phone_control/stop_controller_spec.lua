@@ -514,6 +514,22 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   MiniTest.expect.equality(read(forged).code, "unavailable")
   MiniTest.expect.equality(dispatched, veto_target)
   MiniTest.expect.equality(read(queued_commit).type, "queued_dispatched")
+  assert(
+    nvim.wait(6000, function()
+      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
+        local report = nvim.json.decode(line)
+        if
+          report.identity.operation_id == queued_phone.phone_origin.action_identity.operation_id
+          and type(report.outcome) == "table"
+          and report.outcome.dispatched
+        then
+          return true
+        end
+      end
+      return false
+    end),
+    "queued Send dispatch has no durable owner outcome"
+  )
   assert(nvim.wait(6000, function()
     return dispatched ~= veto_target
   end))
@@ -522,6 +538,22 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   peer:close()
   nvim.wait(25)
   MiniTest.expect.equality(session:inspect().turn_id, already_dispatched)
+  assert(session:cancel())
+  assert(
+    nvim.wait(6000, function()
+      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
+        local report = nvim.json.decode(line)
+        if
+          report.identity.operation_id == queued_phone.phone_origin.action_identity.operation_id
+          and report.outcome == "unknown"
+        then
+          return true
+        end
+      end
+      return false
+    end),
+    "cancelled queued Send did not retain its uncertain terminal outcome"
+  )
   assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
 end
 
