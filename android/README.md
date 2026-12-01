@@ -49,7 +49,10 @@ OEM setup-wizard failure. Run the same physical acceptance cases below.
 on the JVM; no device is needed for those tests. Activity fixtures retain
 Android 14/API 34 physical-regression coverage and exercise receiver permissions
 on Android 17/API 37. They use isolated app storage, a shadow recorder, and
-separately controlled background/UI queues. Robolectric is pinned to 4.17
+separately controlled background/UI queues. Run from a complete repository
+checkout: the bundled-question tests use the shared
+`tests/fixtures/grok_ask_user_question.json` fixture outside `android/`.
+Robolectric is pinned to 4.17
 for API 37 support; its SharedSecrets module export applies only to JVM tests.
 Run just that regression with:
 

@@ -609,7 +609,8 @@ class PhoneControlActivityTest {
         // Grok QA: proxy/sessions/01a15350-f134-71f0-bd33-d506e3bb2f50/log.jsonl:80.
         // The projected sequences and the independent request below are synthetic.
         val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
-            .map { File(it, "tests/fixtures/grok_ask_user_question.json") }.first { it.isFile }
+            .map { File(it, "tests/fixtures/grok_ask_user_question.json") }.firstOrNull { it.isFile }
+            ?: error("Missing tests/fixtures/grok_ask_user_question.json; use a complete repository checkout")
         val request = JSONObject(fixture.readText())
         val questions = request.getJSONObject("params").getJSONArray("questions")
         return (0 until questions.length()).map { index ->
