@@ -744,6 +744,26 @@ T["failed requests and unchanged advertisements create no transition"] = functio
   MiniTest.expect.equality(#query("SELECT * FROM option_events"), 0)
 end
 
+T["an unconfirmed manual option response reports failure and publishes actual values"] = function()
+  local session = start()
+  local result, observed
+  session:on(function(event)
+    if event.type == "config_options_changed" then
+      observed = event.data
+    end
+  end)
+  local id = assert(session:set_config_option("model", "model-b", function(value, err)
+    result = { value = value, error = err }
+  end))
+  -- The peer refuses the requested Model but reports a changed effort.
+  respond(id, { configOptions = options("high", "model-a") })
+  MiniTest.expect.equality(result, { error = "ACP session/set_config_option did not confirm requested model" })
+  MiniTest.expect.equality(session:inspect().status, "ready")
+  MiniTest.expect.equality(session:inspect().config_options[2].current_value, "model-a")
+  MiniTest.expect.equality(observed, session:inspect().config_options)
+  MiniTest.expect.equality(observed[1].current_value, "high")
+end
+
 T["unresolved Provider keeps accepted values and a visible error until correction"] = function()
   local session = start({ option = "model", prefixes = { ["model-a"] = "test-service" } })
   local observed = {}

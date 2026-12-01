@@ -349,7 +349,9 @@ local function configure(self)
           return
         end
         if updated == nil or err ~= nil then
-          finish(self, "unsupported_route", "worker option was not confirmed")
+          local code = err == "ACP session/set_config_option did not confirm requested " .. key and "admission_changed"
+            or "unsupported_route"
+          finish(self, code, "worker option was not confirmed")
         else
           options = updated
           next_option()

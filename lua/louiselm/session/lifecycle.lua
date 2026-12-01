@@ -3048,7 +3048,7 @@ end
 ---@param self louiselm.session.Session
 ---@param id string Option identifier.
 ---@param value string|boolean New value matching the advertised option kind.
----@param callback? fun(options: louiselm.session.ConfigOption[]?, error?: string) Called once with the complete replacement list.
+---@param callback? fun(options: louiselm.session.ConfigOption[]?, error?: string) Called with the confirmed replacement list or an error.
 ---@return string|number? request_id ACP request identifier.
 ---@return string? error_message Validation, lifecycle, or write error.
 function Session:set_config_option(id, value, callback)
@@ -3126,10 +3126,17 @@ function Session:set_config_option(id, value, callback)
     ---@cast request_id string|number -- ACP returns the ID before receiving the asynchronous response.
     accept_options(self, options, { id = request_id, option = id, value = value })
     local confirmed = Validation.find_option(options, id)
-    if self.state.auto_mode ~= nil and (confirmed == nil or confirmed.current_value ~= value) then
+    if confirmed == nil or confirmed.current_value ~= value then
       local message = "ACP session/set_config_option did not confirm requested " .. id
-      fail(self, message)
-      if callback ~= nil then
+      if self.state.auto_mode ~= nil then
+        fail(self, message)
+      else
+        set_status(self, settled_status(self))
+        if self.state.status ~= "disposed" then
+          emit(self, "config_options_changed", nvim.deepcopy(self.state.config_options))
+        end
+      end
+      if callback ~= nil and self.state.status ~= "disposed" then
         callback(nil, message)
       end
       return
