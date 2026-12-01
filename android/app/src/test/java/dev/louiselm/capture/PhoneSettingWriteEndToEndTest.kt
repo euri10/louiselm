@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
 import java.net.Socket
+import java.time.Duration
 import java.util.concurrent.ExecutorService
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
@@ -103,8 +104,12 @@ class PhoneSettingWriteEndToEndTest {
                 socket.getOutputStream().write("observe_model\n".toByteArray())
                 assertEquals("model confirmed", socket.getInputStream().bufferedReader().readLine())
             }
-            button(R.string.phone_refresh).performClick()
-            drain()
+            repeat(6) {
+                if (!text().contains("Model: Model B") || !text().contains(activity.getString(R.string.phone_setting_confirmed))) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+                    drain()
+                }
+            }
             assertTrue("desktop acknowledgement must reach the phone", text().contains("Model: Model B"))
             assertTrue("the original operation must be confirmed", text().contains(activity.getString(R.string.phone_setting_confirmed)))
             assertEquals(1, writes)

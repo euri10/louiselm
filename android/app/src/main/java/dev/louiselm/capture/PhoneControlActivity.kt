@@ -173,6 +173,7 @@ class PhoneControlActivity : Activity() {
     private val planCards = mutableListOf<PhonePlanCard>()
     private var stopCard: PhoneStopCard? = null
     private var settingCard: PhoneSettingCard? = null
+    private var settingValues: List<TextView> = emptyList()
     private var replacementFlight: PhoneReplacementFlight? = null
     private var answerNotice: Int? = null
     private var answerNoticeTarget: PhoneControlTarget? = null
@@ -504,6 +505,7 @@ class PhoneControlActivity : Activity() {
         planCards.clear()
         stopCard = null
         settingCard = null
+        settingValues = emptyList()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
         networkExecutor.shutdown()
@@ -2542,9 +2544,25 @@ class PhoneControlActivity : Activity() {
         period?.sendSupported == true && reconciliationLoaded && answerStorageAvailable && !settingBlocked()
 
     private fun updateSettingControl() {
+        val settings = sessionPage?.settings
+        if (settings != null && settingValues.size == 3) {
+            val hidden = !reconciliationLoaded || !answerStorageAvailable || settingBlocked()
+            fun value(text: String) = if (hidden || text.isEmpty()) getString(R.string.phone_setting_unavailable) else text
+            settingValues[0].text = getString(R.string.phone_setting_model, value(settings.model))
+            settingValues[1].text = getString(R.string.phone_setting_effort, value(settings.effort))
+            settingValues[2].text = getString(R.string.phone_setting_access, value(settings.mode))
+        }
         val card = settingCard ?: return
         card.button.isEnabled = settingAvailable(card)
         card.status.setText(settingStatus())
+    }
+
+    private fun viewingSetting(selected: PhoneControlTarget): Boolean = foreground && target == selected &&
+        sessionPage != null && !showingOffline && !showingDrafts &&
+        !showingSelection && !showingActionHistory && !showingPrepared && !showingRuns && !showingVoice
+
+    private fun refreshConfirmedSetting(selected: PhoneControlTarget) {
+        if (!busy && viewingSetting(selected) && hasReceiverNetworkAccess(this)) readTarget(interaction = false)
     }
 
     private fun settingStatus(): Int {
@@ -2664,6 +2682,7 @@ class PhoneControlActivity : Activity() {
             render()
             scheduleReconciliation(0)
             scheduleRefresh()
+            if (attempt.record?.state == PhoneActionState.COMPLETED) refreshConfirmedSetting(card.target)
         }
     }
 
@@ -3174,10 +3193,14 @@ class PhoneControlActivity : Activity() {
         }
     }
 
-    private fun scheduleReconciliation(delay: Long = RECONCILE_INTERVAL_MS) {
+    private fun scheduleReconciliation(delay: Long? = null) {
         handler.removeCallbacks(reconcilePoll)
         if (foreground && period?.isActive(SystemClock.elapsedRealtime()) == true) {
-            handler.postDelayed(reconcilePoll, delay)
+            val selected = target
+            val waitingForSetting = selected != null && viewingSetting(selected) && relatedSettings().any {
+                actionEvidence[it.operationId]?.state == PhoneActionState.ACCEPTED
+            }
+            handler.postDelayed(reconcilePoll, delay ?: if (waitingForSetting) SETTING_RECONCILE_INTERVAL_MS else RECONCILE_INTERVAL_MS)
         }
     }
 
@@ -3203,6 +3226,10 @@ class PhoneControlActivity : Activity() {
         val token = generation.get()
         val prior = actionEvidence.toMap()
         val cursor = reconciliationCursor
+        val selectedTarget = target
+        val waitingSetting = if (selectedTarget != null && viewingSetting(selectedTarget)) {
+            relatedSettings().firstOrNull { prior[it.operationId]?.state == PhoneActionState.ACCEPTED }?.operationId
+        } else null
         val local = draftPeriod
         val draftToken = draftGeneration.get()
         val mutation = draftMutation.get()
@@ -3222,8 +3249,11 @@ class PhoneControlActivity : Activity() {
             val candidates = pending.orEmpty().filter {
                 it.receiverIdentity == current.grant.receiverIdentity && prior[it.operationId]?.state != PhoneActionState.FENCED_NO_EFFECT
             }
-            val selected = (candidates.filter { cursor == null || it.operationId > cursor } +
-                candidates.filter { cursor != null && it.operationId <= cursor }).take(RECONCILE_BATCH)
+            val rotated = candidates.filter { cursor == null || it.operationId > cursor } +
+                candidates.filter { cursor != null && it.operationId <= cursor }
+            // Reserve one slot for the displayed pending setting; the rest still rotate fairly.
+            val selected = (listOfNotNull(candidates.firstOrNull { it.operationId == waitingSetting }) +
+                rotated.filter { it.operationId != waitingSetting }).take(RECONCILE_BATCH)
             val records = mutableListOf<PhoneActionRecord>()
             var failure: PhoneControlOutcome? = null
             for (item in selected) {
@@ -3279,6 +3309,10 @@ class PhoneControlActivity : Activity() {
                     reconciliationCursor = result.nextAfter
                     for (record in result.records) actionEvidence[record.operationId] = record
                 }
+                val confirmedSetting = relatedSettings().any {
+                    prior[it.operationId]?.state != PhoneActionState.COMPLETED &&
+                        actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED
+                }
                 if (draftGeneration.get() == draftToken && draftMutation.get() == mutation && draftPeriod === local) {
                     for ((id, succeeded) in result.cleanup) {
                         if (succeeded) failedDraftCleanup.remove(id) else failedDraftCleanup.add(id)
@@ -3297,6 +3331,7 @@ class PhoneControlActivity : Activity() {
                 }
                 render()
                 if (showingSelection) selectionPage?.let { displaySelection(it) }
+                if (confirmedSetting) target?.let { refreshConfirmedSetting(it) }
                 scheduleReconciliation()
             }
         }
@@ -4125,8 +4160,11 @@ class PhoneControlActivity : Activity() {
         planCards.clear()
         stopCard = null
         settingCard = null
-        fun line(value: String) {
-            conversation.addView(TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) })
+        settingValues = emptyList()
+        fun line(value: String): TextView {
+            val view = TextView(this).apply { text = value; textSize = 16f; setTextIsSelectable(true) }
+            conversation.addView(view)
+            return view
         }
         fun interaction(entry: PhoneControlEntry, current: PhoneCurrentInteractions? = null) {
             when (entry) {
@@ -4236,9 +4274,10 @@ class PhoneControlActivity : Activity() {
                 conversation.addView(button)
                 conversation.addView(status)
             }
-            line(getString(R.string.phone_setting_model, value(page.settings.model)))
-            line(getString(R.string.phone_setting_effort, value(page.settings.effort)))
-            line(getString(R.string.phone_setting_access, value(page.settings.mode)))
+            val model = line(getString(R.string.phone_setting_model, value(page.settings.model)))
+            val effort = line(getString(R.string.phone_setting_effort, value(page.settings.effort)))
+            val mode = line(getString(R.string.phone_setting_access, value(page.settings.mode)))
+            settingValues = listOf(model, effort, mode)
             if (selected != null && linkedRunSession == null) {
                 val turnSettings = Button(this).apply { setText(R.string.phone_setting_turn) }
                 turnSettings.setOnClickListener { withNetwork { readTurnSettings(selected, page.revision, page.stopTurnId) } }
@@ -4458,6 +4497,7 @@ class PhoneControlActivity : Activity() {
         planCards.clear()
         stopCard = null
         settingCard = null
+        settingValues = emptyList()
         newerOmitted = false
         handler.removeCallbacks(refreshPoll)
         conversation.removeAllViews()
@@ -4525,6 +4565,7 @@ class PhoneControlActivity : Activity() {
         stopCard = null
         answerNotice = null
         settingCard = null
+        settingValues = emptyList()
         answerNoticeTarget = null
         newerOmitted = false
         historyChanged = false
@@ -4700,6 +4741,7 @@ class PhoneControlActivity : Activity() {
         private const val REFRESH_INTERVAL_MS = 5_000L
         private const val PIN_REFRESH_INTERVAL_MS = 10_000L
         private const val RECONCILE_INTERVAL_MS = 10_000L
+        private const val SETTING_RECONCILE_INTERVAL_MS = 500L
         private const val RECONCILE_BATCH = 4
         private const val MAX_DRAFTS = 128
         private const val DRAFT_CONTEXT_PAGE_SIZE = 8

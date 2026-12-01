@@ -155,8 +155,10 @@ and access mode when advertised. With Read content and Operate Sessions, use
 **Change settings** while the Session is idle to select an advertised value and
 tap **Apply**. Change the Model first when choosing an effort for that Model;
 the next selection uses the Agent's refreshed choices. A change stays pending
-until the Agent confirms it. An unknown outcome is not resent: inspect action
-history and refresh after a proven no-effect fence. Unavailable values remain
+until the Agent confirms it and Neovim records the result; the Session then
+updates automatically. Values are unavailable while the result is unresolved.
+An unknown outcome is not resent: inspect action history and refresh after a
+proven no-effect fence. Unavailable values remain
 unavailable, and Agent access mode does not override LouiseLM permission policy.
 **View last turn settings** shows the values retained when the most recent turn
 was dispatched, even if the current settings have since changed.
