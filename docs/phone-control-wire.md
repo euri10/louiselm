@@ -428,6 +428,35 @@ and the dispatch linkage must match the signed payload digest.
 Older waiting entries stay paused and a Stop can veto the replacement before
 dispatch. Both actions require `operate_sessions` and a current page revision.
 
+Action `12`, `read_settings`, requires `read` and carries `01`, a nonzero
+Session-page revision and the exact controller and subject. The owner returns
+the choices only while that Session is idle and the revision still matches.
+The closed response is `{v:1,type:"session_settings",controller_id:hex16,
+subject_id:hex16,operation_id:hex16,revision:integer,options:[SettingChoice],
+turn?:{id:hex16,settings:Settings}}`. If a turn has reached the ACP dispatch
+boundary, `turn` describes the most recent dispatched turn and the exact
+advertisement retained at that boundary, even if current settings later change.
+The turn ID is nonzero. While the Session is busy, `options` is empty.
+Each choice is `{category:string,name:string,choices:[string],selected:integer}`.
+Categories are ordered `model`, `thought_level`, `mode`, with at most one per
+category. Labels are nonempty, unique within an option, at most 256 UTF-8 bytes
+and contain no ASCII controls; each option has 1–50 choices and a one-based
+selected index. Unavailable or ambiguous advertisements are omitted.
+
+Action `13`, `set_setting`, requires both `read` and `operate_sessions` and
+the same exact Session and nonzero revision. Its payload is `01 | option:u8 |
+choice:u8`, where both one-based indices refer to the displayed ordered choices.
+The phone must explicitly select a different value. Neovim rechecks the full
+advertisement, revision, owner and current one-use authority immediately before
+the ACP write. Apply one option at a time; reread the Agent's choices after a
+Model change before selecting dependent effort. Acceptance means the local ACP
+write was attempted, not that the Agent confirmed the value. Completion requires
+the matching acknowledgement and a durable option observation linking its
+request and effective tuple. Unknown or still-pending changes block dependent
+actions until reconciled; a new attempt requires owner proof of no effect and a
+fence followed by a fresh review. Access mode remains an Agent option, never a
+LouiseLM permission or Run authorization.
+
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
 has no Session target. The payload is `after_controller_id[16] | limit:u8`;

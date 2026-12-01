@@ -154,7 +154,12 @@ async fn reserve_for_send(
         Ok(records
             .into_iter()
             .filter(|record| {
-                record.outcome == ActionOutcome::Unknown
+                (record.outcome == ActionOutcome::Unknown
+                    || (record.identity.action == 13
+                        && matches!(
+                            record.outcome,
+                            ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }
+                        )))
                     && (record.identity.action != 51
                         || (record.identity.controller_id == controller
                             && record.identity.subject_id == subject))
@@ -515,7 +520,7 @@ pub(super) fn validate_independence(
         if !seen.insert(operation)
             || !unknown.iter().any(|old| {
                 old.operation_id == *operation
-                    && matches!(old.action, 3 | 4 | 9..=11)
+                    && matches!(old.action, 3 | 4 | 9..=11 | 13)
                     && (old.controller_id != request.controller_id
                         || old.subject_id != request.subject_id)
             })
@@ -531,7 +536,7 @@ async fn owner_independence(
     request: &Request,
     unknown: &[ActionIdentity],
 ) -> Result<Vec<String>, Refusal> {
-    let candidates: Vec<_> = unknown.iter().filter(|old| matches!(old.action, 3 | 4 | 9..=11)).map(|old| {
+    let candidates: Vec<_> = unknown.iter().filter(|old| matches!(old.action, 3 | 4 | 9..=11 | 13)).map(|old| {
         json!({"operation_id":old.operation_id,"controller_id":old.controller_id,"subject_id":old.subject_id})
     }).collect();
     if candidates.is_empty() {
@@ -671,7 +676,7 @@ pub(super) fn refresh_history(
         .iter()
         .enumerate()
         .filter(|(_, record)| {
-            matches!(record.identity.action, 3 | 4 | 9..=11 | 51)
+            matches!(record.identity.action, 3 | 4 | 9..=11 | 13 | 51)
                 && !matches!(
                     record.outcome,
                     ActionOutcome::Completed { .. }

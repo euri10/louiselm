@@ -249,6 +249,7 @@ fn verify_enrolled_send(path: &Path, frame: &Frame, receiver: &str) -> Result<()
             .groups
             .iter()
             .any(|group| group == "operate_sessions")
+        || (frame.request.action == 13 && !grant.scope.groups.iter().any(|group| group == "read"))
     {
         return Err(Refusal::Unauthenticated);
     }
@@ -271,6 +272,7 @@ pub(crate) fn verify_native_frame(
             | "stop_turn"
             | "stop_and_send"
             | "dispatch_replacement"
+            | "set_setting"
             | "create_session"
     ) {
         verify_enrolled_send(enrollment_path, &frame, receiver).map_err(
@@ -993,6 +995,7 @@ impl Authority {
             4 => super::validate_answer_request_shape(request).map_err(refusal)?,
             9 => super::validate_stop_request_shape(request).map_err(refusal)?,
             10 | 11 => super::validate_replacement_request_shape(request).map_err(refusal)?,
+            12 | 13 => super::validate_setting_request_shape(request).map_err(refusal)?,
             51 => super::validate_create_session_request_shape(request).map_err(refusal)?,
             52 => super::validate_prepared_list_request_shape(request).map_err(refusal)?,
             53 => super::validate_prepared_request_shape(request).map_err(refusal)?,
@@ -1042,6 +1045,8 @@ impl Authority {
                 9 => "stop_turn",
                 10 => "stop_and_send",
                 11 => "dispatch_replacement",
+                12 => "read_settings",
+                13 => "set_setting",
                 48 => "list_controllers",
                 49 => "list_sessions",
                 50 => "list_selection",
@@ -1090,12 +1095,14 @@ impl Authority {
             return Err(Refusal::Expired);
         }
         lease.sleep.check(&self.sleep_now()?)?;
-        let group = if matches!(request.action, 3..=11 | 51 | 83..=85) {
+        let group = if matches!(request.action, 3..=11 | 13 | 51 | 83..=85) {
             "operate_sessions"
         } else {
             "read"
         };
-        if !grant.scope.groups.iter().any(|value| value == group) {
+        if !grant.scope.groups.iter().any(|value| value == group)
+            || (request.action == 13 && !grant.scope.groups.iter().any(|value| value == "read"))
+        {
             return Err(Refusal::OutOfScope);
         }
         if !state.operations.insert(request.operation_id.clone()) {
@@ -1926,6 +1933,7 @@ mod tests {
                 "55".repeat(16),
                 "66".repeat(16)
             ),
+            13 => "010102".into(),
             _ => "01000000000000000c02".into(),
         };
         request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
@@ -1985,8 +1993,16 @@ mod tests {
 
     #[test]
     fn native_session_writes_check_local_enrollment_even_for_self_consistent_signed_frames() {
-        for action in [3, 4, 9, 10, 11] {
+        for action in [3, 4, 9, 10, 11, 13] {
             check_native_session_write_enrollment(action);
+        }
+    }
+
+    fn write_groups(action: u8) -> Vec<String> {
+        if action == 13 {
+            vec!["read".into(), "operate_sessions".into()]
+        } else {
+            vec!["operate_sessions".into()]
         }
     }
 
@@ -2019,7 +2035,7 @@ mod tests {
                 Scope {
                     projects: vec![root.path().to_str().unwrap().into()],
                     agents: vec!["codex".into()],
-                    groups: vec!["operate_sessions".into()],
+                    groups: write_groups(action),
                 },
                 &[],
                 now,
@@ -2038,6 +2054,7 @@ mod tests {
                 9 => "stop_turn",
                 10 => "stop_and_send",
                 11 => "dispatch_replacement",
+                13 => "set_setting",
                 _ => "answer_question",
             }
             .into(),
@@ -3332,6 +3349,10 @@ mod tests {
         );
         let permit = authority.begin_read("phone", &request, now).unwrap();
         assert_eq!(
+            authority.begin_read("phone", &signed_session_write(&grant, &lease, 13), now),
+            Err(Refusal::OutOfScope)
+        );
+        assert_eq!(
             super::super::verify_phone_control_frame(&permit.frame, &grant.receiver_identity),
             Ok(())
         );
@@ -3410,6 +3431,10 @@ mod tests {
         );
         assert_eq!(
             authority.begin_read("phone", &request, now),
+            Err(Refusal::OutOfScope)
+        );
+        assert_eq!(
+            authority.begin_read("phone", &signed_session_write(&grant, &lease, 13), now),
             Err(Refusal::OutOfScope)
         );
     }

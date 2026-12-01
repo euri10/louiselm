@@ -304,6 +304,16 @@ enum ReadResponse {
         complete: bool,
         source: HistorySource,
     },
+    SessionSettings {
+        v: u64,
+        controller_id: String,
+        subject_id: String,
+        operation_id: String,
+        revision: u64,
+        options: Vec<ReadSettingChoice>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        turn: Option<ReadTurnSettings>,
+    },
     QueueResult {
         v: u64,
         controller_id: String,
@@ -514,6 +524,38 @@ struct ReadSettings {
     model: String,
     effort: String,
     mode: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadTurnSettings {
+    id: String,
+    settings: ReadSettings,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadSettingChoice {
+    category: String,
+    name: String,
+    choices: Vec<String>,
+    selected: usize,
+}
+
+impl ReadSettingChoice {
+    fn valid(&self) -> bool {
+        let label = |value: &str| {
+            !value.is_empty() && value.len() <= 256 && !value.chars().any(|c| c.is_ascii_control())
+        };
+        let mut seen = std::collections::HashSet::new();
+        label(&self.name)
+            && (1..=50).contains(&self.choices.len())
+            && (1..=self.choices.len()).contains(&self.selected)
+            && self
+                .choices
+                .iter()
+                .all(|value| label(value) && seen.insert(value))
+    }
 }
 
 impl ReadSettings {
@@ -792,6 +834,43 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                         | "cancelling"
                         | "error"
                 )
+            {
+                return Err(Refusal::Unavailable);
+            }
+            serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
+        }
+        ReadResponse::SessionSettings {
+            v: 1,
+            controller_id,
+            subject_id,
+            operation_id,
+            revision,
+            options,
+            turn,
+        } => {
+            let mut last = 0;
+            if request.action != 12
+                || controller_id != request.controller_id
+                || subject_id != request.subject_id
+                || operation_id != request.operation_id
+                || revision == 0
+                || revision != request.expected_revision
+                || options.len() > 3
+                || turn.as_ref().is_some_and(|turn| {
+                    !matches!(fixed::<16>(&turn.id), Ok(bytes) if bytes != [0; 16])
+                        || !turn.settings.valid()
+                })
+                || !options.iter().all(|option| {
+                    let rank = match option.category.as_str() {
+                        "model" => 1,
+                        "thought_level" => 2,
+                        "mode" => 3,
+                        _ => 0,
+                    };
+                    let valid = rank > last && option.valid();
+                    last = rank;
+                    valid
+                })
             {
                 return Err(Refusal::Unavailable);
             }
@@ -1102,6 +1181,7 @@ impl ControllerRegistry {
                         | "stop_turn"
                         | "stop_and_send"
                         | "dispatch_replacement"
+                        | "set_setting"
                         | "queue_cancel"
                         | "queue_move"
                         | "queue_replace"
@@ -1127,6 +1207,7 @@ impl ControllerRegistry {
                         | "stop_turn"
                         | "stop_and_send"
                         | "dispatch_replacement"
+                        | "set_setting"
                         | "queue_cancel"
                         | "queue_move"
                         | "queue_replace"
@@ -3261,6 +3342,94 @@ mod tests {
                 Err(super::Refusal::Unavailable)
             );
         }
+    }
+
+    #[test]
+    fn setting_choices_are_bounded_ordered_and_bound_to_the_reviewed_revision() {
+        let request: super::super::Request = serde_json::from_value(json!({
+            "grant_id":"04".repeat(16), "grant_revision":1, "period_id":"05".repeat(16),
+            "receiver_identity":"06".repeat(32), "controller_id":"01".repeat(16), "subject_id":"02".repeat(16),
+            "action":12, "payload":"01", "payload_hash":"07".repeat(32),
+            "operation_id":"03".repeat(16), "expected_revision":7, "interaction":1, "signature":"3006020101020101"
+        })).unwrap();
+        let page = json!({"v":1,"type":"session_settings","controller_id":request.controller_id,
+            "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":7,
+            "options":[{"category":"model","name":"Model","choices":["A","B"],"selected":1},
+                {"category":"thought_level","name":"Effort","choices":["High"],"selected":1}]});
+        assert_eq!(
+            super::validate_read_response(&serde_json::to_vec(&page).unwrap(), &request),
+            Ok(page.clone())
+        );
+        let mut with_turn = page.clone();
+        with_turn["turn"] = json!({"id":"ab".repeat(16),"settings":{"model":"A","effort":"High","mode":"Full access"}});
+        assert_eq!(
+            super::validate_read_response(&serde_json::to_vec(&with_turn).unwrap(), &request),
+            Ok(with_turn.clone())
+        );
+        with_turn["turn"]["id"] = json!("00".repeat(16));
+        assert_eq!(
+            super::validate_read_response(&serde_json::to_vec(&with_turn).unwrap(), &request),
+            Err(super::Refusal::Unavailable)
+        );
+        for invalid in [
+            json!({"revision":8}),
+            json!({"options":[{"category":"other","name":"Hidden","choices":["A"],"selected":1}]}),
+            json!({"options":[{"category":"model","name":"M","choices":["A","A"],"selected":1}]}),
+            json!({"options":[{"category":"model","name":"M","choices":["A"],"selected":2}]}),
+            json!({"options":[{"category":"model","name":"M","choices":["x".repeat(257)],"selected":1}]}),
+            json!({"options":[{"category":"thought_level","name":"E","choices":["A"],"selected":1},
+                {"category":"model","name":"M","choices":["A"],"selected":1}]}),
+        ] {
+            let mut changed = page.clone();
+            for (key, value) in invalid.as_object().unwrap() {
+                changed[key] = value.clone();
+            }
+            assert_eq!(
+                super::validate_read_response(&serde_json::to_vec(&changed).unwrap(), &request),
+                Err(super::Refusal::Unavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn setting_requests_require_exact_nonzero_targets_revision_and_indices() {
+        use super::super::{PhoneControlError, validate_setting_request_shape};
+        let mut request: super::super::Request = serde_json::from_value(json!({
+            "grant_id":"04".repeat(16), "grant_revision":1, "period_id":"05".repeat(16),
+            "receiver_identity":"06".repeat(32), "controller_id":"01".repeat(16), "subject_id":"02".repeat(16),
+            "action":12, "payload":"01", "payload_hash":"07".repeat(32),
+            "operation_id":"03".repeat(16), "expected_revision":7, "interaction":0, "signature":"3006020101020101"
+        })).unwrap();
+        assert_eq!(validate_setting_request_shape(&request), Ok(()));
+        request.action = 13;
+        request.interaction = 1;
+        request.payload = "010132".into();
+        assert_eq!(validate_setting_request_shape(&request), Ok(()));
+        for payload in ["010000", "01010100", "010133", "010401"] {
+            request.payload = payload.into();
+            assert_eq!(
+                validate_setting_request_shape(&request),
+                Err(PhoneControlError::Malformed)
+            );
+        }
+        request.payload = "010101".into();
+        request.expected_revision = 0;
+        assert_eq!(
+            validate_setting_request_shape(&request),
+            Err(PhoneControlError::Malformed)
+        );
+        request.expected_revision = 7;
+        request.interaction = 0;
+        assert_eq!(
+            validate_setting_request_shape(&request),
+            Err(PhoneControlError::Malformed)
+        );
+        request.interaction = 1;
+        request.subject_id = "00".repeat(16);
+        assert_eq!(
+            validate_setting_request_shape(&request),
+            Err(PhoneControlError::Malformed)
+        );
     }
 
     #[test]

@@ -637,7 +637,7 @@ impl ActionEvidenceStore {
         independent: &[String],
         replacement: Option<&ReplacementLink>,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        if !matches!(identity.action, 3 | 4 | 9..=11) {
+        if !matches!(identity.action, 3 | 4 | 9..=11 | 13) {
             return Err(ActionEvidenceError::Malformed);
         }
         for operation in independent {
@@ -1376,7 +1376,7 @@ fn removable_action(action: u8) -> bool {
 
 fn blocks_prompt(record: &ActionEvidence) -> bool {
     record.outcome == ActionOutcome::Unknown
-        || (record.identity.action == 3
+        || (matches!(record.identity.action, 3 | 13)
             && matches!(
                 record.outcome,
                 ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }
@@ -1390,6 +1390,11 @@ fn blocks_session_action(record: &ActionEvidence, identity: &ActionIdentity) -> 
             && record.identity.subject_id == identity.subject_id;
     }
     record.outcome == ActionOutcome::Unknown
+        || (record.identity.action == 13
+            && matches!(
+                record.outcome,
+                ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }
+            ))
 }
 
 pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {
@@ -2018,6 +2023,71 @@ mod tests {
                 &next,
                 std::slice::from_ref(&independent.operation_id)
             ),
+            Ok(ActionReservation::New)
+        );
+    }
+
+    #[test]
+    fn accepted_setting_blocks_dependent_actions_until_native_confirmation() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("actions");
+        let store = ActionEvidenceStore::open(&directory).unwrap();
+        let setting = ActionIdentity {
+            operation_id: "11".repeat(16),
+            receiver_identity: "22".repeat(32),
+            controller_id: "33".repeat(16),
+            subject_id: "44".repeat(16),
+            action: 13,
+            payload_hash: "55".repeat(32),
+            grant_id: "66".repeat(16),
+            grant_revision: 1,
+            period_id: "77".repeat(16),
+            expected_revision: 1,
+            project: std::fs::canonicalize(root.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+            agent: "codex".into(),
+            recorded_at_ms: 1,
+        };
+        assert_eq!(
+            store.reserve_session_prompt_inner(&setting, &[]),
+            Ok(ActionReservation::New)
+        );
+        store
+            .report_fixture(
+                &setting,
+                &ActionOutcome::Accepted {
+                    evidence: "88".repeat(32),
+                },
+                2,
+            )
+            .unwrap();
+        drop(store);
+        let store = ActionEvidenceStore::open(&directory).unwrap();
+        assert_eq!(
+            store.unresolved(&setting.receiver_identity).unwrap()[0].identity,
+            setting
+        );
+        let mut next = setting.clone();
+        next.operation_id = "99".repeat(16);
+        next.action = 3;
+        assert_eq!(
+            store.reserve_session_prompt_inner(&next, &[]),
+            Err(ActionEvidenceError::Unresolved)
+        );
+        store
+            .report_fixture(
+                &setting,
+                &ActionOutcome::Completed {
+                    evidence: "aa".repeat(32),
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(
+            store.reserve_session_prompt_inner(&next, &[]),
             Ok(ActionReservation::New)
         );
     }

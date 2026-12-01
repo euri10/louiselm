@@ -377,6 +377,8 @@ pub fn verify_phone_control_frame(
             | "stop_turn"
             | "stop_and_send"
             | "dispatch_replacement"
+            | "read_settings"
+            | "set_setting"
             | "list_controllers"
             | "list_sessions"
             | "list_selection"
@@ -414,6 +416,8 @@ pub fn verify_phone_control_frame(
                 | ("stop_turn", 9)
                 | ("stop_and_send", 10)
                 | ("dispatch_replacement", 11)
+                | ("read_settings", 12)
+                | ("set_setting", 13)
                 | ("list_controllers", 48)
                 | ("list_sessions", 49)
                 | ("list_selection", 50)
@@ -454,6 +458,7 @@ impl Frame {
             5..=8 => validate_queue_request_shape(request)?,
             9 => validate_stop_request_shape(request)?,
             10 | 11 => validate_replacement_request_shape(request)?,
+            12 | 13 => validate_setting_request_shape(request)?,
             48..=50 => validate_discovery_request_shape(request)?,
             51 => validate_create_session_request_shape(request)?,
             52 => validate_prepared_list_request_shape(request)?,
@@ -475,16 +480,15 @@ impl Frame {
             _ => return Err(Unsupported),
         }
         validate_resolved_create_project(request, self.create_project.as_ref())?;
-        for number in [
-            grant.grant_revision,
-            self.period.idle_expires_at_ms,
-            self.period.absolute_expires_at_ms,
-        ] {
-            if number > MAX_INTEGER {
-                return Err(Malformed);
-            }
-        }
-        if grant.grant_revision == 0 {
+        if grant.grant_revision == 0
+            || [
+                grant.grant_revision,
+                self.period.idle_expires_at_ms,
+                self.period.absolute_expires_at_ms,
+            ]
+            .into_iter()
+            .any(|number| number > MAX_INTEGER)
+        {
             return Err(Malformed);
         }
         validate_list(&grant.projects)?;
@@ -622,6 +626,27 @@ fn validate_send_request_shape(request: &Request) -> Result<(), PhoneControlErro
         return Err(PhoneControlError::Malformed);
     }
     Ok(())
+}
+
+fn validate_setting_request_shape(request: &Request) -> Result<(), PhoneControlError> {
+    validate_common_request_shape(request)?;
+    if !matches!(request.action, 12 | 13) {
+        return Err(PhoneControlError::Unsupported);
+    }
+    if request.interaction > 1
+        || (request.action == 13 && request.interaction != 1)
+        || request.expected_revision == 0
+        || fixed::<16>(&request.controller_id)? == [0; 16]
+        || fixed::<16>(&request.subject_id)? == [0; 16]
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    let payload = decode_hex(&request.payload)?;
+    match (request.action, payload.as_slice()) {
+        (12, [1]) | (13, [1, 1..=3, 1..=50]) => Ok(()),
+        (_, [1, ..] | []) => Err(PhoneControlError::Malformed),
+        _ => Err(PhoneControlError::Unsupported),
+    }
 }
 
 fn validate_stop_request_shape(request: &Request) -> Result<(), PhoneControlError> {

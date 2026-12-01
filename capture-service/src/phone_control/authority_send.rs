@@ -220,8 +220,12 @@ impl Authority {
                 return Err(Refusal::Revoked);
             }
             let (frame, grant) = self.check_voice_request(&mut state, permit, now, now)?;
-            if !matches!(frame.request.action, 3 | 4 | 9..=11) {
+            if !matches!(frame.request.action, 3 | 4 | 9..=11 | 13) {
                 return Err(Refusal::Unsupported);
+            }
+            if frame.request.action == 13 && !grant.scope.groups.iter().any(|group| group == "read")
+            {
+                return Err(Refusal::OutOfScope);
             }
             self.check_owner_scope(&grant, project, agent)?;
             if std::fs::canonicalize(project).map_err(|_| Refusal::Unavailable)? != project {
