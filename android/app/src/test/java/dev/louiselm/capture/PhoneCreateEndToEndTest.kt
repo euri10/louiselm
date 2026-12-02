@@ -56,11 +56,16 @@ class PhoneCreateEndToEndTest {
         val keyAccess = { create: Boolean -> if (create) initialized = true; if (initialized) key else null }
         val pendingStore = PendingPhoneActionStore(app, keyAccess)
         var submitted: JSONObject? = null
+        var submittedPending: PendingPhoneAction? = null
         var receipt: PhoneActionRecord? = null
         var creates = 0
         val transport: PhoneControlTransport = { config, endpoint, body, maySend ->
+            val request = body.optJSONObject("request")
+            if (endpoint == "request" && request?.optInt("action") == 51) {
+                submittedPending = pendingStore.pending().single { it.operationId == request.getString("operation_id") }
+            }
             val result = PinnedHttps.phoneControl(config, endpoint, body, maySend)
-            if (endpoint == "request" && body.optJSONObject("request")?.optInt("action") == 51) {
+            if (endpoint == "request" && request?.optInt("action") == 51) {
                 creates++
                 submitted = JSONObject(body.toString())
                 assertTrue("creation must return its durable receipt", result is PhoneControlReply.ActionHistory)
@@ -105,7 +110,8 @@ class PhoneCreateEndToEndTest {
             drain()
             assertEquals(1, creates)
             val original = requireNotNull(receipt)
-            val pending = pendingStore.pending().single { it.operationId == original.operationId }
+            val pending = requireNotNull(submittedPending)
+            assertEquals(original.operationId, pending.operationId)
             assertEquals(original.subjectId, pending.subjectId)
             val first = desktop("inspect")
             assertEquals(1, first.getInt("count"))

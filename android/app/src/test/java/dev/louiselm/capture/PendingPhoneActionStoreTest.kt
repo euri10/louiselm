@@ -52,6 +52,12 @@ class PendingPhoneActionStoreTest {
         periodId = "07".repeat(16), expectedRevision = 2,
     )
 
+    private fun completed(action: PendingPhoneAction) = PhoneActionRecord(
+        action.operationId, action.receiverIdentity, action.controllerId, action.subjectId, action.action,
+        action.payloadHash, action.grantId, action.grantRevision, action.periodId, action.expectedRevision, 1, 2,
+        PhoneActionState.COMPLETED, "11".repeat(32), "22".repeat(32), "33".repeat(32), "11".repeat(32),
+    )
+
     private fun request(
         id: Int,
         text: String = "test instruction",
@@ -241,6 +247,62 @@ class PendingPhoneActionStoreTest {
     }
 
     @Test
+    fun retirementRejectsUnknownAndMismatchedEvidenceAndPreservesConcurrentReservations() {
+        val store = PendingPhoneActionStore(context, keys)
+        store.reserve(request(1))
+        store.reserve(request(2))
+        val original = store.pending().first()
+        val record = completed(original)
+        for (invalid in listOf(record.copy(state = PhoneActionState.UNKNOWN, evidence = "", completedEvidence = ""),
+            record.copy(payloadHash = "ff".repeat(32)), record.copy(periodId = "ff".repeat(16)), record.copy(completedEvidence = ""))) {
+            assertThrows(PendingPhoneActionStoreException::class.java) { store.retireResolved(listOf(original to invalid)) }
+        }
+        assertEquals(listOf(action(1), action(2)), store.pending())
+        assertEquals(PendingReservation.EXISTING, store.reserve(request(1)))
+        assertThrows(PendingPhoneActionStoreException::class.java) { store.reserve(request(1, text = "different")) }
+        val failing = PendingPhoneActionStore(context, keys, syncFile = { throw IOException("injected sync failure") })
+        assertThrows(PendingPhoneActionStoreException::class.java) { failing.retireResolved(listOf(original to record)) }
+        assertEquals(listOf(action(1), action(2)), store.pending())
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val retired = pool.submit<List<PendingPhoneAction>> {
+                PendingPhoneActionStore(context, keys).retireResolved(listOf(original to record))
+            }
+            val reserved = pool.submit<PendingReservation> { PendingPhoneActionStore(context, keys).reserve(request(3)) }
+            retired.get()
+            assertEquals(PendingReservation.NEW, reserved.get())
+            assertEquals(setOf(action(2), action(3)), PendingPhoneActionStore(context, keys).pending().toSet())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun interruptedRetirementKeepsUnresolvedIdentityUnavailableUntilSynced() {
+        val store = PendingPhoneActionStore(context, keys)
+        store.reserve(request(1))
+        store.reserve(request(2))
+        val original = store.pending().first()
+        var calls = 0
+        var failAfterRename = true
+        val syncDirectory: (File) -> Unit = { directory ->
+            calls++
+            if (failAfterRename && calls >= 2) throw IOException("injected directory sync failure")
+            syncPendingDirectory(directory)
+        }
+        val interrupted = PendingPhoneActionStore(context, keys, syncDirectory = syncDirectory)
+        assertThrows(PendingPhoneActionStoreException::class.java) {
+            interrupted.retireResolved(listOf(original to completed(original)))
+        }
+        assertThrows(PendingPhoneActionStoreException::class.java) { interrupted.pending() }
+        failAfterRename = false
+        val reopened = PendingPhoneActionStore(context, keys, syncDirectory = syncDirectory)
+        assertEquals(listOf(action(2)), reopened.pending())
+        assertEquals(PendingReservation.EXISTING, reopened.reserve(request(2)))
+        assertThrows(PendingPhoneActionStoreException::class.java) { reopened.reserve(request(2, text = "changed")) }
+    }
+
+    @Test
     fun failedPublicationNeverReturnsAReservation() {
         PendingPhoneActionStore(context, keys).reserve(request(1))
         val prior = snapshot.readBytes().toList()
@@ -333,5 +395,11 @@ class PendingPhoneActionStoreTest {
             .also { assertEquals(PendingPhoneActionFailure.LIMIT, it.reason) }
         assertEquals(encrypted.toList(), snapshot.readBytes().toList())
         assertEquals(4096, store.pending().size)
+        val proven = store.pending().first()
+        store.retireResolved(listOf(proven to completed(proven)))
+        assertEquals(PendingReservation.NEW, PendingPhoneActionStore(context, keys).reserve(request(254)))
+        val reopened = PendingPhoneActionStore(context, keys).pending()
+        assertEquals(4096, reopened.size)
+        assertFalse(reopened.contains(proven))
     }
 }

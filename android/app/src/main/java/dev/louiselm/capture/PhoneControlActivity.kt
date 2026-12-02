@@ -2502,16 +2502,18 @@ class PhoneControlActivity : Activity() {
 
     private fun active(token: Long): Boolean = generation.get() == token && !isDestroyed && !isFinishing && deviceUsable()
 
-    private fun sendDigest(): String? = try {
-            val source = draftSource
-            if (sendInput.text.isEmpty() || source == null) null else phoneControlHex(
-                MessageDigest.getInstance("SHA-256").digest(phoneControlSendPayload(draftSendText(
-                    PhoneDraft(source, sendInput.text.toString(), draftContexts[source.receiver to source.target].orEmpty()),
-                ))),
-            )
-        } catch (_: IllegalArgumentException) {
-            null
-        }
+    private fun sendDigest(): String? {
+        val source = draftSource ?: return null
+        return draftDigest(PhoneDraft(source, sendInput.text.toString(), draftContexts[source.receiver to source.target].orEmpty()))
+    }
+
+    private fun draftDigest(draft: PhoneDraft): String? = try {
+        if (draft.text.isEmpty()) null else phoneControlHex(
+            MessageDigest.getInstance("SHA-256").digest(phoneControlSendPayload(draftSendText(draft))),
+        )
+    } catch (_: IllegalArgumentException) {
+        null
+    }
 
     private fun relatedPendingActions(): List<PendingPhoneAction> {
         val selected = target
@@ -3245,19 +3247,29 @@ class PhoneControlActivity : Activity() {
         val binding = pairing.binding() ?: return
         val token = generation.get()
         val prior = actionEvidence.toMap()
+        val reviewed = reviewedFences.toSet()
         val cursor = reconciliationCursor
         val selectedTarget = target
+        val viewedPage = sessionPage.takeUnless { showingOffline }
+        val activeReplacement = replacementFlight?.operationId
         val waitingSetting = if (selectedTarget != null && viewingSetting(selectedTarget)) {
             relatedSettings().firstOrNull { prior[it.operationId]?.state == PhoneActionState.ACCEPTED }?.operationId
         } else null
         val local = draftPeriod
         val draftToken = draftGeneration.get()
         val mutation = draftMutation.get()
-        val eligible = if (local != null && draftsReady && !savingDraft && dirtyDrafts.isEmpty() && discardingDraft == null) {
+        val inspectDrafts = local != null && draftsReady && !draftsDamaged && !savingDraft && draftSaveNotice == null &&
+            dirtyDrafts.isEmpty() && discardingDraft == null
+        val eligible = if (inspectDrafts) {
             savedDrafts.filter { (key, value) -> drafts[key] == value.text && draftContexts[key].orEmpty() == value.context }
                 .mapKeys { (_, value) -> draftStore.id(value.source) }.mapValues { it.value.source.receiver to it.value.source.target }
         } else emptyMap()
+        val presentDraftIds = if (inspectDrafts) {
+            (savedDrafts.values.map { it.source } + draftSources.values).map(draftStore::id).toSet()
+        } else emptySet()
+        val savedWork = if (inspectDrafts) savedDrafts.values.toList() else emptyList()
         networkExecutor.execute {
+            val savedDigests = savedWork.mapNotNull(::draftDigest).toSet()
             val mayContinue = {
                 foreground && active(token) && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
@@ -3290,14 +3302,25 @@ class PhoneControlActivity : Activity() {
             }
             val consumed = mutableListOf<Pair<String, PhoneControlTarget>>()
             val cleanup = mutableMapOf<String, Boolean>()
-            if (failure == null && local != null) {
+            val resolved = mutableListOf<Pair<PendingPhoneAction, PhoneActionRecord>>()
+            val known = prior.toMutableMap().apply { records.forEach { put(it.operationId, it) } }
+            fun newerOutcome(action: PendingPhoneAction, record: PhoneActionRecord, state: PhoneActionState,
+                matches: (PendingPhoneAction) -> Boolean): Boolean =
+                pending.orEmpty().any { other ->
+                    val later = known[other.operationId]
+                    other.operationId != action.operationId && matches(other) && later?.state == state &&
+                        (later.updatedAtMs > record.updatedAtMs || later.updatedAtMs == record.updatedAtMs && other.operationId > action.operationId)
+                }
+            if (failure == null && local != null && inspectDrafts) {
                 for (record in records) {
                     if (record.state != PhoneActionState.COMPLETED || record.completedEvidence.isEmpty()) continue
-                    val submitted = pending.orEmpty().firstOrNull { it.operationId == record.operationId }?.draft ?: continue
-                    val key = eligible[submitted.id] ?: continue
+                    val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
+                    val submitted = action.draft ?: continue
+                    val key = eligible[submitted.id]
+                    if (key == null && submitted.id in presentDraftIds) continue
                     val result = offlineResult {
                         val secret = local.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                        PhoneControlResult.Value(draftStore.consume(submitted, secret) {
+                        PhoneControlResult.Value(draftStore.settle(submitted, secret) {
                             mayContinue() && local.isActive(SystemClock.elapsedRealtime()) && draftGeneration.get() == draftToken &&
                                 draftMutation.get() == mutation
                         })
@@ -3305,13 +3328,90 @@ class PhoneControlActivity : Activity() {
                     when (result) {
                         is PhoneControlResult.Value -> {
                             cleanup[submitted.id] = true
-                            if (result.value) consumed.add(key)
+                            if (result.value in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING)) {
+                                if (key != null) consumed.add(key)
+                            }
+                            // Keep the latest confirmation for the Send UI and its matching-text guard.
+                            // Older confirmed Sends can be retired once no saved draft matches them.
+                            if (result.value in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING, PhoneDraftSettlement.DIFFERENT) &&
+                                action.payloadHash !in savedDigests && newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
+                                    other.action == 3 && other.receiverIdentity == action.receiverIdentity
+                                }) {
+                                resolved.add(action to record)
+                            }
                         }
                         is PhoneControlResult.Failure -> cleanup[submitted.id] = false
                     }
                 }
             }
-            val result = PhoneReconciliation(pending, records, selected.lastOrNull()?.operationId, failure, consumed, cleanup)
+            if (failure == null) {
+                for (action in pending.orEmpty()) {
+                    val record = prior[action.operationId] ?: continue
+                    if (action.operationId in reviewed && record.state == PhoneActionState.FENCED_NO_EFFECT) {
+                        resolved.add(action to record)
+                    }
+                }
+                val otherPages = mutableMapOf<PhoneControlTarget, PhoneControlReply.SessionPage?>()
+                for (record in records) {
+                    if (record.state == PhoneActionState.REMOVED) {
+                        val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
+                        if (action.action == 3 && newerOutcome(action, record, PhoneActionState.REMOVED) { other ->
+                                other.action == 3 && other.receiverIdentity == action.receiverIdentity
+                            }) resolved.add(action to record)
+                        continue
+                    }
+                    if (record.state != PhoneActionState.COMPLETED || record.completedEvidence.isEmpty()) continue
+                    val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
+                    if (action.draft != null) continue
+                    val actionTarget = PhoneControlTarget(action.controllerId, action.subjectId)
+                    val page = if (selectedTarget == actionTarget) viewedPage else if (action.action in 4..11 && mayContinue()) {
+                        if (!otherPages.containsKey(actionTarget)) {
+                            when (val read = client.readSession(current, actionTarget, SystemClock.elapsedRealtime(),
+                                limit = 1, interaction = false, maySend = mayContinue)) {
+                                is PhoneControlResult.Value -> otherPages[actionTarget] = read.value
+                                is PhoneControlResult.Failure -> {
+                                    otherPages[actionTarget] = null
+                                    if (read.outcome in setOf(PhoneControlOutcome.EXPIRED, PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED)) {
+                                        failure = read.outcome
+                                    }
+                                }
+                            }
+                        }
+                        otherPages[actionTarget]
+                    } else null
+                    if (failure != null) break
+                    val exactPage = page?.takeIf {
+                        it.controllerId == action.controllerId && it.subjectId == action.subjectId
+                    }
+                    val obsolete = when (action.action) {
+                        3 -> inspectDrafts && action.payloadHash !in savedDigests &&
+                            newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
+                                other.action == 3 && other.receiverIdentity == action.receiverIdentity
+                            }
+                        4 -> exactPage != null && exactPage.revision > action.expectedRevision
+                        in 5..8 -> exactPage?.queue?.revision?.let { it > action.expectedRevision } == true
+                        9 -> exactPage != null && exactPage.revision > action.expectedRevision &&
+                            listOfNotNull(exactPage.stopTurnId, exactPage.queue?.replacement?.targetTurnId).none { stopDigest(it) == action.payloadHash }
+                        10, 11 -> exactPage != null && exactPage.revision > action.expectedRevision && exactPage.queue != null &&
+                            !exactPage.queue.uncertain && exactPage.queue.replacement == null && activeReplacement != action.operationId
+                        13 -> selectedTarget != actionTarget || newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
+                            other.action == 13 && other.receiverIdentity == action.receiverIdentity &&
+                                other.controllerId == action.controllerId && other.subjectId == action.subjectId
+                        }
+                        51 -> exactPage != null || newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
+                            other.action == 51 && other.receiverIdentity == action.receiverIdentity && other.controllerId == action.controllerId
+                        }
+                        else -> false
+                    }
+                    if (obsolete) resolved.add(action to record)
+                }
+            }
+            val remaining = try {
+                if (failure == null && resolved.isNotEmpty()) pendingActionsStore.retireResolved(resolved) else pending
+            } catch (_: PendingPhoneActionStoreException) {
+                null
+            }
+            val result = PhoneReconciliation(remaining, records, selected.lastOrNull()?.operationId, failure, consumed, cleanup)
             runOnUiThread {
                 if (!foreground || !active(token) || period !== current || pairing.binding() != binding ||
                     !current.isActive(SystemClock.elapsedRealtime())) {
@@ -3327,7 +3427,10 @@ class PhoneControlActivity : Activity() {
                 if (result.pending != null) {
                     pendingActions = result.pending
                     reconciliationCursor = result.nextAfter
-                    for (record in result.records) actionEvidence[record.operationId] = record
+                    val retained = result.pending.map { it.operationId }.toSet()
+                    actionEvidence.keys.retainAll(retained)
+                    reviewedFences.retainAll(retained)
+                    for (record in result.records) if (record.operationId in retained) actionEvidence[record.operationId] = record
                 }
                 val confirmedSetting = relatedSettings().any {
                     prior[it.operationId]?.state != PhoneActionState.COMPLETED &&

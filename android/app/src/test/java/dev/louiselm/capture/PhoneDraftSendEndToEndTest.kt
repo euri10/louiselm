@@ -91,6 +91,7 @@ class PhoneDraftSendEndToEndTest {
         var chosenRow = ""
         val observedStates = mutableListOf<String>()
         val payloads = mutableListOf<String>()
+        val operations = mutableListOf<String>()
         val transport: PhoneControlTransport = { pairing, endpoint, body, maySend ->
             assertFalse(Looper.getMainLooper().thread == Thread.currentThread())
             val reply = PinnedHttps.phoneControl(pairing, endpoint, body, maySend)
@@ -99,6 +100,7 @@ class PhoneDraftSendEndToEndTest {
             val request = body.optJSONObject("request")
             if (endpoint == "request" && request?.optInt("action") == 3) {
                 posts++
+                operations.add(request.getString("operation_id"))
                 val payload = phoneControlHex(request.getString("payload"))
                 assertEquals(1, payload.first().toInt())
                 payloads.add(payload.copyOfRange(1, payload.size).toString(Charsets.UTF_8))
@@ -282,7 +284,11 @@ class PhoneDraftSendEndToEndTest {
             ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
             drain3()
             assertTrue(store.list(secret).drafts.isEmpty())
-            assertEquals(3, PendingPhoneActionStore(app, keyAccess).pending().size)
+            val retained = PendingPhoneActionStore(app, keyAccess).pending().map { it.operationId }.toSet()
+            assertEquals(3, operations.toSet().size)
+            assertFalse(operations[0] in retained) // Its completed draft was durably consumed.
+            assertTrue(operations[2] in retained) // The final delivery remains unknown.
+            assertTrue(retained.all { it == operations[1] || it == operations[2] })
             assertTrue(recording.audio.readBytes().contentEquals(audio))
         } finally {
             finalScreen.close()

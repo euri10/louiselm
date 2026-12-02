@@ -94,6 +94,40 @@ internal class PendingPhoneActionStore(
         load() ?: emptyList()
     }
 
+    /** Retire exact owner evidence after draft settlement or the operator's fenced-action review. */
+    fun retireResolved(resolved: List<Pair<PendingPhoneAction, PhoneActionRecord>>): List<PendingPhoneAction> = synchronized(lock) {
+        val actions = load() ?: throw PendingPhoneActionStoreException(PendingPhoneActionFailure.UNAVAILABLE)
+        val retired = mutableSetOf<PendingPhoneAction>()
+        for ((action, record) in resolved) {
+            val terminal = when (record.state) {
+                PhoneActionState.COMPLETED -> record.completedEvidence.isNotEmpty() && record.evidence == record.completedEvidence
+                PhoneActionState.FENCED_NO_EFFECT -> record.evidence.isNotEmpty() && record.acceptedEvidence.isEmpty() &&
+                    record.dispatchedEvidence.isEmpty() && record.completedEvidence.isEmpty()
+                PhoneActionState.REMOVED -> action.action == 3 && record.evidence.isNotEmpty() && record.acceptedEvidence.isNotEmpty() &&
+                    record.dispatchedEvidence.isEmpty() && record.completedEvidence.isEmpty()
+                else -> false
+            }
+            val valid = terminal && record.operationId == action.operationId &&
+                record.receiverIdentity == action.receiverIdentity && record.controllerId == action.controllerId &&
+                record.subjectId == action.subjectId && record.action == action.action && record.payloadHash == action.payloadHash &&
+                record.grantId == action.grantId && record.grantRevision == action.grantRevision && record.periodId == action.periodId &&
+                record.expectedRevision == action.expectedRevision
+            if (!valid) throw PendingPhoneActionStoreException(PendingPhoneActionFailure.CONFLICT)
+            try {
+                listOf(record.evidence, record.acceptedEvidence, record.dispatchedEvidence, record.completedEvidence)
+                    .filter { it.isNotEmpty() }.forEach { phoneControlHex(it, 32) }
+            } catch (_: IllegalArgumentException) {
+                throw PendingPhoneActionStoreException(PendingPhoneActionFailure.MALFORMED)
+            }
+            val current = actions.firstOrNull { it.operationId == action.operationId }
+            if (current != null && current != action) throw PendingPhoneActionStoreException(PendingPhoneActionFailure.CONFLICT)
+            if (current != null) retired.add(action)
+        }
+        val remaining = actions.filterNot { it in retired }
+        if (retired.isNotEmpty()) save(remaining)
+        remaining
+    }
+
     private fun load(): List<PendingPhoneAction>? {
         try {
             val currentKey = key(false)

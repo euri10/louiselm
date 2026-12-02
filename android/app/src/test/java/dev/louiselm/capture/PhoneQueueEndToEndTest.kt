@@ -62,13 +62,18 @@ class PhoneQueueEndToEndTest {
         var initialized = false
         val store = PendingPhoneActionStore(app, key = { create -> if (create) initialized = true; if (initialized) key else null })
         val writes = mutableListOf<Pair<Int, Long>>()
+        val controlActions = mutableListOf<PendingPhoneAction>()
         var originalSend: JSONObject? = null
         val originalControls = mutableMapOf<String, JSONObject>()
         val originalOwners = mutableMapOf<String, JSONObject>()
         val transport: PhoneControlTransport = { config, endpoint, body, maySend ->
             val request = body.optJSONObject("request")
             val action = request?.optInt("action") ?: 0
-            if (endpoint == "request" && action in 5..8) writes.add(action to requireNotNull(request).getLong("expected_revision"))
+            if (endpoint == "request" && action in 5..8) {
+                val control = requireNotNull(request)
+                writes.add(action to control.getLong("expected_revision"))
+                controlActions.add(store.pending().single { it.operationId == control.getString("operation_id") })
+            }
             if (endpoint == "request" && action in 5..8) originalControls[requireNotNull(request).getString("operation_id")] = JSONObject(body.toString())
             if (endpoint == "request" && action in setOf(4, 9, 10, 11, 51)) originalOwners[requireNotNull(request).getString("operation_id")] = JSONObject(body.toString())
             if (endpoint == "request" && action == 3) originalSend = JSONObject(body.toString())
@@ -158,8 +163,9 @@ class PhoneQueueEndToEndTest {
             settle()
             assertEquals(listOf(6, 7, 5, 8), writes.map { it.first })
             assertEquals(revision, writes.last().second)
-            assertEquals(listOf(5, 6, 7, 8), store.pending().map { it.action }.sorted())
-            assertEquals(4, store.pending().map { it.operationId }.toSet().size)
+            assertEquals(listOf(5, 6, 7, 8), controlActions.map { it.action }.sorted())
+            assertEquals(4, controlActions.map { it.operationId }.toSet().size)
+            assertTrue(store.pending().all { pending -> controlActions.any { it.operationId == pending.operationId } })
             val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
             val current = background {
                 (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
@@ -224,7 +230,7 @@ class PhoneQueueEndToEndTest {
                 val code = cleanup(action.operationId).getString("code")
                 assertTrue(code == "not_completed" || code == "unsupported")
             }
-            val controls = store.pending().filter { it.action in 5..8 }
+            val controls = controlActions.toList()
             val deferredControl = controls.last()
             for (control in controls.dropLast(1)) {
                 val before = background {
@@ -419,6 +425,7 @@ class PhoneQueueEndToEndTest {
             (protected + listOf(replacement.pending, dispatched.pending, stop.pending)).forEach { pending ->
                 val record = history(pending)
                 val item = JSONObject().put("operation_id", record.operationId).put("action", record.action)
+                    .put("period_id", record.periodId)
                     .put("state", record.state.name.lowercase()).put("evidence", record.evidence)
                     .put("accepted_evidence", record.acceptedEvidence).put("dispatched_evidence", record.dispatchedEvidence)
                     .put("completed_evidence", record.completedEvidence)

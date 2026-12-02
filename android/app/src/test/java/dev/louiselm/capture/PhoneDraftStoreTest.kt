@@ -1,8 +1,10 @@
 package dev.louiselm.capture
 
+import java.io.IOException
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,16 +39,19 @@ class PhoneDraftStoreTest {
         val store = PhoneDraftStore(root)
         assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
         val reference = PhoneSubmittedDraft(store.id(source), requireNotNull(store.revision(original, key)))
-        assertFalse(store.consume(reference, key) { false })
+        assertEquals(PhoneDraftSettlement.CANCELLED, store.settle(reference, key) { false })
         val newer = original.copy(text = "reviewed and edited")
         assertEquals(PhoneDraftSave.SAVED, store.save(newer, key) { true })
-        assertFalse(PhoneDraftStore(root).consume(reference, key) { true })
+        assertEquals(PhoneDraftSettlement.DIFFERENT, PhoneDraftStore(root).settle(reference, key) { true })
         assertEquals(newer, store.list(key).drafts.single())
         assertTrue(store.discard(source, key) { true })
+        assertEquals(PhoneDraftSettlement.MISSING, store.settle(reference, key) { true })
+        val uninitialized = PhoneDraftStore(temporary.newFolder())
+        assertThrows(IOException::class.java) { uninitialized.settle(reference, key) { true } }
         assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
-        assertFalse(store.consume(reference, key) { true })
+        assertEquals(PhoneDraftSettlement.DIFFERENT, store.settle(reference, key) { true })
         val replacement = PhoneSubmittedDraft(store.id(source), requireNotNull(store.revision(original, key)))
-        assertTrue(store.consume(replacement, key) { true })
+        assertEquals(PhoneDraftSettlement.CONSUMED, store.settle(replacement, key) { true })
         assertTrue(store.list(key).drafts.isEmpty())
     }
 

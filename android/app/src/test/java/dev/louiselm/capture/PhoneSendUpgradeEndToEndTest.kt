@@ -79,6 +79,7 @@ class PhoneSendUpgradeEndToEndTest {
         assertFalse(snapshot.exists())
         var enabled = false
         var posted = 0
+        var submittedAction: PendingPhoneAction? = null
         var chosenRow = ""
         val unavailableHistory = mutableSetOf<String>()
         val support = mutableListOf<Boolean?>()
@@ -99,7 +100,7 @@ class PhoneSendUpgradeEndToEndTest {
                 for (field in listOf("controller_id", "subject_id")) {
                     assertTrue("signed Send must target the selected row", chosenRow.contains(request.getString(field)))
                 }
-                assertEquals(1, pendingStore().pending().count { it.operationId == record.operationId })
+                submittedAction = pendingStore().pending().single { it.operationId == record.operationId }
             }
             if (enabled && request?.optInt("action") == 2 && reply is PhoneControlReply.Failure &&
                 reply.outcome == PhoneControlOutcome.UNAVAILABLE) {
@@ -254,10 +255,25 @@ class PhoneSendUpgradeEndToEndTest {
             assertEquals(text, submitted.text)
             val reference = PhoneSubmittedDraft(drafts.id(submitted.source), requireNotNull(drafts.revision(submitted, key)))
             send.performClick(); drain()
-            val action = pendingStore().pending().single { it.operationId !in oldIds }
+            val action = requireNotNull(submittedAction)
             assertEquals("the Send owns the exact reviewed draft revision", reference, action.draft)
             val evidence = ReflectionHelpers.getField<Map<String, PhoneActionRecord>>(activity, "actionEvidence")[action.operationId]
-            if (evidence?.state == PhoneActionState.COMPLETED && evidence.completedEvidence.isNotEmpty()) {
+            val retired = pendingStore().pending().none { it.operationId == action.operationId }
+            if (retired) {
+                val client = ReflectionHelpers.getField<PhoneControlClient>(activity, "client")
+                val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+                val worker = Executors.newSingleThreadExecutor()
+                val history = try {
+                    worker.submit<PhoneControlResult<PhoneActionRecord>> {
+                        client.readActionHistory(period, action, SystemClock.elapsedRealtime()) { true }
+                    }.get(30, TimeUnit.SECONDS)
+                } finally {
+                    worker.shutdownNow()
+                }
+                assertEquals(PhoneActionState.COMPLETED, (history as PhoneControlResult.Value).value.state)
+            }
+            if (retired ||
+                evidence?.state == PhoneActionState.COMPLETED && evidence.completedEvidence.isNotEmpty()) {
                 assertEquals("completed draft is consumed", "", input.text.toString())
                 assertFalse(drafts.list(key).drafts.any { it.source == submitted.source })
             } else {
@@ -281,7 +297,7 @@ class PhoneSendUpgradeEndToEndTest {
         assertEquals(1, posted)
         val after = pendingStore().pending()
         assertTrue("new Send must retain both older identities", after.containsAll(original))
-        assertEquals(3, after.size)
+        assertTrue(after.all { it in original || it.operationId == requireNotNull(submittedAction).operationId })
         screen { activity, drain, controls ->
             button(activity, controls, R.string.phone_draft_unlock).performClick(); drain()
             controls().filterIsInstance<Button>().single {

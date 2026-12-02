@@ -7,6 +7,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
@@ -22,6 +23,7 @@ internal data class PhoneDraftSelection(val source: PhoneOfflineSource, val page
 internal data class PhoneDraft(val source: PhoneOfflineSource, val text: String, val context: List<PhoneDraftSelection>)
 internal data class PhoneDraftListing(val drafts: List<PhoneDraft>, val damaged: List<String>)
 internal enum class PhoneDraftSave { SAVED, BYTE_LIMIT, COUNT_LIMIT, DAMAGED, CANCELLED, INVALID, CONFLICT }
+internal enum class PhoneDraftSettlement { CONSUMED, MISSING, DIFFERENT, CANCELLED }
 
 /** Separate encrypted phone work. Call on a background thread with the locally unlocked draft key. */
 internal class PhoneDraftStore(private val root: File) {
@@ -146,18 +148,31 @@ internal class PhoneDraftStore(private val root: File) {
         true
     }
 
-    /** Consume only the ciphertext version bound to a natively confirmed Send. */
-    fun consume(submitted: PhoneSubmittedDraft, key: SecretKey, mayCommit: () -> Boolean): Boolean = locked {
+    /** Consume only the confirmed version, or prove that it is absent or has changed. */
+    fun settle(submitted: PhoneSubmittedDraft, key: SecretKey, mayCommit: () -> Boolean): PhoneDraftSettlement = locked {
         phoneControlHex(submitted.id, 32)
         phoneControlHex(submitted.revision, 32)
         val file = File(root, "${submitted.id}.draft")
-        if (!file.exists()) return@locked false
+        if (!file.exists()) {
+            if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) throw IOException("invalid draft path")
+            if (!mayCommit()) return@locked PhoneDraftSettlement.CANCELLED
+            if (!keyMatches(key, false)) throw IOException("draft key changed")
+            syncPendingDirectory(root)
+            return@locked PhoneDraftSettlement.MISSING
+        }
         if (!keyMatches(key, false)) throw IOException("draft key changed")
         read(file, key)
         val revision = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(readCiphertext(file)))
-        if (revision != submitted.revision || !mayCommit()) return@locked false
+        if (revision != submitted.revision) {
+            if (!mayCommit()) return@locked PhoneDraftSettlement.CANCELLED
+            syncPendingDirectory(root)
+            return@locked PhoneDraftSettlement.DIFFERENT
+        }
+        if (!mayCommit()) return@locked PhoneDraftSettlement.CANCELLED
         if (!file.delete()) throw IOException("draft could not be consumed")
-        true
+        // The pending identity may be retired only after this deletion survives a crash.
+        syncPendingDirectory(root)
+        PhoneDraftSettlement.CONSUMED
     }
 
     /** A newly created wrapped key may replace a loss fence only after all old records are gone. */
