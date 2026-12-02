@@ -305,6 +305,7 @@ async fn personal_android_changes_the_session_queue() {
         let actual = super::history_record(&record);
         for field in [
             "operation_id",
+            "period_id",
             "action",
             "state",
             "evidence",

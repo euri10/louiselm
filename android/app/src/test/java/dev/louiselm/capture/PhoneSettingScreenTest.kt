@@ -170,7 +170,7 @@ class SettingScreenClient {
         val state = if (pending.action == 13) SettingScreenState.state else PhoneActionState.COMPLETED
         val completed = state == PhoneActionState.COMPLETED
         return PhoneActionRecord(pending.operationId, pending.receiverIdentity, pending.controllerId, pending.subjectId,
-            pending.action, pending.payloadHash, pending.grantId, pending.grantRevision, pending.expectedRevision, 1, 2,
+            pending.action, pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId, pending.expectedRevision, 1, 2,
             state, "cd".repeat(32), "cd".repeat(32), "", if (completed) "cd".repeat(32) else "")
     }
 }

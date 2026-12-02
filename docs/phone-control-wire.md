@@ -740,11 +740,13 @@ Restart at the first page to discover records added before a prior cursor.
 
 `ActionRecord` is the closed object `{operation_id:hex16,receiver_identity:hex32,
 controller_id:hex16,subject_id:hex16,action:integer,payload_hash:hex32,
-grant_id:hex16,grant_revision:integer,expected_revision:integer,
+grant_id:hex16,grant_revision:integer,period_id:hex16,expected_revision:integer,
 recorded_at_ms:integer,updated_at_ms:integer,state:string,
 evidence:hex32-or-empty-string,accepted_evidence:hex32-or-empty-string,
 dispatched_evidence:hex32-or-empty-string,completed_evidence:hex32-or-empty-string}`.
-Its operation ID is the original write.
+Its operation and period IDs are those of the original write, not the current
+history read. A phone compares both with its pending identity before using the
+outcome.
 State is `unknown`, `accepted`, `queued`, `dispatched`, `completed`, `removed`, `rejected`,
 `fenced_no_effect`, or `details_removed`. Empty evidence is used for `unknown`
 and `details_removed`; the other states carry the native owner's

@@ -86,7 +86,7 @@ class PhoneControlReplyTest {
     @Test
     fun queueAdmissionIsDistinctFromAgentCompletion() {
         val evidence = "05".repeat(32)
-        val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"06".repeat(32)}","grant_id":"${"07".repeat(16)}","grant_revision":1,"expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"queued","evidence":"$evidence","accepted_evidence":"$evidence","dispatched_evidence":"","completed_evidence":""}}"""
+        val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"06".repeat(32)}","grant_id":"${"07".repeat(16)}","grant_revision":1,"period_id":"${"09".repeat(16)}","expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"queued","evidence":"$evidence","accepted_evidence":"$evidence","dispatched_evidence":"","completed_evidence":""}}"""
         assertEquals(PhoneActionState.QUEUED, (parse(response) as PhoneControlReply.ActionHistory).record.state)
         assertTrue(parse(response.replace("\"action\":3", "\"action\":10")) is PhoneControlReply.Failure)
     }
@@ -95,7 +95,7 @@ class PhoneControlReplyTest {
     fun removedQueueEntryKeepsAdmissionEvidenceWithoutClaimingDispatch() {
         val admitted = "05".repeat(32)
         val removed = "06".repeat(32)
-        val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"07".repeat(32)}","grant_id":"${"08".repeat(16)}","grant_revision":1,"expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"removed","evidence":"$removed","accepted_evidence":"$admitted","dispatched_evidence":"","completed_evidence":""}}"""
+        val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"07".repeat(32)}","grant_id":"${"08".repeat(16)}","grant_revision":1,"period_id":"${"09".repeat(16)}","expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"removed","evidence":"$removed","accepted_evidence":"$admitted","dispatched_evidence":"","completed_evidence":""}}"""
         assertEquals("REMOVED", (parse(response) as PhoneControlReply.ActionHistory).record.state.name)
         assertTrue(parse(response.replace("\"action\":3", "\"action\":4")) is PhoneControlReply.Failure)
         assertTrue(parse(response.replace("\"dispatched_evidence\":\"\"", "\"dispatched_evidence\":\"$removed\"")) is PhoneControlReply.Failure)
@@ -110,7 +110,7 @@ class PhoneControlReplyTest {
         val hash = phoneControlHex(java.security.MessageDigest.getInstance("SHA-256")
             .digest(phoneControlReplacementDispatchPayload(target, entry, original)))
         val evidence = "05".repeat(32)
-        val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":11,"payload_hash":"$hash","grant_id":"${"07".repeat(16)}","grant_revision":1,"expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"dispatched","evidence":"$evidence","accepted_evidence":"","dispatched_evidence":"$evidence","completed_evidence":"","replacement":{"target_turn_id":"$target","entry_id":"$entry","original_operation_id":"$original"}}}"""
+        val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":11,"payload_hash":"$hash","grant_id":"${"07".repeat(16)}","grant_revision":1,"period_id":"${"09".repeat(16)}","expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"dispatched","evidence":"$evidence","accepted_evidence":"","dispatched_evidence":"$evidence","completed_evidence":"","replacement":{"target_turn_id":"$target","entry_id":"$entry","original_operation_id":"$original"}}}"""
         val link = requireNotNull((parse(response) as PhoneControlReply.ActionHistory).record.replacement)
         assertEquals(target, link.targetTurnId)
         assertEquals(entry, link.entryId)

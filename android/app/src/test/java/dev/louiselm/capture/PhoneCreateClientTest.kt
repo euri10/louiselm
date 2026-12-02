@@ -63,7 +63,8 @@ class PhoneCreateClientTest {
             })
             val record = PhoneActionRecord(retained.operationId, grant.receiverIdentity, controller,
                 if (calls == 1) "55".repeat(16) else retained.subjectId, 51, retained.payloadHash,
-                grant.grantId, grant.revision, 0, 1, 2, PhoneActionState.ACCEPTED, "66".repeat(32),
+                grant.grantId, grant.revision, if (calls == 2) "ee".repeat(16) else retained.periodId, 0, 1, 2,
+                PhoneActionState.ACCEPTED, "66".repeat(32),
                 "66".repeat(32), "", "")
             PhoneControlReply.ActionHistory(retained.operationId, record)
         }
@@ -73,8 +74,11 @@ class PhoneCreateClientTest {
         assertEquals(store.pending(), PendingPhoneActionStore(context, key).pending())
         val second = client.createSession(period, controller, project, "mock", store, 100) { true }
         assertTrue(second is PhoneControlResult.Value)
-        assertEquals(PhoneActionState.ACCEPTED, (second as PhoneControlResult.Value).value.record?.state)
+        assertEquals(PhoneControlOutcome.UNAVAILABLE, (second as PhoneControlResult.Value).value.outcome)
+        val third = client.createSession(period, controller, project, "mock", store, 100) { true }
+        assertTrue(third is PhoneControlResult.Value)
+        assertEquals(PhoneActionState.ACCEPTED, (third as PhoneControlResult.Value).value.record?.state)
         assertNotEquals(first.value.pending.subjectId, second.value.pending.subjectId)
-        assertEquals(2, calls)
+        assertEquals(3, calls)
     }
 }

@@ -12,9 +12,17 @@ import org.robolectric.annotation.Config
 @Config(sdk = [30])
 class PhoneControlHistoryReplyTest {
     private val operation = "01".repeat(16)
-    private val record = """{"operation_id":"$operation","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"05".repeat(32)}","grant_id":"${"06".repeat(16)}","grant_revision":1,"expected_revision":2,"recorded_at_ms":100,"updated_at_ms":101,"state":"unknown","evidence":"","accepted_evidence":"","dispatched_evidence":"","completed_evidence":""}"""
+    private val originalPeriod = "08".repeat(16)
+    private val record = """{"operation_id":"$operation","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"05".repeat(32)}","grant_id":"${"06".repeat(16)}","grant_revision":1,"period_id":"$originalPeriod","expected_revision":2,"recorded_at_ms":100,"updated_at_ms":101,"state":"unknown","evidence":"","accepted_evidence":"","dispatched_evidence":"","completed_evidence":""}"""
 
     private fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
+
+    @Test
+    fun historyWithoutTheOriginalPeriodIsMalformed() {
+        val one = """{"v":2,"type":"action_history","request_id":"${"07".repeat(16)}","record":$record}"""
+        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED),
+            parse(one.replace("\"period_id\":\"$originalPeriod\",", "")))
+    }
 
     @Test
     fun acceptsBoundedHistoryFromAnUnavailableController() {
@@ -24,6 +32,7 @@ class PhoneControlHistoryReplyTest {
         result as PhoneControlReply.ActionHistoryPage
         assertEquals("07".repeat(16), result.requestId)
         assertEquals(operation, result.records.single().operationId)
+        assertEquals(originalPeriod, result.records.single().periodId)
         assertEquals(PhoneActionState.UNKNOWN, result.records.single().state)
         assertEquals("", result.nextAfter)
         val one = """{"v":2,"type":"action_history","request_id":"${"07".repeat(16)}","record":$record}"""
@@ -42,6 +51,7 @@ class PhoneControlHistoryReplyTest {
             page.replace("\"action\":3", "\"action\":1"),
             page.replace("\"updated_at_ms\":101", "\"updated_at_ms\":99"),
             page.replace("\"grant_revision\":1", "\"grant_revision\":0"),
+            page.replace(originalPeriod, "invalid"),
             page.replace("\"next_after\":\"\"", "\"next_after\":\"${"08".repeat(16)}\""),
             page.replace("\"records\":[$record]", "\"records\":[$record,$record]"),
             page.replace("\"state\":\"unknown\"", "\"state\":\"unknown\",\"extra\":true"),

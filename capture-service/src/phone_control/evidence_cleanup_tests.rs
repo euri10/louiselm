@@ -137,6 +137,12 @@ fn completed_send_cleanup_keeps_the_guard_across_restart() {
         store.reserve(&fixture.generation, &changed),
         Err(ActionEvidenceError::Conflict)
     );
+    changed = identity.clone();
+    changed.period_id = "ff".repeat(16);
+    assert_eq!(
+        store.reserve(&fixture.generation, &changed),
+        Err(ActionEvidenceError::Conflict)
+    );
     assert_eq!(
         store.report(
             &identity,

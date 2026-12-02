@@ -77,7 +77,7 @@ class PhoneControlAnswerClientTest {
                 val evidence = "66".repeat(32)
                 val record = PhoneActionRecord(retained.operationId, retained.receiverIdentity, retained.controllerId,
                     retained.subjectId, retained.action, if (mismatch) "ff".repeat(32) else retained.payloadHash,
-                    retained.grantId, retained.grantRevision, retained.expectedRevision, 1, 2,
+                    retained.grantId, retained.grantRevision, retained.periodId, retained.expectedRevision, 1, 2,
                     PhoneActionState.ACCEPTED, evidence, evidence, "", "")
                 PhoneControlReply.ActionHistory(wire.getString("operation_id"), record)
             }

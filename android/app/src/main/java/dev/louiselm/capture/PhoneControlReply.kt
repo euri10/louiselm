@@ -76,7 +76,7 @@ internal data class PhoneReplacementLink(val targetTurnId: String, val entryId: 
 
 internal data class PhoneActionRecord(
     val operationId: String, val receiverIdentity: String, val controllerId: String, val subjectId: String,
-    val action: Int, val payloadHash: String, val grantId: String, val grantRevision: Long,
+    val action: Int, val payloadHash: String, val grantId: String, val grantRevision: Long, val periodId: String,
     val expectedRevision: Long, val recordedAtMs: Long, val updatedAtMs: Long,
     val state: PhoneActionState, val evidence: String,
     val acceptedEvidence: String, val dispatchedEvidence: String, val completedEvidence: String,
@@ -176,7 +176,7 @@ private fun parseSessionSettings(value: Any): PhoneSessionSettings {
 private fun parseActionRecord(value: Any): PhoneActionRecord {
     val record = value.wireObject()
     val fields = arrayOf("operation_id", "receiver_identity", "controller_id", "subject_id", "action", "payload_hash",
-        "grant_id", "grant_revision", "expected_revision", "recorded_at_ms", "updated_at_ms", "state", "evidence",
+        "grant_id", "grant_revision", "period_id", "expected_revision", "recorded_at_ms", "updated_at_ms", "state", "evidence",
         "accepted_evidence", "dispatched_evidence", "completed_evidence")
     if (record.containsKey("replacement")) record.wireKeys(*(fields + "replacement")) else record.wireKeys(*fields)
     val state = PhoneActionState.entries.firstOrNull { it.name.lowercase() == record.wireString("state") }
@@ -222,7 +222,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     require((action == 10L || action == 11L) == (replacement != null))
     return PhoneActionRecord(record.wireHex("operation_id", 16), record.wireHex("receiver_identity", 32),
         record.wireHex("controller_id", 16), record.wireHex("subject_id", 16), action.toInt(),
-        record.wireHex("payload_hash", 32), record.wireHex("grant_id", 16), grantRevision,
+        record.wireHex("payload_hash", 32), record.wireHex("grant_id", 16), grantRevision, record.wireHex("period_id", 16),
         record.wireNumber("expected_revision"), recorded, updated, state, evidence, accepted, dispatched, completed, replacement)
 }
 

@@ -646,7 +646,8 @@ internal class PhoneControlClient(
             record.operationId != operationId || record.receiverIdentity != request.receiverIdentity ||
             record.controllerId != request.controllerId || record.subjectId != request.subjectId ||
             record.action != action || record.payloadHash != request.payloadHash || record.grantId != request.grantId ||
-            record.grantRevision != request.grantRevision || record.expectedRevision != request.expectedRevision) {
+            record.grantRevision != request.grantRevision || record.periodId != request.periodId ||
+            record.expectedRevision != request.expectedRevision) {
             return PhoneControlResult.Value(attempt)
         }
         return PhoneControlResult.Value(PhoneActionAttempt(pending, null, record))
@@ -679,7 +680,7 @@ internal class PhoneControlClient(
         if (reply.requestId != operationId || record.operationId != pending.operationId ||
             record.receiverIdentity != pending.receiverIdentity || record.controllerId != pending.controllerId ||
             record.subjectId != pending.subjectId || record.action != pending.action || record.payloadHash != pending.payloadHash ||
-            record.grantId != pending.grantId || record.grantRevision != pending.grantRevision ||
+            record.grantId != pending.grantId || record.grantRevision != pending.grantRevision || record.periodId != pending.periodId ||
             record.expectedRevision != pending.expectedRevision) return@guarded malformed()
         PhoneControlResult.Value(record)
     }

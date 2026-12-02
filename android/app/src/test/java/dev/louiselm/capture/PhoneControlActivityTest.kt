@@ -363,7 +363,7 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.actionHistoryReads++
         PhoneScreenFixture.actionHistoryCursors += after
         val original = PhoneActionRecord((if (after == null) "12" else "34").repeat(16), "aa".repeat(32), "ab".repeat(16), "cd".repeat(16),
-            3, "23".repeat(32), "34".repeat(16), 1, 2, 100, 101, PhoneActionState.UNKNOWN, "", "", "", "")
+            3, "23".repeat(32), "34".repeat(16), 1, "77".repeat(16), 2, 100, 101, PhoneActionState.UNKNOWN, "", "", "", "")
         val record = if (PhoneScreenFixture.replacementCancellationHistory) original.copy(
             action = 10, state = PhoneActionState.COMPLETED, evidence = "56".repeat(32),
             acceptedEvidence = "78".repeat(32), completedEvidence = "56".repeat(32),
@@ -429,7 +429,7 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.replacementText = text
         val pending = store.pending().single { it.operationId == request.operationId }
         val record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, pending.controllerId, pending.subjectId,
-            10, pending.payloadHash, pending.grantId, pending.grantRevision, pending.expectedRevision, 1, 2,
+            10, pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId, pending.expectedRevision, 1, 2,
             PhoneActionState.ACCEPTED, "66".repeat(32), "66".repeat(32), "", "")
         return PhoneControlResult.Value(PhoneActionAttempt(pending, null, record))
     }
@@ -457,7 +457,7 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.evidenceOperationIds.add(pending.operationId)
         val state = PhoneScreenFixture.evidenceState ?: return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         return PhoneControlResult.Value(PhoneActionRecord(pending.operationId, pending.receiverIdentity, pending.controllerId,
-            pending.subjectId, pending.action, pending.payloadHash, pending.grantId, pending.grantRevision,
+            pending.subjectId, pending.action, pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId,
             pending.expectedRevision, 1, 2, state, if (state in setOf(PhoneActionState.UNKNOWN, PhoneActionState.DETAILS_REMOVED)) "" else "66".repeat(32),
             if (state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) "66".repeat(32) else "",
             if (state in setOf(PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) "66".repeat(32) else "",

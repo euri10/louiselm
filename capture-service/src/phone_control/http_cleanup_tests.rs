@@ -213,6 +213,7 @@ async fn removed_details_remain_readable_only_to_a_currently_authorized_phone() 
     )
     .await;
     assert_eq!(result["record"]["operation_id"], original.operation_id);
+    assert_eq!(result["record"]["period_id"], original.period_id);
     assert_eq!(result["record"]["state"], "details_removed");
     for field in [
         "evidence",
@@ -231,6 +232,7 @@ async fn removed_details_remain_readable_only_to_a_currently_authorized_phone() 
     )
     .await;
     assert_eq!(result["records"][0]["state"], "details_removed");
+    assert_eq!(result["records"][0]["period_id"], original.period_id);
     let other = tempfile::tempdir().unwrap();
     let (out_of_scope, next_period) = history_grant(
         &service,

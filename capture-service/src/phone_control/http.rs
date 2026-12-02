@@ -831,7 +831,7 @@ fn history_record(record: &ActionEvidence) -> Value {
     let mut value = json!({"operation_id":identity.operation_id,
         "receiver_identity":identity.receiver_identity,"controller_id":identity.controller_id,
         "subject_id":identity.subject_id,"action":identity.action,"payload_hash":identity.payload_hash,
-        "grant_id":identity.grant_id,"grant_revision":identity.grant_revision,
+        "grant_id":identity.grant_id,"grant_revision":identity.grant_revision,"period_id":identity.period_id,
         "expected_revision":identity.expected_revision,"recorded_at_ms":identity.recorded_at_ms,
         "updated_at_ms":record.updated_at_ms,"state":state,"evidence":evidence,
         "accepted_evidence":accepted,"dispatched_evidence":dispatched,"completed_evidence":completed});

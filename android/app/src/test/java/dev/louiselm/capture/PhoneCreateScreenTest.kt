@@ -68,7 +68,7 @@ class PhoneCreateScreenTest {
             button("mock").performClick()
             assertFalse(button(activity.getString(R.string.phone_selection_create)).isEnabled)
             val record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, controller, pending.subjectId,
-                51, hash, grant.grantId, 1, 0, 1, 2, PhoneActionState.ACCEPTED, "bb".repeat(32),
+                51, hash, grant.grantId, 1, pending.periodId, 0, 1, 2, PhoneActionState.ACCEPTED, "bb".repeat(32),
                 "bb".repeat(32), "", "")
             ReflectionHelpers.getField<MutableMap<String, PhoneActionRecord>>(activity, "actionEvidence")[pending.operationId] = record
             display()

@@ -34,7 +34,7 @@ class PhoneControlPendingHistoryTest {
         val pending = PendingPhoneAction("33".repeat(16), grant.receiverIdentity, "44".repeat(16), "55".repeat(16),
             3, "66".repeat(32), grant.grantId, grant.revision, period.periodId, 9)
         var record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, pending.controllerId,
-            pending.subjectId, pending.action, pending.payloadHash, pending.grantId, pending.grantRevision,
+            pending.subjectId, pending.action, pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId,
             pending.expectedRevision, 100, 101, PhoneActionState.FENCED_NO_EFFECT, "77".repeat(32), "", "", "")
         var permitted = true
         var calls = 0
@@ -59,11 +59,13 @@ class PhoneControlPendingHistoryTest {
         val remaining = period.remainingMs(100)
         assertEquals(PhoneControlResult.Value(record), client.readActionHistory(period, pending, 100) { permitted })
         assertEquals(remaining, period.remainingMs(100))
-        record = record.copy(payloadHash = "88".repeat(32))
+        record = record.copy(periodId = "88".repeat(16))
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.readActionHistory(period, pending, 100) { permitted })
+        record = record.copy(periodId = pending.periodId, payloadHash = "88".repeat(32))
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.readActionHistory(period, pending, 100) { permitted })
         permitted = false
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), client.readActionHistory(period, pending, 100) { permitted })
-        assertEquals(2, calls)
+        assertEquals(3, calls)
         period.lock()
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED), client.readActionHistory(period, pending, 100) { true })
     }
