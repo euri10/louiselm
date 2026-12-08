@@ -81,6 +81,33 @@ uses `"timeout_ms": false`, not omission. On an older installation that rejects
 this capability, report the boundary; never silently choose a finite deadline
 or bypass the helper through UI or direct Session calls.
 
+To recover after editor exit, first use `"$control" discover` to exclude live
+Sessions. An existing history index can list candidates:
+
+```sh
+louiselm-usage stats turns --group-by session_id,agent --fields session_id,agent,turns --limit 20
+```
+
+The history is potentially stale and includes only dispatched turns. Its
+durable Session IDs are `louiselm:<agent>:<ACP id>`; confirm the actual Agent,
+ACP ID and working directory from history. Create `recovery.json` with 1–16
+distinct operation IDs:
+
+```json
+{"sessions":[
+  {"id":"<own-acp-id>:recover-1","agent":"<agent>","acp_session_id":"<stopped-acp-id>","cwd":"/path/to/project"},
+  {"id":"<own-acp-id>:recover-2","agent":"<agent>","acp_session_id":"<another-acp-id>","cwd":"/path/to/project"}
+]}
+```
+
+Run `"$control" resume-batch recovery.json --timeout-ms 60000`. For one
+Session, `"$control" resume request.json` accepts one object from the array.
+Exact retries reuse the original operation. A success returns a local Session ID,
+state and payload-free queue summary; it never submits a prompt. `already_live`
+names the existing Session. `needs_resume_mode` lists the Agent's replacement
+choices; use only the operator's explicit choice, under a new operation ID.
+An interrupted active queue entry remains for operator review in Chat.
+
 For several tasks, create one batch manifest and invoke `batch` once. Shared
 fields apply to every child; `tasks` contains 1–16 distinct IDs and briefs:
 

@@ -82,4 +82,55 @@ function M.expand(manifest)
   return requests
 end
 
+---Validate all recovery requests before sending any of them to the editor.
+---@param manifest unknown Decoded JSON object.
+---@return louiselm.SessionControlRequest[]? requests
+---@return string? error_message
+function M.expand_resume(manifest)
+  local err = fields(manifest, { sessions = true })
+  if err then
+    return nil, err
+  end
+  local sessions = manifest.sessions
+  if type(sessions) ~= "table" or #sessions < 1 or #sessions > 16 then
+    return nil, "sessions must be a dense array of 1 to 16 entries"
+  end
+  local count = 0
+  for key in pairs(sessions) do
+    if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > #sessions then
+      return nil, "sessions must be a dense array of 1 to 16 entries"
+    end
+    count = count + 1
+  end
+  if count ~= #sessions then
+    return nil, "sessions must be a dense array of 1 to 16 entries"
+  end
+  local requests, seen = {}, {}
+  for index, value in ipairs(sessions) do
+    local field_error =
+      fields(value, { id = true, agent = true, acp_session_id = true, cwd = true, resume_mode = true })
+    if field_error then
+      return nil, "session " .. index .. ": " .. field_error
+    end
+    local request = {
+      action = "resume",
+      id = value.id,
+      agent = value.agent,
+      acp_session_id = value.acp_session_id,
+      cwd = value.cwd,
+      resume_mode = value.resume_mode,
+    }
+    local validation_error = Control.validate(request)
+    if validation_error then
+      return nil, "session " .. index .. ": " .. validation_error
+    end
+    if seen[request.id] then
+      return nil, "duplicate session operation id " .. request.id
+    end
+    seen[request.id] = true
+    requests[#requests + 1] = request
+  end
+  return requests
+end
+
 return M

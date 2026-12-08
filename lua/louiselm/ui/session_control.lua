@@ -1,4 +1,5 @@
 local Draft = require("louiselm.ui.chat.draft")
+local ResumePermissions = require("louiselm.session.resume_permissions")
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns this controller.
 local nvim = vim
 
@@ -25,6 +26,7 @@ local nvim = vim
 ---@field count integer
 ---@field disposed boolean
 ---@field skill_catalog? string Configured injected catalog, used only by inject-policy children.
+---@field resumed? fun(acp_session_id: string) Mark a successfully loaded Session resumed.
 ---@field request fun(self: louiselm.ui.SessionControl, request: unknown): louiselm.SessionControlSnapshot?, string?
 ---@field knows fun(self: louiselm.ui.SessionControl, id: string): boolean
 ---@field dispose fun(self: louiselm.ui.SessionControl)
@@ -120,10 +122,23 @@ function M.validate(value)
     end
     return
   end
-  if value.action ~= "start" and value.action ~= "inspect" and value.action ~= "cancel" then
-    return "action must be start, inspect, cancel or discover"
+  if
+    value.action ~= "start"
+    and value.action ~= "resume"
+    and value.action ~= "inspect"
+    and value.action ~= "cancel"
+  then
+    return "action must be start, resume, inspect, cancel or discover"
   end
   local allowed = value.action == "start" and START_FIELDS
+    or value.action == "resume" and {
+      action = true,
+      id = true,
+      agent = true,
+      acp_session_id = true,
+      cwd = true,
+      resume_mode = true,
+    }
     or { action = true, id = true, result = value.action == "inspect" }
   local err = fields(value, allowed, "request")
   if err then
@@ -134,6 +149,21 @@ function M.validate(value)
   end
   if value.result ~= nil and type(value.result) ~= "boolean" then
     return "result must be boolean"
+  end
+  if value.action == "resume" then
+    if not text(value.agent, 128) then
+      return "agent must be a configured Agent name"
+    end
+    if not text(value.acp_session_id, 1024) then
+      return "acp_session_id must be a non-empty Session identity"
+    end
+    if value.cwd ~= nil and (not text(value.cwd, 4096) or value.cwd:sub(1, 1) ~= "/") then
+      return "cwd must be an absolute directory"
+    end
+    if value.resume_mode ~= nil and not ResumePermissions.valid_mode(value.resume_mode) then
+      return "resume_mode must be a valid explicit mode"
+    end
+    return
   end
   if value.action ~= "start" then
     return
@@ -479,7 +509,7 @@ local function observe(self, op, event)
       elseif op.completion_error then
         finish(op, "failed", op.completion_error)
       end
-    elseif event.type == "error" then
+    elseif event.type == "error" and op.request.action ~= "resume" then
       finish(op, "failed", event.data.message)
     else
       update(op)
@@ -609,20 +639,111 @@ local function start(self, op)
   update(op, { buffer = buffer })
 end
 
+---@param self louiselm.ui.SessionControl
+---@param op louiselm.ui.SessionControlOperation
+local function resume(self, op)
+  local request = op.request
+  local function collision(existing)
+    local state = existing and existing:inspect()
+    if
+      state
+      and state.agent == request.agent
+      and state.status ~= "disposed"
+      and state.status ~= "error"
+      and (state.acp_session_id == request.acp_session_id or existing.load_session_id == request.acp_session_id)
+    then
+      update(
+        op,
+        { session_id = state.id, acp_session_id = request.acp_session_id, status = state.status, code = "already_live" }
+      )
+      finish(op, "failed", "this conversation already has a live Session")
+      return true
+    end
+    return false
+  end
+  for _, id in ipairs(self.api:list_sessions()) do
+    if collision(self.api:get_session(id)) then
+      return
+    end
+  end
+  for _, verdict in ipairs(require("louiselm.session").exit_verdict()) do
+    if collision(verdict.session) then
+      return
+    end
+  end
+  local session, err = self.api:load_session(request.agent, request.acp_session_id, {
+    cwd = request.cwd,
+    resume_mode = request.resume_mode,
+  }, function(ready, failure)
+    scheduled(self, op, function()
+      local loading = op.session
+      if not loading then
+        return
+      end
+      local state = loading:inspect()
+      if ready ~= loading or state.status ~= "ready" or failure ~= nil then
+        if state.resume_permission_modes ~= nil then
+          update(op, { code = "needs_resume_mode", resume_permission_modes = state.resume_permission_modes })
+        end
+        finish(op, "failed", failure or "could not resume Session")
+        return
+      end
+      local queue = loading:queue_inspect()
+      local summary = {
+        revision = queue.revision,
+        paused = queue.paused,
+        uncertain = queue.uncertain,
+        recovery_review = queue.recovery_review,
+        active = queue.active ~= nil,
+        active_status = queue.active_status,
+        waiting = #queue.entries,
+        replacement = queue.replacement ~= nil and true or nil,
+        reason = queue.reason,
+      }
+      update(op, { queue = summary })
+      if self.resumed then
+        self.resumed(request.acp_session_id)
+      end
+      finish(op, "completed")
+    end)
+  end)
+  if not session then
+    finish(op, "failed", err or "could not resume Session")
+    return
+  end
+  op.session = session
+  op.unsubscribe = session:on(function(event)
+    observe(self, op, event)
+  end)
+  local buffer, attach_error, detach = self.attach(session)
+  op.detach = detach
+  if not buffer then
+    finish(op, "failed", attach_error or "could not attach resumed Session")
+    return
+  end
+  update(op, { buffer = buffer })
+end
+
 ---Own bounded delegation records over an existing configured Session API.
 ---The caller owns the API and supplies background Chat attachment on the main loop.
 ---@param api louiselm.session.Api Existing configured owner; never reconstructed from process state.
 ---@param attach fun(session: louiselm.session.Session): integer?, string?, (fun())? Attach without changing focus; return a view-release callback.
 ---@param skill_catalog? string Existing configured injection catalog; never applied to native-policy children.
+---@param resumed? fun(acp_session_id: string) Publish successful Session recovery.
 ---@return louiselm.ui.SessionControl controller Explicitly disposed by the command registration.
-function M.new(api, attach, skill_catalog)
-  return setmetatable(
-    { api = api, attach = attach, skill_catalog = skill_catalog, operations = {}, count = 0, disposed = false },
-    Control
-  )
+function M.new(api, attach, skill_catalog, resumed)
+  return setmetatable({
+    api = api,
+    attach = attach,
+    skill_catalog = skill_catalog,
+    resumed = resumed,
+    operations = {},
+    count = 0,
+    disposed = false,
+  }, Control)
 end
 
----Apply a validated data request. Exact start retries return the original operation.
+---Apply a validated data request. Exact start or resume retries return the original operation.
 ---Keys and bounded result tails live as long as this controller object; no disk logs.
 ---After disposal, known keys answer read-only and unknown keys are refused.
 ---@param request unknown Untrusted decoded request; validated before side effects.
@@ -635,7 +756,7 @@ function Control:request(request)
   end
   ---@cast request louiselm.SessionControlRequest
   local op = self.operations[request.id]
-  if op and request.action == "start" and not nvim.deep_equal(op.request, request) then
+  if op and (request.action == "start" or request.action == "resume") and not nvim.deep_equal(op.request, request) then
     return nil, "operation id already has a different request"
   end
   if self.disposed then
@@ -643,7 +764,7 @@ function Control:request(request)
     if not op then
       return nil, "Session controls are disposed"
     end
-  elseif request.action == "start" then
+  elseif request.action == "start" or request.action == "resume" then
     if not op then
       if self.count >= 128 then
         return nil, "Session control operation limit (128) reached for this editor lifetime"
@@ -658,7 +779,7 @@ function Control:request(request)
       self.operations[request.id] = op
       self.count = self.count + 1
       local created = op
-      if request.timeout_ms ~= false then
+      if request.action == "start" and request.timeout_ms ~= false then
         local timeout_ms = request.timeout_ms or 300000
         created.timer = nvim.defer_fn(function()
           if self.disposed or created.terminal or created.completion_received then
@@ -670,7 +791,11 @@ function Control:request(request)
         end, timeout_ms)
       end
       scheduled(self, created, function()
-        start(self, created)
+        if request.action == "resume" then
+          resume(self, created)
+        else
+          start(self, created)
+        end
       end)
     end
   elseif not op then

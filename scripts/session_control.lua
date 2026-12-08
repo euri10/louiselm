@@ -8,7 +8,7 @@ local REPORT_GRACE_MS = 5000
 local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
 local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
-  "usage: session-control start FILE|- | batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N]"
+  "usage: session-control start FILE|- | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N]"
 
 ---@param value table
 local function emit(value)
@@ -79,22 +79,24 @@ end
 local request
 local watch_timeout = 60000
 local batch_requests
-local is_file = action == "start" or action == "batch"
-if is_file and (#arguments == 2 or (action == "batch" and #arguments == 4 and arguments[3] == "--timeout-ms")) then
+local is_batch = action == "batch" or action == "resume-batch"
+local is_file = action == "start" or action == "resume" or is_batch
+if is_file and (#arguments == 2 or (is_batch and #arguments == 4 and arguments[3] == "--timeout-ms")) then
   local request_error
   request, request_error = read_request(target)
   if request == nil then
     return fail(request_error or "request JSON is unavailable")
   end
-  if action == "start" then
-    if request.action ~= nil and request.action ~= "start" then
-      return fail("start request action must be 'start'")
+  if not is_batch then
+    if request.action ~= nil and request.action ~= action then
+      return fail(action .. " request action must be '" .. action .. "'")
     end
-    request.action = "start"
+    request.action = action
   else
     -- Only this disposable client loads the installed pure manifest validator.
     nvim.opt.runtimepath:prepend(nvim.fs.dirname(nvim.fs.dirname(nvim.fs.abspath(arg[0]))))
-    batch_requests, request_error = require("louiselm.ui.session_batch").expand(request)
+    local batch = require("louiselm.ui.session_batch")
+    batch_requests, request_error = (action == "batch" and batch.expand or batch.expand_resume)(request)
     if not batch_requests then
       return fail(request_error or "invalid batch manifest")
     end
@@ -118,7 +120,7 @@ elseif action == "watch" and (#arguments == 2 or (#arguments == 4 and arguments[
 else
   return fail(USAGE)
 end
-if action == "watch" or action == "batch" then
+if action == "watch" or is_batch then
   if arguments[4] ~= nil then
     local timeout = arguments[4]:match("^%d+$") and tonumber(arguments[4]) or nil
     if timeout == nil or timeout < 1 or timeout > 60000 then
@@ -150,7 +152,7 @@ if not rpc_worker then
     "--rpc-worker",
   }
   nvim.list_extend(command, is_file and { action, "-" } or arguments)
-  if action == "batch" then
+  if is_batch then
     nvim.list_extend(command, { "--timeout-ms", tostring(watch_timeout) })
   end
   local partial, output_error, emitted = "", nil, false
@@ -172,7 +174,7 @@ if not rpc_worker then
           end
           local line = partial:sub(1, newline)
           local forward = true
-          if action == "batch" then
+          if is_batch then
             local decoded, record = pcall(nvim.json.decode, line)
             if decoded and type(record) == "table" and type(record.id) == "string" then
               received_ids[record.id] = true
@@ -197,7 +199,7 @@ if not rpc_worker then
     stderr = false,
   })
   local result =
-    process:wait(action == "watch" and watch_timeout or action == "batch" and watch_timeout + REPORT_GRACE_MS or 5000)
+    process:wait(action == "watch" and watch_timeout or is_batch and watch_timeout + REPORT_GRACE_MS or 5000)
   if batch_requests then
     local missing = false
     for index, child in ipairs(batch_requests) do
@@ -206,7 +208,7 @@ if not rpc_worker then
         if worker_failure ~= nil then
           emit({
             id = child.id,
-            issue = request.tasks[index].issue,
+            issue = request.tasks and request.tasks[index].issue or nil,
             error = "batch stopped before contacting the editor: "
               .. worker_failure
               .. "; nothing started; rerun the identical manifest after fixing the cause",
@@ -214,7 +216,7 @@ if not rpc_worker then
         else
           emit({
             id = child.id,
-            issue = request.tasks[index].issue,
+            issue = request.tasks and request.tasks[index].issue or nil,
             outcome = "unknown",
             error = (result.code == 124 and BUSY or "batch worker ended without a response")
               .. "; a sent start may still run when the editor is free; "
@@ -232,11 +234,11 @@ if not rpc_worker then
         outcome = "unknown",
         error = "watch deadline reached; current state unknown; child unchanged",
       })
-    elseif action == "start" then
+    elseif action == "start" or action == "resume" then
       emit({
         id = request.id,
         outcome = "unknown",
-        error = BUSY .. "; this start may still run when the editor is free; " .. RESEND,
+        error = BUSY .. "; this " .. action .. " may still run when the editor is free; " .. RESEND,
       })
     elseif action == "cancel" then
       emit({
@@ -299,7 +301,7 @@ if batch_requests then
   local deadline = nvim.uv.hrtime() / 1000000 + watch_timeout
   local function observe(index, snapshot)
     if snapshot.error or terminal[snapshot.phase] or snapshot.admission == "dispatched" then
-      snapshot.issue = request.tasks[index].issue
+      snapshot.issue = request.tasks and request.tasks[index].issue or nil
       emit(snapshot)
       pending[index] = nil
       failed = failed
@@ -315,7 +317,7 @@ if batch_requests then
     if nvim.uv.hrtime() / 1000000 >= deadline then
       emit({
         id = child.id,
-        issue = request.tasks[index].issue,
+        issue = request.tasks and request.tasks[index].issue or nil,
         error = "batch deadline reached before this start was sent; nothing started; rerun the identical manifest",
       })
       failed = true
@@ -330,9 +332,13 @@ if batch_requests then
         if pending[index] then
           emit({
             id = child.id,
-            issue = request.tasks[index].issue,
+            issue = request.tasks and request.tasks[index].issue or nil,
             outcome = "unknown",
-            error = "batch deadline reached before dispatch was confirmed; child unchanged; inspect or watch this original ID",
+            error = (
+              action == "resume-batch"
+                and "batch deadline reached before resume was confirmed; the load may still complete; "
+              or "batch deadline reached before dispatch was confirmed; child unchanged; "
+            ) .. "inspect or watch this original ID",
           })
         end
       end

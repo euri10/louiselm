@@ -220,6 +220,46 @@ The historical live launch used 34 model responses, 49 shell invocations,
 not a real-Provider speedup or token/billing savings. Worker implementation
 consumption is outside the launch measurement.
 
+### Recover after editor exit
+
+First list currently live Sessions with `"$control" discover` so they are not
+resumed twice. To find candidates in an existing usage-history index, use:
+
+```sh
+louiselm-usage stats turns --group-by session_id,agent --fields session_id,agent,turns --limit 20
+```
+
+History is a bounded, potentially stale list of dispatched turns, not proof
+that the Agent still has the Session. Durable LouiseLM turn Session IDs have
+the form `louiselm:<agent>:<ACP id>` in that index. Confirm the Agent, ACP ID and
+working directory from the available history; do not infer missing values or
+permissions. Create a recovery manifest containing 1–16 distinct operation IDs:
+
+```json
+{
+  "sessions": [
+    {"id":"<own-acp-id>:recover-1", "agent":"codex", "acp_session_id":"<stopped-acp-id>", "cwd":"/path/to/project"},
+    {"id":"<own-acp-id>:recover-2", "agent":"codex", "acp_session_id":"<another-acp-id>", "cwd":"/path/to/project"}
+  ]
+}
+```
+
+```sh
+"$control" resume-batch recovery.json --timeout-ms 60000
+```
+
+For one Session, `"$control" resume request.json` takes the same object without
+the outer `sessions` array. Watch or inspect that operation until it settles.
+The Lua action is `resume`; inspect the original
+operation ID or resend the identical request if its outcome is unknown. A
+successful result reports the local `session_id`, ACP state and payload-free
+`queue` summary. Sessions attach in the background and no prompt is submitted.
+An `already_live` result supplies the existing local Session ID. If the Agent
+cannot restore saved permissions, `needs_resume_mode` includes its offered modes;
+only an operator-selected `resume_mode` may replace them. Submit that explicit
+choice under a new operation ID. Review any interrupted active queue entry in
+Chat before dropping or resending it.
+
 ### Limits and recovery
 
 | Boundary | Limit or behavior |

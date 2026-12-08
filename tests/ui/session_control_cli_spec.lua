@@ -87,6 +87,30 @@ T["inspect result and cancel send only their selected operation"] = function()
   })
 end
 
+T["resume and resume-batch forward validated recovery requests"] = function()
+  local child, directory = server(stub)
+  local first = { id = "recover-1", agent = "mock", acp_session_id = "old-1", cwd = directory }
+  local result = run(directory, { "resume", "-" }, nvim.json.encode(first))
+  MiniTest.expect.equality(result.code, 0)
+  first.action = "resume"
+  MiniTest.expect.equality(child.lua_get("require('louiselm').requests[1]"), first)
+  local second = { id = "recover-2", agent = "mock", acp_session_id = "old-2", resume_mode = "ask" }
+  local manifest = { sessions = { first, second } }
+  first.action = nil
+  result = run(directory, { "resume-batch", "-", "--timeout-ms", "2000" }, nvim.json.encode(manifest))
+  MiniTest.expect.equality(result.code, 0)
+  MiniTest.expect.equality(#records(result), 2)
+  local sent = child.lua_get("require('louiselm').requests")
+  MiniTest.expect.equality(
+    { sent[2].action, sent[2].acp_session_id, sent[3].resume_mode },
+    { "resume", "old-1", "ask" }
+  )
+  manifest.sessions[2].id = first.id
+  result = run(directory, { "resume-batch", "-" }, nvim.json.encode(manifest))
+  MiniTest.expect.equality(result.code, 1)
+  MiniTest.expect.equality(child.lua_get("#require('louiselm').requests"), 3)
+end
+
 T["discover forwards only explicit selectors without starting a child"] = function()
   local child, directory = server(stub)
   local result = run(directory, { "discover", "mock", "known", "model" })
@@ -288,6 +312,98 @@ T["one batch starts five real configured mock Sessions exactly once in the backg
     MiniTest.expect.equality(count, 1)
   end
   child.lua("require('louiselm.ui.chat.command').register()")
+end
+
+T["batch resumes three editor-exit Sessions without replay or focus changes"] = function()
+  local old, directory = server()
+  old.lua(
+    "local root, state = ...; vim.opt.runtimepath:prepend(root); vim.env.XDG_STATE_HOME = state",
+    { root, directory .. "/state" }
+  )
+  local setup = [[
+    local root = ...
+    local definitions = {}
+    for _, name in ipairs({ "one", "two", "three" }) do
+      definitions[name] = {
+        provider = "test-service", command = vim.v.progpath,
+        env = { LOUISELM_MOCK_MODE = name == "three" and "hold" or "static" },
+        args = { "--headless", "--noplugin", "-u", root .. "/tests/mock/init.lua", "-c",
+          "lua require('louiselm.dev.mock_agent').run({replay_user_message='history " .. name .. "'})" },
+      }
+    end
+    return definitions
+  ]]
+  old.lua("_G.recovery_definitions = (function(...) " .. setup .. " end)(...)", { root })
+  old.lua("assert(require('louiselm').setup({ agents = _G.recovery_definitions }))")
+  local ids = old.lua_get([[
+    (function()
+      local api = assert(require("louiselm.session").new(_G.recovery_definitions))
+      local sessions = {}
+      for _, name in ipairs({ "one", "two", "three" }) do
+        local session = assert(api:create_session(name, { cwd = vim.fn.getcwd() }))
+        assert(vim.wait(10000, function() return session:inspect().status == "ready" end))
+        sessions[#sessions + 1] = session
+      end
+      for index = 1, 2 do
+        assert(sessions[index]:prompt("prior " .. index))
+        assert(vim.wait(10000, function() return sessions[index]:inspect().status == "ready" end))
+      end
+      assert(sessions[3]:enqueue("interrupted before exit", function(id, err) assert(id, err) end))
+      assert(vim.wait(10000, function()
+        local q = sessions[3]:queue_inspect()
+        return q.active_status == "dispatched" and q.active_turn_id ~= nil and not q.pending
+      end))
+      local result = {}
+      for _, session in ipairs(sessions) do
+        local state = session:inspect()
+        result[#result + 1] = { agent = state.agent, acp_session_id = state.acp_session_id, cwd = state.working_dir }
+      end
+      vim.api.nvim_exec_autocmds("VimLeavePre", { modeline = false })
+      local flushed
+      api:flush_recording(function(err) assert(err == nil); flushed = true end)
+      assert(vim.wait(10000, function() return flushed end))
+      return result
+    end)()
+  ]])
+  old.stop()
+  local fresh, fresh_directory = server()
+  fresh.lua(
+    "local root, state = ...; vim.opt.runtimepath:prepend(root); vim.env.XDG_STATE_HOME = state",
+    { root, directory .. "/state" }
+  )
+  fresh.lua("assert(require('louiselm').setup({ agents = (function(...) " .. setup .. " end)(...) }))", { root })
+  fresh.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, {'human stays here'})")
+  local buffer, windows = fresh.api.nvim_get_current_buf(), fresh.api.nvim_list_wins()
+  for index, value in ipairs(ids) do
+    value.id = "recover-" .. index
+  end
+  local manifest = { sessions = ids }
+  local result = run(fresh_directory, { "resume-batch", "-", "--timeout-ms", "5000" }, nvim.json.encode(manifest))
+  MiniTest.expect.equality(result.code, 0)
+  local rows = records(result)
+  MiniTest.expect.equality(#rows, 3)
+  local agents = {}
+  for _, value in ipairs(ids) do
+    agents[value.id] = value.agent
+  end
+  for _, row in ipairs(rows) do
+    MiniTest.expect.equality({ row.phase, row.status, row.current_turn }, { "completed", "ready", 0 })
+    assert(row.session_id and row.acp_session_id and row.buffer)
+    local lines = fresh.api.nvim_buf_get_lines(row.buffer, 0, -1, false)
+    assert(table.concat(lines, "\n"):find("history " .. agents[row.id], 1, true))
+    if agents[row.id] == "three" then
+      MiniTest.expect.equality(
+        { row.queue.active, row.queue.uncertain, row.queue.recovery_review },
+        { true, true, true }
+      )
+    end
+  end
+  MiniTest.expect.equality(fresh.api.nvim_get_current_buf(), buffer)
+  MiniTest.expect.equality(fresh.api.nvim_list_wins(), windows)
+  MiniTest.expect.equality(fresh.api.nvim_buf_get_lines(buffer, 0, -1, false), { "human stays here" })
+  local repeated = run(fresh_directory, { "resume-batch", "-", "--timeout-ms", "5000" }, nvim.json.encode(manifest))
+  MiniTest.expect.equality(repeated.code, 0)
+  MiniTest.expect.equality(fresh.lua_get("#require('louiselm.session').exit_verdict()"), 3)
 end
 
 -- louiselm-ungwb: a batch hit its client deadline while the editor was busy,

@@ -9,10 +9,12 @@ local Mcp = require("louiselm.mcp")
 ---@alias louiselm.SessionControlPhase "starting"|"configuring"|"admitting"|"running"|"cancelling"|"completed"|"failed"|"cancelled"|"timed_out"
 
 ---@class louiselm.SessionControlRequest
----@field action "start"|"inspect"|"cancel"
+---@field action "start"|"resume"|"inspect"|"cancel"
 ---@field id string Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
----@field agent? string Configured Agent; required for start.
+---@field agent? string Configured Agent; required for start and resume.
+---@field acp_session_id? string Existing Agent-side Session identity; required for resume.
 ---@field cwd? string Absolute working directory; required for start.
+---@field resume_mode? string Explicit Agent-advertised replacement permissions for resume; never inferred.
 ---@field name? string Child display name, at most 256 bytes on one line.
 ---@field prompt? string Explicit non-empty task text; required for start, at most 65536 bytes.
 ---@field context? {name: string, text: string}[] Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
@@ -47,6 +49,9 @@ local Mcp = require("louiselm.mcp")
 ---@field options table<string, string|boolean> Confirmed current option values, not an advertised-choice catalog.
 ---@field buffer? integer Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
 ---@field error? string Failure description, at most 1024 bytes.
+---@field code? "already_live"|"needs_resume_mode" Structured resume refusal.
+---@field resume_permission_modes? louiselm.session.ResumePermissionMode[] Explicit Agent-advertised choices after a refused load.
+---@field queue? {revision: integer, paused: boolean, uncertain: boolean, recovery_review?: boolean, active: boolean, active_status?: string, waiting: integer, replacement?: boolean, reason?: string} Payload-free queue state at successful resume.
 ---@field stop_reason? string Peer's completed-turn stop reason.
 ---@field result? {text: string, truncated: boolean} Explicitly requested assistant-text tail, at most 8192 bytes.
 
@@ -56,9 +61,9 @@ local Mcp = require("louiselm.mcp")
 ---@field phone_control_subject fun(session: louiselm.session.Session): {controller_id: string, subject_id: string}?, string? Resolve an exact live Session on the current phone-control connection.
 local M = {}
 
----Discover existing choices or create, inspect or cancel a child through the configured owner.
+---Discover existing choices or create, resume, inspect or cancel a Session through the configured owner.
 ---Call on the main loop; asynchronous work is observed through compact snapshots.
----Exact start retries reuse their operation, also after setup runs again; an unknown key was never received, so resending it is safe.
+---Exact start and resume retries reuse their operation, also after setup runs again; an unknown key was never received, so resending it is safe.
 ---Failed or cancelled pre-dispatch children are disposed unless a different turn has taken over; dispatched or uncertain children are retained.
 ---@param request louiselm.SessionControlRequest|louiselm.SessionControlDiscoveryRequest Data-only operation or read-only discovery request.
 ---@return louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil snapshot State, not proof of task acceptance.

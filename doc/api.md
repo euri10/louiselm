@@ -30,8 +30,9 @@ louiselm.SessionControlPhase:
 
 ### louiselm.SessionControlRequest
 
-- `action: "cancel"|"inspect"|"start"`
-- `agent: string?` -- Configured Agent; required for start.
+- `acp_session_id: string?` -- Existing Agent-side Session identity; required for resume.
+- `action: "cancel"|"inspect"|"resume"|"start"`
+- `agent: string?` -- Configured Agent; required for start and resume.
 - `context: { name: string, text: string }[]?` -- Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
 - `cwd: string?` -- Absolute working directory; required for start.
 - `id: string` -- Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
@@ -40,6 +41,7 @@ louiselm.SessionControlPhase:
 - `parent_turn_id: string?` -- Actual parent admission/turn identity; correlation does not grant authority.
 - `prompt: string?` -- Explicit non-empty task text; required for start, at most 65536 bytes.
 - `result: boolean?` -- Include the bounded assistant-text tail on inspect only.
+- `resume_mode: string?` -- Explicit Agent-advertised replacement permissions for resume; never inferred.
 - `timeout_ms: (integer|false)?` -- Whole-operation deadline, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
 
 ### louiselm.SessionControlDiscoveryRequest
@@ -62,12 +64,15 @@ louiselm.SessionControlPhase:
 - `acp_session_id: string?` -- Persistent Agent-side child identity.
 - `admission: string?` -- Admission settlement, including explicit uncertainty.
 - `buffer: integer?` -- Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
+- `code: ("already_live"|"needs_resume_mode")?` -- Structured resume refusal.
 - `current_turn: integer?` -- Latest observed local attempt ordinal.
 - `error: string?` -- Failure description, at most 1024 bytes.
 - `id: string` -- Operation key, not a Session identity.
 - `options: table<string, boolean|string>` -- Confirmed current option values, not an advertised-choice catalog.
 - `phase: "admitting"|"cancelled"|"cancelling"|"completed"|"configuring"...(+4)`
+- `queue: { revision: integer, paused: boolean, uncertain: boolean, recovery_review: boolean?, active: boolean, active_status: string?, waiting: integer, replacement: boolean?, reason: string? }?` -- Payload-free queue state at successful resume.
 - `result: { text: string, truncated: boolean }?` -- Explicitly requested assistant-text tail, at most 8192 bytes.
+- `resume_permission_modes: louiselm.session.ResumePermissionMode[]?` -- Explicit Agent-advertised choices after a refused load.
 - `revision: integer` -- Monotonic change counter for this operation's compact state.
 - `session_id: string?` -- Local child identity.
 - `status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Latest child state, including the actual state after terminal cleanup.

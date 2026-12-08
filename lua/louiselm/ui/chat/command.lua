@@ -625,7 +625,7 @@ function M.register()
       return owner:request(request)
     end
     if control == nil then
-      if request.action ~= "start" then
+      if request.action ~= "start" and request.action ~= "resume" then
         return nil, SessionControl.NOT_RECEIVED
       end
       if configured == nil or type(configured.agents) ~= "table" or next(configured.agents) == nil then
@@ -635,17 +635,26 @@ function M.register()
       if current == nil then
         return nil, "could not initialize the configured Session owner"
       end
-      control = SessionControl.new(current.api, function(session)
-        local attached, err = current:attach(session, { background = true })
-        if not attached then
-          return nil, err
+      control = SessionControl.new(
+        current.api,
+        function(session)
+          local attached, err = current:attach(session, { background = true })
+          if not attached then
+            return nil, err
+          end
+          local id = session:inspect().id
+          local buffer, buffer_error = current:buffer(id)
+          return buffer, buffer_error, function()
+            current:discard_empty_background(id)
+          end
+        end,
+        current.skill_catalog,
+        function(acp_session_id)
+          if not current.disposed and current.attention ~= nil then
+            current.attention:session_resumed(acp_session_id)
+          end
         end
-        local id = session:inspect().id
-        local buffer, buffer_error = current:buffer(id)
-        return buffer, buffer_error, function()
-          current:discard_empty_background(id)
-        end
-      end, current.skill_catalog)
+      )
     end
     return control:request(request)
   end
