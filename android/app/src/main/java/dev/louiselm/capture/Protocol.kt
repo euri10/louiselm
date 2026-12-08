@@ -132,6 +132,7 @@ internal data class AttentionItem(
     val sessionName: String? = null,
     val resultId: String? = null,
     val phoneControl: PhoneControlTarget? = null,
+    val stopped: Boolean = false,
 )
 
 internal data class AttentionSnapshot(
@@ -171,6 +172,7 @@ internal data class AttentionSnapshot(
                     "withdrawal",
                     "result_id",
                     "phone_control",
+                    "stopped",
                 ),
                 "attention item",
             )
@@ -195,6 +197,14 @@ internal data class AttentionSnapshot(
                 require(validCanonicalUuid(subjectId)) { "attention Run id is invalid" }
             }
             val kind = AttentionKind.parse(requireString(value, "kind"))
+            val stopped = if (value.has("stopped")) {
+                val raw = value.get("stopped")
+                require(raw is Boolean) { "attention stopped status is invalid" }
+                raw
+            } else false
+            require(!stopped || subjectKind == AttentionSubjectKind.SESSION && kind == AttentionKind.TURN_READY) {
+                "attention stopped status requires a Session turn"
+            }
             if (subjectKind == AttentionSubjectKind.SUPPLY) {
                 val uid = subjectId.toLongOrNull()
                 require(uid != null && uid in 1..4294967295L && uid.toString() == subjectId) {
@@ -263,6 +273,7 @@ internal data class AttentionSnapshot(
                 sessionName,
                 resultId,
                 phoneControl,
+                stopped,
             )
         }
 

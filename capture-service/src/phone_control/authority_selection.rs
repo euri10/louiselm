@@ -217,7 +217,7 @@ impl Authority {
         }
     }
 
-    fn current_selection_project(
+    pub(super) fn current_selection_project(
         &self,
         grant: &StoredGrant,
         project: &PhoneProjectIdentity,

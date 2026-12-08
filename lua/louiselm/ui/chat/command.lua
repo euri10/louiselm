@@ -687,11 +687,25 @@ function M.register()
     group = exit_group,
     callback = function()
       dispose_phone()
+      local verdicts = session_module().exit_verdict()
       local sessions = exit_snapshot(chat)
       if #sessions > 0 then
         Abandonment.write(abandonment_path(), sessions)
       end
-      session_module().abandon_all()
+      local attention = chat and chat.attention or nil
+      if attention ~= nil then
+        attention:begin_exit()
+      end
+      local stopped, stop_error = session_module().abandon_all()
+      if attention ~= nil then
+        local recorded, record_error = attention:end_exit(verdicts, stopped)
+        if not recorded then
+          nvim.notify(
+            "louiselm: Session stop evidence unavailable: " .. (record_error or stop_error or "unknown error"),
+            nvim.log.levels.WARN
+          )
+        end
+      end
     end,
     desc = "Stop live louiselm Sessions and record restart guidance",
   })
@@ -788,9 +802,11 @@ function M.register()
       attention_view:dispose()
     end
     local err
-    attention_view, err = require("louiselm.ui.attention_view").open()
+    attention_view, err = require("louiselm.ui.attention_view").open(nil, {
+      agent_names = sorted_agent_names(configured and configured.agents or {}),
+    })
     report_error(err)
-  end, { desc = "Observe durable Attention without changing authority", force = true })
+  end, { desc = "Inspect durable Attention and recorded turn results", force = true })
 
   nvim.api.nvim_create_user_command("LouiselmInspectBead", inspect_bead, {
     desc = "Inspect the Beads issue under the cursor",

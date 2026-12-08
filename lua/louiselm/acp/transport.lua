@@ -20,6 +20,7 @@ local Launch = require("louiselm.acp.launch")
 ---@field handle louiselm.acp.ProcessHandle
 ---@field buffer string
 ---@field closed boolean
+---@field exited boolean Whether the owned process has exited.
 ---@field contained boolean Whether supervisor-owned cleanup is required.
 ---@field options louiselm.acp.TransportOptions
 ---@field send fun(self: louiselm.acp.Transport, message: louiselm.acp.JsonRpcMessage): boolean, string?
@@ -113,6 +114,7 @@ end
 ---@param self louiselm.acp.Transport
 ---@param result louiselm.agent.ProcessResult
 local function on_exit(self, result)
+  self.exited = true
   if self.closed then
     return
   end
@@ -149,6 +151,7 @@ function M.start(definition, options, system)
   local transport = setmetatable({
     buffer = "",
     closed = false,
+    exited = false,
     contained = launch_bytes ~= nil,
     options = options or {},
   }, Transport)

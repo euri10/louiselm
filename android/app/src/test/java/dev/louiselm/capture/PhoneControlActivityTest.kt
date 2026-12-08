@@ -139,6 +139,12 @@ private object PhoneScreenFixture {
     val runLiveReads = mutableListOf<Triple<String, Long, Boolean>>()
     val runSessionReads = mutableListOf<PhoneRunSessionTarget>()
     val savedReads = mutableListOf<Triple<String, String, PhoneSavedCursor?>>()
+    val attentionDismissals = mutableListOf<Pair<Long, String?>>()
+    val attentionRecordedReads = mutableListOf<Long>()
+    val attentionSeen = mutableListOf<Pair<Long, List<PhoneRecordedAttention>>>()
+    val recordedAttention = PhoneRecordedAttention("11111111-2222-4333-8444-555555555555",
+        "8ffc0e0c-2d0b-41c2-acc5-3adb34f2efce", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "codex", "02".repeat(32), "The recorded answer.")
     var savedReadOnMain = false
     var savedFailure: PhoneControlOutcome? = null
     var savedState: String? = null
@@ -157,7 +163,8 @@ private object PhoneScreenFixture {
         evidenceOperationIds.clear(); evidenceStates.clear(); evidenceUpdatedAt.clear()
         preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
         runController = PhoneRunController.ABSENT; runLiveFailure = null; runLiveReads.clear(); runSessionReads.clear(); savedReads.clear()
-        savedReadOnMain = false; savedFailure = null; savedState = null
+        savedReadOnMain = false; savedFailure = null; savedState = null; attentionDismissals.clear()
+        attentionRecordedReads.clear(); attentionSeen.clear()
         actionHistoryReads = 0; moreActionHistory = false; replacementCancellationHistory = false; actionHistoryCursors.clear()
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
         currentInteractions = null; sessionStatus = "ready"; sessionQueue = null; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
@@ -179,6 +186,29 @@ class PhoneScreenPairingFixture {
 
 @Implements(PhoneControlClient::class, isInAndroidSdk = false)
 class PhoneScreenClientFixture {
+    @Implementation(methodName = "readRecordedAttention")
+    internal fun readRecordedAttention(period: PhoneControlPeriod, generation: Long, now: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionRecorded> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.attentionRecordedReads += generation
+        return PhoneControlResult.Value(PhoneControlReply.AttentionRecorded("88".repeat(16), generation,
+            listOf(PhoneScreenFixture.recordedAttention)))
+    }
+
+    @Implementation(methodName = "markRecordedAttentionSeen")
+    internal fun markRecordedAttentionSeen(period: PhoneControlPeriod, generation: Long, items: List<PhoneRecordedAttention>,
+        now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionSeen> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.attentionSeen += generation to items
+        return PhoneControlResult.Value(PhoneControlReply.AttentionSeen("88".repeat(16), generation + 1, items.size.toLong()))
+    }
+    @Implementation(methodName = "dismissStoppedAttention")
+    internal fun dismissStoppedAttention(period: PhoneControlPeriod, generation: Long, operationId: String?, now: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionDismissed> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.attentionDismissals += generation to operationId
+        return PhoneControlResult.Value(PhoneControlReply.AttentionDismissed("88".repeat(16), generation + 1, 1))
+    }
     @Implementation(methodName = "status")
     internal fun status(): PhoneControlResult<PhoneControlStatus> = PhoneControlResult.Value(PhoneScreenFixture.status)
 
@@ -1214,6 +1244,49 @@ class PhoneControlActivityTest {
         repeat(5) { drain() }
         assertEquals(Triple(PhoneScreenFixture.runSummary.runId, 0L, true), PhoneScreenFixture.runReads.single())
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("Cold Parked") })
+    }
+
+    @Test
+    fun stoppedAttentionIsDismissedOnlyAfterUnlockWithTheExactSnapshot() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val operation = "11111111-2222-4333-8444-555555555555"
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.ATTENTION, true)
+            .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "single")
+            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
+            .putExtra(PhoneControlActivity.ATTENTION_OPERATION_ID, operation)
+        controller.close()
+        create(intent)
+        assertTrue(PhoneScreenFixture.attentionDismissals.isEmpty())
+        button(R.string.phone_unlock).performClick()
+        drain()
+        assertTrue(PhoneScreenFixture.attentionDismissals.isEmpty())
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(5) { drain() }
+        assertEquals(listOf(42L to operation), PhoneScreenFixture.attentionDismissals)
+        assertTrue(activity.isFinishing)
+    }
+
+    @Test
+    fun recordedAttentionIsShownBeforeItsSeenReceipt() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.ATTENTION, true)
+            .putExtra("dev.louiselm.capture.ATTENTION_RECORDED", true)
+            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
+        controller.close()
+        create(intent)
+        assertTrue(PhoneScreenFixture.attentionRecordedReads.isEmpty())
+        button(R.string.phone_unlock).performClick()
+        drain()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(5) { drain() }
+        assertEquals(listOf(42L), PhoneScreenFixture.attentionRecordedReads)
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("The recorded answer.") })
+        assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
+        activity.window.decorView.viewTreeObserver.dispatchOnDraw()
+        repeat(3) { drain() }
+        assertEquals(listOf(42L to listOf(PhoneScreenFixture.recordedAttention)), PhoneScreenFixture.attentionSeen)
     }
 
     @Test

@@ -719,6 +719,37 @@ required. Missing integration is `unsupported`; missing, changed or corrupt
 evidence is explicit. Reads never change Attention or grant saved-result action
 authority. Content is protected, bounded and inert, never push or log content.
 
+Actions `86`–`88` operate on a current Attention generation. All require a
+fresh signed operation, `interaction=1`, zero controller and subject IDs,
+current pairing, grant and working period. The expected revision is the
+displayed snapshot generation; any generation change refuses the effect.
+
+Action `86`, `dismiss_stopped_attention`, requires both `read` and
+`operate_sessions`. Its payload is `01 | source_operation_id[16]` for one
+turn, or `02` for all eligible turns. Only Session `turn_ready` items with a
+matching, valid local stopped record and an approved current project and Agent
+are eligible. The receiver rechecks the exact record before clearing. Other
+items and unknown Sessions are retained. Success is
+`{v:1,type:"attention_dismissed",request_id:hex16,generation:integer,dismissed:integer}`.
+
+Action `87`, `read_recorded_attention`, requires `read` and payload `01`.
+It finds at most 50 unambiguous older completed turns, with at most 240,000
+serialized result bytes, and delivers only those in current approved project
+and Agent scope. The legacy connection identifies the original working-directory
+path; it does not prove that directory's historical inode. Success is
+`{v:1,type:"attention_recorded_results",request_id:hex16,generation:integer,items:[RecordedAttention]}`,
+where each `RecordedAttention` is exactly `{subject_id:uuid,source_operation_id:uuid,connection_id:uuid,agent:string,evidence_digest:hex32,text:string}`.
+The digest is SHA-256 of the concatenated binary SHA-256 digests of the exact
+Session log and connection log, in that order. This read does not clear a card.
+
+Action `88`, `mark_recorded_attention_seen`, requires `read` and payload
+`01 | count:u8 | (subject_id[16] | source_operation_id[16] | connection_id[16] | evidence_digest[32])*count`,
+with 1–50 distinct turn keys. The phone sends it only after drawing the
+corresponding results. The receiver rechecks scope, generation, both exact logs
+and the final answer before clearing all specified cards atomically; changed
+or ambiguous evidence is refused. Success is
+`{v:1,type:"attention_seen",request_id:hex16,generation:integer,cleared:integer}`.
+
 Action `2`, `read_action_history`, also requires `read`. Its decoded payload is
 one of `00 | operation_id[16]` (one record), `01 | limit:u8` (first page), or
 `02 | after_operation_id[16] | limit:u8` (next page), with limit 1–50. For one

@@ -37,7 +37,7 @@ pub fn metadata() -> ServiceMetadata {
         interfaces: Interfaces {
             capture: 1,
             run: 1,
-            attention: 2,
+            attention: 3,
             receiver: 2,
         },
     }

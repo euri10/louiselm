@@ -83,7 +83,13 @@ local function fixture()
     eligible = eligible,
     settle = settle,
     ready = function(id)
-      attention:turn_done({ status = "ready", agent = "codex", acp_session_id = id, current_turn = 1 }, false)
+      attention:turn_done({
+        status = "ready",
+        agent = "codex",
+        acp_session_id = id,
+        current_turn = 1,
+        turn_id = nvim.fn.sha256(id):sub(1, 32),
+      }, false)
       settle()
     end,
     advance = function(ms)

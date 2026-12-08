@@ -1317,12 +1317,21 @@ restart. Lifecycle request history has the same explicit bound per Session.
 
 ## Waiting posture Attention
 
-With `attention.enabled = true`, `:LouiselmAttention` opens a live read-only
-view of capture-service's durable items, including exact posture failure codes,
+With `attention.enabled = true`, `:LouiselmAttention` opens a live view of
+capture-service's durable items, including exact posture failure codes,
 Session/Run identities and operation IDs. `q` closes the subscription. Reopen the
-command after a service outage to reconnect. The view has no operator capability
-and cannot approve, waive, clear or Resume anything; broker delivery continues
-while Neovim is absent. Unset configuration leaves the command disabled.
+command after a service outage to reconnect. The view cannot approve, waive or
+Resume a broker condition; broker delivery continues while Neovim is absent.
+Unset configuration leaves the command disabled.
+
+For a Session turn with confirmed stopped evidence, `d` dismisses the selected
+card and `D` dismisses all confirmed stopped turns. Unknown Sessions and other
+Attention kinds are left alone. `R` displays matching older recorded results
+without starting a Session, then marks those exact displayed results seen if
+the records and inbox generation are still unchanged. `i` returns to the inbox.
+On editor exit, stopped evidence requires Disposal and an observed exit of the
+owned unmanaged process. The editor waits at most one second for that evidence;
+supervised Sessions and unconfirmed exits remain unknown.
 
 `scripts/test-skill-requests` exercises trusted request and verified Admission
 handlers, dimension failures, waiver expiry/revocation and the Neovim view across

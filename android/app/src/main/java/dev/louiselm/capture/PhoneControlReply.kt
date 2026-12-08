@@ -47,6 +47,9 @@ internal sealed class PhoneControlReply {
     data class RunLive(val requestId: String, val runId: String, val durableRevision: Long,
         val controller: PhoneRunController, val live: PhoneRunLiveView?) : PhoneControlReply()
     data class SavedReview(val requestId: String, val review: PhoneSavedReviewPayload) : PhoneControlReply()
+    data class AttentionDismissed(val requestId: String, val generation: Long, val dismissed: Long) : PhoneControlReply()
+    data class AttentionRecorded(val requestId: String, val generation: Long, val items: List<PhoneRecordedAttention>) : PhoneControlReply()
+    data class AttentionSeen(val requestId: String, val generation: Long, val cleared: Long) : PhoneControlReply()
     data class ActionHistory(val requestId: String, val record: PhoneActionRecord) : PhoneControlReply()
     data class ActionHistoryPage(val requestId: String, val records: List<PhoneActionRecord>, val nextAfter: String) : PhoneControlReply()
     data class VoiceHistory(val requestId: String, val records: List<PhoneVoiceRow>, val nextAfter: String) : PhoneControlReply()
@@ -54,6 +57,11 @@ internal sealed class PhoneControlReply {
         val project: String, val agent: String, val draft: String, val revision: String,
         val offset: Int, val nextOffset: Int, val totalBytes: Int, val text: String) : PhoneControlReply()
 }
+
+internal data class PhoneRecordedAttention(
+    val subjectId: String, val sourceOperationId: String, val connectionId: String, val agent: String,
+    val evidenceDigest: String, val text: String,
+)
 
 internal data class PhoneVoiceRow(val id: String, val target: PhoneControlTarget, val project: String,
     val agent: String, val hasResult: Boolean, val state: String, val failure: String)
@@ -327,6 +335,31 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
         val type = string("type")
         if (number("v") != if (type in setOf("session_page", "action_history", "action_history_page")) 2L else 1L) throw UnsupportedReply()
         when (type) {
+            "attention_recorded_results" -> {
+                keys("request_id", "generation", "items")
+                val items = fields.wireArray("items").map { raw ->
+                    val row = requireNotNull(raw).wireObject()
+                    row.wireKeys("subject_id", "source_operation_id", "connection_id", "agent", "evidence_digest", "text")
+                    fun id(name: String) = row.wireString(name).also { value ->
+                        require(validCanonicalUuid(value) && value != "00000000-0000-0000-0000-000000000000")
+                    }
+                    val agent = row.wireString("agent", 256).also { require(it.isNotBlank() && it.none { char -> char.isISOControl() }) }
+                    val text = row.wireString("text", 65_536).also { require(it.isNotEmpty()) }
+                    PhoneRecordedAttention(id("subject_id"), id("source_operation_id"), id("connection_id"), agent,
+                        row.wireHex("evidence_digest", 32), text)
+                }
+                require(items.map { it.subjectId to it.sourceOperationId }.toSet().size == items.size)
+                PhoneControlReply.AttentionRecorded(hex("request_id", 16), number("generation"), items)
+            }
+            "attention_seen" -> {
+                keys("request_id", "generation", "cleared")
+                val cleared = number("cleared").also { require(it in 1..50) }
+                PhoneControlReply.AttentionSeen(hex("request_id", 16), number("generation"), cleared)
+            }
+            "attention_dismissed" -> {
+                keys("request_id", "generation", "dismissed")
+                PhoneControlReply.AttentionDismissed(hex("request_id", 16), number("generation"), number("dismissed"))
+            }
             "voice_history" -> {
                 keys("operation_id", "records", "next_after")
                 val rows = fields.wireArray("records").map { item ->

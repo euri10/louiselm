@@ -7,7 +7,7 @@ local M = {}
 ---@return boolean compatible
 ---@return string? error_message Specific installed identity and update instruction.
 function M.check(metadata, interface)
-  local required = interface == "attention" and 2 or 1
+  local required = interface == "attention" and 3 or 1
   local identity = "unidentified capture service"
   if
     type(metadata) == "table"

@@ -122,4 +122,23 @@ T["start"]["surfaces malformed stdout and launch errors"] = function()
   MiniTest.expect.equality(launch_error:find("cannot spawn", 1, true) ~= nil, true)
 end
 
+T["start"]["records process exit after a close request"] = function()
+  local on_exit
+  local transport =
+    assert(Transport.start({ provider = "test-service", command = "agent", args = {} }, nil, function(_, _, callback)
+      on_exit = callback
+      return {
+        write = function() end,
+        kill = function() end,
+        is_closing = function()
+          return false
+        end,
+      }
+    end))
+  assert(transport:close())
+  MiniTest.expect.equality(transport.exited, false)
+  on_exit({ code = 0, signal = 0 })
+  MiniTest.expect.equality(transport.exited, true)
+end
+
 return T

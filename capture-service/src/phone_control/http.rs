@@ -30,6 +30,9 @@ mod send;
 mod voice_upload;
 
 #[cfg(test)]
+#[path = "http_attention_tests.rs"]
+mod attention_tests;
+#[cfg(test)]
 #[path = "http_cleanup_tests.rs"]
 mod cleanup_tests;
 #[cfg(test)]
@@ -82,16 +85,24 @@ struct HttpState {
     controllers: Arc<ControllerRegistry>,
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
     prepared: Option<OwnerRunReader>,
+    attention: Option<crate::AttentionStore>,
+    attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
     voice_transcription_enabled: bool,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The router receives its existing service state"
+)]
 pub(super) fn router(
     authority: Arc<Authority>,
     pairing: Arc<PairingRegistry>,
     controllers: Arc<ControllerRegistry>,
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
     prepared: Option<OwnerRunReader>,
+    attention: Option<crate::AttentionStore>,
+    attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
     voice_transcription_enabled: bool,
 ) -> Router {
@@ -110,6 +121,8 @@ pub(super) fn router(
             controllers,
             evidence,
             prepared,
+            attention,
+            attention_history_root,
             voice_root,
             voice_transcription_enabled,
         })
@@ -263,6 +276,9 @@ async fn process_http(
         }
         Ok(Started::Read { permit, request }) => {
             match request.action {
+                86 => return finish_attention_dismiss(state, credential, *permit).await,
+                87 => return finish_recorded_attention_read(state, credential, *permit).await,
+                88 => return finish_recorded_attention_seen(state, credential, *permit).await,
                 84 | 85 => return finish_voice_mutation(state, credential, *permit).await,
                 81 | 82 => return finish_voice(state, credential, *permit).await,
                 80 => return finish_saved_review(state, credential, *permit, &request).await,
@@ -417,7 +433,24 @@ fn begin_http(
         }
         if matches!(
             signed.request.action,
-            1 | 12 | 48 | 49 | 50 | 52 | 53 | 54 | 55 | 56 | 57 | 80 | 81 | 82 | 84 | 85
+            1 | 12
+                | 48
+                | 49
+                | 50
+                | 52
+                | 53
+                | 54
+                | 55
+                | 56
+                | 57
+                | 80
+                | 81
+                | 82
+                | 84
+                | 85
+                | 86
+                | 87
+                | 88
         ) {
             let permit = state
                 .authority
@@ -429,6 +462,78 @@ fn begin_http(
         }
     }
     process(&state.authority, &device, path, body).map(Started::Response)
+}
+
+async fn finish_attention_dismiss(
+    state: HttpState,
+    credential: String,
+    permit: ReadPermit,
+) -> Result<Value, Refusal> {
+    tokio::task::spawn_blocking(move || {
+        state.authority.dismiss_stopped_attention(
+            &permit,
+            &state.pairing,
+            &credential,
+            state.attention.as_ref(),
+        )
+    })
+    .await
+    .unwrap_or(Err(Refusal::Unavailable))
+}
+
+async fn finish_recorded_attention_read(
+    state: HttpState,
+    credential: String,
+    permit: ReadPermit,
+) -> Result<Value, Refusal> {
+    tokio::task::spawn_blocking(move || {
+        let Some(root) = state.attention_history_root.as_deref() else {
+            state.authority.discard_voice_permit(&permit)?;
+            return Err(Refusal::Unsupported);
+        };
+        let (snapshot, agents) = state.authority.prepare_recorded_attention(
+            &permit,
+            &state.pairing,
+            &credential,
+            state.attention.as_ref(),
+        )?;
+        let Ok(records) = super::attention_history::collect(root, &snapshot, &agents) else {
+            state.authority.discard_voice_permit(&permit)?;
+            return Err(Refusal::Unavailable);
+        };
+        state.authority.finish_recorded_attention(
+            &permit,
+            &state.pairing,
+            &credential,
+            state.attention.as_ref(),
+            root,
+            records,
+        )
+    })
+    .await
+    .unwrap_or(Err(Refusal::Unavailable))
+}
+
+async fn finish_recorded_attention_seen(
+    state: HttpState,
+    credential: String,
+    permit: ReadPermit,
+) -> Result<Value, Refusal> {
+    tokio::task::spawn_blocking(move || {
+        let Some(root) = state.attention_history_root.as_deref() else {
+            state.authority.discard_voice_permit(&permit)?;
+            return Err(Refusal::Unsupported);
+        };
+        state.authority.mark_recorded_attention_seen(
+            &permit,
+            &state.pairing,
+            &credential,
+            state.attention.as_ref(),
+            root,
+        )
+    })
+    .await
+    .unwrap_or(Err(Refusal::Unavailable))
 }
 
 fn ensure_send_ready(state: &HttpState, controller_id: &str) -> Result<(), Refusal> {
@@ -1915,6 +2020,8 @@ mod tests {
             Arc::new(evidence),
             None,
             None,
+            None,
+            None,
             false,
         );
         let (_, denied) = post(
@@ -1972,6 +2079,8 @@ mod tests {
             pairing,
             Arc::default(),
             Arc::new(evidence),
+            None,
+            None,
             None,
             None,
             false,

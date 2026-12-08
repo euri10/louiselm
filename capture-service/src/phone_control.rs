@@ -1,5 +1,6 @@
 //! Authentication of the frozen phone-control controller frame.
 
+mod attention_history;
 mod authority;
 pub(crate) use authority::{
     verify_clock_descriptor, verify_native_frame, verify_process_descriptor,
@@ -50,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::{PairingRegistry, RunStore};
+use crate::{AttentionStore, PairingRegistry, RunStore};
 
 pub(crate) fn offline_forget(
     authority_path: &Path,
@@ -91,6 +92,8 @@ pub(crate) struct Service {
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
     state_root: PathBuf,
     prepared: Option<prepared_owner::PreparedOwner>,
+    attention: Option<AttentionStore>,
+    attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
     voice_transcription_enabled: bool,
     authority_available: bool,
@@ -158,6 +161,8 @@ impl Service {
             evidence: Arc::new(evidence),
             state_root: state_root.to_owned(),
             prepared: None,
+            attention: None,
+            attention_history_root: None,
             voice_root: None,
             voice_transcription_enabled: false,
             authority_available,
@@ -171,6 +176,16 @@ impl Service {
     pub(crate) fn with_runs(mut self, runs: Option<RunStore>) -> Self {
         self.prepared =
             runs.map(|runs| prepared_owner::PreparedOwner::new(self.state_root.clone(), runs));
+        self
+    }
+
+    pub(crate) fn with_attention(mut self, attention: Option<AttentionStore>) -> Self {
+        self.attention = attention;
+        self
+    }
+
+    pub(crate) fn with_attention_history_root(mut self, root: Option<PathBuf>) -> Self {
+        self.attention_history_root = root;
         self
     }
 
@@ -193,6 +208,8 @@ impl Service {
             self.prepared
                 .as_ref()
                 .map(prepared_owner::PreparedOwner::reader),
+            self.attention.clone(),
+            self.attention_history_root.clone(),
             self.voice_root.clone(),
             self.voice_transcription_enabled,
         )
@@ -394,7 +411,10 @@ pub fn verify_phone_control_frame(
             | "voice_result"
             | "voice_admit"
             | "voice_cancel"
-            | "voice_retry",
+            | "voice_retry"
+            | "dismiss_stopped_attention"
+            | "read_recorded_attention"
+            | "mark_recorded_attention_seen",
         ) => {}
         Some(_) => return Err(Unsupported),
         None => return Err(Malformed),
@@ -434,6 +454,9 @@ pub fn verify_phone_control_frame(
                 | ("voice_admit", 83)
                 | ("voice_cancel", 84)
                 | ("voice_retry", 85)
+                | ("dismiss_stopped_attention", 86)
+                | ("read_recorded_attention", 87)
+                | ("mark_recorded_attention_seen", 88)
         )
     {
         return Err(Unsupported);
@@ -442,6 +465,10 @@ pub fn verify_phone_control_frame(
 }
 
 impl Frame {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep signed request validation together"
+    )]
     fn verify(&self, receiver_identity: &str) -> Result<(), PhoneControlError> {
         use PhoneControlError::{Malformed, Unauthenticated, Unsupported};
         let grant = &self.grant;
@@ -476,6 +503,13 @@ impl Frame {
             }
             83..=85 => {
                 voice_job::voice_job_command(request)?;
+            }
+            86 => {
+                attention_dismiss_query(request)?;
+            }
+            87 => validate_attention_read(request)?,
+            88 => {
+                attention_seen_query(request)?;
             }
             _ => return Err(Unsupported),
         }
@@ -1069,6 +1103,91 @@ fn validate_history_request_shape(request: &Request) -> Result<HistoryQuery, Pho
         return Err(PhoneControlError::Malformed);
     }
     Ok(query)
+}
+
+#[derive(Clone, Debug)]
+struct AttentionSeenProof {
+    session_id: String,
+    source_operation_id: String,
+    connection_id: String,
+    evidence_digest: String,
+}
+
+fn validate_attention_base(request: &Request, action: u64) -> Result<(), PhoneControlError> {
+    validate_common_request_shape(request)?;
+    if request.action != action
+        || request.interaction != 1
+        || fixed::<16>(&request.controller_id)? != [0; 16]
+        || fixed::<16>(&request.subject_id)? != [0; 16]
+        || fixed::<16>(&request.operation_id)? == [0; 16]
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
+}
+
+fn validate_attention_read(request: &Request) -> Result<(), PhoneControlError> {
+    validate_attention_base(request, 87)?;
+    if decode_hex(&request.payload)? != [1] {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
+}
+
+fn attention_seen_query(request: &Request) -> Result<Vec<AttentionSeenProof>, PhoneControlError> {
+    validate_attention_base(request, 88)?;
+    let payload = decode_hex(&request.payload)?;
+    if payload.len() < 2
+        || payload[0] != 1
+        || !(1..=50).contains(&payload[1])
+        || payload.len() != 2 + usize::from(payload[1]) * 80
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    let mut proofs = Vec::new();
+    for row in payload[2..].as_chunks::<80>().0 {
+        let id = |bytes: &[u8]| -> Result<String, PhoneControlError> {
+            if bytes == [0; 16] {
+                return Err(PhoneControlError::Malformed);
+            }
+            Ok(uuid::Uuid::from_slice(bytes)
+                .map_err(|_| PhoneControlError::Malformed)?
+                .to_string())
+        };
+        let proof = AttentionSeenProof {
+            session_id: id(&row[..16])?,
+            source_operation_id: id(&row[16..32])?,
+            connection_id: id(&row[32..48])?,
+            evidence_digest: crate::hex::lower_hex(&row[48..80]),
+        };
+        if !keys.insert((proof.session_id.clone(), proof.source_operation_id.clone())) {
+            return Err(PhoneControlError::Malformed);
+        }
+        proofs.push(proof);
+    }
+    Ok(proofs)
+}
+
+fn attention_dismiss_query(request: &Request) -> Result<Option<String>, PhoneControlError> {
+    validate_common_request_shape(request)?;
+    if request.action != 86
+        || request.interaction != 1
+        || fixed::<16>(&request.controller_id)? != [0; 16]
+        || fixed::<16>(&request.subject_id)? != [0; 16]
+        || fixed::<16>(&request.operation_id)? == [0; 16]
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    let payload = decode_hex(&request.payload)?;
+    match payload.as_slice() {
+        [2] => Ok(None),
+        [1, id @ ..] if id.len() == 16 && id != [0; 16] => {
+            let id = uuid::Uuid::from_slice(id).map_err(|_| PhoneControlError::Malformed)?;
+            Ok(Some(id.to_string()))
+        }
+        _ => Err(PhoneControlError::Malformed),
+    }
 }
 
 fn validate_common_request_shape(request: &Request) -> Result<(), PhoneControlError> {

@@ -94,6 +94,18 @@ enum ClientMessage {
         key: AttentionKey,
         capability: String,
     },
+    ClearSeen {
+        request_id: String,
+        expected_generation: u64,
+        keys: Vec<AttentionKey>,
+        capability: String,
+    },
+    ClearStopped {
+        request_id: String,
+        expected_generation: u64,
+        keys: Vec<AttentionKey>,
+        capability: String,
+    },
     ClearSession {
         request_id: String,
         session_id: String,
@@ -250,6 +262,16 @@ async fn handle_mutation(
             capability,
             ..
         }
+        | ClientMessage::ClearSeen {
+            request_id,
+            capability,
+            ..
+        }
+        | ClientMessage::ClearStopped {
+            request_id,
+            capability,
+            ..
+        }
         | ClientMessage::ClearSession {
             request_id,
             capability,
@@ -280,6 +302,16 @@ async fn handle_mutation(
         ClientMessage::Upsert { attention, .. } => store.upsert(attention),
         ClientMessage::SetEligible { key, eligible, .. } => store.set_eligible(&key, eligible),
         ClientMessage::Clear { key, .. } => store.clear(&key),
+        ClientMessage::ClearSeen {
+            expected_generation,
+            keys,
+            ..
+        } => store.clear_seen(expected_generation, &keys),
+        ClientMessage::ClearStopped {
+            expected_generation,
+            keys,
+            ..
+        } => store.clear_stopped(expected_generation, &keys),
         ClientMessage::ClearSession { session_id, .. } => store.clear_session(&session_id),
         ClientMessage::ClearSessionKind {
             session_id, kind, ..

@@ -183,7 +183,8 @@ projects, unavailable controllers and locked workspaces clear the displayed
 choices. Project identities and scope are approved on the computer.
 Opening a card does not clear or answer Attention. Old cards may no longer
 point to a live Session; refresh the inbox instead of assuming the condition
-still applies. Physical Keystore and authentication acceptance is tracked in
+still applies. The explicit recorded-results action described below can mark
+matching displayed results as seen. Physical Keystore and authentication acceptance is tracked in
 `louiselm-qbr.12.22`.
 
 The Session screen offers an explicit **Send** for a reviewed text instruction
@@ -347,13 +348,13 @@ Session name, linked Run or stage, and age. Session names appear above the persi
 ID and survive offline caching. Neovim supplies the chosen name or its local
 `session-N` fallback; older stored items without a name still show their ID.
 Names are inert, single-line text bounded to 256 UTF-8 bytes. This requires
-Attention/receiver interface 2: update the receiver, app and Neovim together.
+Attention interface 3 and receiver interface 2: update the receiver, app and Neovim together.
 Local supply withdrawals show the affected package
 digest, local endorser label and urgency (`relied_on` or `subject_only`), with a
 fixed suggestion to review locally and consider quarantine. Supply Admission
 requests show only fixed text and the request reference; profile bytes, Dossier
 diffs, paths and Agent prose are never inbox content. Labels are inert text,
-and supply cards have accessible headings and grouping. It has no mutation controls; transient network
+and supply cards have accessible headings and grouping. Transient network
 failures retain the last safely parsed screen, explicitly labelled as cached
 and possibly changed. Item age measures the Attention condition, not Session
 uptime. Refresh shows **Refreshing inbox…** and disables repeat requests until
@@ -362,6 +363,23 @@ cards, and the scrollable page respects system bars and display cutouts.
 Transient failures offer refresh, while revoked
 pairing or pin failures require pairing/operator repair. The seen generation is
 stored only in app-private preferences.
+
+For a Session turn with confirmed stopped evidence, **Dismiss stopped** clears
+that card. **Dismiss all stopped** clears eligible stopped turns in the phone's
+approved project and Agent scope. Unknown Sessions and other Attention kinds
+are left alone. Both actions require an unlocked phone-control working period,
+Read content and Operate Sessions. A stale snapshot is refused; refresh first.
+Stopped evidence requires the editor to observe its unmanaged Session process
+exit. Supervised Sessions and exits without that evidence remain unknown.
+
+**View recorded results** reads matching older completed turns in approved
+projects without starting a Session. After the results are drawn, the phone
+asks the receiver to mark those exact results seen. Changed or ambiguous records
+are left in the inbox. This fallback matches a recorded working-directory path
+to a currently registered and approved project; older logs do not establish
+the directory's historical inode. The action shows at most 50 results and
+240,000 bytes per request. A result stays available in the screen while it is
+open, even if the clear request fails.
 
 ## Attention notifications
 

@@ -192,6 +192,27 @@ class ProtocolTest {
     }
 
     @Test
+    fun stoppedStatusIsAcceptedOnlyForSessionTurnReady() {
+        val item = org.json.JSONObject()
+            .put("subject_kind", "session")
+            .put("subject_id", "session-1")
+            .put("kind", "turn_ready")
+            .put("source_operation_id", "11111111-2222-4333-8444-555555555555")
+            .put("created_at_ms", 123)
+            .put("eligible", true)
+            .put("reason", "Agent turn is ready")
+            .put("stopped", true)
+        val snapshot = org.json.JSONObject().put("generation", 1).put("items", org.json.JSONArray().put(item))
+        assertTrue(AttentionSnapshot.parse(snapshot.toString()).items.single().stopped)
+        item.remove("stopped")
+        assertFalse(AttentionSnapshot.parse(snapshot.toString()).items.single().stopped)
+        item.put("stopped", "true")
+        assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(snapshot.toString()) }
+        item.put("stopped", true).put("kind", "permission_required").put("reason", "Permission is required")
+        assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(snapshot.toString()) }
+    }
+
+    @Test
     fun attentionSnapshotRejectsUnknownFieldsAndMalformedIdentifiers() {
         val unknown = """
             {"generation":0,"items":[],"message":"do something"}

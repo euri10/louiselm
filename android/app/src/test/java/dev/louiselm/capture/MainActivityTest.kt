@@ -341,6 +341,45 @@ class MainActivityTest {
         shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
+    fun stoppedAttentionOffersSingleAndBulkActionsWithoutSelectingUnknownCards() {
+        fun item(id: String, operation: String, stopped: Boolean) = JSONObject()
+            .put("subject_kind", "session").put("subject_id", id).put("kind", "turn_ready")
+            .put("reason", "Agent turn is ready").put("source_operation_id", operation)
+            .put("created_at_ms", 123).put("eligible", true).put("stopped", stopped)
+        val items = JSONArray()
+            .put(item("stopped-one", "11111111-2222-4333-8444-555555555555", true))
+            .put(item("unknown", "22222222-3333-4444-8555-666666666666", false))
+        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
+            .putString("payload", JSONObject().put("generation", 42).put("items", items).toString()).commit()
+        button(R.string.attention_retry).performClick()
+        drainStatus()
+        val buttons = views(activity.window.decorView).filterIsInstance<Button>().toList()
+        assertEquals(1, buttons.count { it.text == "Dismiss stopped" })
+        assertEquals(1, buttons.count { it.text == "Dismiss all stopped" })
+        assertEquals(1, buttons.count { it.text == "View recorded results" })
+        buttons.single { it.text == "Dismiss stopped" }.performClick()
+        val launched = shadowOf(activity).nextStartedActivity
+        assertEquals(PhoneControlActivity::class.java.name, launched.component?.className)
+        assertEquals(42L, launched.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
+        assertEquals("11111111-2222-4333-8444-555555555555",
+            launched.getStringExtra("dev.louiselm.capture.ATTENTION_OPERATION_ID"))
+        assertEquals("single", launched.getStringExtra("dev.louiselm.capture.ATTENTION_DISMISS"))
+        buttons.single { it.text == "Dismiss all stopped" }.performClick()
+        val bulk = shadowOf(activity).nextStartedActivity
+        assertEquals("all", bulk.getStringExtra("dev.louiselm.capture.ATTENTION_DISMISS"))
+        assertEquals(42L, bulk.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
+        assertEquals(null, bulk.getStringExtra("dev.louiselm.capture.ATTENTION_OPERATION_ID"))
+        buttons.single { it.text == "View recorded results" }.performClick()
+        val recorded = shadowOf(activity).nextStartedActivity
+        assertTrue(recorded.getBooleanExtra("dev.louiselm.capture.ATTENTION_RECORDED", false))
+        assertEquals(42L, recorded.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
     fun tappingRunAttentionCarriesOnlyTheExactDurableRunIdentity() {
         val runId = "11111111-1111-4111-8111-111111111111"
         val item = JSONObject().put("subject_kind", "run").put("subject_id", runId)

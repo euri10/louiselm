@@ -77,7 +77,10 @@ T["disposal clears durable turn alerts even without local entries and cancels de
     { subject_id = "ended", kind = "skill_unverified" },
     { subject_id = "other", kind = "turn_ready" },
   })
-  attention:turn_done({ status = "ready", acp_session_id = "new", agent = "codex", current_turn = 1 }, false)
+  attention:turn_done(
+    { status = "ready", acp_session_id = "new", agent = "codex", current_turn = 1, turn_id = string.rep("a", 32) },
+    false
+  )
   MiniTest.expect.equality(#retained, 3)
   attention:session_disposed("new")
   for _, callback in ipairs(scheduled) do
@@ -234,6 +237,7 @@ T["emits unseen turns only after inactivity and clears when seen"] = function()
     agent = "codex",
     acp_session_id = "session-1",
     current_turn = 4,
+    turn_id = string.format("%032x", 4),
   }
   local target = { controller_id = string.rep("a", 32), subject_id = string.rep("b", 32) }
   attention:turn_done(state, false, target)
@@ -259,11 +263,13 @@ T["emits unseen turns only after inactivity and clears when seen"] = function()
 
   state.name = nil
   state.current_turn = 5
+  state.turn_id = string.format("%032x", 5)
   attention:turn_done(state, false)
   MiniTest.expect.equality(fake.upserts[2].session_name, "session-7")
   MiniTest.expect.equality(fake.upserts[2].phone_control, nil)
   state.name = "\n" .. string.rep("é", 200)
   state.current_turn = 6
+  state.turn_id = string.format("%032x", 6)
   attention:turn_done(state, false)
   local bounded = fake.upserts[3].session_name
   assert(#bounded <= 256 and not bounded:find("\n", 1, true))
@@ -271,6 +277,7 @@ T["emits unseen turns only after inactivity and clears when seen"] = function()
   for _, name in ipairs({ "", "\t\n", string.rep(" ", 300), "  " }) do
     state.name = name
     state.current_turn = state.current_turn + 1
+    state.turn_id = string.format("%032x", state.current_turn)
     attention:turn_done(state, false)
     MiniTest.expect.equality(fake.upserts[#fake.upserts].session_name, "session-7")
   end

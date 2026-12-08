@@ -31,6 +31,8 @@ Client.__index = Client
 ---@field upsert fun(self: louiselm.workflow.AttentionClient, attention: table, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 ---@field set_eligible fun(self: louiselm.workflow.AttentionClient, key: table, eligible: boolean, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 ---@field clear fun(self: louiselm.workflow.AttentionClient, key: table, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field clear_seen fun(self: louiselm.workflow.AttentionClient, generation: integer, keys: table[], callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field clear_stopped fun(self: louiselm.workflow.AttentionClient, generation: integer, keys: table[], callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 ---@field clear_session fun(self: louiselm.workflow.AttentionClient, session_id: string, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 ---@field clear_session_kind fun(self: louiselm.workflow.AttentionClient, session_id: string, kind: string, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 
@@ -240,6 +242,28 @@ end
 ---@return string? error_message
 function Client:clear(key, callback)
   return send(self, { type = "clear", key = key }, callback)
+end
+
+---Clear exact displayed results only if the observed snapshot is still current.
+---@param self louiselm.workflow.AttentionClient
+---@param generation integer Observed Attention snapshot generation.
+---@param keys table[] Session turn-ready keys whose results were displayed.
+---@param callback fun(snapshot: table?, error_message?: string)
+---@return boolean sent
+---@return string? error_message
+function Client:clear_seen(generation, keys, callback)
+  return send(self, { type = "clear_seen", expected_generation = generation, keys = keys }, callback)
+end
+
+---Dismiss exact verified-stopped turns only if the observed snapshot is current.
+---@param self louiselm.workflow.AttentionClient
+---@param generation integer Observed Attention snapshot generation.
+---@param keys table[] Session turn-ready keys whose stops were verified.
+---@param callback fun(snapshot: table?, error_message?: string)
+---@return boolean sent
+---@return string? error_message
+function Client:clear_stopped(generation, keys, callback)
+  return send(self, { type = "clear_stopped", expected_generation = generation, keys = keys }, callback)
 end
 
 ---Clear every Attention condition belonging to one Session.

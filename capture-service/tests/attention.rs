@@ -24,6 +24,107 @@ const RUN_ID: &str = "11111111-2222-4333-8444-555555555555";
 const OPERATION_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 #[test]
+fn stopped_turns_require_exact_exit_records_and_leave_other_conditions_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = tempfile::tempdir().unwrap();
+    let store = AttentionStore::new(temporary.path(), None).unwrap();
+    let stopped = draft();
+    let mut live = draft();
+    live.subject_id = "other-live-session".into();
+    live.source_operation_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into();
+    let mut permission = draft();
+    permission.kind = AttentionKind::PermissionRequired;
+    permission.source_operation_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc".into();
+    store.upsert(stopped.clone()).unwrap();
+    store.upsert(live.clone()).unwrap();
+    let before = store.upsert(permission).unwrap();
+
+    let records = temporary.path().join("stopped");
+    fs::create_dir(&records).unwrap();
+    fs::set_permissions(&records, fs::Permissions::from_mode(0o700)).unwrap();
+    let record = |item: &AttentionDraft, subject: &str| {
+        serde_json::json!({"version":1,"key":{
+            "subject_kind":"session","subject_id":subject,"kind":"turn_ready",
+            "source_operation_id":item.source_operation_id
+        },"agent":"codex","working_dir":"/project"})
+    };
+    fs::write(
+        records.join(format!("{}.json", stopped.source_operation_id)),
+        record(&stopped, &stopped.subject_id).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        records.join(format!("{}.json", live.source_operation_id)),
+        record(&live, "different-session").to_string(),
+    )
+    .unwrap();
+    for item in [&stopped, &live] {
+        fs::set_permissions(
+            records.join(format!("{}.json", item.source_operation_id)),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    let snapshot = store.snapshot().unwrap();
+    assert!(snapshot.generation > before.generation);
+    let values = serde_json::to_value(snapshot).unwrap();
+    let items = values["items"].as_array().unwrap();
+    let stopped = items
+        .iter()
+        .find(|item| item["kind"] == "turn_ready" && item["subject_id"] == SESSION_ID)
+        .unwrap();
+    let live = items
+        .iter()
+        .find(|item| item["subject_id"] == "other-live-session")
+        .unwrap();
+    let permission = items
+        .iter()
+        .find(|item| item["kind"] == "permission_required")
+        .unwrap();
+    assert_eq!(stopped["stopped"], true);
+    assert!(live.get("stopped").is_none());
+    assert!(permission.get("stopped").is_none());
+    assert!(stopped.get("working_dir").is_none());
+    assert!(stopped.get("agent").is_none());
+
+    let path = records.join(format!("{OPERATION_ID}.json"));
+    let original = fs::read_to_string(&path).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_str(&original).unwrap();
+    changed["key"]["subject_id"] = "different-session".into();
+    fs::write(&path, changed.to_string()).unwrap();
+    let invalid = store.snapshot().unwrap();
+    assert!(invalid.generation > values["generation"].as_u64().unwrap());
+    assert!(
+        !invalid
+            .items
+            .iter()
+            .find(|item| item.subject_id == SESSION_ID && item.kind == AttentionKind::TurnReady)
+            .unwrap()
+            .stopped
+    );
+
+    fs::write(&path, original).unwrap();
+    let restored = store.snapshot().unwrap();
+    assert!(
+        restored
+            .items
+            .iter()
+            .find(|item| item.subject_id == SESSION_ID && item.kind == AttentionKind::TurnReady)
+            .unwrap()
+            .stopped
+    );
+    fs::remove_file(path).unwrap();
+    let without_proof = store.snapshot().unwrap();
+    assert!(without_proof.generation > restored.generation);
+    let item = without_proof
+        .items
+        .iter()
+        .find(|item| item.subject_id == SESSION_ID && item.kind == AttentionKind::TurnReady)
+        .unwrap();
+    assert!(!item.stopped);
+}
+
+#[test]
 fn session_names_survive_persistence_and_update_without_changing_identity() {
     let temporary = tempfile::tempdir().unwrap();
     let store = AttentionStore::new(temporary.path(), None).unwrap();
@@ -559,6 +660,248 @@ async fn mutation_result(
                     return snapshot;
                 }
                 _ => panic!("expected mutation result, got {message:?}"),
+            }
+        }
+    })
+    .await
+    .expect("mutation reply deadline")
+}
+
+#[tokio::test]
+async fn displayed_results_clear_only_unchanged_turn_ready_items() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let store = AttentionStore::new(temporary.path().join("attention"), None).expect("store");
+    let ready = draft();
+    store.upsert(ready.clone()).expect("ready item");
+    let permission = AttentionDraft {
+        kind: AttentionKind::PermissionRequired,
+        source_operation_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_owned(),
+        ..ready.clone()
+    };
+    let observed = store.upsert(permission.clone()).expect("permission item");
+
+    // A replacement may reuse the operation key after a Session is reloaded.
+    let replacement = AttentionDraft {
+        created_at_ms: ready.created_at_ms + 1000,
+        ..ready
+    };
+    store.upsert(replacement).expect("replacement item");
+
+    let socket_path = temporary.path().join("attention.sock");
+    let capability_path = temporary.path().join("operator-capability");
+    let socket = AttentionSocket::bind(&socket_path, &capability_path, store.clone())
+        .await
+        .expect("bind");
+    let capability = fs::read_to_string(&capability_path).expect("capability");
+    let server = tokio::spawn(socket.serve());
+    let stream = UnixStream::connect(&socket_path).await.expect("connect");
+    let mut lines = BufReader::new(stream).lines();
+    let initial: AttentionSocketMessage = serde_json::from_str(
+        &lines
+            .next_line()
+            .await
+            .expect("read")
+            .expect("initial snapshot"),
+    )
+    .expect("snapshot JSON");
+    assert!(matches!(initial, AttentionSocketMessage::Snapshot { .. }));
+
+    let stale = serde_json::json!({
+        "type": "clear_seen",
+        "request_id": "stale",
+        "expected_generation": observed.generation,
+        "keys": [key()],
+        "capability": capability
+    });
+    lines
+        .get_mut()
+        .write_all(format!("{stale}\n").as_bytes())
+        .await
+        .expect("stale request");
+    let refused = mutation_reply(&mut lines, "stale").await;
+    assert!(matches!(
+        refused,
+        AttentionSocketMessage::MutationError { message, .. } if message.contains("changed")
+    ));
+    assert_eq!(store.snapshot().expect("retained").items.len(), 2);
+
+    let current = store.snapshot().expect("current");
+    let clear = serde_json::json!({
+        "type": "clear_seen",
+        "request_id": "seen",
+        "expected_generation": current.generation,
+        "keys": [key()],
+        "capability": capability
+    });
+    lines
+        .get_mut()
+        .write_all(format!("{clear}\n").as_bytes())
+        .await
+        .expect("clear request");
+    let cleared = mutation_result(&mut lines, "seen").await;
+    assert_eq!(cleared.items.len(), 1);
+    assert_eq!(cleared.items[0].kind, AttentionKind::PermissionRequired);
+
+    let mut permission_key = key();
+    permission_key.kind = AttentionKind::PermissionRequired;
+    permission_key.source_operation_id = permission.source_operation_id;
+    let invalid = serde_json::json!({
+        "type": "clear_seen",
+        "request_id": "wrong-kind",
+        "expected_generation": cleared.generation,
+        "keys": [permission_key],
+        "capability": capability
+    });
+    lines
+        .get_mut()
+        .write_all(format!("{invalid}\n").as_bytes())
+        .await
+        .expect("wrong-kind request");
+    let refused = mutation_reply(&mut lines, "wrong-kind").await;
+    assert!(matches!(
+        refused,
+        AttentionSocketMessage::MutationError { message, .. } if message.contains("turn_ready")
+    ));
+    assert_eq!(
+        store.snapshot().expect("permission retained").items.len(),
+        1
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise atomic refusal and dismissal through the socket"
+)]
+async fn stopped_dismissal_refuses_unknown_and_other_kinds_without_partial_clear() {
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("attention");
+    let store = AttentionStore::new(&root, None).unwrap();
+    let first = draft();
+    let mut second = draft();
+    second.subject_id = "second-stopped".into();
+    second.source_operation_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into();
+    let mut unknown = draft();
+    unknown.subject_id = "unknown-or-live".into();
+    unknown.source_operation_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc".into();
+    let mut permission = draft();
+    permission.kind = AttentionKind::PermissionRequired;
+    permission.source_operation_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd".into();
+    for item in [&first, &second, &unknown, &permission] {
+        store.upsert(item.clone()).unwrap();
+    }
+    let records = root.join("stopped");
+    fs::create_dir(&records).unwrap();
+    fs::set_permissions(&records, fs::Permissions::from_mode(0o700)).unwrap();
+    let key_for = |item: &AttentionDraft| AttentionKey {
+        subject_kind: item.subject_kind,
+        subject_id: item.subject_id.clone(),
+        kind: item.kind,
+        source_operation_id: item.source_operation_id.clone(),
+    };
+    for item in [&first, &second] {
+        let path = records.join(format!("{}.json", item.source_operation_id));
+        fs::write(
+            &path,
+            serde_json::json!({"version":1,"key":key_for(item),
+            "agent":"codex","working_dir":"/project"})
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let current = store.snapshot().unwrap();
+    assert_eq!(current.items.iter().filter(|item| item.stopped).count(), 2);
+    let socket_path = temporary.path().join("attention.sock");
+    let capability_path = temporary.path().join("operator-capability");
+    let socket = AttentionSocket::bind(&socket_path, &capability_path, store.clone())
+        .await
+        .unwrap();
+    let capability = fs::read_to_string(&capability_path).unwrap();
+    let server = tokio::spawn(socket.serve());
+    let mut lines = BufReader::new(UnixStream::connect(&socket_path).await.unwrap()).lines();
+    assert!(lines.next_line().await.unwrap().is_some());
+
+    for (id, generation, keys) in [
+        (
+            "unknown",
+            current.generation,
+            vec![key_for(&first), key_for(&unknown)],
+        ),
+        (
+            "wrong-kind",
+            current.generation,
+            vec![key_for(&first), key_for(&permission)],
+        ),
+        ("stale", current.generation - 1, vec![key_for(&first)]),
+    ] {
+        let request = serde_json::json!({"type":"clear_stopped","request_id":id,
+            "expected_generation":generation,"keys":keys,"capability":capability});
+        lines
+            .get_mut()
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        assert!(matches!(
+            mutation_reply(&mut lines, id).await,
+            AttentionSocketMessage::MutationError { .. }
+        ));
+        assert_eq!(store.snapshot().unwrap().items.len(), 4);
+    }
+    let request = serde_json::json!({"type":"clear_stopped","request_id":"single",
+        "expected_generation":current.generation,"keys":[key_for(&first)],"capability":capability});
+    lines
+        .get_mut()
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let after_one = mutation_result(&mut lines, "single").await;
+    assert_eq!(after_one.items.len(), 3);
+    let request = serde_json::json!({"type":"clear_stopped","request_id":"bulk",
+        "expected_generation":after_one.generation,"keys":[key_for(&second)],"capability":capability});
+    lines
+        .get_mut()
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let after_bulk = mutation_result(&mut lines, "bulk").await;
+    assert_eq!(after_bulk.items.len(), 2);
+    assert!(
+        after_bulk
+            .items
+            .iter()
+            .any(|item| item.subject_id == unknown.subject_id)
+    );
+    assert!(
+        after_bulk
+            .items
+            .iter()
+            .any(|item| item.kind == AttentionKind::PermissionRequired)
+    );
+    server.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
+}
+
+async fn mutation_reply(
+    lines: &mut Lines<BufReader<UnixStream>>,
+    expected_id: &str,
+) -> AttentionSocketMessage {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let message: AttentionSocketMessage =
+                serde_json::from_str(&lines.next_line().await.expect("read").expect("reply"))
+                    .expect("reply JSON");
+            match &message {
+                AttentionSocketMessage::AttentionChanged { .. } => {}
+                AttentionSocketMessage::MutationResult { request_id, .. }
+                | AttentionSocketMessage::MutationError { request_id, .. } => {
+                    assert_eq!(request_id, expected_id);
+                    return message;
+                }
+                _ => panic!("expected mutation reply, got {message:?}"),
             }
         }
     })

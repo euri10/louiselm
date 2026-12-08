@@ -111,6 +111,7 @@ local nvim = vim
 ---@field transcript louiselm.session.Transcript Conversation owned for this Session's lifetime.
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
+---@field attention_stop_verified fun(self: louiselm.session.Session): boolean Whether an unmanaged Session process has exited after Disposal.
 ---@field acp_session_id string? Agent-side session identifier.
 ---@field load_session_id string? Agent-side session identifier to load.
 ---@field routing_read? fun() Cancel a pending routing preference read.
@@ -1817,6 +1818,14 @@ function Session:inspect()
   state.acp_session_id = self.acp_session_id
   ---@cast state louiselm.session.State
   return state
+end
+
+---Confirm an unmanaged Session's owned process has exited after Disposal.
+---@param self louiselm.session.Session
+---@return boolean verified
+function Session:attention_stop_verified()
+  local transport = self.client and self.client.transport or nil
+  return self.state.status == "disposed" and transport ~= nil and not transport.contained and transport.exited
 end
 
 ---Inspect the submitted instructions owned by this exact Session.

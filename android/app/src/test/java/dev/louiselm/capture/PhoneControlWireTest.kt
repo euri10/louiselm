@@ -18,6 +18,41 @@ class PhoneControlWireTest {
         .bufferedReader().use { it.readText() })
 
     @Test
+    fun stoppedAttentionDismissalHasAClosedSignedTarget() {
+        val zero = "00".repeat(16)
+        fun request(payload: ByteArray, controller: String = zero, interaction: Boolean = true) = PhoneControlRequest(
+            "01".repeat(16), 1, "02".repeat(16), "03".repeat(32), controller, zero,
+            payload, "04".repeat(16), 42, interaction, action = 86,
+        )
+        assertTrue(request(byteArrayOf(2)).transcript().isNotEmpty())
+        assertTrue(request(byteArrayOf(1) + ByteArray(16) { 5 }).transcript().isNotEmpty())
+        assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(1) + ByteArray(16)) }
+        assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(2, 0)) }
+        assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(2), "05".repeat(16)) }
+        assertThrows(IllegalArgumentException::class.java) { request(byteArrayOf(2), interaction = false) }
+    }
+
+    @Test
+    fun recordedAttentionReadAndSeenReceiptAreBounded() {
+        val zero = "00".repeat(16)
+        fun request(action: Int, payload: ByteArray) = PhoneControlRequest(
+            "01".repeat(16), 1, "02".repeat(16), "03".repeat(32), zero, zero,
+            payload, "04".repeat(16), 42, true, action = action,
+        )
+        assertTrue(request(87, byteArrayOf(1)).transcript().isNotEmpty())
+        val receipt = byteArrayOf(1, 1) + ByteArray(80) { 5 }
+        assertTrue(request(88, receipt).transcript().isNotEmpty())
+        val batch = byteArrayOf(1, 50) + (1L..50L).flatMap { index ->
+            (java.nio.ByteBuffer.allocate(16).putLong(0).putLong(index).array() + ByteArray(64) { 5 }).toList()
+        }.toByteArray()
+        assertTrue(batch.size <= 4096)
+        assertTrue(request(88, batch).transcript().isNotEmpty())
+        assertThrows(IllegalArgumentException::class.java) { request(87, byteArrayOf(1, 0)) }
+        assertThrows(IllegalArgumentException::class.java) { request(88, receipt.copyOf(receipt.size - 1)) }
+        assertThrows(IllegalArgumentException::class.java) { request(88, byteArrayOf(1, 0)) }
+    }
+
+    @Test
     fun productionTranscriptsAndSignaturesMatchTheSharedVectors() {
         val proof = fixture.getJSONObject("proof")
         val message = PhoneControlProof(

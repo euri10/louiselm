@@ -267,6 +267,7 @@ string|table
 - `admission: (louiselm.session.Admission)?` -- Admission ownership until a terminal settlement.
 - `agent_running: boolean?` -- Agent-reported processing, independent of the client prompt response; nil until observed.
 - `answer_phone: fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: string|integer, gate: table):string, string?` -- Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
+- `attention_stop_verified: fun(self: louiselm.session.Session):boolean` -- Whether an unmanaged Session process has exited after Disposal.
 - `attribution_error: (louiselm.session.RecordingError)?` -- Unresolved current Provider; cleared only by a confirmed correction.
 - `cancel: fun(self: louiselm.session.Session):boolean, string?`
 - `chat_views: table<table, louiselm.ui.Chat>?` -- Attached desktop view owners.

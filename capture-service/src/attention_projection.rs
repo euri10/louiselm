@@ -174,7 +174,7 @@ fn validate(projection: &BrokerProjection) -> Result<(), AttentionError> {
 fn apply(items: &mut Vec<AttentionItem>, change: &ProjectionChange) {
     match change {
         ProjectionChange::Upsert { attention } => {
-            let item = AttentionItem {
+            let mut item = AttentionItem {
                 subject_kind: attention.subject_kind,
                 subject_id: attention.subject_id.clone(),
                 session_name: attention.session_name.clone(),
@@ -183,6 +183,7 @@ fn apply(items: &mut Vec<AttentionItem>, change: &ProjectionChange) {
                 source_operation_id: attention.source_operation_id.clone(),
                 created_at_ms: attention.created_at_ms,
                 eligible: true,
+                stopped: false,
                 reason: attention.kind.reason().into(),
                 linked_run_id: attention.linked_run_id.clone(),
                 stage: attention.stage.clone(),
@@ -194,6 +195,7 @@ fn apply(items: &mut Vec<AttentionItem>, change: &ProjectionChange) {
                 .iter_mut()
                 .find(|previous| previous.key() == item.key())
             {
+                item.stopped = previous.stopped;
                 *previous = item;
             } else {
                 items.push(item);

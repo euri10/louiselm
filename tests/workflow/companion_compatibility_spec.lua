@@ -3,6 +3,16 @@ local MiniTest = require("mini.test")
 local nvim = vim
 local T = MiniTest.new_set()
 
+T["Attention requires the interface with fenced result clearing"] = function()
+  local compatibility = require("louiselm.capture.compatibility")
+  local previous = { component = "capture", version = "0.9.2", interfaces = { attention = 2 } }
+  local current = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } }
+  local ok, err = compatibility.check(previous, "attention")
+  MiniTest.expect.equality(ok, false)
+  assert(err and err:find("attention interface 3", 1, true))
+  MiniTest.expect.equality(compatibility.check(current, "attention"), true)
+end
+
 for _, interface in ipairs({ "run", "attention" }) do
   T[interface .. " refuses missing, malformed or unsupported interfaces before mutations"] = function()
     for _, metadata in ipairs({

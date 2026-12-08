@@ -49,7 +49,7 @@ T["schedules snapshots and rereads after generation invalidation"] = function()
     MiniTest.expect.equality(nvim.in_fast_event(), true)
     local frame = nvim.json.encode({
       type = "snapshot",
-      service = { component = "capture", version = "0.9.2", interfaces = { attention = 2 } },
+      service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
       snapshot = snapshot(1),
     }) .. "\n"
     pipe.read_callback(nil, frame:sub(1, 10))
@@ -82,7 +82,7 @@ T["fails pending requests once and ignores frames queued before disposal"] = fun
   pipe.connect_callback()
   pipe.read_callback(nil, nvim.json.encode({
     type = "snapshot",
-    service = { component = "capture", version = "0.9.2", interfaces = { attention = 2 } },
+    service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
     snapshot = snapshot(0),
   }) .. "\n")
   assert(nvim.wait(1000, function()
@@ -116,7 +116,7 @@ T["correlates mutation results and ignores late callbacks after disposal"] = fun
   pipe.connect_callback()
   pipe.read_callback(nil, nvim.json.encode({
     type = "snapshot",
-    service = { component = "capture", version = "0.9.2", interfaces = { attention = 2 } },
+    service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
     snapshot = snapshot(0),
   }) .. "\n")
   nvim.wait(20)
@@ -142,7 +142,7 @@ T["correlates mutation results and ignores late callbacks after disposal"] = fun
   assert(client:dispose())
   pipe.read_callback(nil, nvim.json.encode({
     type = "snapshot",
-    service = { component = "capture", version = "0.9.2", interfaces = { attention = 2 } },
+    service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
     snapshot = snapshot(2),
   }) .. "\n")
   nvim.wait(20)
@@ -159,7 +159,7 @@ T["clears all conditions or one kind for a Session"] = function()
   pipe.connect_callback()
   pipe.read_callback(nil, nvim.json.encode({
     type = "snapshot",
-    service = { component = "capture", version = "0.9.2", interfaces = { attention = 2 } },
+    service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
     snapshot = snapshot(0),
   }) .. "\n")
   nvim.wait(20)
@@ -183,6 +183,51 @@ T["clears all conditions or one kind for a Session"] = function()
   assert(client:dispose())
 end
 
+T["reported seen results retain the observed generation and surface a stale refusal"] = function()
+  local pipe = fake_pipe()
+  local client = assert(AttentionClient.connect("/tmp/attention.sock", function() end, {
+    operator_capability = "operator-secret",
+    pipe_factory = function()
+      return pipe
+    end,
+  }))
+  MiniTest.finally(function()
+    client:dispose()
+  end)
+  pipe.connect_callback()
+  pipe.read_callback(nil, nvim.json.encode({
+    type = "snapshot",
+    service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
+    snapshot = snapshot(4),
+  }) .. "\n")
+  assert(nvim.wait(1000, function()
+    return client.ready
+  end))
+  local key = {
+    subject_kind = "session",
+    subject_id = "session-1",
+    kind = "turn_ready",
+    source_operation_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  }
+  local result, failure
+  assert(client:clear_seen(4, { key }, function(value, err)
+    result, failure = value, err
+  end))
+  local request = nvim.json.decode(pipe.writes[1])
+  MiniTest.expect.equality(request.expected_generation, 4)
+  MiniTest.expect.equality(request.keys, { key })
+  pipe.read_callback(nil, nvim.json.encode({
+    type = "mutation_error",
+    request_id = request.request_id,
+    message = "Attention changed; refresh the displayed results",
+  }) .. "\n")
+  assert(nvim.wait(1000, function()
+    return failure ~= nil
+  end))
+  MiniTest.expect.equality(result, nil)
+  MiniTest.expect.equality(failure, "Attention changed; refresh the displayed results")
+end
+
 T["read-only observer needs no capability and cannot mutate"] = function()
   local pipe = fake_pipe()
   local snapshots = {}
@@ -199,7 +244,7 @@ T["read-only observer needs no capability and cannot mutate"] = function()
   pipe.connect_callback()
   pipe.read_callback(nil, nvim.json.encode({
     type = "snapshot",
-    service = { component = "capture", version = "0.9.2", interfaces = { attention = 2 } },
+    service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
     snapshot = snapshot(1),
   }) .. "\n")
   assert(nvim.wait(1000, function()

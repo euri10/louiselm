@@ -23,6 +23,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
@@ -55,6 +56,7 @@ import org.json.JSONObject
 
 private data class PendingPreparation(val token: Long, val value: PreparedPhoneControlUnlock)
 private data class PendingPeriod(val token: Long, val value: PhoneControlPeriod)
+private data class AttentionDismiss(val generation: Long, val operationId: String?)
 private data class PendingOfflinePreparation(val token: Long, val value: PreparedPhoneOfflineUnlock)
 private data class PendingOfflinePeriod(val token: Long, val value: PhoneOfflinePeriod)
 private data class PendingVoicePermission(val source: PhoneOfflineSource, val online: PhoneControlPeriod, val local: PhoneOfflinePeriod)
@@ -185,6 +187,15 @@ class PhoneControlActivity : Activity() {
     private var answerNoticeTarget: PhoneControlTarget? = null
     private var target: PhoneControlTarget? = null
     private var attentionNavigation = false
+    private var attentionDismiss: AttentionDismiss? = null
+    private var attentionRecordedGeneration: Long? = null
+    private var attentionRecordedPage: PhoneControlReply.AttentionRecorded? = null
+    private var attentionRecordedAnchor: View? = null
+    private var attentionRecordedStatus: TextView? = null
+    private var attentionRecordedAttempted = false
+    private var attentionRecordedSeen = false
+    private var attentionDrawObserver: ViewTreeObserver? = null
+    private var attentionDrawListener: ViewTreeObserver.OnDrawListener? = null
     private var attentionRunId: String? = null
     private var attentionResultId: String? = null
     private var currentStatus: PhoneControlStatus = PhoneControlStatus.Disabled
@@ -326,6 +337,34 @@ class PhoneControlActivity : Activity() {
             attentionRunId = null
             attentionResultId = null
         }
+        val dismissMode = intent.getStringExtra(ATTENTION_DISMISS)
+        if (dismissMode != null) {
+            attentionNavigation = true
+            val generation = intent.getLongExtra(ATTENTION_GENERATION, -1)
+            val operation = intent.getStringExtra(ATTENTION_OPERATION_ID)
+            val validTarget = when (dismissMode) {
+                "all" -> operation == null && !intent.hasExtra(ATTENTION_OPERATION_ID)
+                "single" -> operation != null && validCanonicalUuid(operation) &&
+                    operation != "00000000-0000-0000-0000-000000000000"
+                else -> false
+            }
+            if (validTarget && generation in 0..9_007_199_254_740_991L && target == null && attentionRunId == null &&
+                !intent.hasExtra(CONTROLLER_ID) && !intent.hasExtra(SUBJECT_ID) && !intent.hasExtra(RUN_ID) &&
+                !intent.hasExtra(RESULT_ID)) {
+                attentionDismiss = AttentionDismiss(generation, operation)
+            }
+        }
+        if (intent.hasExtra(ATTENTION_RECORDED)) {
+            attentionNavigation = true
+            val generation = intent.getLongExtra(ATTENTION_GENERATION, -1)
+            if (intent.getBooleanExtra(ATTENTION_RECORDED, false) && generation in 0..9_007_199_254_740_991L &&
+                dismissMode == null && !intent.hasExtra(ATTENTION_OPERATION_ID) && !intent.hasExtra(CONTROLLER_ID) &&
+                !intent.hasExtra(SUBJECT_ID) && !intent.hasExtra(RUN_ID) && !intent.hasExtra(RESULT_ID)) {
+                attentionRecordedGeneration = generation
+            } else {
+                attentionDismiss = null
+            }
+        }
         showingRuns = attentionRunId != null
         selectedRunId = attentionRunId
         selectedSavedResult = attentionResultId
@@ -352,7 +391,8 @@ class PhoneControlActivity : Activity() {
         task({ client.status() }) { status, _ ->
             currentStatus = status
             busy = false
-            render(if (attentionNavigation && target == null && attentionRunId == null) R.string.phone_stale else null)
+            render(if (attentionNavigation && target == null && attentionRunId == null && attentionDismiss == null &&
+                attentionRecordedGeneration == null) R.string.phone_stale else null)
         }
     }
 
@@ -402,6 +442,21 @@ class PhoneControlActivity : Activity() {
                 showFailure(PhoneControlOutcome.REVOKED)
             } else {
                 render()
+                val recorded = attentionRecordedPage
+                if (recorded != null && attentionRecordedAnchor?.parent === conversation) {
+                    showRecordedAttention(recorded, current)
+                    return@task
+                }
+                val recordedGeneration = attentionRecordedGeneration
+                if (recordedGeneration != null && recorded == null) {
+                    withNetwork { readRecordedAttention(recordedGeneration) }
+                    return@task
+                }
+                val dismissal = attentionDismiss
+                if (dismissal != null) {
+                    withNetwork { dismissAttention(dismissal) }
+                    return@task
+                }
                 scheduleReconciliation(0)
                 if (showingSelection && hasReceiverNetworkAccess(this)) {
                     refreshSelection(interaction = false)
@@ -429,6 +484,7 @@ class PhoneControlActivity : Activity() {
     }
 
     override fun onPause() {
+        removeAttentionDrawListener()
         sendReview?.dismiss()
         sendReview = null
         stopVoicePlayback()
@@ -478,6 +534,8 @@ class PhoneControlActivity : Activity() {
     }
 
     override fun onDestroy() {
+        removeAttentionDrawListener()
+        attentionRecordedPage = null
         if (voiceRecorder != null) stopVoice(false)
         cancelVoicePreparation()
         generation.incrementAndGet()
@@ -2447,15 +2505,126 @@ class PhoneControlActivity : Activity() {
                         resetReconciliation()
                         scheduleExpiry()
                         schedulePinRefresh()
-                        scheduleReconciliation(0)
                         render()
-                        resumeVoiceJobs()
-                        if (showingRuns && selectedRunId != null) withNetwork { readSelectedRun() }
-                        else if (target != null) withNetwork { readTarget() }
-                        else if (!attentionNavigation) withNetwork { readSessions() }
+                        val recordedGeneration = attentionRecordedGeneration
+                        val dismissal = attentionDismiss
+                        if (recordedGeneration != null) withNetwork { readRecordedAttention(recordedGeneration) }
+                        else if (dismissal != null) withNetwork { dismissAttention(dismissal) }
+                        else {
+                            scheduleReconciliation(0)
+                            resumeVoiceJobs()
+                            if (showingRuns && selectedRunId != null) withNetwork { readSelectedRun() }
+                            else if (target != null) withNetwork { readTarget() }
+                            else if (!attentionNavigation) withNetwork { readSessions() }
+                        }
                     }
                     is PhoneControlResult.Failure -> showFailure(result.outcome)
                 }
+            }
+        }
+    }
+
+    private fun dismissAttention(dismissal: AttentionDismiss) {
+        val current = period ?: return
+        if (!foreground || attentionDismiss != dismissal || !current.isActive(SystemClock.elapsedRealtime())) return
+        task({ maySend ->
+            client.dismissStoppedAttention(current, dismissal.generation, dismissal.operationId,
+                SystemClock.elapsedRealtime()) { maySend() && foreground && period === current && attentionDismiss == dismissal }
+        }, failure = { outcome ->
+            busy = false
+            attentionDismiss = null
+            showFailure(outcome)
+        }) { _, _ ->
+            if (!foreground || period !== current || attentionDismiss != dismissal) return@task
+            attentionDismiss = null
+            busy = false
+            setResult(Activity.RESULT_OK)
+            finish()
+        }
+    }
+
+    private fun readRecordedAttention(expectedGeneration: Long) {
+        val current = period ?: return
+        if (!foreground || attentionRecordedGeneration != expectedGeneration || !current.isActive(SystemClock.elapsedRealtime())) return
+        task({ maySend -> client.readRecordedAttention(current, expectedGeneration, SystemClock.elapsedRealtime()) {
+            maySend() && foreground && period === current && attentionRecordedGeneration == expectedGeneration
+        } }) { page, _ ->
+            if (!foreground || period !== current || attentionRecordedGeneration != expectedGeneration) return@task
+            busy = false
+            attentionRecordedPage = page
+            attentionRecordedAttempted = false
+            attentionRecordedSeen = false
+            showRecordedAttention(page, current)
+        }
+    }
+
+    private fun showRecordedAttention(page: PhoneControlReply.AttentionRecorded, current: PhoneControlPeriod) {
+        removeAttentionDrawListener()
+        conversation.removeAllViews()
+        val anchor = TextView(this).apply { setText(R.string.attention_recorded_title); textSize = 18f; isAccessibilityHeading = true }
+        attentionRecordedAnchor = anchor
+        conversation.addView(anchor)
+        for (item in page.items) {
+            conversation.addView(TextView(this).apply {
+                text = getString(R.string.attention_recorded_heading, item.agent, item.subjectId)
+                isAccessibilityHeading = true
+            })
+            conversation.addView(TextView(this).apply { text = item.text; setTextIsSelectable(true) })
+        }
+        val notice = TextView(this).apply {
+            setText(when {
+                page.items.isEmpty() -> R.string.attention_recorded_empty
+                attentionRecordedSeen -> R.string.attention_recorded_seen
+                attentionRecordedAttempted -> R.string.attention_recorded_changed
+                else -> R.string.attention_recorded_wait
+            })
+        }
+        attentionRecordedStatus = notice
+        conversation.addView(notice)
+        conversation.visibility = View.VISIBLE
+        render()
+        if (page.items.isEmpty() || attentionRecordedAttempted || attentionRecordedSeen) return
+        val observer = conversation.viewTreeObserver
+        if (!observer.isAlive) return
+        var posted = false
+        val listener = object : ViewTreeObserver.OnDrawListener {
+            override fun onDraw() {
+                if (posted || !foreground || period !== current || attentionRecordedPage !== page ||
+                    anchor.parent !== conversation || !anchor.isShown) return
+                posted = true
+                conversation.post {
+                    removeAttentionDrawListener()
+                    if (foreground && period === current && attentionRecordedPage === page && anchor.parent === conversation && anchor.isShown) {
+                        markRecordedAttentionSeen(page, current)
+                    }
+                }
+            }
+        }
+        attentionDrawObserver = observer
+        attentionDrawListener = listener
+        observer.addOnDrawListener(listener)
+        conversation.invalidate()
+    }
+
+    private fun removeAttentionDrawListener() {
+        val observer = attentionDrawObserver
+        val listener = attentionDrawListener
+        attentionDrawObserver = null
+        attentionDrawListener = null
+        if (observer != null && observer.isAlive && listener != null) observer.removeOnDrawListener(listener)
+    }
+
+    private fun markRecordedAttentionSeen(page: PhoneControlReply.AttentionRecorded, current: PhoneControlPeriod) {
+        if (attentionRecordedAttempted || attentionRecordedSeen || page.items.isEmpty()) return
+        attentionRecordedAttempted = true
+        task({ maySend -> client.markRecordedAttentionSeen(current, page.generation, page.items, SystemClock.elapsedRealtime()) {
+            maySend() && foreground && period === current && attentionRecordedPage === page && attentionRecordedAnchor?.parent === conversation
+        } }, failure = {
+            if (attentionRecordedPage === page) attentionRecordedStatus?.setText(R.string.attention_recorded_changed)
+        }, showBusy = false) { _, _ ->
+            if (period === current && attentionRecordedPage === page) {
+                attentionRecordedSeen = true
+                attentionRecordedStatus?.setText(R.string.attention_recorded_seen)
             }
         }
     }
@@ -4751,6 +4920,12 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun lockWorkspace() {
+        removeAttentionDrawListener()
+        attentionRecordedPage = null
+        attentionRecordedAnchor = null
+        attentionRecordedStatus = null
+        attentionRecordedAttempted = false
+        attentionRecordedSeen = false
         generation.incrementAndGet()
         replacementFlight = null
         queueEdit = null
@@ -4962,6 +5137,10 @@ class PhoneControlActivity : Activity() {
         internal const val SUBJECT_ID = "dev.louiselm.capture.SUBJECT_ID"
         internal const val RUN_ID = "dev.louiselm.capture.RUN_ID"
         internal const val RESULT_ID = "dev.louiselm.capture.RESULT_ID"
+        internal const val ATTENTION_DISMISS = "dev.louiselm.capture.ATTENTION_DISMISS"
+        internal const val ATTENTION_GENERATION = "dev.louiselm.capture.ATTENTION_GENERATION"
+        internal const val ATTENTION_OPERATION_ID = "dev.louiselm.capture.ATTENTION_OPERATION_ID"
+        internal const val ATTENTION_RECORDED = "dev.louiselm.capture.ATTENTION_RECORDED"
         private const val LOCAL_NETWORK_REQUEST = 1
         private const val VOICE_MICROPHONE_REQUEST = 2
         private const val HISTORY_WINDOW = 500

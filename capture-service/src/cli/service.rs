@@ -236,6 +236,11 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
                 )?
             }
             .with_runs(runs.clone())
+            .with_attention(attention.clone())
+            .with_attention_history_root(Some(
+                super::configured_root("XDG_STATE_HOME", "XDG_STATE_HOME", ".local/state")?
+                    .join("acp-llm-adapter/proxy"),
+            ))
             .with_voice_root(paths.voice_captures())
             .with_voice_transcription_enabled(features.transcription);
             if !service.authority_available() {

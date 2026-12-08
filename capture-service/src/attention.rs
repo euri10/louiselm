@@ -1,7 +1,7 @@
 //! Durable, typed Attention state for the operator and paired devices.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
@@ -18,6 +18,10 @@ pub use projection::{BrokerProjection, ProjectionChange, ProjectionResult};
 
 #[path = "attention_runs.rs"]
 mod run_conditions;
+
+#[path = "attention_stopped.rs"]
+mod stopped;
+pub(crate) use stopped::StopRecord;
 
 #[path = "attention_withdrawal.rs"]
 mod withdrawal;
@@ -116,7 +120,7 @@ pub enum AttentionCode {
 }
 
 /// Identity of one retry-safe Attention condition.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Ord, PartialEq, Eq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttentionKey {
     /// Kind of subject carrying the condition.
@@ -207,6 +211,9 @@ pub struct AttentionItem {
     pub created_at_ms: u64,
     /// Whether delivery may proceed for this item.
     pub eligible: bool,
+    /// The exact source Session was confirmed stopped at editor exit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stopped: bool,
     /// Fixed display label derived from `kind`.
     pub reason: String,
     /// Optional linked Run for a Session condition.
@@ -379,6 +386,7 @@ impl AttentionStore {
                 source_operation_id: draft.source_operation_id,
                 created_at_ms: draft.created_at_ms,
                 eligible: false,
+                stopped: false,
                 reason: draft.kind.reason().to_owned(),
                 linked_run_id: draft.linked_run_id,
                 stage: draft.stage,
@@ -390,6 +398,7 @@ impl AttentionStore {
             let changed = if let Some(current) =
                 state.items.iter_mut().find(|current| current.key() == key)
             {
+                item.stopped = current.stopped;
                 if run_conditions::is_local_park(&key) {
                     // Another editor may discover this same unresolved Park later.
                     item.created_at_ms = current.created_at_ms;
@@ -464,6 +473,150 @@ impl AttentionStore {
                 advance_generation(&mut state)?;
                 store.persist(&state)?;
             }
+            Ok(snapshot(state))
+        })
+    }
+
+    /// Clear displayed Session turn results only while their snapshot is current.
+    ///
+    /// The caller is the trusted local controller responsible for displaying
+    /// the exact results before requesting this mutation.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale snapshots, missing or duplicate keys, unrelated kinds, and
+    /// persistence failures without partially clearing the requested items.
+    pub fn clear_seen(
+        &self,
+        expected_generation: u64,
+        keys: &[AttentionKey],
+    ) -> Result<AttentionSnapshot, AttentionError> {
+        self.clear_turns(expected_generation, keys, false, None, None)
+    }
+
+    /// Dismiss exact Session turns only while their confirmed stop records remain valid.
+    ///
+    /// # Errors
+    ///
+    /// Refuses stale snapshots, unknown or changed stops, unrelated kinds, and
+    /// persistence failures without partially clearing the requested items.
+    pub fn clear_stopped(
+        &self,
+        expected_generation: u64,
+        keys: &[AttentionKey],
+    ) -> Result<AttentionSnapshot, AttentionError> {
+        self.clear_turns(expected_generation, keys, true, None, None)
+    }
+
+    pub(crate) fn stopped_records(
+        &self,
+    ) -> Result<(AttentionSnapshot, Vec<StopRecord>), AttentionError> {
+        let current = self.snapshot()?;
+        let records = current
+            .items
+            .iter()
+            .filter(|item| item.stopped)
+            .filter_map(|item| self.stop_record(&item.key()))
+            .collect();
+        Ok((current, records))
+    }
+
+    pub(crate) fn clear_scoped_stopped(
+        &self,
+        expected_generation: u64,
+        records: &[StopRecord],
+    ) -> Result<AttentionSnapshot, AttentionError> {
+        let keys: Vec<_> = records.iter().map(|record| record.key.clone()).collect();
+        self.clear_turns(expected_generation, &keys, true, Some(records), None)
+    }
+
+    pub(crate) fn clear_checked_seen(
+        &self,
+        expected_generation: u64,
+        keys: &[AttentionKey],
+        evidence_unchanged: &dyn Fn() -> bool,
+    ) -> Result<AttentionSnapshot, AttentionError> {
+        self.clear_turns(
+            expected_generation,
+            keys,
+            false,
+            None,
+            Some(evidence_unchanged),
+        )
+    }
+
+    fn clear_turns(
+        &self,
+        expected_generation: u64,
+        keys: &[AttentionKey],
+        require_stopped: bool,
+        expected_records: Option<&[StopRecord]>,
+        evidence_unchanged: Option<&dyn Fn() -> bool>,
+    ) -> Result<AttentionSnapshot, AttentionError> {
+        if keys.is_empty() || (expected_records.is_none() && keys.len() > 50) {
+            return Err(AttentionError::Invalid(
+                "select between 1 and 50 turn_ready items".into(),
+            ));
+        }
+        let mut selected = BTreeSet::new();
+        for key in keys {
+            validate_key(key)?;
+            if key.subject_kind != AttentionSubjectKind::Session
+                || key.kind != AttentionKind::TurnReady
+            {
+                return Err(AttentionError::Invalid(
+                    "only Session turn_ready items can be cleared as seen".into(),
+                ));
+            }
+            if !selected.insert(key.clone()) {
+                return Err(AttentionError::Invalid("duplicate turn_ready item".into()));
+            }
+        }
+        self.with_lock(|store| {
+            let mut state = store.load()?;
+            if state.generation != expected_generation {
+                return Err(AttentionError::Invalid(
+                    "Attention changed; refresh the displayed results".into(),
+                ));
+            }
+            if keys
+                .iter()
+                .any(|key| !state.items.iter().any(|item| item.key() == *key))
+            {
+                return Err(AttentionError::Invalid(
+                    "displayed turn_ready item is unavailable".into(),
+                ));
+            }
+            if require_stopped
+                && keys.iter().any(|key| {
+                    !state
+                        .items
+                        .iter()
+                        .any(|item| item.key() == *key && item.stopped)
+                        || store.stop_record(key).is_none()
+                })
+            {
+                return Err(AttentionError::Invalid(
+                    "Session stop has not been verified".into(),
+                ));
+            }
+            if expected_records.is_some_and(|records| {
+                records
+                    .iter()
+                    .any(|record| store.stop_record(&record.key).as_ref() != Some(record))
+            }) {
+                return Err(AttentionError::Invalid(
+                    "Session stop record changed".into(),
+                ));
+            }
+            if evidence_unchanged.is_some_and(|check| !check()) {
+                return Err(AttentionError::Invalid(
+                    "recorded Session evidence changed".into(),
+                ));
+            }
+            state.items.retain(|item| !selected.contains(&item.key()));
+            advance_generation(&mut state)?;
+            store.persist(&state)?;
             Ok(snapshot(state))
         })
     }
@@ -547,6 +700,7 @@ impl AttentionStore {
             serde_json::from_reader(BufReader::new(File::open(self.state_path())?))?;
         validate_state(&state)?;
         self.reconcile_local_parks(&mut state)?;
+        self.reconcile_stopped(&mut state)?;
         Ok(state)
     }
 
@@ -647,6 +801,14 @@ fn validate_item(item: &AttentionItem) -> Result<(), AttentionError> {
     validate_key(&item.key())?;
     validate_session_name(item.subject_kind, item.session_name.as_deref())?;
     validate_phone_control(item.subject_kind, item.phone_control.as_deref())?;
+    if item.stopped
+        && (item.subject_kind != AttentionSubjectKind::Session
+            || item.kind != AttentionKind::TurnReady)
+    {
+        return Err(AttentionError::Invalid(
+            "stopped requires a Session turn_ready".into(),
+        ));
+    }
     if item.created_at_ms == 0 {
         return Err(AttentionError::Invalid(
             "created_at_ms must be positive".to_owned(),
@@ -671,6 +833,14 @@ fn validate_item(item: &AttentionItem) -> Result<(), AttentionError> {
         item.stage.as_deref(),
         item.linked_run_id.as_deref(),
     )
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes a field by reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn validate_phone_control(

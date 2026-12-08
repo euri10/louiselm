@@ -1,5 +1,7 @@
 //! Durable grants and ephemeral phone-control authority.
 
+#[path = "authority_attention.rs"]
+mod attention;
 #[path = "authority_prepared.rs"]
 mod prepared;
 #[path = "authority_run.rs"]
@@ -1018,6 +1020,13 @@ impl Authority {
             83..=85 => {
                 super::voice_job::voice_job_command(request).map_err(refusal)?;
             }
+            86 => {
+                super::attention_dismiss_query(request).map_err(refusal)?;
+            }
+            87 => super::validate_attention_read(request).map_err(refusal)?,
+            88 => {
+                super::attention_seen_query(request).map_err(refusal)?;
+            }
             _ => super::validate_discovery_request_shape(request).map_err(refusal)?,
         }
         let mut state = self.lock()?;
@@ -1072,6 +1081,9 @@ impl Authority {
                 83 => "voice_admit",
                 84 => "voice_cancel",
                 85 => "voice_retry",
+                86 => "dismiss_stopped_attention",
+                87 => "read_recorded_attention",
+                88 => "mark_recorded_attention_seen",
                 _ => return Err(Refusal::Unsupported),
             }
             .into(),
@@ -1104,13 +1116,14 @@ impl Authority {
             return Err(Refusal::Expired);
         }
         lease.sleep.check(&self.sleep_now()?)?;
-        let group = if matches!(request.action, 3..=11 | 13 | 51 | 83..=85) {
+        let group = if matches!(request.action, 3..=11 | 13 | 51 | 83..=86) {
             "operate_sessions"
         } else {
             "read"
         };
         if !grant.scope.groups.iter().any(|value| value == group)
-            || (request.action == 13 && !grant.scope.groups.iter().any(|value| value == "read"))
+            || (matches!(request.action, 13 | 86)
+                && !grant.scope.groups.iter().any(|value| value == "read"))
         {
             return Err(Refusal::OutOfScope);
         }

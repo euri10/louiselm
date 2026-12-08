@@ -3,11 +3,14 @@
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 local AttentionClient = require("louiselm.workflow.attention_client")
+local AttentionKey = require("louiselm.workflow.attention_key")
 local RunClient = require("louiselm.workflow.run_client")
+local PrivateFile = require("louiselm.private_file")
 
 ---@class louiselm.ui.AttentionOptions
 ---@field socket_path? string Local Attention socket path.
 ---@field capability_path? string Operator capability path.
+---@field stopped_root? string Private directory for confirmed exit records.
 ---@field schedule? fun(delay_ms: integer, callback: fun()) Testable scheduling boundary.
 ---@field now_ms? fun(): integer Testable epoch clock.
 ---@field on_error? fun(message: string) Operator-visible transport failure.
@@ -16,6 +19,8 @@ local RunClient = require("louiselm.workflow.run_client")
 ---@class louiselm.ui.Attention
 ---@field socket_path string
 ---@field capability_path string
+---@field stopped_root string
+---@field exiting boolean
 ---@field schedule fun(delay_ms: integer, callback: fun())
 ---@field now_ms fun(): integer
 ---@field on_error fun(message: string)
@@ -39,6 +44,8 @@ local RunClient = require("louiselm.workflow.run_client")
 ---@field run_parked fun(self: louiselm.ui.Attention, run_id: string)
 ---@field run_resumed fun(self: louiselm.ui.Attention, run_id: string)
 ---@field session_disposed fun(self: louiselm.ui.Attention, session_id: string)
+---@field begin_exit fun(self: louiselm.ui.Attention)
+---@field end_exit fun(self: louiselm.ui.Attention, sessions: table[], stopped: boolean): boolean, string?
 ---@field activity fun(self: louiselm.ui.Attention)
 ---@field dispose fun(self: louiselm.ui.Attention): boolean
 
@@ -110,20 +117,10 @@ local function capture_state_root()
   return root
 end
 
-local function uuid_from_seed(seed)
-  local hex = nvim.fn.sha256(seed)
-  local variant = string.format("%x", 8 + (tonumber(hex:sub(17, 17), 16) % 4))
-  return table.concat({
-    hex:sub(1, 8),
-    hex:sub(9, 12),
-    "4" .. hex:sub(14, 16),
-    variant .. hex:sub(18, 20),
-    hex:sub(21, 32),
-  }, "-")
-end
+local uuid_from_seed = AttentionKey.uuid_from_seed
 
 local function operation_id(state)
-  return uuid_from_seed(table.concat({ state.agent, state.acp_session_id, tostring(state.current_turn) }, ":"))
+  return uuid_from_seed("turn:" .. state.turn_id)
 end
 
 local function key_for(state)
@@ -317,6 +314,8 @@ function M.new(options)
   local attention = setmetatable({
     socket_path = options.socket_path or nvim.fs.joinpath(workflow, "attention.sock"),
     capability_path = options.capability_path or nvim.fs.joinpath(workflow, "operator-capability"),
+    stopped_root = options.stopped_root or nvim.fs.joinpath(workflow, "attention", "stopped"),
+    exiting = false,
     schedule = options.schedule or function(delay_ms, callback)
       nvim.defer_fn(callback, delay_ms)
     end,
@@ -377,6 +376,10 @@ function Attention:turn_done(state, seen, phone_control)
   end
   if seen then
     self:seen(state.acp_session_id)
+    return
+  end
+  if type(state.turn_id) ~= "string" or #state.turn_id ~= 32 or not state.turn_id:match("^[0-9a-f]+$") then
+    notify(self, "Could not record turn-ready Attention: turn identity is unavailable")
     return
   end
   self:prompt_started(state.acp_session_id)
@@ -599,10 +602,95 @@ function Attention:session_disposed(session_id)
   if self.disposed then
     return
   end
-  self:seen(session_id)
+  if not self.exiting then
+    self:seen(session_id)
+  end
   clear_entries(self, function(entry)
     return entry.session_id == session_id and (entry.kind == "session_failed" or entry.kind == "permission_required")
   end)
+end
+
+---Retain unread turns while the editor abandons its Sessions.
+---@param self louiselm.ui.Attention
+function Attention:begin_exit()
+  self.exiting = true
+end
+
+---Publish proof only for exact turns whose Session has successfully stopped.
+---@param self louiselm.ui.Attention
+---@param sessions table[] Exit verdicts captured before abandonment.
+---@param stopped boolean Whether abandonment completed without an immediate error.
+---@return boolean written
+---@return string? error_message
+function Attention:end_exit(sessions, stopped)
+  if not stopped then
+    return false, "Session abandonment did not complete successfully"
+  end
+  local pending = {}
+  for _, verdict in ipairs(sessions) do
+    local state = verdict.session:inspect()
+    if
+      type(state.acp_session_id) == "string"
+      and type(state.turn_id) == "string"
+      and #state.turn_id == 32
+      and state.turn_id:match("^[0-9a-f]+$")
+    then
+      local key = key_for(state)
+      local entry = self.entries[entry_id(key)]
+      if entry ~= nil and entry.kind == "turn_ready" then
+        if state.status ~= "disposed" then
+          return false, "Session stop has not completed"
+        end
+        pending[#pending + 1] = { session = verdict.session, state = state, key = key }
+      end
+    end
+  end
+  if #pending > 0 then
+    local verified = nvim.wait(1000, function()
+      for _, item in ipairs(pending) do
+        if not item.session:attention_stop_verified() then
+          return false
+        end
+      end
+      return true
+    end, 10)
+    if not verified then
+      return false, "Session process exit was not confirmed"
+    end
+  end
+  for _, item in ipairs(pending) do
+    local state, key = item.state, item.key
+    local cwd = type(state.working_dir) == "string" and nvim.uv.fs_realpath(state.working_dir) or nil
+    if cwd == nil or type(state.agent) ~= "string" or state.agent == "" or #state.agent > 256 then
+      return false, "Session stop has no valid project or Agent identity"
+    end
+    if nvim.fn.mkdir(self.stopped_root, "p", 448) == 0 and nvim.fn.isdirectory(self.stopped_root) ~= 1 then
+      return false, "could not create Session stop record directory"
+    end
+    local directory = nvim.uv.fs_lstat(self.stopped_root)
+    if directory == nil or directory.type ~= "directory" then
+      return false, "Session stop record directory is invalid"
+    end
+    local path = nvim.fs.joinpath(self.stopped_root, key.source_operation_id .. ".json")
+    if nvim.uv.fs_lstat(path) ~= nil then
+      return false, "Session stop record already exists"
+    end
+    local record = nvim.json.encode({ version = 1, key = key, agent = state.agent, working_dir = cwd })
+    local written, err = PrivateFile.write(nvim.uv, path, record, "Session stop record", "publish")
+    if not written then
+      return false, err
+    end
+    local fd, open_error = nvim.uv.fs_open(self.stopped_root, "r", 0)
+    if fd == nil then
+      return false, "could not open Session stop record directory: " .. tostring(open_error)
+    end
+    local synced, sync_error = nvim.uv.fs_fsync(fd)
+    local closed, close_error = nvim.uv.fs_close(fd)
+    if not synced or not closed then
+      return false, "could not sync Session stop record directory: " .. tostring(sync_error or close_error)
+    end
+  end
+  return true
 end
 
 ---Record operator input/focus and delay unresolved items not yet queued for delivery.

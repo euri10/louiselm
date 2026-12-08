@@ -45,6 +45,28 @@ internal fun phoneControlRunIdBytes(value: String): ByteArray {
     return ByteBuffer.allocate(16).putLong(id.mostSignificantBits).putLong(id.leastSignificantBits).array()
 }
 
+internal fun phoneAttentionDismissPayload(operationId: String?): ByteArray {
+    if (operationId == null) return byteArrayOf(2)
+    val id = phoneControlRunIdBytes(operationId)
+    require(id.any { it != 0.toByte() }) { "invalid Attention operation" }
+    return byteArrayOf(1) + id
+}
+
+internal fun phoneAttentionSeenPayload(items: List<PhoneRecordedAttention>): ByteArray {
+    require(items.size in 1..50 && items.map { it.subjectId to it.sourceOperationId }.toSet().size == items.size)
+    return ByteArrayOutputStream().apply {
+        write(1); write(items.size)
+        for (item in items) {
+            for (id in listOf(item.subjectId, item.sourceOperationId, item.connectionId)) {
+                val bytes = phoneControlRunIdBytes(id)
+                require(bytes.any { it != 0.toByte() })
+                write(bytes)
+            }
+            write(phoneControlHex(item.evidenceDigest, 32))
+        }
+    }.toByteArray()
+}
+
 internal fun phoneVoiceHistoryPayload(after: String?, limit: Int): ByteArray {
     require(limit in 1..50)
     return (if (after == null) byteArrayOf(0) + ByteArray(16) else byteArrayOf(1) + phoneControlRunIdBytes(after)) + byteArrayOf(limit.toByte())
@@ -369,6 +391,29 @@ internal class PhoneControlRequest(
             84, 85 -> require(this.payload.size == (if (action == 84) 16 else 32) && expectedRevision == 0L &&
                 controllerId != "00".repeat(16) && subjectId != "00".repeat(16) &&
                 operationId != "00".repeat(16) && (action != 85 || this.payload.drop(16).any { it != 0.toByte() })) { "invalid voice job mutation" }
+            86 -> require(interaction && controllerId == "00".repeat(16) && subjectId == "00".repeat(16) &&
+                operationId != "00".repeat(16) &&
+                (this.payload.contentEquals(byteArrayOf(2)) || this.payload.size == 17 &&
+                    this.payload[0].toInt() == 1 && this.payload.drop(1).any { it != 0.toByte() })) {
+                "invalid stopped Attention dismissal"
+            }
+            87, 88 -> {
+                require(interaction && controllerId == "00".repeat(16) && subjectId == "00".repeat(16) &&
+                    operationId != "00".repeat(16)) { "invalid recorded Attention request" }
+                if (action == 87) require(this.payload.contentEquals(byteArrayOf(1)))
+                else {
+                    require(this.payload.size >= 2 && this.payload[0].toInt() == 1)
+                    val count = this.payload[1].toInt() and 0xff
+                    require(count in 1..50 && this.payload.size == 2 + count * 80)
+                    val keys = mutableSetOf<String>()
+                    for (index in 0 until count) {
+                        val offset = 2 + index * 80
+                        for (part in 0..2) require(this.payload.copyOfRange(offset + part * 16, offset + (part + 1) * 16)
+                            .any { it != 0.toByte() })
+                        require(keys.add(phoneControlHex(this.payload.copyOfRange(offset, offset + 32))))
+                    }
+                }
+            }
             else -> throw IllegalArgumentException("unsupported action")
         }
     }

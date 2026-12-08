@@ -282,6 +282,16 @@
     <string name="attention_supply">Local supply</string>
     <string name="attention_request">Request: %1$s</string>
     <string name="attention_turn_ready">Agent turn is ready</string>
+    <string name="attention_stopped">Session stopped</string>
+    <string name="attention_dismiss_stopped">Dismiss stopped</string>
+    <string name="attention_dismiss_all_stopped">Dismiss all stopped</string>
+    <string name="attention_view_recorded">View recorded results</string>
+    <string name="attention_recorded_title">Recorded results</string>
+    <string name="attention_recorded_heading">%1$s/%2$s</string>
+    <string name="attention_recorded_empty">No matching recorded results are available in your approved projects.</string>
+    <string name="attention_recorded_wait">Checking displayed results…</string>
+    <string name="attention_recorded_seen">Displayed results were cleared from Attention.</string>
+    <string name="attention_recorded_changed">Some results could not be cleared. Return to the inbox and try again.</string>
     <string name="attention_permission_required">Permission is required</string>
     <string name="attention_run_parked">Run is Parked</string>
     <string name="attention_promotion_pending">Saved result awaits review</string>

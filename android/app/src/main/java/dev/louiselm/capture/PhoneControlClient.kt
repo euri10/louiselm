@@ -379,6 +379,45 @@ internal class PhoneControlClient(
         PhoneControlResult.Value(reply)
     }
 
+    /** Dismiss verified-stopped Attention in the current approved project and Agent scope. */
+    fun dismissStoppedAttention(period: PhoneControlPeriod, generation: Long, operationId: String?, nowMs: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionDismissed> = guarded {
+        val result = ownerRead(period, nowMs, "00".repeat(16), phoneAttentionDismissPayload(operationId),
+            generation, 86, true, maySend)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, requestId) = result.value
+        if (reply !is PhoneControlReply.AttentionDismissed) return@guarded refusal(reply)
+        if (reply.requestId != requestId || reply.generation < generation ||
+            reply.dismissed == 0L && reply.generation != generation ||
+            reply.dismissed > 0L && reply.generation <= generation ||
+            operationId != null && reply.dismissed > 1L) return@guarded malformed()
+        PhoneControlResult.Value(reply)
+    }
+
+    /** Read matching recorded answers inside the currently approved project and Agent scope. */
+    fun readRecordedAttention(period: PhoneControlPeriod, generation: Long, nowMs: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionRecorded> = guarded {
+        val result = ownerRead(period, nowMs, "00".repeat(16), byteArrayOf(1), generation, 87, true, maySend)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, requestId) = result.value
+        if (reply !is PhoneControlReply.AttentionRecorded) return@guarded refusal(reply)
+        if (reply.requestId != requestId || reply.generation != generation) return@guarded malformed()
+        PhoneControlResult.Value(reply)
+    }
+
+    /** Mark previously displayed results seen only while their source records are unchanged. */
+    fun markRecordedAttentionSeen(period: PhoneControlPeriod, generation: Long, items: List<PhoneRecordedAttention>,
+        nowMs: Long, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionSeen> = guarded {
+        val result = ownerRead(period, nowMs, "00".repeat(16), phoneAttentionSeenPayload(items), generation, 88, true, maySend)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, requestId) = result.value
+        if (reply !is PhoneControlReply.AttentionSeen) return@guarded refusal(reply)
+        if (reply.requestId != requestId || reply.generation != generation + 1 || reply.cleared != items.size.toLong()) {
+            return@guarded malformed()
+        }
+        PhoneControlResult.Value(reply)
+    }
+
     /** Read one exact saved-result page without granting a decision or Run authority. */
     fun readSavedReview(period: PhoneControlPeriod, runId: String, resultId: String, revision: String?,
         cursor: PhoneSavedCursor?, nowMs: Long, interaction: Boolean = true,

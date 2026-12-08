@@ -14,6 +14,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [30, 34])
 class AttentionStateTest {
     @Test
+    fun verifiedStopSurvivesCachedInbox() {
+        val item = org.json.JSONObject().put("subject_kind", "session").put("subject_id", "session-1")
+            .put("kind", "turn_ready").put("source_operation_id", "11111111-2222-4333-8444-555555555555")
+            .put("created_at_ms", 123).put("eligible", true).put("reason", "Agent turn is ready").put("stopped", true)
+        val payload = org.json.JSONObject().put("generation", 1).put("items", org.json.JSONArray().put(item))
+        val snapshot = AttentionSnapshot.parse(payload.toString())
+        val state = AttentionState(RuntimeEnvironment.getApplication()) { "pair" }
+        assertTrue(state.cache("pair", snapshot))
+        assertEquals(snapshot, state.cached("pair"))
+    }
+
+    @Test
     fun sessionNavigationSurvivesTheCacheAsAnExactIncarnation() {
         val value = org.json.JSONObject(invalidatedAttentionPayload)
         val item = value.getJSONArray("items").getJSONObject(0)
