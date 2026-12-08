@@ -349,7 +349,7 @@ jobs:
           nvim_root=$(nvim --headless --noplugin -u NONE -c 'lua io.write(vim.fs.dirname(vim.fs.dirname(vim.v.progpath)))' -c 'qa!')
           test -x "$nvim_root/bin/nvim" && test -d "$nvim_root/share/nvim/runtime"
           ./scripts/launcher-vm exec mkdir -p /var/tmp/louiselm-test-nvim
-          tar -C "$nvim_root" -c bin share |
+          tar -C "$nvim_root" -c bin lib share |
             ./scripts/launcher-vm exec tar -x -C /var/tmp/louiselm-test-nvim
           ./scripts/launcher-vm exec bash -ceu '
             export PATH=/home/vm/.cargo/bin:/usr/bin:/bin CARGO_NET_OFFLINE=true
