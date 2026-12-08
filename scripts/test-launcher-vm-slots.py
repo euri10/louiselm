@@ -6,6 +6,7 @@ import importlib.util
 from contextlib import redirect_stderr
 import io
 from pathlib import Path
+import pty
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,46 @@ slots = importlib.util.module_from_spec(SPEC)
 
 
 class SlotPlan(unittest.TestCase):
+    def test_pool_contract_keeps_qemu_io_off_terminal(self):
+        qemu_io = shutil.which("qemu-io")
+        self.assertIsNotNone(qemu_io, "qemu-io is required")
+        with tempfile.TemporaryDirectory(prefix="louiselm-slot-tty-") as directory:
+            wrapper = Path(directory) / "qemu-io"
+            calls = Path(directory) / "calls"
+            wrapper.write_text('''#!/bin/sh
+if test -t 0; then
+  echo terminal >> "$LOUISELM_QEMU_IO_CALLS"
+  exit 42
+fi
+if [ "$1" = -r ]; then
+  echo read >> "$LOUISELM_QEMU_IO_CALLS"
+else
+  echo write >> "$LOUISELM_QEMU_IO_CALLS"
+fi
+exec "$LOUISELM_QEMU_IO_REAL" "$@"
+''')
+            wrapper.chmod(0o700)
+            master, slave = pty.openpty()
+            try:
+                result = subprocess.run(
+                    [sys.executable, str(Path(__file__).resolve()),
+                     "PoolContract.test_pool_owns_base_after_source_cache_is_deleted"],
+                    stdin=slave, capture_output=True, text=True, timeout=30,
+                    env={"HOME": directory, "TMPDIR": directory,
+                         "PATH": f"{directory}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+                         "PYTHONDONTWRITEBYTECODE": "1",
+                         "LOUISELM_QEMU_IO_CALLS": str(calls),
+                         "LOUISELM_QEMU_IO_REAL": str(Path(qemu_io).resolve())},
+                )
+            finally:
+                os.close(master)
+                os.close(slave)
+            observed = calls.read_text().splitlines() if calls.exists() else []
+            self.assertNotIn("terminal", observed, result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("write", observed)
+            self.assertIn("read", observed)
+
     def test_guest_failure_preserves_status_without_printing_command(self):
         error = subprocess.CalledProcessError(42, ["exec", "private-command-payload"])
         output = io.StringIO()
@@ -99,7 +140,7 @@ class PoolContract(unittest.TestCase):
         self.source.rename(backing)
         backing.chmod(0o600)
         subprocess.run(["qemu-io", "-f", "qcow2", "-c", "write -P 0x5a 0 4096", str(backing)],
-                       check=True, capture_output=True)
+                       stdin=subprocess.DEVNULL, check=True, capture_output=True)
         backing.chmod(0o400)
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2",
                         "-b", str(backing), str(self.source)], check=True)
@@ -121,7 +162,7 @@ class PoolContract(unittest.TestCase):
             self.assertEqual(len(chain), 2)
             self.assertLess(slots.allocated(overlay), slots.GIB // 100)
             subprocess.run(["qemu-io", "-r", "-f", "qcow2", "-c", "read -P 0x5a 0 4096", str(overlay)],
-                           check=True, capture_output=True)
+                           stdin=subprocess.DEVNULL, check=True, capture_output=True)
         self.assertEqual(Path(str(self.pool.base) + ".vars.fd").read_bytes(), b"firmware")
         self.pool.start(Path(first["state"]).parent)
         self.core.assert_called_once_with(first, "start")
