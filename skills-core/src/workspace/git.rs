@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{Read as _, Seek as _, Write as _},
+    io::{BufReader, Read as _, Seek as _, Write as _},
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -59,7 +59,7 @@ pub(super) fn baseline(repository: &Path) -> Result<(String, SourceFiles), Works
         &[],
         MAX_RECORD_BYTES,
     )?;
-    let mut files = SourceFiles::new();
+    let mut objects = Vec::new();
     let mut total = 0_usize;
     for entry in listing
         .split(|byte| *byte == 0)
@@ -92,24 +92,87 @@ pub(super) fn baseline(repository: &Path) -> Result<(String, SourceFiles), Works
             .checked_add(size)
             .filter(|total| *total <= MAX_TOTAL_BYTES)
             .ok_or(WorkspaceError::Invalid("source exceeds total size limit"))?;
-        if size > MAX_FILE_BYTES || files.len() >= MAX_FILES {
+        if size > MAX_FILE_BYTES || objects.len() >= MAX_FILES {
             return Err(WorkspaceError::Invalid(
                 "source file or inventory exceeds size limit",
             ));
         }
-        // cat-file without --filters/--textconv returns the actual object bytes.
-        let bytes = run(repository, &["cat-file", "blob", object], &[], size)?;
-        if bytes.len() != size {
+        objects.push((path, executable, *object, size));
+    }
+
+    Ok((commit, read_objects(repository, &objects)?))
+}
+
+fn read_objects(
+    repository: &Path,
+    objects: &[(&str, bool, &str, usize)],
+) -> Result<SourceFiles, WorkspaceError> {
+    let mut files = SourceFiles::new();
+    let mut start = 0;
+    while start < objects.len() {
+        let mut input = Vec::new();
+        let mut limit = 0_usize;
+        let mut batch_size = 0_usize;
+        let mut end = start;
+        while let Some((_, _, object, size)) = objects.get(end) {
+            if end - start == 256 || (end > start && batch_size + size > MAX_FILE_BYTES) {
+                break;
+            }
+            writeln!(input, "{object}")?;
+            batch_size += size;
+            limit += object.len() + " blob ".len() + size.to_string().len() + 2 + size;
+            end += 1;
+        }
+        // --batch returns raw blob bytes, with a checked header and delimiter
+        // for each requested object. Small batches retain the per-command bound.
+        let output = run_to_file(
+            repository,
+            &["cat-file", "--batch"],
+            &input,
+            limit,
+            "2000-01-01T00:00:00Z",
+        )?;
+        let mut output = BufReader::new(output);
+        for (path, executable, object, size) in &objects[start..end] {
+            let expected = format!("{object} blob {size}\n");
+            let mut header = vec![0; expected.len()];
+            output
+                .read_exact(&mut header)
+                .map_err(|_| WorkspaceError::Git)?;
+            if header != expected.as_bytes() {
+                return Err(WorkspaceError::Git);
+            }
+            let mut bytes = vec![0; *size];
+            output
+                .read_exact(&mut bytes)
+                .map_err(|_| WorkspaceError::Git)?;
+            let mut delimiter = [0];
+            output
+                .read_exact(&mut delimiter)
+                .map_err(|_| WorkspaceError::Git)?;
+            if delimiter != *b"\n" {
+                return Err(WorkspaceError::Git);
+            }
+            if files
+                .insert(
+                    (*path).to_owned(),
+                    SourceFile {
+                        bytes,
+                        executable: *executable,
+                    },
+                )
+                .is_some()
+            {
+                return Err(WorkspaceError::Invalid("duplicate committed source path"));
+            }
+        }
+        let mut extra = [0];
+        if output.read(&mut extra)? != 0 {
             return Err(WorkspaceError::Git);
         }
-        if files
-            .insert(path.to_owned(), SourceFile { bytes, executable })
-            .is_some()
-        {
-            return Err(WorkspaceError::Invalid("duplicate committed source path"));
-        }
+        start = end;
     }
-    Ok((commit, files))
+    Ok(files)
 }
 
 pub(super) fn working_paths(
@@ -363,6 +426,22 @@ fn run_with_date(
     limit: usize,
     date: &str,
 ) -> Result<Vec<u8>, WorkspaceError> {
+    let stdout = run_to_file(root, args, input, limit, date)?;
+    let mut bytes = Vec::new();
+    stdout.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(WorkspaceError::Invalid("Git output exceeds size limit"));
+    }
+    Ok(bytes)
+}
+
+fn run_to_file(
+    root: &Path,
+    args: &[&str],
+    input: &[u8],
+    limit: usize,
+    date: &str,
+) -> Result<File, WorkspaceError> {
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input)?;
     stdin.rewind()?;
@@ -422,12 +501,10 @@ fn run_with_date(
     }
     result?;
     stdout.rewind()?;
-    let mut bytes = Vec::new();
-    stdout.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
+    if stdout.metadata()?.len() > limit as u64 {
         return Err(WorkspaceError::Invalid("Git output exceeds size limit"));
     }
-    Ok(bytes)
+    Ok(stdout)
 }
 
 fn wait(
@@ -461,6 +538,48 @@ mod run_tests {
 
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn baseline_preserves_empty_duplicate_and_binary_objects() {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = [
+            ("empty", b"".as_slice(), false),
+            ("same one", b"same\n".as_slice(), false),
+            ("same two", b"same\n".as_slice(), true),
+            ("binary", b"\0\xff\nblob 42\n\0".as_slice(), false),
+        ]
+        .into_iter()
+        .map(|(path, bytes, executable)| {
+            (
+                path.to_owned(),
+                SourceFile {
+                    bytes: bytes.to_vec(),
+                    executable,
+                },
+            )
+        })
+        .collect::<SourceFiles>();
+        for index in 0..260 {
+            files.insert(
+                format!("many/{index:03}"),
+                SourceFile {
+                    bytes: b"same\n".to_vec(),
+                    executable: false,
+                },
+            );
+        }
+        initialize(root.path(), &files).unwrap();
+
+        let (_, actual) = baseline(root.path()).unwrap();
+        assert_eq!(
+            super::super::entries(&actual),
+            super::super::entries(&files)
+        );
+        for (path, file) in &files {
+            assert_eq!(actual[path].bytes, file.bytes);
+            assert_eq!(actual[path].executable, file.executable);
+        }
+    }
 
     #[test]
     fn accepted_bead_commits_exact_bytes_and_next_snapshot_uses_new_head() {
