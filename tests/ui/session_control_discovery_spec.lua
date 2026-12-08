@@ -80,6 +80,36 @@ T["discovery reads fresh advertisements from an explicitly selected Session"] = 
   assert(assert(err):find("Agent", 1, true))
 end
 
+T["discovery without an Agent lists every live Session"] = function()
+  local states = {
+    one = { id = "one", agent = "codex", status = "ready", config_options = {} },
+    two = { id = "two", agent = "claude", status = "prompting", config_options = {} },
+  }
+  local api = {
+    list_sessions = function()
+      return { "one", "two" }
+    end,
+    get_session = function(_, id)
+      return states[id]
+        and {
+          inspect = function()
+            return nvim.deepcopy(states[id])
+          end,
+        }
+    end,
+  }
+  local found = assert(Control.discover(api, { codex = {}, claude = {} }, { action = "discover" }))
+  MiniTest.expect.equality(found.agents, { "claude", "codex" })
+  MiniTest.expect.equality(found.sessions, {
+    { agent = "codex", session_id = "one", status = "ready", options = {} },
+    { agent = "claude", session_id = "two", status = "prompting", options = {} },
+  })
+  MiniTest.expect.equality(found.availability, "select_session")
+  local selected = assert(Control.discover(api, { codex = {}, claude = {} }, { action = "discover", agent = "claude" }))
+  MiniTest.expect.equality(#selected.sessions, 1)
+  MiniTest.expect.equality(selected.sessions[1].session_id, "two")
+end
+
 T["discovery validates selectors and explicitly reports unavailable advertisements"] = function()
   for _, request in ipairs({
     { action = "discover", prompt = "not permitted" },

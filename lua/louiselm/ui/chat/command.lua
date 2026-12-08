@@ -21,6 +21,22 @@ local dispose_registered ---@type fun()?
 local staleness_generation = 0
 local control_request ---@type (fun(request: unknown): louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil, string?)?
 local phone_subject ---@type (fun(session: louiselm.session.Session): table?, string?)?
+-- Controllers from earlier registrations, newest last. They answer read-only so
+-- a request queued behind a busy editor, or an exact retry, finds its original
+-- record after setup() runs again instead of launching a second child. Only
+-- registrations that started an operation retire one, each bounded to 128
+-- records (louiselm-ungwb).
+local retired_controls = {} ---@type louiselm.ui.SessionControl[]
+
+---@param id string
+---@return louiselm.ui.SessionControl? owner Newest retired controller holding the key.
+local function retired_control(id)
+  for index = #retired_controls, 1, -1 do
+    if retired_controls[index]:knows(id) then
+      return retired_controls[index]
+    end
+  end
+end
 
 ---Identify one exact Session on the current phone-control connection.
 ---@param session louiselm.session.Session
@@ -604,9 +620,13 @@ function M.register()
     if request.action == "discover" then
       return SessionControl.discover(chat and chat.api, configured and configured.agents or {}, request)
     end
+    local owner = control ~= nil and control:knows(request.id) and control or retired_control(request.id)
+    if owner ~= nil then
+      return owner:request(request)
+    end
     if control == nil then
       if request.action ~= "start" then
-        return nil, "unknown operation id in this editor registration; do not automatically replay after restart"
+        return nil, SessionControl.NOT_RECEIVED
       end
       if configured == nil or type(configured.agents) ~= "table" or next(configured.agents) == nil then
         return nil, "no configured Agent; call louiselm.setup with agents first"
@@ -1251,6 +1271,7 @@ function M.register()
     dispose_phone()
     if control ~= nil then
       control:dispose()
+      retired_controls[#retired_controls + 1] = control
     end
     if jsonl ~= nil then
       jsonl:dispose()

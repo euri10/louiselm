@@ -10,7 +10,7 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlRequest
 ---@field action "start"|"inspect"|"cancel"
----@field id string Caller-chosen key, at most 128 bytes, unique for this editor registration lifetime.
+---@field id string Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
 ---@field agent? string Configured Agent; required for start.
 ---@field cwd? string Absolute working directory; required for start.
 ---@field name? string Child display name, at most 256 bytes on one line.
@@ -23,14 +23,14 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlDiscoveryRequest
 ---@field action "discover"
----@field agent? string Select a configured Agent; omit to list names only.
+---@field agent? string Select a configured Agent; omit to list every live Session.
 ---@field session_id? string Select an existing local Session of that Agent; never starts a probe.
 ---@field option_id? string Return only this advertised option; requires session_id.
 
 ---@class louiselm.SessionControlDiscovery
 ---@field agents string[] Sorted configured names, at most 128; no commands, environments or credentials.
----@field sessions {session_id: string, acp_session_id?: string, status: louiselm.session.Status, options: table<string, string|boolean>}[] At most 32 Sessions of the selected Agent.
----@field availability "available"|"unavailable"|"select_session" Advertisements need an explicitly selected existing Session.
+---@field sessions {agent: string, session_id: string, acp_session_id?: string, status: louiselm.session.Status, options: table<string, string|boolean>}[] At most 32 live Sessions, of the selected Agent when one is given.
+---@field availability "available"|"unavailable"|"select_session" Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
 ---@field truncated boolean More Sessions exist; select an exact session_id.
 ---@field options? louiselm.session.ConfigOption[] Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.
 
@@ -58,7 +58,7 @@ local M = {}
 
 ---Discover existing choices or create, inspect or cancel a child through the configured owner.
 ---Call on the main loop; asynchronous work is observed through compact snapshots.
----Exact start retries reuse their operation. Unknown keys after restart are not replayed.
+---Exact start retries reuse their operation, also after setup runs again; an unknown key was never received, so resending it is safe.
 ---Failed or cancelled pre-dispatch children are disposed unless a different turn has taken over; dispatched or uncertain children are retained.
 ---@param request louiselm.SessionControlRequest|louiselm.SessionControlDiscoveryRequest Data-only operation or read-only discovery request.
 ---@return louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil snapshot State, not proof of task acceptance.

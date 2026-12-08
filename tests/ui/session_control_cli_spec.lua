@@ -169,6 +169,24 @@ return M
   end
 end
 
+T["batch worker failure before contacting the editor is definite, not unknown"] = function()
+  local _, directory = server(stub)
+  local input = manifest(directory)
+  input.branch = nil
+  local result = run(directory, { "batch", "-" }, nvim.json.encode(input), directory .. "/missing.sock")
+  MiniTest.expect.equality(result.code, 1)
+  local rows = records(result)
+  MiniTest.expect.equality(#rows, 5)
+  for index, row in ipairs(rows) do
+    MiniTest.expect.equality(row.id, "task-" .. index)
+    MiniTest.expect.equality(row.outcome, nil)
+    MiniTest.expect.equality(
+      row.error,
+      "batch stopped before contacting the editor: could not connect to the editor in NVIM; nothing started; rerun the identical manifest after fixing the cause"
+    )
+  end
+end
+
 T["batch lost acknowledgments report original IDs without replay or cancellation"] = function()
   local child, directory = server([[
 local M = { requests = {} }
@@ -189,16 +207,19 @@ return M
   MiniTest.expect.equality(result.code, 1)
   local rows = records(result)
   MiniTest.expect.equality(#rows, 5)
-  for index, row in ipairs(rows) do
-    MiniTest.expect.equality(row.id, "task-" .. index)
-    if index == 1 then
-      MiniTest.expect.equality(row.outcome, nil)
-    else
-      MiniTest.expect.equality(row.outcome, "unknown")
-    end
+  local by_id = {}
+  for _, row in ipairs(rows) do
+    by_id[row.id] = row
   end
-  MiniTest.expect.equality(rows[1].phase, "completed")
-  -- The second request might have been admitted; preserve the first ACK and never replay either.
+  MiniTest.expect.equality(by_id["task-1"].outcome, nil)
+  MiniTest.expect.equality(by_id["task-1"].phase, "completed")
+  -- The second start was sent and may have been admitted: unknown, never replayed.
+  MiniTest.expect.equality(by_id["task-2"].outcome, "unknown")
+  -- Starts after the deadline are never sent, so their outcome is definite.
+  for index = 3, 5 do
+    MiniTest.expect.equality(by_id["task-" .. index].outcome, nil)
+    assert(by_id["task-" .. index].error:find("nothing started", 1, true))
+  end
   MiniTest.expect.equality(child.lua_get("#require('louiselm').requests"), 2)
 end
 
@@ -266,6 +287,70 @@ T["one batch starts five real configured mock Sessions exactly once in the backg
     end
     MiniTest.expect.equality(count, 1)
   end
+  child.lua("require('louiselm.ui.chat.command').register()")
+end
+
+-- louiselm-ungwb: a batch hit its client deadline while the editor was busy,
+-- the late start never arrived, and inspect then answered "unknown operation id".
+T["a start delayed by a busy editor stays resolvable across re-registration"] = function()
+  local child, directory = server()
+  child.lua("vim.opt.runtimepath:prepend(...)", { root })
+  local setup = [[
+    local root = ...
+    assert(require("louiselm").setup({ agents = { mock = {
+      provider = "test-service", command = vim.v.progpath,
+      args = { "--headless", "--noplugin", "-i", "NONE", "--cmd", "set runtimepath^=" .. vim.fn.fnameescape(root),
+        "-u", root .. "/tests/mock/init.lua", "-l", root .. "/tests/mock/session_control.lua" },
+    } } }))
+  ]]
+  child.lua(setup, { root })
+  local input = manifest(directory)
+  input.branch, input.tasks = nil, { input.tasks[1] }
+  -- Busy past the batch deadline plus the supervisor's 5 s reporting grace.
+  child.lua_notify("vim.uv.sleep(6500)")
+  local result = run(directory, { "batch", "-", "--timeout-ms", "200" }, nvim.json.encode(input))
+  MiniTest.expect.equality(result.code, 1)
+  local row = records(result)[1]
+  MiniTest.expect.equality(row.id, "task-1")
+  MiniTest.expect.equality(row.outcome, "unknown")
+  assert(row.error:find("busy", 1, true), row.error)
+  assert(row.error:find("never launches twice", 1, true), row.error)
+  -- Neovim may run or drop a request whose client died while it was busy; it
+  -- dropped this one when main-loop work was scheduled. Either answer is
+  -- definite, and resending the identical manifest is safe after both.
+  local NOT_RECEIVED = require("louiselm.ui.session_control").NOT_RECEIVED
+  local answer
+  assert(
+    nvim.wait(15000, function()
+      answer = records(run(directory, { "inspect", "task-1" }))[1]
+      return answer.outcome == nil
+    end, 100),
+    nvim.inspect(answer)
+  )
+  if answer.error == NOT_RECEIVED then
+    MiniTest.expect.equality(child.lua_get("#require('louiselm.session').exit_verdict()"), 0)
+  end
+  local state
+  assert(
+    nvim.wait(15000, function()
+      state = records(run(directory, { "batch", "-", "--timeout-ms", "2000" }, nvim.json.encode(input)))[1]
+      return state.admission == "dispatched"
+    end, 100),
+    nvim.inspect(state)
+  )
+  local session_id = state.session_id
+  MiniTest.expect.equality(child.lua_get("#require('louiselm.session').exit_verdict()"), 1)
+  child.lua("require('louiselm.ui.chat.command').register()")
+  local retired = records(run(directory, { "inspect", "task-1" }))[1]
+  MiniTest.expect.equality(retired.session_id, session_id)
+  assert(retired.error ~= NOT_RECEIVED, retired.error)
+  -- An exact retry after re-registration answers from the record; nothing relaunches.
+  local live = child.lua_get("#require('louiselm.session').exit_verdict()")
+  local repeated = run(directory, { "batch", "-", "--timeout-ms", "2000" }, nvim.json.encode(input))
+  MiniTest.expect.equality(records(repeated)[1].session_id, session_id)
+  MiniTest.expect.equality(child.lua_get("#require('louiselm.session').exit_verdict()"), live)
+  local missing = records(run(directory, { "inspect", "never-sent" }))[1]
+  MiniTest.expect.equality(missing.error, NOT_RECEIVED)
   child.lua("require('louiselm.ui.chat.command').register()")
 end
 

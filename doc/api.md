@@ -34,7 +34,7 @@ louiselm.SessionControlPhase:
 - `agent: string?` -- Configured Agent; required for start.
 - `context: { name: string, text: string }[]?` -- Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
 - `cwd: string?` -- Absolute working directory; required for start.
-- `id: string` -- Caller-chosen key, at most 128 bytes, unique for this editor registration lifetime.
+- `id: string` -- Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
 - `name: string?` -- Child display name, at most 256 bytes on one line.
 - `options: { id: string, value: boolean|string }[]?` -- Up to 32 ordered advertised choices; Model before dependent effort.
 - `parent_turn_id: string?` -- Actual parent admission/turn identity; correlation does not grant authority.
@@ -45,16 +45,16 @@ louiselm.SessionControlPhase:
 ### louiselm.SessionControlDiscoveryRequest
 
 - `action: "discover"`
-- `agent: string?` -- Select a configured Agent; omit to list names only.
+- `agent: string?` -- Select a configured Agent; omit to list every live Session.
 - `option_id: string?` -- Return only this advertised option; requires session_id.
 - `session_id: string?` -- Select an existing local Session of that Agent; never starts a probe.
 
 ### louiselm.SessionControlDiscovery
 
 - `agents: string[]` -- Sorted configured names, at most 128; no commands, environments or credentials.
-- `availability: "available"|"select_session"|"unavailable"` -- Advertisements need an explicitly selected existing Session.
+- `availability: "available"|"select_session"|"unavailable"` -- Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
 - `options: louiselm.session.ConfigOption[]?` -- Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.
-- `sessions: { session_id: string, acp_session_id: string, status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7), options: table<string, boolean|string> }[]` -- At most 32 Sessions of the selected Agent.
+- `sessions: { agent: string, session_id: string, acp_session_id: string, status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7), options: table<string, boolean|string> }[]` -- At most 32 live Sessions, of the selected Agent when one is given.
 - `truncated: boolean` -- More Sessions exist; select an exact session_id.
 
 ### louiselm.SessionControlSnapshot

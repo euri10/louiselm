@@ -63,7 +63,9 @@ If labels need resolving, query existing advertisements, narrowing at each step:
 "$control" discover '<configured-agent>' '<local-session-id>' '<option-id>'
 ```
 
-Omit the last selector to see that Session's options. Discovery never starts a
+Bare `discover` lists every live Session with its Agent. `availability`
+describes option advertisements, not editor health. Omit the last selector to
+see that Session's options. Discovery never starts a
 child or changes an existing Session. Check its current Model before interpreting
 dependent effort choices; fresh child advertisements are validated during launch.
 Unavailable or ambiguous choices require exact user-supplied values, not guesses,
@@ -135,9 +137,11 @@ cancellation of owned work:
 ```
 
 Reconcile lost acknowledgments with `inspect` using the original operation ID.
-Never submit a new ID to retry an uncertain start. Operations live in the
-current editor; a missing record after restart is uncertainty, not permission
-to recreate the child.
+Never submit a new ID to retry an uncertain start. Within one editor process,
+records survive re-registration, so "no operation with this id has reached this
+editor" is definite: resend the identical request, which never launches twice.
+After an editor restart, a missing record is uncertainty, not permission to
+recreate the child.
 
 Separate admission, dispatch, permission waits, turn completion and task
 acceptance. `ready`, `completed`, silence or missing state does not prove the

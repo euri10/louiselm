@@ -26,9 +26,16 @@ local nvim = vim
 ---@field disposed boolean
 ---@field skill_catalog? string Configured injected catalog, used only by inject-policy children.
 ---@field request fun(self: louiselm.ui.SessionControl, request: unknown): louiselm.SessionControlSnapshot?, string?
+---@field knows fun(self: louiselm.ui.SessionControl, id: string): boolean
 ---@field dispose fun(self: louiselm.ui.SessionControl)
 
 local M = {}
+-- An RPC request queued behind a busy editor still runs after its client has
+-- gone, so "no record" means "not received yet", never "lost". Exact repeats
+-- reuse the record, which makes resending the only safe recovery (louiselm-ungwb).
+M.NOT_RECEIVED =
+  "no operation with this id has reached this editor; nothing was started for it; resend the identical request, which never launches twice"
+M.REREGISTERED = "Session controls were registered again; this child stopped with its previous owner"
 local Control = {}
 Control.__index = Control
 local START_FIELDS = {
@@ -228,19 +235,20 @@ function M.discover(api, definitions, request)
   if #result.agents > 128 then
     return nil, "too many configured Agents; select agent"
   end
-  if request.agent and api then
+  if api then
     for _, id in ipairs(request.session_id and { request.session_id } or api:list_sessions()) do
       local session = api:get_session(id)
       local state = session and session:inspect()
       if request.session_id and (not state or state.agent ~= request.agent) then
         return nil, "Session is unavailable or belongs to a different Agent"
       end
-      if state and state.agent == request.agent then
+      if state and (not request.agent or state.agent == request.agent) then
         if #result.sessions == 32 then
           result.truncated = true
           break
         end
         result.sessions[#result.sessions + 1] = {
+          agent = state.agent,
           session_id = state.id,
           acp_session_id = state.acp_session_id,
           status = state.status,
@@ -615,26 +623,28 @@ function M.new(api, attach, skill_catalog)
 end
 
 ---Apply a validated data request. Exact start retries return the original operation.
----Keys and bounded result tails live only for this controller's lifetime; no disk logs.
+---Keys and bounded result tails live as long as this controller object; no disk logs.
+---After disposal, known keys answer read-only and unknown keys are refused.
 ---@param request unknown Untrusted decoded request; validated before side effects.
 ---@return louiselm.SessionControlSnapshot? snapshot Owned compact snapshot.
 ---@return string? error_message Specific validation, unknown-key or retry-conflict error.
 function Control:request(request)
-  if self.disposed then
-    return nil, "Session controls are disposed"
-  end
   local err = M.validate(request)
   if err then
     return nil, err
   end
   ---@cast request louiselm.SessionControlRequest
   local op = self.operations[request.id]
-  if request.action == "start" then
-    if op then
-      if not nvim.deep_equal(op.request, request) then
-        return nil, "operation id already has a different request"
-      end
-    else
+  if op and request.action == "start" and not nvim.deep_equal(op.request, request) then
+    return nil, "operation id already has a different request"
+  end
+  if self.disposed then
+    -- A retired record stays readable and never acts again.
+    if not op then
+      return nil, "Session controls are disposed"
+    end
+  elseif request.action == "start" then
+    if not op then
       if self.count >= 128 then
         return nil, "Session control operation limit (128) reached for this editor lifetime"
       end
@@ -664,7 +674,7 @@ function Control:request(request)
       end)
     end
   elseif not op then
-    return nil, "unknown operation id in this editor registration; do not automatically replay after restart"
+    return nil, M.NOT_RECEIVED
   elseif request.action == "cancel" and op.terminal and op.session then
     dispose_child(op, nil, true, function(dispose_error)
       local err = dispose_error and ("child disposal failed: " .. dispose_error .. "; " .. (op.snapshot.error or ""))
@@ -698,8 +708,16 @@ function Control:request(request)
   return snapshot
 end
 
+---Report whether this controller holds a record for an operation key.
+---@param id string Operation key.
+---@return boolean known True for active and terminal records, including after disposal.
+function Control:knows(id)
+  return self.operations[id] ~= nil
+end
+
 ---Release observers/timers and stop this controller's still-active children.
 ---Completed children remain owned by the Chat/API for human follow-up.
+---Records stay readable afterwards; a disposed controller never acts again.
 function Control:dispose()
   if self.disposed then
     return
@@ -708,7 +726,7 @@ function Control:dispose()
   for _, op in pairs(self.operations) do
     if not op.terminal then
       local owned = not op.session or owns_current_turn(op, op.session:inspect())
-      finish(op, "cancelled", nil, owned and "retain" or nil)
+      finish(op, "cancelled", M.REREGISTERED, owned and "retain" or nil)
     elseif op.session then
       dispose_child(op, nil, true, function(dispose_error)
         if dispose_error then

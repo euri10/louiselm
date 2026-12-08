@@ -2,6 +2,11 @@
 ---@diagnostic disable-next-line: undefined-global -- Executed by Neovim's -l entrypoint.
 local nvim = vim
 local MAX_INPUT = 1024 * 1024
+-- The worker reports its own deadline; the supervisor waits this much longer so
+-- a definite worker answer is never cut off by an equal outer deadline.
+local REPORT_GRACE_MS = 5000
+local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
+local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
   "usage: session-control start FILE|- | batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N]"
 
@@ -149,6 +154,7 @@ if not rpc_worker then
     nvim.list_extend(command, { "--timeout-ms", tostring(watch_timeout) })
   end
   local partial, output_error, emitted = "", nil, false
+  local worker_failure ---@type string?
   local received_ids = {}
   local process = nvim.system(command, {
     stdin = is_file and nvim.json.encode(request) or nil,
@@ -170,6 +176,10 @@ if not rpc_worker then
             local decoded, record = pcall(nvim.json.decode, line)
             if decoded and type(record) == "table" and type(record.id) == "string" then
               received_ids[record.id] = true
+            elseif decoded and type(record) == "table" and type(record.error) == "string" then
+              -- Every editor reply carries an ID, so an ID-less error precedes contact.
+              worker_failure = record.error
+              forward = false
             else
               output_error = decoded and type(record) == "table" and record.error or "invalid worker response"
               forward = false
@@ -186,31 +196,57 @@ if not rpc_worker then
     end,
     stderr = false,
   })
-  local result = process:wait((action == "watch" or action == "batch") and watch_timeout or 5000)
+  local result =
+    process:wait(action == "watch" and watch_timeout or action == "batch" and watch_timeout + REPORT_GRACE_MS or 5000)
   if batch_requests then
     local missing = false
     for index, child in ipairs(batch_requests) do
       if not received_ids[child.id] then
         missing = true
-        emit({
-          id = child.id,
-          issue = request.tasks[index].issue,
-          outcome = "unknown",
-          error = result.code == 124
-              and "batch client deadline reached; inspect this original operation ID before retrying; child unchanged"
-            or "batch response missing; inspect this original operation ID before retrying; child unchanged",
-        })
+        if worker_failure ~= nil then
+          emit({
+            id = child.id,
+            issue = request.tasks[index].issue,
+            error = "batch stopped before contacting the editor: "
+              .. worker_failure
+              .. "; nothing started; rerun the identical manifest after fixing the cause",
+          })
+        else
+          emit({
+            id = child.id,
+            issue = request.tasks[index].issue,
+            outcome = "unknown",
+            error = (result.code == 124 and BUSY or "batch worker ended without a response")
+              .. "; a sent start may still run when the editor is free; "
+              .. RESEND,
+          })
+        end
       end
     end
     os.exit((missing or output_error ~= nil or partial ~= "" or result.code ~= 0) and 1 or 0)
   end
   if result.code == 124 then
-    emit({
-      id = request.id,
-      outcome = "unknown",
-      error = action == "watch" and "watch deadline reached; current state unknown; child unchanged"
-        or "editor request timed out; outcome unknown; inspect this operation ID before retrying",
-    })
+    if action == "watch" then
+      emit({
+        id = request.id,
+        outcome = "unknown",
+        error = "watch deadline reached; current state unknown; child unchanged",
+      })
+    elseif action == "start" then
+      emit({
+        id = request.id,
+        outcome = "unknown",
+        error = BUSY .. "; this start may still run when the editor is free; " .. RESEND,
+      })
+    elseif action == "cancel" then
+      emit({
+        id = request.id,
+        outcome = "unknown",
+        error = BUSY .. "; this cancel may still apply when the editor is free; inspect this original ID",
+      })
+    else
+      emit({ id = request.id, error = BUSY .. "; read-only request, nothing changed; try again" })
+    end
     os.exit(1)
   end
   if output_error ~= nil or not emitted or partial ~= "" then
@@ -276,14 +312,18 @@ if batch_requests then
     end
   end
   for index, child in ipairs(batch_requests) do
-    observe(index, inspect_or_apply(child))
+    if nvim.uv.hrtime() / 1000000 >= deadline then
+      emit({
+        id = child.id,
+        issue = request.tasks[index].issue,
+        error = "batch deadline reached before this start was sent; nothing started; rerun the identical manifest",
+      })
+      failed = true
+    else
+      observe(index, inspect_or_apply(child))
+    end
   end
   while next(pending) do
-    for index, child in ipairs(batch_requests) do
-      if pending[index] then
-        observe(index, inspect_or_apply({ action = "inspect", id = child.id }))
-      end
-    end
     local remaining = math.ceil(deadline - nvim.uv.hrtime() / 1000000)
     if remaining <= 0 then
       for index, child in ipairs(batch_requests) do
@@ -292,14 +332,20 @@ if batch_requests then
             id = child.id,
             issue = request.tasks[index].issue,
             outcome = "unknown",
-            error = "batch dispatch deadline reached; inspect this original operation ID; child unchanged",
+            error = "batch deadline reached before dispatch was confirmed; child unchanged; inspect or watch this original ID",
           })
         end
       end
       failed = true
       break
     end
-    if next(pending) then
+    for index, child in ipairs(batch_requests) do
+      if pending[index] then
+        observe(index, inspect_or_apply({ action = "inspect", id = child.id }))
+      end
+    end
+    remaining = math.ceil(deadline - nvim.uv.hrtime() / 1000000)
+    if next(pending) and remaining > 0 then
       nvim.wait(math.min(250, remaining), function()
         return false
       end, math.min(250, remaining))

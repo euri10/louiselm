@@ -147,8 +147,9 @@ Agent, have stopped.
 "$control" discover codex '<local-session-id>' model
 ```
 
-These return configured Agent names, then candidate Session IDs/current values,
-then an explicitly selected Session's advertised option IDs, labels, values and
+These return configured Agent names with every live Session (each tagged with
+its `agent`), then that Agent's Session IDs/current values, then an explicitly
+selected Session's advertised option IDs, labels, values and
 current selections. The last selector narrows to one option. The Lua request is
 `{action="discover", agent=..., session_id=..., option_id=...}`; selectors are
 optional from right to left. Responses omit descriptions and all configuration
@@ -157,6 +158,9 @@ response at 64 KiB. Oversized advertisements require narrower selectors.
 
 Discovery never initializes an owner or child, changes a Model, sends a prompt,
 or opens UI. `availability` is `unavailable`, `select_session` or `available`.
+It describes option advertisements, not editor health; a reply at all means the
+editor is reachable. `select_session` means Sessions are listed and one must be
+selected; `unavailable` means none exist or the selected one advertises nothing.
 No existing advertisement means explicit unavailability, not permission to spawn
 a probe. When interpreting dependent effort choices, inspect the source
 Session's current Model. Existing advertisements are advisory: the launch
@@ -199,10 +203,12 @@ workflow; batch execution neither ranks work nor guesses capability eligibility.
 
 The command starts/configures children via the existing owner and emits one JSON
 line per operation after dispatch or failure. It exits nonzero on any failure
-or uncertainty, retaining successful children. Its local wait is at most 60
-seconds and does not cancel children, even with `timeout_ms: false` in the
-manifest. Permission waits remain visible. After an unknown result, inspect the
-original ID; never generate a replacement ID. Exact manifest retries reuse
+or uncertainty, retaining successful children. Its dispatch wait is at most 60
+seconds, plus up to 5 seconds for the worker's final report, and does not cancel
+children, even with `timeout_ms: false` in the manifest. Starts not yet sent at
+the deadline are reported as not started. Permission waits remain visible.
+After an unknown result, inspect the original ID or rerun the identical
+manifest; never generate a replacement ID. Exact manifest retries reuse
 existing operations, including failed ones. Completed children remain available.
 
 The offline five-child CLI gate measured **one helper invocation, 1,610 output
@@ -218,14 +224,14 @@ consumption is outside the launch measurement.
 
 | Boundary | Limit or behavior |
 | --- | --- |
-| Operation records | 128 per configured owner registration; memory only, retained after completion/failure |
+| Operation records | 128 per configured owner registration; memory only, retained after completion/failure and kept read-only for the editor process across re-registration |
 | Operation ID | 128 bytes; exact repeat returns the existing record; different request with the same ID refuses |
 | Task/context | Prompt at most 64 KiB; at most 16 named text snapshots; combined prompt/context at most 256 KiB |
 | Options | At most 32 distinct IDs, processed in caller order |
 | Results/errors | Assistant tail at most 8192 bytes; error at most 1024 bytes |
 | Child deadline | `timeout_ms` covers creation through initial-turn completion; default 300000, maximum 3600000; `false` explicitly means no deadline; expiry disposes a still-owned child |
 | Local watch | Default/maximum 60000 ms per call; expiration does not cancel the child |
-| CLI transport | JSON file/stdin at most 1 MiB; ordinary RPC calls have a 5-second client deadline; batch dispatch waiting is at most 60 seconds |
+| CLI transport | JSON file/stdin at most 1 MiB; ordinary RPC calls have a 5-second client deadline; batch dispatch waiting is at most 60 seconds plus a 5-second reporting grace |
 
 For an explicitly unlimited task, set `"timeout_ms": false`. No operation timer
 is allocated. Cancellation and owner disposal still stop owned work and release
@@ -244,10 +250,19 @@ a queued follow-up automatically. Managed Sessions use their Run recovery.
 
 The CLI sends a fixed Lua call with request data as RPC arguments. A separate
 disposable client enforces deadlines even when the hosting editor stops
-responding. A timeout reports the original ID and unknown outcome: inspect
-that ID before retrying. Never allocate a new ID to retry an uncertain start.
-After editor restart or command re-registration, operation records are gone;
-an unknown ID is not permission to recreate a possibly existing child.
+responding. A timeout reports the original ID and unknown outcome. A busy
+editor (an open prompt or long command) causes it: the request may still run
+when the editor is free, or Neovim may drop it once the client has gone; both
+were observed (louiselm-ungwb). Inspect the original ID, or resend the identical
+request: an exact repeat never launches twice. Never allocate a new ID to retry
+an uncertain start.
+
+Operation records survive `setup()` re-registration read-only for the life of
+the editor process: an old ID returns its last snapshot and never relaunches.
+An unknown ID therefore means no request with that ID has reached this editor,
+so resending the identical request is safe. After an editor restart the records
+are gone; an unknown ID there is not permission to recreate a possibly existing
+child.
 
 Cancellation while active requests normal Session cancellation; cancellation
 before dispatch prevents later configuration callbacks from sending the prompt.

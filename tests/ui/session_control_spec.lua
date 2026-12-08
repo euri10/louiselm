@@ -630,8 +630,38 @@ T["invalid requests do not create children and missing identity is an error"] = 
   assert(assert(err):find("duplicate", 1, true))
   value, err = control:request({ action = "inspect", id = "missing" })
   MiniTest.expect.equality(value, nil)
-  assert(assert(err):find("unknown", 1, true))
+  MiniTest.expect.equality(err, Control.NOT_RECEIVED)
   MiniTest.expect.equality(#children, 0)
+end
+
+T["a disposed controller answers known keys read-only and never acts again"] = function()
+  local control, children, _, ready = fixture()
+  local req = request("retired")
+  req.timeout_ms = false
+  assert(control:request(req))
+  wait_for(function()
+    return #children == 1
+  end)
+  ready(1)
+  wait_for(function()
+    return #children[1].prompts == 1
+  end)
+  control:dispose()
+  wait_for(function()
+    return control.operations[req.id].terminal
+  end)
+  local retired = assert(control:request({ action = "inspect", id = req.id }))
+  MiniTest.expect.equality(retired.phase, "cancelled")
+  MiniTest.expect.equality(retired.error, Control.REREGISTERED)
+  MiniTest.expect.equality(control:knows(req.id), true)
+  MiniTest.expect.equality(control:request(req), retired)
+  MiniTest.expect.equality(control:request({ action = "cancel", id = req.id }), retired)
+  local value, err = control:request(request("new-after-dispose"))
+  MiniTest.expect.equality(value, nil)
+  MiniTest.expect.equality(err, "Session controls are disposed")
+  MiniTest.expect.equality(control:knows("new-after-dispose"), false)
+  MiniTest.expect.equality(#children, 1)
+  MiniTest.expect.equality(#children[1].prompts, 1)
 end
 
 T["sparse Lua arrays cannot silently drop options or context"] = function()
@@ -900,10 +930,21 @@ T["configured entrypoint runs two real mock children without changing the curren
   end
   MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), parent)
   MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(parent, 0, -1, false), { "human draft stays here" })
+  -- Replaces the per-registration ledger (louiselm-ungwb): records outlive
+  -- re-registration read-only, so an exact retry never relaunches a child.
+  local before = assert(plugin.session_control({ action = "inspect", id = first.id }))
   Command.register()
-  local missing, err = plugin.session_control({ action = "inspect", id = first.id })
+  local retired = assert(plugin.session_control({ action = "inspect", id = first.id }))
+  MiniTest.expect.equality(retired.session_id, before.session_id)
+  MiniTest.expect.equality(retired.phase, "completed")
+  MiniTest.expect.equality(assert(plugin.session_control(first)).session_id, before.session_id)
+  first.prompt = "a different request"
+  local conflict, conflict_error = plugin.session_control(first)
+  MiniTest.expect.equality(conflict, nil)
+  MiniTest.expect.equality(conflict_error, "operation id already has a different request")
+  local missing, err = plugin.session_control({ action = "inspect", id = "never-sent" })
   MiniTest.expect.equality(missing, nil)
-  assert(assert(err):find("unknown", 1, true))
+  MiniTest.expect.equality(err, Control.NOT_RECEIVED)
 end
 
 return T
