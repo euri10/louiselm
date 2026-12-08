@@ -236,7 +236,21 @@ function Store:save(id, expected, snapshot, callback)
     snapshot = nvim.deepcopy(snapshot)
     snapshot.owner = owner
     local reports = snapshot.phone_reports or {}
+    local decision = snapshot.operator_decision
     snapshot.phone_reports = nil
+    snapshot.operator_decision = nil
+    if
+      decision ~= nil
+      and (
+        type(decision) ~= "table"
+        or type(decision.entry_id) ~= "string"
+        or type(decision.turn_id) ~= "string"
+        or (decision.choice ~= "drop" and decision.choice ~= "resend")
+      )
+    then
+      callback("invalid queue recovery decision")
+      return
+    end
     local encoded, value = pcall(nvim.json.encode, snapshot)
     if not encoded then
       callback("queue payload cannot be encoded")
@@ -295,6 +309,19 @@ function Store:save(id, expected, snapshot, callback)
           return
         end
         sql[#sql + 1] = "INSERT INTO phone_outbox(payload) VALUES(" .. text(payload) .. ");"
+      end
+      if decision ~= nil then
+        sql[#sql + 1] =
+          "CREATE TABLE IF NOT EXISTS queue_decisions (queue_id TEXT NOT NULL, entry_id TEXT NOT NULL, turn_id TEXT NOT NULL, choice TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY(queue_id,entry_id,turn_id)) STRICT;"
+        sql[#sql + 1] = "INSERT INTO queue_decisions VALUES("
+          .. text(id)
+          .. ","
+          .. text(decision.entry_id)
+          .. ","
+          .. text(decision.turn_id)
+          .. ","
+          .. text(decision.choice)
+          .. ",strftime('%Y-%m-%dT%H:%M:%fZ','now'));"
       end
       if #reports > 0 then
         sql[#sql + 1] = "INSERT INTO queue_guard SELECT count(*)<=4096 FROM phone_outbox;"

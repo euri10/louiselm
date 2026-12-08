@@ -23,7 +23,13 @@ local api = assert(require("louiselm.session").new({
 }, nil, { usage_directory = directory }))
 local session = assert(api:create_session("mock", { cwd = root }, function(value, err)
   assert(value, err)
-  assert(value:prompt("held before restart"))
+  if replacement_phase == "disposed_active" then
+    assert(value:enqueue("interrupted instruction", function(id, enqueue_error)
+      assert(id, enqueue_error)
+    end))
+  else
+    assert(value:prompt("held before restart"))
+  end
 end))
 local saved = false
 local function publish_ready()
@@ -54,6 +60,22 @@ local function publish_ready()
 end
 session:on(function(event)
   if
+    replacement_phase == "disposed_active"
+    and event.type == "queue_changed"
+    and event.data.active_status == "dispatched"
+    and event.data.active_turn_id ~= nil
+    and not event.data.pending
+    and not saved
+  then
+    saved = true
+    nvim.schedule(function()
+      assert(session:abandon())
+      api:flush_recording(function(recording_error)
+        assert(recording_error == nil)
+        nvim.fn.writefile({ session:inspect().acp_session_id }, directory .. "/ready")
+      end)
+    end)
+  elseif
     replacement_phase ~= nil
     and replacement_phase ~= ""
     and event.type == "prompt_dispatched"

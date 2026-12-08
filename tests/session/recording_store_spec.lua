@@ -234,7 +234,7 @@ T["queue reconciliation settles old disposed turns but keeps missing outcomes un
   outcome("completed", { outcome = "completed", peer_response = true })
   MiniTest.expect.equality(reconcile(nil), { unresolved = false })
   MiniTest.expect.equality(reconcile("completed"), { unresolved = false, outcome = "completed" })
-  MiniTest.expect.equality(reconcile("disposed"), { unresolved = false })
+  MiniTest.expect.equality(reconcile("disposed"), { unresolved = false, outcome = "disposed" })
   outcome("open", nil)
   MiniTest.expect.equality(reconcile(nil), { unresolved = true })
 end

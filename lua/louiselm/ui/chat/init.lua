@@ -2908,7 +2908,7 @@ function Chat:manage_queue()
   end
   local queue = view.session:queue_inspect()
   local choices = {}
-  if queue.paused then
+  if queue.paused and not queue.uncertain then
     choices[#choices + 1] = { action = "continue", label = "Continue queue" }
   end
   if queue.active ~= nil then
@@ -2991,7 +2991,10 @@ function Chat:manage_queue()
     end
     local entry, index = choice.entry, choice.index
     local actions = { "Inspect" }
-    if choice.action == "entry" or (choice.action == "active" and queue.active_status == "not_sent") then
+    if choice.action == "active" and queue.recovery_review then
+      actions[#actions + 1] = "Settled, drop it"
+      actions[#actions + 1] = "Resend once"
+    elseif choice.action == "entry" or (choice.action == "active" and queue.active_status == "not_sent") then
       actions[#actions + 1] = "Cancel"
       actions[#actions + 1] = "Replace"
     elseif choice.action == "replacement" and queue.replacement.status == "unsent" then
@@ -3018,6 +3021,9 @@ function Chat:manage_queue()
         self.tool_inspect_windows[window] = true
       elseif action == "Cancel" then
         start(view.session:queue_cancel(entry.id, queue.revision, result))
+      elseif action == "Settled, drop it" or action == "Resend once" then
+        local verdict = action == "Settled, drop it" and "drop" or "resend"
+        start(view.session:queue_resolve_active(entry.id, queue.revision, verdict, result))
       elseif action == "Replace" then
         nvim.ui.input({ prompt = "Replacement text (without context): ", default = entry.display_text }, function(value)
           if value ~= nil and value ~= "" and current() then

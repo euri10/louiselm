@@ -330,7 +330,11 @@ Use `:LouiselmQueue` to inspect, cancel, replace or reorder waiting instructions
 and to continue a paused queue. There can be 20 waiting instructions per Session.
 Stop and failures pause the queue for review. Saved instructions return paused
 only when the same Agent Session can be recovered and its earlier outcome and
-owner can be reconciled; uncertain work never runs automatically. The computer
+owner can be reconciled; uncertain work never runs automatically. If an active
+instruction was interrupted by editor exit, inspect it in `:LouiselmQueue` and
+choose **Settled, drop it** or **Resend once**. The choice is recorded; another
+restart never repeats the resend. A new authorized phone Send can proceed while
+this decision is pending. The computer
 stores the full queued instruction and its selected context privately. During an
 active working period, a paired phone with Read content access to the Session can
 see the queue order, status and submitted text. Long entries appear shortened.

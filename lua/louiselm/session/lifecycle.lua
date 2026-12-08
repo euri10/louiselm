@@ -167,6 +167,7 @@ local nvim = vim
 ---@field queue_move fun(self: louiselm.session.Session, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_replace fun(self: louiselm.session.Session, id: string, revision: integer, prompt: louiselm.session.Prompt, callback: fun(changed: boolean, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]): boolean, string?
 ---@field queue_continue fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
+---@field queue_resolve_active fun(self: louiselm.session.Session, id: string, revision: integer, choice: "drop"|"resend", callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_phone fun(self: louiselm.session.Session, request: table, revision: integer, gate: table, identity: table, callback: fun(changed: boolean, error_message?: string)): boolean, string? Apply a reviewed phone queue action through its registered gate.
 ---@field set_auto fun(self: louiselm.session.Session, enabled: boolean, callback?: fun(error?: string)): boolean, string?
 ---@field cancel fun(self: louiselm.session.Session): boolean, string?
@@ -1949,6 +1950,22 @@ function Session:queue_continue(revision, callback)
   return self.queue:continue(revision, callback)
 end
 
+---Record a decision to drop or resend one interrupted, fenced instruction.
+---A resend is attempted once in this editor and is never replayed on restart.
+---@param self louiselm.session.Session
+---@param id string Reviewed entry identity.
+---@param revision integer Reviewed queue revision.
+---@param choice "drop"|"resend" Operator decision.
+---@param callback fun(changed: boolean, error_message?: string) Durable decision acknowledgement.
+---@return boolean started
+---@return string? error_message
+function Session:queue_resolve_active(id, revision, choice, callback)
+  if self.queue == nil then
+    return false, "Session has no queue"
+  end
+  return self.queue:resolve_active(id, revision, choice, callback)
+end
+
 ---Apply one reviewed phone queue mutation at the serialized authority boundary.
 function Session:queue_phone(request, revision, gate, identity, callback)
   if
@@ -2797,6 +2814,19 @@ function Session:prompt_phone(text, gate, callback, identity)
     return nil, "phone admission unavailable"
   end
   local queue = self.queue
+  if
+    queue ~= nil
+    and not queue.recovered
+    and queue.state.recovery_review
+    and queue.state.uncertain
+    and not queue.busy
+    and #queue.operations == 0
+    and self.state.status == "ready"
+  then
+    -- This is a new, separately authorized phone Send. The interrupted entry
+    -- stays untouched until the desktop operator decides its outcome.
+    return prompt_session(self, text, callback, nil, text, gate)
+  end
   local waiting = queue ~= nil
     and (
       queue.pause_requested

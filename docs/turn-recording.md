@@ -129,6 +129,15 @@ its queue before confirming Disposal. Exiting the editor retains saved work for
 review. The headless `session:prompt` contract above remains immediate; owners
 that want queued admission use `session:enqueue` and its asynchronous callback.
 
+When a fenced former owner left an active turn with a recorded Disposal but no
+peer response, `:LouiselmQueue` offers **Settled, drop it** and **Resend once**.
+Headless clients inspect `recovery_review` and call
+`session:queue_resolve_active(entry_id, revision, "drop"|"resend", callback)`.
+The private queue store records the entry and turn IDs, choice and time without
+the prompt. The decision and queue transition commit together. A lost write
+acknowledgement never authorizes a resend; another restart never repeats one.
+A new authorized phone Send can proceed without resolving the interrupted entry.
+
 `admission_events` is in the same private SQLite store. It records one
 payload-free `decision` and one terminal `settlement` keyed by the returned
 admission ID for every submission, including attempts with no `turns` row.

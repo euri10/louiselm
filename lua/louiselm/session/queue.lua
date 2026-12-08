@@ -37,6 +37,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field paused boolean Explicit review is needed before draining.
 ---@field reason? string Why draining is unavailable or paused.
 ---@field uncertain boolean A storage or delivery outcome is unresolved.
+---@field recovery_review? boolean A fenced, disposed active turn awaits an operator decision.
 ---@field uncertain_proposal? { entries: louiselm.session.QueueEntry[], active?: louiselm.session.QueueEntry, active_status?: string, replacement?: louiselm.session.QueueReplacement } Proposed state whose durable write was not acknowledged.
 ---@field disposed? boolean Explicit Disposal fenced this queue.
 
@@ -66,6 +67,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field phone_queue_turn_id? string Exact admitted queued turn.
 ---@field phone_queue_starting? boolean Queue prompt is publishing its new turn.
 ---@field phone_queue_done? fun(sent: boolean) Complete the receiver permit request.
+---@field resend_once? table One in-memory authorization for the reviewed active entry.
 ---@field disposal_callback? fun(error_message?: string)
 ---@field inspect fun(self: louiselm.session.Queue): louiselm.session.QueueState
 ---@field enqueue fun(self: louiselm.session.Queue, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), phone_origin?: table): boolean, string?
@@ -73,6 +75,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field move fun(self: louiselm.session.Queue, id: string, position: integer, revision: integer, callback: fun(changed: boolean, error_message?: string), phone?: table): boolean, string?
 ---@field replace fun(self: louiselm.session.Queue, id: string, revision: integer, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(changed: boolean, error_message?: string), phone_origin?: table, phone?: table): boolean, string?
 ---@field continue fun(self: louiselm.session.Queue, revision: integer, callback: fun(changed: boolean, error_message?: string), phone?: table): boolean, string?
+---@field resolve_active fun(self: louiselm.session.Queue, id: string, revision: integer, choice: string, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field pause fun(self: louiselm.session.Queue, reason: string)
 ---@field observe fun(self: louiselm.session.Queue, event: louiselm.session.Event)
 ---@field reconcile fun(self: louiselm.session.Queue, snapshot: table, callback: fun())
@@ -380,6 +383,8 @@ function M.restore(session, store, records, error_message)
     if valid then
       queue.id = saved.queue_id
       queue.state = nvim.deepcopy(state)
+      -- A previous owner's review flag is not an ownership fence.
+      queue.state.recovery_review = nil
       local replacement = queue.state.replacement
       local stop = queue.state.stop
       if stop ~= nil and (stop.status == "requesting" or stop.status == "requested") then
@@ -507,18 +512,26 @@ function Queue:reconcile(snapshot, callback)
           uncertain("saved queue has unresolved turn outcomes")
           return
         end
+        local review = outcome == "disposed"
+          and state.active ~= nil
+          and state.active_status ~= "not_sent"
+          and unresolved_stop == nil
         if
           outcome ~= nil
           and outcome ~= "not_sent"
           and outcome ~= "completed"
           and outcome ~= "cancelled"
           and outcome ~= "failed"
+          and not review
         then
           uncertain("saved queue has an unsupported turn outcome")
           return
         end
         local report
-        if state.active ~= nil and state.active_status ~= "not_sent" then
+        if review then
+          state.active_status = "uncertain"
+          report = phone_report(state.active, "unknown")
+        elseif state.active ~= nil and state.active_status ~= "not_sent" then
           if outcome == "not_sent" then
             state.active_status = "not_sent"
           else
@@ -534,8 +547,10 @@ function Queue:reconcile(snapshot, callback)
           state.stop.status = outcome == "cancelled" and "acknowledged"
             or (outcome == "not_sent" and "not_sent" or (outcome == "failed" and "failed" or "completed"))
         end
-        state.paused, state.uncertain = true, false
-        state.reason = "restored queue requires review and Continue"
+        state.paused, state.uncertain = true, review
+        state.recovery_review = review or nil
+        state.reason = review and "interrupted instruction requires a drop or resend decision"
+          or "restored queue requires review and Continue"
         state.revision = state.revision + 1
         self.store:save(self.id, self.state.revision, {
           queue_id = self.id,
@@ -567,6 +582,7 @@ local persist_disposal
 local function mark_uncertain(self, state, err)
   self.state.paused = true
   self.state.uncertain = true
+  self.state.recovery_review = nil
   self.state.reason = err
   self.state.uncertain_proposal = {
     entries = nvim.deepcopy(state.entries),
@@ -590,7 +606,7 @@ end
 
 -- Persist before publishing admission, edits, or dispatch. A lost write reply
 -- is unknown: do not retry it or dispatch any later entry.
-local function commit(self, state, callback, reports)
+local function commit(self, state, callback, reports, decision)
   self.busy = true
   local session = self.session:inspect()
   local snapshot = {
@@ -601,6 +617,7 @@ local function commit(self, state, callback, reports)
     agent_running = self.session.agent_running == true,
     state = state,
     phone_reports = reports,
+    operator_decision = decision,
   }
   self.store:save(self.id, self.state.revision, snapshot, function(err)
     self.busy = false
@@ -1143,8 +1160,8 @@ function Queue:authorize_phone_replacement(target, entry, operation, authority, 
   return true
 end
 
-local function change(self, revision, callback, apply, phone)
-  if self.stopped or self.state.uncertain then
+local function change(self, revision, callback, apply, phone, recovery)
+  if self.stopped or (self.state.uncertain and not (recovery and self.state.recovery_review)) then
     return false, self.state.reason or "queue is unavailable"
   end
   if type(revision) ~= "number" or revision % 1 ~= 0 or type(callback) ~= "function" then
@@ -1157,7 +1174,7 @@ local function change(self, revision, callback, apply, phone)
       return
     end
     local state = self:inspect()
-    local ok, err, report = apply(state)
+    local ok, err, report, decision = apply(state)
     if not ok then
       callback(false, err)
       next_operation(self)
@@ -1171,11 +1188,50 @@ local function change(self, revision, callback, apply, phone)
     state.revision = state.revision + 1
     commit(self, state, function(error_message)
       callback(error_message == nil, error_message)
-    end, { report })
+    end, { report }, decision)
   end, function(error_message)
     callback(false, error_message)
   end)
   return true
+end
+
+---Record an operator decision for one fenced, interrupted instruction.
+---@param self louiselm.session.Queue
+---@param id string
+---@param revision integer
+---@param choice "drop"|"resend"
+---@param callback fun(changed: boolean, error_message?: string)
+---@return boolean started
+---@return string? error_message
+function Queue:resolve_active(id, revision, choice, callback)
+  if choice ~= "drop" and choice ~= "resend" then
+    return false, "invalid recovery decision"
+  end
+  return change(self, revision, function(changed, err)
+    if changed then
+      self.pause_requested = self.state.paused
+      if choice == "resend" then
+        self.resend_once = { id = id, revision = self.state.revision }
+      end
+    end
+    callback(changed, err)
+  end, function(state)
+    if self.recovered or not state.recovery_review or state.active == nil or state.active.id ~= id then
+      return false, "interrupted instruction no longer awaits a decision"
+    end
+    local decision = { entry_id = id, turn_id = state.active_turn_id, choice = choice }
+    state.recovery_review, state.uncertain = nil, false
+    state.paused = #state.entries > 0 or state.replacement ~= nil or state.stop ~= nil
+    state.reason = state.paused and "restored queue requires review and Continue" or nil
+    if choice == "drop" then
+      state.active, state.active_status, state.active_turn_id = nil, nil, nil
+    else
+      -- A desktop operator's new decision is not the original phone's authority.
+      state.active.phone_origin = nil
+      state.active_status, state.active_turn_id = "not_sent", nil
+    end
+    return true, nil, nil, decision
+  end, nil, true)
 end
 
 local function find(entries, id)
@@ -1294,6 +1350,7 @@ function Queue:pause(reason)
   if self.stopped then
     return
   end
+  self.resend_once = nil
   self.pause_requested = true
   enqueue_operation(self, function()
     if self.state.paused or self.state.uncertain or self.state.revision == 0 then
@@ -1439,14 +1496,25 @@ pump = function(self)
   if not self.stopped and not self.busy and not self.state.uncertain and dispatch_replacement(self) then
     return
   end
+  local resend = self.resend_once
+  if
+    resend ~= nil
+    and (
+      self.state.revision ~= resend.revision
+      or self.state.active == nil
+      or self.state.active.id ~= resend.id
+      or self.state.active_status ~= "not_sent"
+    )
+  then
+    self.resend_once = nil
+    resend = nil
+  end
   if
     self.stopped
     or self.busy
-    or self.pause_requested
-    or self.state.paused
+    or (resend == nil and (self.pause_requested or self.state.paused))
     or self.state.uncertain
-    or self.state.active ~= nil
-    or #self.state.entries == 0
+    or (resend == nil and (self.state.active ~= nil or #self.state.entries == 0))
     or session.state.status ~= "ready"
     or session.permission_active ~= nil
     or #session.permission_queue > 0
@@ -1455,11 +1523,14 @@ pump = function(self)
     return
   end
   local state = self:inspect()
-  state.active = table.remove(state.entries, 1)
+  if resend == nil then
+    state.active = table.remove(state.entries, 1)
+  end
   state.active_status = "admitting"
   state.revision = state.revision + 1
   commit(self, state, function(err)
     if err ~= nil or self.stopped then
+      self.resend_once = nil
       return
     end
     local entry = self.state.active
@@ -1491,7 +1562,7 @@ pump = function(self)
         end)
         return
       end
-      if self.pause_requested then
+      if self.pause_requested and (resend == nil or self.resend_once ~= resend) then
         local paused = self:inspect()
         if #paused.entries < 20 then
           table.insert(paused.entries, 1, paused.active)
@@ -1509,6 +1580,7 @@ pump = function(self)
         end)
         return
       end
+      self.resend_once = nil
       self.phone_queue_gate, self.phone_queue_done = gate, done
       self.phone_queue_starting = gate ~= nil
       local turn_id, prompt_error = session:prompt(entry.prompt, function(result, turn_error)

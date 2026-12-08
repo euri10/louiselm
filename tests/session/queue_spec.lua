@@ -1196,6 +1196,118 @@ T["a crashed editor recovers its waiting payload paused without replaying an unc
   MiniTest.expect.equality(restored:inspect().current_turn, 0)
 end
 
+-- The 2026-12-08 report for ACP 01a254bf-7311-7513-b854-da249e379277
+-- recorded dispatch, then Disposal with peer_response=false. No payload from
+-- the live Session is used here.
+for _, choice in ipairs({ "drop", "resend" }) do
+  T["operator can " .. choice .. " a disposed active instruction after restart"] = function()
+    local directory = nvim.fn.tempname()
+    local acp_id = crash_editor(directory, false, false, "disposed_active")
+    local api, restored = fixture(directory, acp_id, "hold")
+    local queue = restored:queue_inspect()
+    MiniTest.expect.equality(queue.active.display_text, "interrupted instruction")
+    MiniTest.expect.equality(queue.recovery_review, true)
+    MiniTest.expect.equality(restored:inspect().current_turn, 0)
+    nvim.wait(100)
+    MiniTest.expect.equality(restored:inspect().current_turn, 0)
+    local stale, stale_error = change(function(callback)
+      return restored:queue_resolve_active(queue.active.id, queue.revision - 1, choice, callback)
+    end)
+    MiniTest.expect.equality({ stale, stale_error }, { false, "queue changed; review it again" })
+    local chat = assert(Chat.new(api))
+    local previous_select = nvim.ui.select
+    MiniTest.finally(function()
+      nvim.ui.select = previous_select
+      chat:dispose()
+    end)
+    assert(chat:attach(restored))
+    local selections = 0
+    nvim.ui.select = function(items, _, callback)
+      selections = selections + 1
+      if selections == 1 then
+        MiniTest.expect.equality(#items, 1)
+        MiniTest.expect.equality(items[1].entry.display_text, "interrupted instruction")
+        callback(items[1])
+      else
+        MiniTest.expect.equality(items, { "Inspect", "Settled, drop it", "Resend once" })
+        callback(choice == "drop" and items[2] or items[3])
+      end
+    end
+    assert(chat:manage_queue())
+    wait_for(function()
+      return not restored:queue_inspect().recovery_review
+    end)
+    MiniTest.expect.equality(selections, 2)
+    nvim.ui.select = previous_select
+    chat:dispose()
+    if choice == "resend" then
+      wait_for(function()
+        return restored:inspect().current_turn == 1
+      end)
+    else
+      MiniTest.expect.equality(restored:inspect().current_turn, 0)
+      MiniTest.expect.equality(restored:queue_inspect().active, nil)
+      MiniTest.expect.equality(restored:queue_inspect().paused, false)
+    end
+    local result = nvim
+      .system({
+        "sqlite3",
+        "-json",
+        restored.owner.queue_store.path,
+        "SELECT entry_id, turn_id, choice FROM queue_decisions ORDER BY rowid;",
+      }, { text = true })
+      :wait()
+    assert(result.code == 0, result.stderr)
+    MiniTest.expect.equality(nvim.json.decode(result.stdout), {
+      { entry_id = queue.active.id, turn_id = queue.active_turn_id, choice = choice },
+    })
+    assert(restored:abandon())
+    local flushed
+    api:flush_recording(function(err)
+      assert(err == nil)
+      flushed = true
+    end)
+    wait_for(function()
+      return flushed
+    end)
+    local _, reloaded = fixture(directory, acp_id, "hold")
+    nvim.wait(100)
+    MiniTest.expect.equality(reloaded:inspect().current_turn, 0)
+  end
+end
+
+T["a lost decision acknowledgement never authorizes or retries a resend"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, false, "disposed_active")
+  local _, restored = fixture(directory, acp_id, "hold")
+  local queue = restored:queue_inspect()
+  assert(queue.recovery_review)
+  local store, save = restored.owner.queue_store, restored.owner.queue_store.save
+  store.save = function(self, id, revision, snapshot, callback)
+    if snapshot.operator_decision then
+      save(self, id, revision, snapshot, function(err)
+        assert(err == nil, err)
+        callback("decision acknowledgement lost")
+      end)
+    else
+      save(self, id, revision, snapshot, callback)
+    end
+  end
+  MiniTest.finally(function()
+    store.save = save
+  end)
+  local changed, err = change(function(callback)
+    return restored:queue_resolve_active(queue.active.id, queue.revision, "resend", callback)
+  end)
+  MiniTest.expect.equality({ changed, err }, { false, "decision acknowledgement lost" })
+  MiniTest.expect.equality(restored:queue_inspect().recovery_review, nil)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  local retry, retry_error = restored:queue_resolve_active(queue.active.id, queue.revision, "resend", function() end)
+  MiniTest.expect.equality({ retry, retry_error }, { false, "decision acknowledgement lost" })
+  nvim.wait(100)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+end
+
 T["restart preserves an unacknowledged Stop as unknown and keeps waiting work paused"] = function()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, false, false, "plain_stop")

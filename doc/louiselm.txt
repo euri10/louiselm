@@ -111,9 +111,13 @@ Sessions                                                   *louiselm-sessions*
   instruction and its selected context privately. During an active working
   period, a paired phone with Read content access to the Session can see the
   queue order, status and submitted text. Long entries appear shortened. After
-  restart, recovered entries stay paused. Missing owner or outcome evidence
-  keeps them unavailable. Headless session:prompt stays immediate and refuses
-  a busy Session. Use session:enqueue to request queued admission explicitly.
+  restart, recovered entries stay paused. An interrupted active instruction
+  with a recorded Disposal can be dropped or resent once after explicit review
+  in |:LouiselmQueue|. The decision is recorded and no restart repeats a
+  resend. A new authorized phone Send can proceed while the decision is
+  pending. Missing owner or outcome evidence keeps other work unavailable.
+  Headless session:prompt stays immediate and refuses a busy Session. Use
+  session:enqueue to request queued admission explicitly.
 
   |:LouiselmStopAndSend| freezes the current draft and context in a separate
   replacement place and requests cancellation of the active turn. The
@@ -360,7 +364,7 @@ Commands                                                   *louiselm-commands*
     Arguments: one required
 
 :LouiselmAttention                                        *:LouiselmAttention*
-    Observe durable Attention without changing authority
+    Inspect durable Attention and recorded turn results
     Arguments: none
 
 :LouiselmCancel                                              *:LouiselmCancel*

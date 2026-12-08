@@ -136,8 +136,6 @@ T["registered Send enters the real Session once and keeps its later evidence and
     proof = {},
     request = request,
   }
-  assert(nvim.fn.writefile({}, directory .. "/hold-completion") == 0)
-  assert(nvim.fn.writefile({ operation }, directory .. "/fail-once-completed") == 0)
   local function read(value)
     local result
     controller:read(nvim.json.encode(value), function(response)
@@ -148,6 +146,101 @@ T["registered Send enters the real Session once and keeps its later evidence and
     end))
     return result
   end
+  -- Recreate the reported dispatch -> disposed-without-peer-response order in
+  -- a separate editor and private store before exercising the real phone gate.
+  local recovery_directory = directory .. "/recovery"
+  local old_output = ""
+  local old_editor = nvim.system({
+    "python3",
+    "tests/fixtures/queue_crash.py",
+    nvim.v.progpath,
+    recovery_directory,
+    "0",
+    "0",
+    "disposed_active",
+  }, {
+    stdin = true,
+    text = true,
+    stdout = function(_, data)
+      old_output = old_output .. (data or "")
+    end,
+  })
+  MiniTest.finally(function()
+    if not old_editor:is_closing() then
+      old_editor:write("crash\n")
+      old_editor:write(nil)
+      old_editor:wait(5000)
+    end
+  end)
+  assert(nvim.wait(25000, function()
+    return old_output:find("READY", 1, true) ~= nil
+  end))
+  local recovered_acp = nvim.fn.readfile(recovery_directory .. "/ready")[1]
+  old_editor:write("crash\n")
+  old_editor:write(nil)
+  assert(old_editor:wait(10000).code == 0)
+  local recovery_api = assert(Session.new({ mock = definition }, nil, { usage_directory = recovery_directory }))
+  MiniTest.finally(function()
+    for _, id in ipairs(recovery_api:list_sessions()) do
+      local owned = recovery_api:get_session(id)
+      if owned and owned:queue_inspect().uncertain then
+        assert(owned:abandon())
+      end
+    end
+    local done
+    assert(recovery_api:dispose(function(ok)
+      done = ok
+    end))
+    assert(nvim.wait(6000, function()
+      return done ~= nil
+    end) and done)
+  end)
+  local recovered = assert(recovery_api:load_session("mock", recovered_acp, { cwd = root }))
+  assert(nvim.wait(6000, function()
+    return recovered:inspect().status == "ready"
+  end))
+  local interrupted = recovered:queue_inspect()
+  MiniTest.expect.equality(interrupted.recovery_review, true)
+  local recovered_subject = assert(controller:track(recovered))
+  local recovery_message = nvim.deepcopy(message)
+  recovery_message.request.subject_id = recovered_subject
+  recovery_message.request.operation_id = string.rep("31", 16)
+  recovery_message.request.expected_revision = controller.subjects[recovered_subject].projection.revision
+  MiniTest.expect.equality(read(recovery_message).type, "action_prepared")
+  local recovery_send = read({
+    v = 2,
+    type = "action_commit",
+    controller_id = controller_id,
+    operation_id = recovery_message.request.operation_id,
+    gate_id = string.rep("32", 16),
+    remaining_ms = 5000,
+  })
+  MiniTest.expect.equality(recovery_send.state, "accepted")
+  assert(nvim.wait(6000, function()
+    return recovered:inspect().current_turn == 1
+  end))
+  MiniTest.expect.equality(recovered:queue_inspect().active.id, interrupted.active.id)
+  MiniTest.expect.equality(recovered:queue_inspect().recovery_review, true)
+  assert(nvim.wait(6000, function()
+    local path = directory .. "/owner-reports.jsonl"
+    if not nvim.uv.fs_stat(path) then
+      return false
+    end
+    for _, line in ipairs(nvim.fn.readfile(path)) do
+      local report = nvim.json.decode(line)
+      if
+        report.identity.operation_id == recovery_message.request.operation_id
+        and type(report.outcome) == "table"
+        and report.outcome.completed
+      then
+        return true
+      end
+    end
+    return false
+  end))
+  assert(nvim.fn.delete(directory .. "/completion-started") == 0)
+  assert(nvim.fn.writefile({}, directory .. "/hold-completion") == 0)
+  assert(nvim.fn.writefile({ operation }, directory .. "/fail-once-completed") == 0)
   MiniTest.expect.equality(read(message).type, "action_prepared")
   local witness = ""
   assert(peer):read_start(function(err, data)
@@ -400,11 +493,12 @@ T["registered Send enters the real Session once and keeps its later evidence and
   for line in witness:gmatch("([^\n]+)\n") do
     witnesses[#witnesses + 1] = nvim.json.decode(line)
   end
-  MiniTest.expect.equality(#witnesses, 4)
-  MiniTest.expect.equality(witnesses[1].operation_id, operation)
-  MiniTest.expect.equality(witnesses[2].operation_id, other_message.request.operation_id)
-  MiniTest.expect.equality(witnesses[3].operation_id, failed_message.request.operation_id)
-  MiniTest.expect.equality(witnesses[4].operation_id, cancelled_message.request.operation_id)
+  MiniTest.expect.equality(#witnesses, 5)
+  MiniTest.expect.equality(witnesses[1].operation_id, recovery_message.request.operation_id)
+  MiniTest.expect.equality(witnesses[2].operation_id, operation)
+  MiniTest.expect.equality(witnesses[3].operation_id, other_message.request.operation_id)
+  MiniTest.expect.equality(witnesses[4].operation_id, failed_message.request.operation_id)
+  MiniTest.expect.equality(witnesses[5].operation_id, cancelled_message.request.operation_id)
   MiniTest.expect.equality(session:inspect().current_turn, 1)
   MiniTest.expect.equality(view.renderer:prompt_text(), "UNSENT DRAFT")
   MiniTest.expect.equality(

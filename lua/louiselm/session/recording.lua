@@ -835,14 +835,16 @@ end
 ---Read payload-free terminal evidence before a saved queue can be continued.
 ---Any recorded outcome settles a turn, including Disposal without a peer
 ---response; only a turn with no outcome is unresolved. The saved active turn
----still needs peer-confirmed or not-sent evidence (louiselm-rm0n6).
+---still needs peer-confirmed or not-sent evidence; a disposed outcome only
+---permits an explicit operator decision (louiselm-rm0n6).
 ---@param self louiselm.session.RecordingStore
 ---@param agent string
 ---@param acp_session_id string
 ---@param turn_id string?
 ---@param callback fun(unresolved: boolean?, outcome: string?, error?: louiselm.session.RecordingError)
 function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback)
-  local terminal = "(json_extract(e.data,'$.peer_response')=1 OR json_extract(e.data,'$.outcome')='not_sent')"
+  local terminal = "(json_extract(e.data,'$.peer_response')=1 OR json_extract(e.data,'$.outcome')='not_sent'"
+    .. " OR (json_extract(e.data,'$.outcome')='disposed' AND json_extract(e.data,'$.peer_response')=0))"
   local subject = "t.agent=" .. sql_text(agent) .. " AND t.acp_session_id=" .. sql_text(acp_session_id)
   local sql = "SELECT EXISTS(SELECT 1 FROM turns t LEFT JOIN turn_events e ON e.turn_id=t.id AND e.kind='outcome' WHERE "
     .. subject
