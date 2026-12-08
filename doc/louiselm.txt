@@ -364,7 +364,7 @@ Commands                                                   *louiselm-commands*
     Arguments: one required
 
 :LouiselmAttention                                        *:LouiselmAttention*
-    Inspect durable Attention and recorded turn results
+    Observe durable Attention without changing authority
     Arguments: none
 
 :LouiselmCancel                                              *:LouiselmCancel*
