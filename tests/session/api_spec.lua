@@ -389,6 +389,109 @@ T["MCP"]["startup failures never display credential-bearing peer errors or stder
   end
 end
 
+T["MCP"]["keeps local startup failures while redacting peer and transport details"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { mcp = mcp_config() }))
+  for _, case in ipairs({ "initialize", "transport", "malformed", "missing" }) do
+    local failure
+    local session = assert(api:load_session("agent", "previous", nil, function(_, err)
+      failure = err
+    end))
+    local process = processes[#processes]
+    process.options.stderr(nil, "private-token private-header")
+    if case == "initialize" then
+      respond_error(process, 1, { code = -32603, message = "private-token private-header" })
+    elseif case == "transport" then
+      process.options.stdout("private-token private-header", nil)
+    else
+      respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+      if case == "malformed" then
+        respond(process, 2, "private-token")
+      else
+        respond_error(process, 2, { code = -32002, message = "private-token private-header" })
+      end
+    end
+    MiniTest.expect.equality(session:inspect().status, "error")
+    MiniTest.expect.equality(failure:find("private-", 1, true), nil)
+    MiniTest.expect.equality(nvim.inspect(session:inspect()):find("private-", 1, true), nil)
+    if case == "malformed" then
+      MiniTest.expect.equality(failure, "ACP session/load returned a malformed result")
+      MiniTest.expect.equality(session:inspect().mcp.status, "sent")
+    elseif case == "missing" then
+      MiniTest.expect.equality(
+        failure,
+        "the Agent no longer has this Park's session; it may have expired, been evicted from the Agent's"
+          .. " session store, or the Agent was reinstalled or upgraded"
+      )
+    end
+  end
+end
+
+T["MCP"]["a progressing load may cross the startup deadline, but a stalled replay still fails safely"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { mcp = mcp_config() }))
+  for _, finish in ipairs({ true, false }) do
+    local schedule, advance = fake_clock()
+    local failure
+    local session = assert(api:load_session("agent", "previous", { schedule = schedule }, function(_, err)
+      failure = err
+    end))
+    local process = processes[#processes]
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+    advance(19000)
+    notification(process, "session/update", {
+      sessionId = "previous",
+      update = { sessionUpdate = "agent_thought_chunk", content = { type = "text", text = "replay" } },
+    })
+    advance(1000)
+    MiniTest.expect.equality(session:inspect().status, "starting")
+    if finish then
+      for _ = 1, 2 do
+        advance(19000)
+        notification(process, "session/update", {
+          sessionId = "previous",
+          update = { sessionUpdate = "agent_thought_chunk", content = { type = "text", text = "replay" } },
+        })
+        advance(1000)
+        MiniTest.expect.equality(session:inspect().status, "starting")
+      end
+      respond(process, 2, {})
+      wait_ready(session)
+      advance(40000)
+      MiniTest.expect.equality(session:inspect().status, "ready")
+      MiniTest.expect.equality(failure, nil)
+    else
+      advance(20000)
+      MiniTest.expect.equality(session:inspect().status, "error")
+      MiniTest.expect.equality(failure, "Session startup made no progress for 20000ms")
+      MiniTest.expect.equality(session:inspect().mcp.status, "sent")
+    end
+  end
+end
+
+T["MCP"]["foreign updates cannot keep a stalled load alive or revive it after timeout"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { mcp = mcp_config() }))
+  local schedule, advance = fake_clock()
+  local callbacks = 0
+  local session = assert(api:load_session("agent", "previous", { schedule = schedule }, function()
+    callbacks = callbacks + 1
+  end))
+  local process = processes[#processes]
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  advance(39000)
+  notification(process, "session/update", {
+    sessionId = "other-session",
+    update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "other" } },
+  })
+  advance(1000)
+  MiniTest.expect.equality(session:inspect().status, "error")
+  MiniTest.expect.equality(callbacks, 1)
+  respond(process, 2, {})
+  MiniTest.expect.equality(session:inspect().status, "error")
+  MiniTest.expect.equality(callbacks, 1)
+end
+
 T["MCP"]["never replays buffered MCP startup stderr after a successful startup"] = function()
   local processes = fake_processes()
   local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { mcp = mcp_config() }))
@@ -4325,9 +4428,9 @@ T["new"]["fails a session that never completes the ACP handshake after the start
   scheduled.callback()
 
   MiniTest.expect.equality(session:inspect().status, "error")
-  MiniTest.expect.equality(event.data.message, "agent did not respond within 20000ms of starting")
+  MiniTest.expect.equality(event.data.message, "Session startup made no progress for 20000ms")
   MiniTest.expect.equality(ready.session, nil)
-  MiniTest.expect.equality(ready.error, "agent did not respond within 20000ms of starting")
+  MiniTest.expect.equality(ready.error, "Session startup made no progress for 20000ms")
 
   api:dispose()
   restore_processes(original_system)

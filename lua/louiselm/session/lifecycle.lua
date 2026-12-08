@@ -87,7 +87,7 @@ local nvim = vim
 ---@field permission_policy? louiselm.permission.Policy Policy for agent-requested operations.
 ---@field permission_store? louiselm.permission.Store Remembered-permission owner.
 ---@field schedule? fun(delay_ms: integer, callback: fun()) Testable scheduling boundary; defaults to `vim.defer_fn`.
----@field start_timeout_ms? integer Milliseconds to wait for the ACP handshake before failing a Session stuck "starting"; defaults to 20000.
+---@field start_timeout_ms? integer Startup inactivity-check interval in milliseconds; defaults to 20000. A full interval without progress fails startup.
 
 ---@class louiselm.session.PermissionEntry
 ---@field data table ACP permission request parameters enriched with louiselm metadata.
@@ -137,7 +137,8 @@ local nvim = vim
 ---@field permission_policy louiselm.permission.Policy Policy for agent-requested operations.
 ---@field permission_store louiselm.permission.Store Remembered-permission owner.
 ---@field schedule fun(delay_ms: integer, callback: fun()) Testable scheduling boundary.
----@field start_timeout_ms integer Milliseconds to wait for the ACP handshake before failing a Session stuck "starting".
+---@field start_timeout_ms integer Startup inactivity-check interval in milliseconds.
+---@field package start_progress integer Progress observed while starting.
 ---@field stderr_buffer string Recent stderr output from the agent process, most-recent-last.
 ---@field permission_active? louiselm.session.PermissionEntry Permission request published for a decision.
 ---@field permission_event? louiselm.session.PermissionEvent Live request for newly attached views.
@@ -421,15 +422,14 @@ end
 ---@param self louiselm.session.Session
 ---@param message string
 ---@param peer_response? boolean Whether an ACP prompt response was actually observed.
-local function fail(self, message, peer_response)
+---@param safe_startup? boolean Message contains only safe local context.
+local function fail(self, message, peer_response, safe_startup)
   if self.state.status == "disposed" or self.state.status == "disposing" or self.state.status == "error" then
     return
   end
   local private_startup = self.state.status == "starting" and #self.mcp_servers > 0
-  if private_startup then
+  if private_startup and (self.state.mcp.error ~= nil or not safe_startup) then
     self.state.mcp.status = "rejected"
-    -- Startup diagnostics may echo the credential-bearing descriptions we sent.
-    -- Preserve only explicitly safe local context, never peer text or stderr.
     message = self.state.mcp.error
       or "Session startup failed with configured MCP servers; check Agent and server configuration"
     self.state.mcp.error = message
@@ -454,7 +454,7 @@ local function fail(self, message, peer_response)
   set_status(self, "error")
   local interaction_error = cancel_interactions(self)
   if interaction_error ~= nil then
-    message = message .. "; interaction cleanup failed: " .. interaction_error
+    message = message .. "; interaction cleanup failed" .. (private_startup and "" or ": " .. interaction_error)
   end
   retire_permissions(self)
   local client = self.client
@@ -483,6 +483,11 @@ local function fail(self, message, peer_response)
       callback(nil, message)
     end
   end
+end
+
+-- Only locally constructed diagnostics without peer or process text use this path.
+local function fail_local(self, message)
+  fail(self, message, nil, true)
 end
 
 ---@param self louiselm.session.Session
@@ -720,7 +725,7 @@ local function handle_notification(self, message)
   end
   local update = params.update
   if type(update) ~= "table" or type(update.sessionUpdate) ~= "string" then
-    fail(self, "malformed ACP session/update notification")
+    fail_local(self, "malformed ACP session/update notification")
     return
   end
 
@@ -730,6 +735,7 @@ local function handle_notification(self, message)
     or update_type == "tool_call"
     or update_type == "tool_call_update"
   if self.load_session_id ~= nil and self.state.status == "starting" then
+    self.start_progress = self.start_progress + 1
     if update_type == "user_message_chunk" then
       if not self.replay_user_open then
         self.transcript_turn = self.transcript_turn + 1
@@ -776,7 +782,7 @@ local function handle_notification(self, message)
     end
     local entity, compaction_error = Compaction.apply(self.state.compactions[index], update)
     if entity == nil then
-      fail(self, compaction_error or "malformed ACP compaction update")
+      fail_local(self, compaction_error or "malformed ACP compaction update")
       return
     end
     if index > #self.state.compactions then
@@ -787,7 +793,7 @@ local function handle_notification(self, message)
   elseif update_type == "config_option_update" then
     local options = Validation.config_options(update.configOptions)
     if options == nil then
-      fail(self, "malformed ACP config_option_update notification")
+      fail_local(self, "malformed ACP config_option_update notification")
       return
     end
     accept_options(self, options)
@@ -820,7 +826,7 @@ local function handle_notification(self, message)
     if self.state.status ~= "starting" then
       local running, activity_error = Validation.session_activity(update._meta)
       if activity_error ~= nil then
-        fail(self, activity_error)
+        fail_local(self, activity_error)
         return
       end
       if running ~= nil then
@@ -1193,7 +1199,7 @@ end
 local function restore_manual_pair(self, pair, ready)
   local function finish()
     if not nvim.deep_equal(current_pair(self), pair) then
-      fail(
+      fail_local(
         self,
         "saved pinned Model/effort pair is not confirmed; restore its availability in the Agent before resuming"
       )
@@ -1212,7 +1218,7 @@ local function restore_manual_pair(self, pair, ready)
       supported = supported or choice.value == value
     end
     if not supported or option == nil or self.client == nil then
-      fail(
+      fail_local(
         self,
         "saved pinned " .. category .. " is unavailable; restore its availability in the Agent before resuming"
       )
@@ -1227,13 +1233,14 @@ local function restore_manual_pair(self, pair, ready)
       if self.state.status ~= "starting" then
         return
       end
+      self.start_progress = self.start_progress + 1
       if rpc_error ~= nil then
         fail(self, "ACP pinned configuration failed: " .. error_message(rpc_error))
         return
       end
       local options, options_error = Validation.config_options(type(result) == "table" and result.configOptions)
       if options == nil or type(result) ~= "table" or result.configOptions == nil then
-        fail(
+        fail_local(
           self,
           "ACP pinned configuration returned malformed configOptions: " .. (options_error or "missing configOptions")
         )
@@ -1242,7 +1249,7 @@ local function restore_manual_pair(self, pair, ready)
       accept_options(self, options)
       local confirmed = Validation.find_option(options, option.id)
       if confirmed == nil or confirmed.current_value ~= value then
-        fail(self, "ACP pinned configuration did not confirm requested " .. option.id)
+        fail_local(self, "ACP pinned configuration did not confirm requested " .. category)
         return
       end
       emit(self, "config_options_changed", nvim.deepcopy(options))
@@ -1267,7 +1274,7 @@ local function initialize_routing(self, ready)
       return
     end
     if err ~= nil then
-      fail(self, err)
+      fail_local(self, err)
     else
       ready()
     end
@@ -1296,12 +1303,12 @@ local function initialize_routing(self, ready)
           return
         end
         if err ~= nil then
-          fail(self, "could not restore Session routing preference: " .. err.message)
+          fail_local(self, "could not restore Session routing preference: " .. err.message)
           return
         end
         if preference ~= nil then
           if preference.mode == "auto" and self.definition.auto == nil then
-            fail(
+            fail_local(
               self,
               "saved Auto choice requires agents."
                 .. self.state.agent
@@ -1335,7 +1342,7 @@ local function initialize_routing(self, ready)
         return
       end
       if err ~= nil then
-        fail(self, "could not restore Session routing preference: " .. err.message)
+        fail_local(self, "could not restore Session routing preference: " .. err.message)
       else
         read_preference()
       end
@@ -1357,7 +1364,7 @@ local function initialize_name(self, ready)
         return
       end
       if err ~= nil then
-        fail(self, "could not save Session name: " .. err.message)
+        fail_local(self, "could not save Session name: " .. err.message)
       else
         ready()
       end
@@ -1369,7 +1376,7 @@ local function initialize_name(self, ready)
         return
       end
       if err ~= nil then
-        fail(self, "could not restore Session name: " .. err.message)
+        fail_local(self, "could not restore Session name: " .. err.message)
         return
       end
       -- A rename made while the read was pending owns the live name and its queued write.
@@ -1415,20 +1422,21 @@ end
 ---@param result unknown
 ---@param rpc_error? louiselm.acp.JsonRpcError
 local function handle_initialized(self, result, rpc_error)
-  if self.state.status == "disposed" then
+  if self.state.status ~= "starting" then
     return
   end
+  self.start_progress = self.start_progress + 1
   if rpc_error ~= nil then
     fail(self, "ACP initialize failed: " .. error_message(rpc_error))
     return
   end
   if type(result) ~= "table" then
-    fail(self, "ACP initialize returned a malformed result")
+    fail_local(self, "ACP initialize returned a malformed result")
     return
   end
   local client = self.client
   if client == nil then
-    fail(self, "ACP client disappeared during initialization")
+    fail_local(self, "ACP client disappeared during initialization")
     return
   end
   local prompt_capabilities = client.agent_capabilities.promptCapabilities
@@ -1446,7 +1454,7 @@ local function handle_initialized(self, result, rpc_error)
     local meta = client.agent_capabilities._meta
     local capability = type(meta) == "table" and meta[SelectedContent.key] or nil
     if type(capability) ~= "table" or capability.version ~= 1 then
-      fail(self, "Agent does not enforce selected-content Sessions")
+      fail_local(self, "Agent does not enforce selected-content Sessions")
       return
     end
   end
@@ -1454,9 +1462,10 @@ local function handle_initialized(self, result, rpc_error)
   local method = self.load_session_id == nil and "new" or "load"
   local request_id, request_error
   local on_session_ready = function(session_result, session_error)
-    if self.state.status == "disposed" then
+    if self.state.status ~= "starting" then
       return
     end
+    self.start_progress = self.start_progress + 1
     if session_error ~= nil then
       local modes = method == "load" and ResumePermissions.from_error(session_error) or nil
       local unmaterialized = method == "load"
@@ -1469,14 +1478,11 @@ local function handle_initialized(self, result, rpc_error)
         local message = unmaterialized
             and "This Session has no saved prompt history and its permissions cannot be verified; start a new Session"
           or "Saved permissions could not be preserved; choose a replacement mode or cancel Resume"
-        if #self.mcp_servers > 0 then
-          self.state.mcp.error = message
-        end
-        fail(self, message)
+        fail_local(self, message)
         return
       end
       if method == "load" and type(session_error) == "table" and session_error.code == ACP_RESOURCE_NOT_FOUND then
-        fail(
+        fail_local(
           self,
           "the Agent no longer has this Park's session; it may have expired, been evicted from the Agent's"
             .. " session store, or the Agent was reinstalled or upgraded"
@@ -1503,24 +1509,24 @@ local function handle_initialized(self, result, rpc_error)
         or type(session_result.sessionId) ~= "string"
         or session_result.sessionId == ""
       then
-        fail(self, "ACP session/new returned a malformed result")
+        fail_local(self, "ACP session/new returned a malformed result")
         return
       end
       self.acp_session_id = session_result.sessionId
     elseif type(session_result) ~= "table" or session_result == nvim.NIL then
-      fail(self, "ACP session/load returned a malformed result")
+      fail_local(self, "ACP session/load returned a malformed result")
       return
     end
     if
       self.options.resume_mode ~= nil and not ResumePermissions.acknowledged(session_result, self.options.resume_mode)
     then
-      fail(self, "Agent did not confirm the selected replacement permissions")
+      fail_local(self, "Agent did not confirm the selected replacement permissions")
       return
     end
     if selected_content ~= nil then
       local meta = session_result._meta
       if type(meta) ~= "table" or not nvim.deep_equal(meta[SelectedContent.key], selected_content) then
-        fail(self, "Agent did not confirm selected-content limits")
+        fail_local(self, "Agent did not confirm selected-content limits")
         return
       end
     end
@@ -1535,7 +1541,7 @@ local function handle_initialized(self, result, rpc_error)
       options, options_error = Validation.config_options(config_options)
     end
     if options == nil then
-      fail(
+      fail_local(
         self,
         "ACP session/" .. method .. " returned malformed configOptions: " .. (options_error or "invalid options")
       )
@@ -1708,6 +1714,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
     option_sequence = 0,
     transcript_turn = 0,
     replay_user_open = false,
+    start_progress = 0,
     schedule = options.schedule or function(delay_ms, callback)
       nvim.defer_fn(callback, delay_ms)
     end,
@@ -1777,12 +1784,19 @@ function Session:start()
     fail(self, request_error or "ACP initialize request could not be sent")
     return false, request_error
   end
-  self.schedule(self.start_timeout_ms, function()
+  local progress = self.start_progress
+  local function check_startup()
     if self.state.status ~= "starting" then
       return
     end
-    fail(self, "agent did not respond within " .. self.start_timeout_ms .. "ms of starting")
-  end)
+    if progress ~= self.start_progress then
+      progress = self.start_progress
+      self.schedule(self.start_timeout_ms, check_startup)
+      return
+    end
+    fail_local(self, "Session startup made no progress for " .. self.start_timeout_ms .. "ms")
+  end
+  self.schedule(self.start_timeout_ms, check_startup)
   return true
 end
 

@@ -235,7 +235,7 @@ string|table
 - `resume_mode: string?` -- Explicit replacement permission mode for an unmanaged load only; the Agent must acknowledge it. Never inferred from defaults.
 - `schedule: fun(delay_ms: integer, callback: fun())?` -- Testable scheduling boundary; defaults to `vim.defer_fn`.
 - `selected_content: (louiselm.session.SelectedContentLimits)?` -- Immutable tool-less one-attempt contract; unsupported Agents fail before session/new.
-- `start_timeout_ms: integer?` -- Milliseconds to wait for the ACP handshake before failing a Session stuck "starting"; defaults to 20000.
+- `start_timeout_ms: integer?` -- Startup inactivity-check interval in milliseconds; defaults to 20000. A full interval without progress fails startup.
 
 ### louiselm.session.PermissionEntry
 
@@ -315,7 +315,8 @@ string|table
 - `set_config_option_phone: fun(self: louiselm.session.Session, id: string, value: boolean|string, gate?: table, callback: fun(options?: louiselm.session.ConfigOption[], error?: string)):(string|number)?, string?, boolean?` -- Submit a reviewed phone option through its one-use gate.
 - `set_name: fun(self: louiselm.session.Session, name: string):boolean, string?` -- Rename the session.
 - `start: fun(self: louiselm.session.Session):boolean, string?`
-- `start_timeout_ms: integer` -- Milliseconds to wait for the ACP handshake before failing a Session stuck "starting".
+- `start_progress: integer` -- Progress observed while starting.
+- `start_timeout_ms: integer` -- Startup inactivity-check interval in milliseconds.
 - `state: louiselm.session.State` -- Internal mutable state.
 - `stderr_buffer: string` -- Recent stderr output from the agent process, most-recent-last.
 - `stop: fun(self: louiselm.session.Session, turn_id: string):boolean, string?` -- Stop an exact reviewed turn.
