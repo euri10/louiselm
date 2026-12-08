@@ -175,7 +175,9 @@ next_worker = function()
         end
         completed = true
         if not ready then
-          observation.failure = require("louiselm.acp.launch").decode_failure(err, request)
+          local diagnostic = require("louiselm.acp.launch").decode_failure(err, request)
+          -- The broker verifies cleanup separately; its observation accepts only phase and code.
+          observation.failure = diagnostic and { phase = diagnostic.phase, code = diagnostic.code }
             or { phase = "worker_startup", code = "initialization_failed" }
           return settle(id, true)
         end
