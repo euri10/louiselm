@@ -541,6 +541,7 @@ T["worker startup failure stops before another authorization without exposing pr
     session_id = "worker-1",
     phase = "worker_startup",
     code = "initialization_failed",
+    next_step = "inspect",
   })
   MiniTest.expect.equality(f.error:find("worker startup failed", 1, true) ~= nil, true)
   MiniTest.expect.equality(f.summary.text:find("worker_startup/initialization_failed", 1, true) ~= nil, true)
@@ -554,11 +555,12 @@ T["worker startup diagnostic survives in the stopped Run handoff"] = function()
   local f = fixture()
   f.startup_error = "LOUISELM_LAUNCH_FAILURE "
     .. nvim.json.encode({
-      schema = "louiselm.launch-failure/1",
+      schema = "louiselm.launch-failure/2",
       run_id = f.options.envelope.run_id,
       session_id = "worker-1",
       phase = "bootstrap_handoff",
       code = "timeout",
+      next_step = "inspect",
     })
     .. "\nprivate process prose"
   f:start()
@@ -571,6 +573,47 @@ T["worker startup diagnostic survives in the stopped Run handoff"] = function()
   MiniTest.expect.equality(f.summary.startup_failure.code, "timeout")
   MiniTest.expect.equality(f.summary.text:find("bootstrap_handoff/timeout", 1, true) ~= nil, true)
   MiniTest.expect.equality(f.summary.text:find("private process prose", 1, true), nil)
+end
+
+T["startup handoff retains the cleanup action without process prose"] = function()
+  for _, case in ipairs({
+    { "recovery_required", "administrative recovery is required" },
+    { "delivery_pending", "terminal cleanup delivery is unconfirmed" },
+    { "key_cleanup_pending", "signing-key cleanup needs maintenance" },
+  }) do
+    local f = fixture()
+    f.startup_error = "LOUISELM_LAUNCH_FAILURE "
+      .. nvim.json.encode({
+        schema = "louiselm.launch-failure/2",
+        run_id = f.options.envelope.run_id,
+        session_id = "worker-1",
+        phase = "workspace_prepare",
+        code = "unavailable",
+        next_step = case[1],
+      })
+      .. "\nprivate process prose"
+    f:start()
+    wait(function()
+      return f.finished == 1
+    end)
+    assert(f.runner:dispose())
+    MiniTest.expect.equality(f.finished, 1)
+    MiniTest.expect.equality(f.summary.run_id, f.options.envelope.run_id)
+    MiniTest.expect.equality(f.workers[1].disposed, 1)
+    MiniTest.expect.equality(f.summary.startup_failure, {
+      bead_id = "b-1",
+      session_id = "worker-1",
+      phase = "workspace_prepare",
+      code = "unavailable",
+      next_step = case[1],
+    })
+    MiniTest.expect.equality(f.summary.text:find(case[2], 1, true) ~= nil, true)
+    MiniTest.expect.equality(f.summary.text:find("private process prose", 1, true), nil)
+    MiniTest.expect.equality(f.prepared, { "b-1" })
+    MiniTest.expect.equality(#f.workers, 1)
+    MiniTest.expect.equality(#f.verifiers, 0)
+    MiniTest.expect.equality(#(f.failure_requests or {}), 0)
+  end
 end
 
 T["immediate worker creation refusal stops without a successor or task failure comment"] = function()

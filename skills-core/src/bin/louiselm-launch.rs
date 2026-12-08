@@ -19,7 +19,8 @@ use std::{
 use louiselm_skills::{
     launch_supervisor::{
         InstalledLaunchSigner, LaunchSigner, LaunchSupervisor, RelayStdio, SYSTEM_REGISTRY_ROOT,
-        SYSTEM_SESSIONS_ROOT, SystemLaunchPlatform, connect_control_broker, read_launch_frame,
+        SYSTEM_SESSIONS_ROOT, SupervisorError, SystemLaunchPlatform, connect_control_broker,
+        read_launch_frame,
     },
     launcher_install::{LauncherConfig, LauncherPaths, runtime_config_with_deadline},
     registry::Registry,
@@ -326,16 +327,9 @@ fn run() -> Result<i32, &'static str> {
         .recv()
         .map_err(|_| "launch supervisor exited; inspect this Session's terminal evidence; missing proof requires administrative reboot recovery")?
         .map_err(|error| {
-            let (phase, code) = error.diagnostic_parts();
             eprintln!(
                 "LOUISELM_LAUNCH_FAILURE {}",
-                serde_json::json!({
-                    "schema": "louiselm.launch-failure/1",
-                    "run_id": run_id,
-                    "session_id": session_id,
-                    "phase": phase,
-                    "code": code,
-                })
+                failure_diagnostic(&error, &run_id, &session_id)
             );
             // SupervisorError Display is deliberately payload-free; preserve its
             // actionable category instead of hiding every failed launch alike.
@@ -348,6 +342,30 @@ fn run() -> Result<i32, &'static str> {
                 .map_err(|_| "controller stdio unavailable")?,
         )
         .map_err(|_| "Agent relay failed")
+}
+
+fn failure_diagnostic(
+    error: &SupervisorError,
+    run_id: &str,
+    session_id: &str,
+) -> serde_json::Value {
+    let (phase, code) = error.diagnostic_parts();
+    let next_step = match error {
+        SupervisorError::RecoveryRequired { .. } | SupervisorError::CleanupUnproven => {
+            "recovery_required"
+        }
+        SupervisorError::StartupDeliveryPending { .. } => "delivery_pending",
+        SupervisorError::StartupKeyCleanupPending { .. } => "key_cleanup_pending",
+        _ => "inspect",
+    };
+    serde_json::json!({
+        "schema": "louiselm.launch-failure/2",
+        "run_id": run_id,
+        "session_id": session_id,
+        "phase": phase,
+        "code": code,
+        "next_step": next_step,
+    })
 }
 
 fn preparation() -> Result<i32, &'static str> {
@@ -387,6 +405,60 @@ fn canonical_sudo_uid() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_diagnostic_preserves_cause_and_cleanup_action() {
+        let cause = SupervisorError::PreparationFailed {
+            phase: "workspace_prepare",
+            code: "unavailable",
+        };
+        let cases = [
+            (cause.clone(), "workspace_prepare", "unavailable", "inspect"),
+            (
+                SupervisorError::RecoveryRequired {
+                    failure: Box::new(cause.clone()),
+                },
+                "workspace_prepare",
+                "unavailable",
+                "recovery_required",
+            ),
+            (
+                SupervisorError::StartupDeliveryPending {
+                    failure: Box::new(cause.clone()),
+                },
+                "workspace_prepare",
+                "unavailable",
+                "delivery_pending",
+            ),
+            (
+                SupervisorError::StartupKeyCleanupPending {
+                    failure: Box::new(cause),
+                },
+                "workspace_prepare",
+                "unavailable",
+                "key_cleanup_pending",
+            ),
+            (
+                SupervisorError::CleanupUnproven,
+                "launcher",
+                "cleanup_unproven",
+                "recovery_required",
+            ),
+        ];
+        for (error, phase, code, next_step) in cases {
+            assert_eq!(
+                failure_diagnostic(&error, "run-1", "worker-1"),
+                serde_json::json!({
+                    "schema": "louiselm.launch-failure/2",
+                    "run_id": "run-1",
+                    "session_id": "worker-1",
+                    "phase": phase,
+                    "code": code,
+                    "next_step": next_step,
+                })
+            );
+        }
+    }
 
     #[test]
     fn session_lifecycle_keeps_original_deadline() {

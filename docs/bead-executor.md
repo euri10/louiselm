@@ -96,11 +96,14 @@ The two callbacks are controller responsibilities:
 A worker that cannot initialize is an infrastructure failure, not a failed Bead.
 The Run stops before a successor, verifier, promotion or task-failure comment.
 Its `summary.startup_failure` retains the Bead and broker Session identities plus
-a normalized phase/code. The installed launcher emits a bounded
-`louiselm.launch-failure/1` diagnostic prefixed by `LOUISELM_LAUNCH_FAILURE` on
+a normalized phase/code and cleanup guidance. The installed launcher emits a
+bounded `louiselm.launch-failure/2` diagnostic prefixed by `LOUISELM_LAUNCH_FAILURE` on
 stderr; the controller accepts only its closed fields, known categories and exact
 Run/Session binding. Missing or invalid diagnostics become
-`worker_startup/initialization_failed`; raw stderr is never copied to the summary.
+`worker_startup/initialization_failed` with generic inspection guidance; raw
+stderr is never copied to the summary.
+Recovery-required, unconfirmed terminal delivery and signing-key cleanup outcomes
+remain distinct from the original failure cause.
 This observation does not prove terminal cleanup or permit a new launch. Inspect
 the consumed authorization and real receipts before any separately approved Run.
 

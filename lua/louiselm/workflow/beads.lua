@@ -51,7 +51,7 @@ local advance, next_bead
 ---@field branch? string Fetchable Run branch for VM to host handoff.
 ---@field failed louiselm.workflow.BeadFailure[]
 ---@field provider_hold? { run_id: string, reason: "exhausted"|"expired", held_at_ms: integer } Authenticated Run-wide hold; no automatic extension or retry.
----@field startup_failure? { bead_id: string, session_id: string, phase: string, code: string } Local infrastructure failure; no task failure or successor is recorded.
+---@field startup_failure? { bead_id: string, session_id: string, phase: string, code: string, next_step: louiselm.acp.LaunchFailureNextStep } Local infrastructure failure; no task failure or successor is recorded.
 ---@field continuation_required? boolean Original authority expired; remaining work needs separate approval and fresh limits.
 ---@field text string Human-readable host handoff, with no worker output.
 
@@ -148,6 +148,13 @@ local function cancel_promotion(self)
   end
 end
 
+local startup_guidance = {
+  inspect = "inspect launcher diagnostics and cleanup before another Run.",
+  recovery_required = "launcher reports terminal launch evidence unavailable; administrative recovery is required if inspection confirms missing proof.",
+  delivery_pending = "launcher reports terminal cleanup delivery is unconfirmed; inspect saved evidence before exact delivery.",
+  key_cleanup_pending = "launcher reports signing-key cleanup needs maintenance; verify terminal cleanup before identity reuse.",
+}
+
 ---@param self louiselm.workflow.BeadExecutor
 ---@param ok boolean
 ---@param err? string
@@ -187,7 +194,7 @@ local function finish(self, ok, err)
         .. startup_failure.phase
         .. "/"
         .. startup_failure.code
-      lines[#lines + 1] = "No successor started. Inspect launcher diagnostics and cleanup before another Run."
+      lines[#lines + 1] = "No successor started; " .. startup_guidance[startup_failure.next_step]
     end
     for _, id in ipairs(summary.accepted) do
       if summary.commits[id] then
@@ -226,6 +233,7 @@ local function stop_startup(self, launch, error_message)
     session_id = launch.session_id,
     phase = diagnostic and diagnostic.phase or "worker_startup",
     code = diagnostic and diagnostic.code or "initialization_failed",
+    next_step = diagnostic and diagnostic.next_step or "inspect",
   }
   self.summary.startup_failure = failure
   finish(

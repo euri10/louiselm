@@ -20,12 +20,15 @@ local failure_phases = {
   "receipt",
 }
 local failure_codes = { "timeout", "io", "refused", "unavailable", "spawn_failed", "cleanup_unproven" }
+local failure_next_steps = { "inspect", "recovery_required", "delivery_pending", "key_cleanup_pending" }
+
+---@alias louiselm.acp.LaunchFailureNextStep "inspect"|"recovery_required"|"delivery_pending"|"key_cleanup_pending"
 
 ---Read only a closed, bounded launcher diagnostic matching this exact child.
 ---Arbitrary stderr and ambiguous/malformed records yield no diagnostic.
 ---@param message string? Local startup error, possibly containing process stderr.
 ---@param request { run_id: string, session_id: string } Exact child binding.
----@return { phase: string, code: string }? diagnostic No process-provided prose.
+---@return { phase: string, code: string, next_step: louiselm.acp.LaunchFailureNextStep }? diagnostic No process-provided prose.
 function M.decode_failure(message, request)
   if type(message) ~= "string" or #message > 32768 then
     return nil
@@ -42,20 +45,25 @@ function M.decode_failure(message, request)
         return nil
       end
       for key in pairs(record) do
-        if not nvim.tbl_contains({ "schema", "run_id", "session_id", "phase", "code" }, key) then
+        if not nvim.tbl_contains({ "schema", "run_id", "session_id", "phase", "code", "next_step" }, key) then
           return nil
         end
       end
       if
-        record.schema ~= "louiselm.launch-failure/1"
+        record.schema ~= "louiselm.launch-failure/2"
         or record.run_id ~= request.run_id
         or record.session_id ~= request.session_id
         or not nvim.tbl_contains(failure_phases, record.phase)
         or not nvim.tbl_contains(failure_codes, record.code)
+        or not nvim.tbl_contains(failure_next_steps, record.next_step)
+        or (
+          record.code == "cleanup_unproven"
+          and (record.phase ~= "launcher" or record.next_step ~= "recovery_required")
+        )
       then
         return nil
       end
-      diagnostic = { phase = record.phase, code = record.code }
+      diagnostic = { phase = record.phase, code = record.code, next_step = record.next_step }
     end
   end
   return diagnostic
