@@ -460,17 +460,29 @@ pub(super) fn legacy_key(agent: &str, session: &str) -> String {
     uuid::Uuid::from_bytes(bytes).to_string()
 }
 
-fn each_line(bytes: &[u8], mut consume: impl FnMut(Value) -> Option<()>) -> Option<()> {
+fn each_line(
+    bytes: &[u8],
+    allow_large_agent_frames: bool,
+    mut consume: impl FnMut(Value) -> Option<()>,
+) -> Option<()> {
     if bytes.is_empty() || bytes.len() > MAX_FILE || bytes.last() != Some(&b'\n') {
         return None;
     }
     let mut count = 0;
     for line in bytes[..bytes.len() - 1].split(|byte| *byte == b'\n') {
         count += 1;
-        if count > MAX_LINES || line.len() > MAX_LINE {
+        if count > MAX_LINES || (line.len() > MAX_LINE && !allow_large_agent_frames) {
             return None;
         }
         let parsed: UniqueValue = serde_json::from_slice(line).ok()?;
+        // Connection logs may contain large agent output that cannot create a
+        // binding. Keep binding and client records within the stricter limit.
+        if line.len() > MAX_LINE
+            && (parsed.0.get("kind")?.as_str()? != "frame"
+                || parsed.0.get("direction")?.as_str()? != "agent_to_client")
+        {
+            return None;
+        }
         consume(parsed.0)?;
     }
     Some(())
@@ -496,7 +508,7 @@ pub(super) fn answer(bytes: &[u8], agent: &str, item: &AttentionItem) -> Option<
     let mut seen = BTreeSet::new();
     let mut result = String::new();
     let mut last_is_answer = false;
-    each_line(bytes, |event| {
+    each_line(bytes, false, |event| {
         if event.get("session_id")?.as_str()? != item.subject_id {
             return None;
         }
@@ -611,7 +623,7 @@ fn connection_info(bytes: &[u8], session_id: &str) -> Option<Option<String>> {
     let mut loaded = false;
     let mut bound_before_new = false;
     let mut previous = None;
-    each_line(bytes, |event| {
+    each_line(bytes, true, |event| {
         let time = timestamp(event.get("timestamp")?.as_str()?)?;
         if previous.is_some_and(|last| time < last) {
             return None;
@@ -758,6 +770,9 @@ mod tests {
         let mut truncated = lines(&records);
         truncated.pop();
         assert!(answer(&truncated, "codex", &ready()).is_none());
+        let mut oversized = records;
+        oversized[1]["padding"] = json!("x".repeat(MAX_LINE));
+        assert!(answer(&lines(&oversized), "codex", &ready()).is_none());
     }
 
     #[test]
@@ -777,6 +792,42 @@ mod tests {
             connection_info(&lines(&connection), "different"),
             Some(None)
         );
+    }
+
+    #[test]
+    fn large_connection_frames_are_ignored_only_when_they_are_agent_responses() {
+        let response = json!({
+            "timestamp":"2026-12-05T06:40:00.000Z",
+            "direction":"agent_to_client",
+            "kind":"frame",
+            "payload":{"text":format!("{ID}{}", "x".repeat(MAX_LINE))},
+        });
+        assert_eq!(
+            connection_info(&lines(std::slice::from_ref(&response)), ID),
+            Some(None)
+        );
+
+        let mut request = response.clone();
+        request["direction"] = json!("client_to_agent");
+        assert!(connection_info(&lines(&[request]), ID).is_none());
+
+        let mut binding = response.clone();
+        binding["kind"] = json!("session-bound");
+        binding["direction"] = json!("internal");
+        binding["session_id"] = json!(ID);
+        assert!(connection_info(&lines(&[binding]), ID).is_none());
+
+        let duplicate = String::from_utf8(lines(std::slice::from_ref(&response)))
+            .unwrap()
+            .replace(
+                "\"direction\":\"agent_to_client\"",
+                "\"direction\":\"agent_to_client\",\"direction\":\"agent_to_client\"",
+            );
+        assert!(connection_info(duplicate.as_bytes(), ID).is_none());
+        let duplicate_payload = String::from_utf8(lines(&[response]))
+            .unwrap()
+            .replace("\"text\":", "\"text\":\"ignored\",\"text\":");
+        assert!(connection_info(duplicate_payload.as_bytes(), ID).is_none());
     }
 
     #[test]
@@ -810,6 +861,16 @@ mod tests {
         ];
         let connection_path = connections.join("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl");
         fs::write(&connection_path, lines(&connection)).unwrap();
+        let unrelated = [
+            json!({"timestamp":"2026-12-05T06:40:00.000Z","direction":"client_to_agent","kind":"frame","payload":{"jsonrpc":"2.0","method":"session/new","params":{"cwd":root.path().to_str().unwrap()}}}),
+            json!({"timestamp":"2026-12-05T06:40:01.000Z","direction":"internal","kind":"session-bound","session_id":"22222222-2222-4222-8222-222222222222","payload":{}}),
+            json!({"timestamp":"2026-12-05T06:40:02.000Z","direction":"agent_to_client","kind":"frame","payload":{"text":format!("{ID}{}", "x".repeat(MAX_LINE))}}),
+        ];
+        fs::write(
+            connections.join("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jsonl"),
+            lines(&unrelated),
+        )
+        .unwrap();
         fs::write(session.join("log.jsonl"), lines(&records)).unwrap();
         let snapshot = AttentionSnapshot {
             generation: 1,
