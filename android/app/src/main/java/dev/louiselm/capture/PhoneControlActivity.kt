@@ -1974,6 +1974,7 @@ class PhoneControlActivity : Activity() {
             unresolved && related.any { actionEvidence[it.operationId]?.state == PhoneActionState.REJECTED } -> R.string.phone_send_rejected
             unresolved && related.any { actionEvidence[it.operationId]?.state == PhoneActionState.DETAILS_REMOVED } -> R.string.phone_action_removed
             unresolved -> sendNotice ?: R.string.phone_send_unknown
+            related.any { it.action == 10 && actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_replacement_cancel_acknowledged
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_action_completed
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.DISPATCHED } -> R.string.phone_action_dispatched
             related.any { actionEvidence[it.operationId]?.state == PhoneActionState.QUEUED } -> R.string.phone_action_queued
@@ -2953,6 +2954,25 @@ class PhoneControlActivity : Activity() {
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: return
         reconciliationLoaded = false
+        // A transient pause may delay the reply; retaining its identity is not dispatch authority.
+        fun remember(attempt: PhoneActionAttempt): Boolean {
+            if (isDestroyed || isFinishing || !deviceUsable() || period !== current || target != card.target ||
+                pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime()) ||
+                attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) return false
+            val known = actionEvidence[attempt.pending.operationId]
+            if (replacementFlight?.let { it.operationId != attempt.pending.operationId } == true ||
+                known?.state in setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REJECTED, PhoneActionState.DETAILS_REMOVED)) return false
+            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
+            if (known == null) attempt.record?.let { actionEvidence[it.operationId] = it }
+            if (attempt.record?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED) ||
+                attempt.record == null && attempt.outcome == PhoneControlOutcome.UNAVAILABLE) {
+                replacementFlight = PhoneReplacementFlight(card.target, card.turnId, attempt.pending.operationId, current)
+            }
+            if (attempt.record?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED)) {
+                sendNotice = R.string.phone_send_unknown
+            }
+            return true
+        }
         task({ maySend ->
             client.stopAndSend(current, card.target, card.revision, card.turnId, text, pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
@@ -2967,19 +2987,21 @@ class PhoneControlActivity : Activity() {
                 render(R.string.phone_send_unknown)
                 scheduleReconciliation(0)
             }
+        }, stale = { result ->
+            if (result is PhoneControlResult.Value && remember(result.value) && foreground) {
+                scheduleReconciliation(0)
+                scheduleRefresh()
+            }
         }) { attempt, _ ->
             busy = false
-            if (!foreground || period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
-            pendingActions = pendingActions.filterNot { it.operationId == attempt.pending.operationId } + attempt.pending
-            attempt.record?.let { actionEvidence[it.operationId] = it }
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
-                lockWorkspace()
-                showFailure(requireNotNull(attempt.outcome))
+                if (foreground && period === current && pairing.binding() == binding) {
+                    lockWorkspace()
+                    showFailure(requireNotNull(attempt.outcome))
+                }
                 return@task
             }
-            if (attempt.record?.state == PhoneActionState.ACCEPTED) {
-                replacementFlight = PhoneReplacementFlight(card.target, card.turnId, attempt.pending.operationId, current)
-            } else sendNotice = R.string.phone_send_unknown
+            if (!remember(attempt) || !foreground) return@task
             render()
             scheduleReconciliation(0)
             scheduleRefresh()
@@ -2993,6 +3015,12 @@ class PhoneControlActivity : Activity() {
             replacementFlight = null
             return
         }
+        val evidence = actionEvidence[flight.operationId]?.state
+        if (evidence in setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REJECTED, PhoneActionState.DETAILS_REMOVED)) {
+            replacementFlight = null
+            return
+        }
+        if (evidence !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED)) return
         val queue = page.queue ?: return
         val replacement = queue.replacement ?: return
         if (replacement.phoneOperationId != flight.operationId || replacement.targetTurnId != flight.turnId ||

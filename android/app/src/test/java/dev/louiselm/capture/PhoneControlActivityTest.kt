@@ -92,6 +92,9 @@ private object PhoneScreenFixture {
     var replacementDispatches = 0
     var replacementText: String? = null
     var replacementTarget: Triple<String, String, String>? = null
+    var replacementDestination: PhoneControlTarget? = null
+    var replacementOperationId = "13".repeat(16)
+    var loseReplacementReply = false
     var sendSupported: Boolean? = null
     var older = emptyList<PhoneControlEntry>()
     var latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false)
@@ -170,6 +173,7 @@ private object PhoneScreenFixture {
         currentInteractions = null; sessionStatus = "ready"; sessionQueue = null; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
         queueCalls = 0; queueRevision = null; queueOnMain = false; queueFailure = null
         replacementCalls = 0; replacementDispatches = 0; replacementText = null; replacementTarget = null
+        replacementDestination = null; replacementOperationId = "13".repeat(16); loseReplacementReply = false
         older = emptyList(); nextBefore = 0; olderNextBefore = 0; staleOlder = false; olderOutcome = null; readRequests.clear()
         latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false); olderSource = latestSource
     }
@@ -461,11 +465,12 @@ class PhoneScreenClientFixture {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlReplacementPayload(turnId, text),
-            "13".repeat(16), revision, true, 10)
+            PhoneScreenFixture.replacementOperationId, revision, true, 10)
         assertEquals(PendingReservation.NEW, store.reserve(request))
         PhoneScreenFixture.replacementCalls++
         PhoneScreenFixture.replacementText = text
         val pending = store.pending().single { it.operationId == request.operationId }
+        if (PhoneScreenFixture.loseReplacementReply) return PhoneControlResult.Value(PhoneActionAttempt(pending, PhoneControlOutcome.UNAVAILABLE))
         val record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, pending.controllerId, pending.subjectId,
             10, pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId, pending.expectedRevision, 1, 2,
             PhoneActionState.ACCEPTED, "66".repeat(32), "66".repeat(32), "", "")
@@ -483,6 +488,7 @@ class PhoneScreenClientFixture {
         assertEquals(PendingReservation.NEW, store.reserve(request))
         PhoneScreenFixture.replacementDispatches++
         PhoneScreenFixture.replacementTarget = Triple(turnId, entryId, originalOperationId)
+        PhoneScreenFixture.replacementDestination = target
         return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single { it.operationId == request.operationId }, PhoneControlOutcome.UNAVAILABLE))
     }
 
@@ -628,12 +634,15 @@ class PhoneControlActivityTest {
     }
 
     private fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
-    private fun drainBackground() {
+    private fun runBackground() {
         var failure: Throwable? = null
         val thread = Thread { try { executor.runAll() } catch (error: Throwable) { failure = error } }
         thread.start()
         thread.join()
         failure?.let { throw AssertionError(it) }
+    }
+    private fun drainBackground() {
+        runBackground()
         shadowOf(Looper.getMainLooper()).idle()
     }
     private fun screenOff() {
@@ -2129,6 +2138,229 @@ class PhoneControlActivityTest {
         requireNotNull(PhoneScreenFixture.prompt).invoke(null)
         repeat(8) { drainBackground() }
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
+    }
+
+    @Test
+    fun lostStopAndSendReplyWaitsForOwnerEvidenceAndDispatchesOnce() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.revision = 19
+        PhoneScreenFixture.loseReplacementReply = true
+        val target = PhoneControlTarget("0d635ff84b05cea732ce956038cba1c4", "4c5117cd8a8f7f1f1fb4635b063efef8")
+        val turn = "d2aec0cbd776a966e305300c1d80ea1f"
+        val entry = "3c95639578d41d7eb18695134e28be85"
+        val original = "57e35b27a6da0471556f84aa71f813a2"
+        val waiting = PhoneQueueEntry("3deb3e7d0f77905d15dda8f844680cd8", "qa keep text", false)
+        PhoneScreenFixture.replacementOperationId = original
+        PhoneScreenFixture.stopTurnId = turn
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(19, false, false, listOf(waiting), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
+            .putExtra(PhoneControlActivity.SUBJECT_ID, target.subjectId)
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<EditText>().single().setText("Qa stop replacement")
+        repeat(5) { drainBackground() }
+        button(R.string.phone_stop_and_send).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+
+        // The observed reservation follows acknowledgement; loss of the reply is a test hypothesis.
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(26, true, false, listOf(waiting), null,
+            PhoneQueueReplacement(PhoneQueueEntry(entry, "Qa stop replacement", false), "acknowledged", "acknowledged", turn, original))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(6) { drainBackground() }
+        assertTrue(hasText(R.string.phone_queue_paused))
+        assertEquals(0, PhoneScreenFixture.replacementDispatches)
+
+        PhoneScreenFixture.sessionQueue = requireNotNull(PhoneScreenFixture.sessionQueue).copy(uncertain = true)
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(8) { drainBackground() }
+        assertTrue(hasText(R.string.phone_replacement_cancel_acknowledged))
+        assertEquals(0, PhoneScreenFixture.replacementDispatches)
+        PhoneScreenFixture.sessionQueue = requireNotNull(PhoneScreenFixture.sessionQueue).copy(uncertain = false)
+        PhoneScreenFixture.revision++
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(target, PhoneScreenFixture.replacementDestination)
+        assertEquals(Triple(turn, entry, original), PhoneScreenFixture.replacementTarget)
+        assertTrue(hasText(R.string.phone_queue_paused))
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString() == "Waiting 1: qa keep text" })
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+    }
+
+    @Test
+    fun lostStopAndSendReplyNeverRedirectsAfterControllerChanges() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.loseReplacementReply = true
+        val oldTarget = PhoneControlTarget("0d635ff84b05cea732ce956038cba1c4", "4c5117cd8a8f7f1f1fb4635b063efef8")
+        val newTarget = PhoneControlTarget("606e5620c25574c756f24fb7da5ff86e", "40026558d46e2af8c78cc2e7935b11fa")
+        val turn = "d2aec0cbd776a966e305300c1d80ea1f"
+        val original = "57e35b27a6da0471556f84aa71f813a2"
+        val waiting = PhoneQueueEntry("3deb3e7d0f77905d15dda8f844680cd8", "qa keep text", false)
+        PhoneScreenFixture.replacementOperationId = original
+        PhoneScreenFixture.stopTurnId = turn
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(19, false, false, listOf(waiting), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, oldTarget.controllerId)
+            .putExtra(PhoneControlActivity.SUBJECT_ID, oldTarget.subjectId)
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<EditText>().single().setText("Qa stop replacement")
+        repeat(5) { drainBackground() }
+        button(R.string.phone_stop_and_send).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(5) { drainBackground() }
+
+        PhoneScreenFixture.staleRead = true
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(5) { drainBackground() }
+        assertTrue(hasText(R.string.phone_stale))
+        assertEquals(0, PhoneScreenFixture.replacementDispatches)
+
+        PhoneScreenFixture.staleRead = false
+        PhoneScreenFixture.controllerId = newTarget.controllerId
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(newTarget.subjectId, "QA Pixel B", "mock", "/work", "ready", false))
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(26, true, false, listOf(waiting), null,
+            PhoneQueueReplacement(PhoneQueueEntry("3c95639578d41d7eb18695134e28be85", "Qa stop replacement", false),
+                "acknowledged", "acknowledged", turn, original))
+        button(R.string.phone_sessions).performClick()
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.contentDescription?.toString().orEmpty().contains(newTarget.subjectId) }.performClick()
+        repeat(8) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
+        repeat(8) { drainBackground() }
+        assertTrue(PhoneScreenFixture.sessionReadTargets.any { it.first == newTarget })
+        assertEquals(0, PhoneScreenFixture.replacementDispatches)
+        assertTrue(hasText(R.string.phone_queue_paused))
+        assertTrue(button(R.string.phone_stop).isEnabled)
+    }
+
+    private fun replacementReplyAcrossPause(resumeBeforeCallback: Boolean) {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.loseReplacementReply = true
+        val turn = "ab".repeat(16)
+        val entry = "cd".repeat(16)
+        val original = "13".repeat(16)
+        PhoneScreenFixture.stopTurnId = turn
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, emptyList(), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        val period = requireNotNull(PhoneScreenFixture.lastPeriod)
+        views(activity.window.decorView).filterIsInstance<EditText>().single().setText("pause replacement")
+        repeat(5) { drainBackground() }
+        assertTrue(button(R.string.phone_stop_and_send).isEnabled)
+        button(R.string.phone_stop_and_send).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        runBackground() // Owner admission and lost reply finish before the UI callback.
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        controller.pause().stop()
+        if (!resumeBeforeCallback) shadowOf(Looper.getMainLooper()).idle()
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(3, true, false, emptyList(), null,
+            PhoneQueueReplacement(PhoneQueueEntry(entry, "pause replacement", false), "acknowledged", "acknowledged", turn, original))
+        controller.restart().start().resume()
+        repeat(8) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        repeat(8) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(8) { drainBackground() }
+        assertTrue(period === PhoneScreenFixture.lastPeriod)
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(Triple(turn, entry, original), PhoneScreenFixture.replacementTarget)
+    }
+
+    @Test
+    fun lostReplacementReplyWhilePausedUsesTheSamePeriod() = replacementReplyAcrossPause(false)
+
+    @Test
+    fun lostReplacementReplyAfterResumeUsesTheSamePeriod() = replacementReplyAcrossPause(true)
+
+    @Test
+    fun lateReplacementReplyAfterScreenLockCannotUseNewPeriod() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.loseReplacementReply = true
+        val turn = "ab".repeat(16)
+        PhoneScreenFixture.stopTurnId = turn
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, emptyList(), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        val oldPeriod = requireNotNull(PhoneScreenFixture.lastPeriod)
+        views(activity.window.decorView).filterIsInstance<EditText>().single().setText("locked replacement")
+        repeat(5) { drainBackground() }
+        button(R.string.phone_stop_and_send).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        runBackground()
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        screenOff()
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(3, true, false, emptyList(), null,
+            PhoneQueueReplacement(PhoneQueueEntry("cd".repeat(16), "locked replacement", false),
+                "acknowledged", "acknowledged", turn, "13".repeat(16)))
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        repeat(8) { drainBackground() }
+        assertTrue(oldPeriod !== PhoneScreenFixture.lastPeriod)
+        assertEquals(0, PhoneScreenFixture.replacementDispatches)
+        assertTrue(button(R.string.phone_stop).isEnabled)
     }
 
     @Test

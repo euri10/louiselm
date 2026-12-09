@@ -198,6 +198,19 @@ The phone can retire local pending identities after a confirmed outcome and
 the required draft or review checks. Unresolved actions and ambiguous removed
 history remain protected. Workspace action history and the computer's
 permanent replay guards are retained separately.
+
+**Stop and send** reserves the reviewed instruction and stops the exact turn;
+waiting instructions stay paused. The replacement is dispatched only after
+cancellation is acknowledged and a separate authorization succeeds. If the
+first reply is lost while the same workspace period and Session remain open,
+the phone checks the original action and matching reservation before proceeding;
+it does not resend the first action. A brief app switch can retain that period;
+the checks resume when the Activity returns. A workspace lock, Activity
+destruction, or changed Session identity prevents automatic continuation.
+Refresh Sessions and inspect action history and the reserved replacement before
+deciding what to do.
+Cancellation acknowledgement alone does not confirm replacement delivery.
+
 Queue Replace text has a separate **Recover queue replacement** control after
 editing. It remains in memory through an Activity configuration change and can
 be copied or explicitly discarded, including while its action is uncertain.

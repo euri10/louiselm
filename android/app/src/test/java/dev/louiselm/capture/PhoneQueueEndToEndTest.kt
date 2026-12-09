@@ -66,6 +66,8 @@ class PhoneQueueEndToEndTest {
         var originalSend: JSONObject? = null
         val originalControls = mutableMapOf<String, JSONObject>()
         val originalOwners = mutableMapOf<String, JSONObject>()
+        var stopAndSendPosts = 0
+        var replacementDispatchPosts = 0
         val transport: PhoneControlTransport = { config, endpoint, body, maySend ->
             val request = body.optJSONObject("request")
             val action = request?.optInt("action") ?: 0
@@ -77,7 +79,14 @@ class PhoneQueueEndToEndTest {
             if (endpoint == "request" && action in 5..8) originalControls[requireNotNull(request).getString("operation_id")] = JSONObject(body.toString())
             if (endpoint == "request" && action in setOf(4, 9, 10, 11, 51)) originalOwners[requireNotNull(request).getString("operation_id")] = JSONObject(body.toString())
             if (endpoint == "request" && action == 3) originalSend = JSONObject(body.toString())
-            PinnedHttps.phoneControl(config, endpoint, body, maySend)
+            val reply = PinnedHttps.phoneControl(config, endpoint, body, maySend)
+            if (endpoint == "request" && action == 10) {
+                stopAndSendPosts++
+                PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+            } else {
+                if (endpoint == "request" && action == 11) replacementDispatchPosts++
+                reply
+            }
         }
         val intent = Intent(app, PhoneControlActivity::class.java)
             .putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
@@ -289,11 +298,32 @@ class PhoneQueueEndToEndTest {
                 (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             val targetTurn = requireNotNull(stopPage.stopTurnId)
-            val replacement = background {
-                (client.stopAndSend(period, stopTarget, stopPage.revision, targetTurn, "private replacement instruction",
-                    store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            val keep = background {
+                (client.sendPrompt(period, stopTarget, stopPage.revision, "keep this waiting", store,
+                    SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
-            assertEquals(PhoneActionState.ACCEPTED, requireNotNull(replacement.record).state)
+            assertEquals(PhoneActionState.QUEUED, requireNotNull(keep.record).state)
+            val beforeStop = background {
+                (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            }
+            val waiting = requireNotNull(beforeStop.queue).entries.single { it.text == "keep this waiting" }
+            buttons(R.string.phone_sessions).single().performClick()
+            settle()
+            views(activity.window.decorView).filterIsInstance<Button>()
+                .single { it.isShown && it.contentDescription?.toString().orEmpty().contains(stopTarget.subjectId) }.performClick()
+            settle()
+            buttons(R.string.phone_tools_more).single().performClick()
+            buttons(R.string.phone_draft_unlock).single().performClick()
+            settle()
+            views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }.setText("private replacement instruction")
+            settle()
+            assertTrue(buttons(R.string.phone_stop_and_send).single().isEnabled)
+            buttons(R.string.phone_stop_and_send).single().performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            settle()
+            assertEquals(1, stopAndSendPosts)
+            assertEquals(0, replacementDispatchPosts)
+            val replacement = PhoneActionAttempt(store.pending().single { it.action == 10 }, PhoneControlOutcome.UNAVAILABLE)
             assertEquals("unsupported", cleanup(replacement.pending.operationId).getString("code"))
             var replacementPage = background {
                 (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
@@ -335,12 +365,17 @@ class PhoneQueueEndToEndTest {
                 (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(reservation, requireNotNull(stillReserved.queue).replacement)
-            val dispatched = background {
-                (client.dispatchReplacement(period, stopTarget, stillReserved.revision, targetTurn, reservation.entry.id,
-                    replacement.pending.operationId, store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+            assertTrue(requireNotNull(stillReserved.queue).paused)
+            assertTrue(requireNotNull(stillReserved.queue).entries.any { it.id == waiting.id })
+            assertEquals(0, replacementDispatchPosts)
+            repeat(3) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+                settle()
             }
-            assertEquals(PhoneActionState.DISPATCHED, requireNotNull(dispatched.record).state)
+            assertEquals(1, replacementDispatchPosts)
+            val dispatched = PhoneActionAttempt(store.pending().single { it.action == 11 }, null)
             val dispatchHistory = history(dispatched.pending)
+            assertEquals(PhoneActionState.DISPATCHED, dispatchHistory.state)
             val dispatchLink = requireNotNull(dispatchHistory.replacement)
             assertEquals(targetTurn, dispatchLink.targetTurnId)
             assertEquals(reservation.entry.id, dispatchLink.entryId)
@@ -357,6 +392,10 @@ class PhoneQueueEndToEndTest {
             }
             val replacementTurn = requireNotNull(dispatchPage.stopTurnId)
             assertNotEquals(targetTurn, replacementTurn)
+            assertTrue(requireNotNull(dispatchPage.queue).paused)
+            assertTrue(requireNotNull(dispatchPage.queue).entries.any { it.id == waiting.id })
+            assertEquals(1, stopAndSendPosts)
+            assertEquals(1, replacementDispatchPosts)
             val stop = background {
                 (client.stopTurn(period, stopTarget, dispatchPage.revision, replacementTurn, store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
