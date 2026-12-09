@@ -1943,6 +1943,40 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun queueAvailabilityMatchesTheDisplayedSessionQueue() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        button(R.string.phone_unlock).performClick()
+        drainBackground()
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        assertTrue(hasText(R.string.phone_queue_unavailable))
+
+        val waiting = PhoneQueueEntry("ab".repeat(16), "waiting", false)
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, listOf(waiting), null, null)
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(hasText(R.string.phone_queue_heading))
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString() == "Waiting 1: waiting" })
+        assertFalse(hasText(R.string.phone_queue_unavailable))
+
+        val replacement = PhoneQueueReplacement(PhoneQueueEntry("cd".repeat(16), "replacement", false),
+            "acknowledged", "acknowledged", "ef".repeat(16), "13".repeat(16))
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(2, true, false, listOf(waiting), null, replacement)
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(hasText(R.string.phone_queue_heading))
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("replacement") })
+        assertFalse(hasText(R.string.phone_queue_unavailable))
+    }
+
+    @Test
     fun queueChangeUsesQueueRevisionAndLostReplyNeverReplays() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true

@@ -4585,7 +4585,8 @@ class PhoneControlActivity : Activity() {
                 conversation.addView(button)
                 conversation.addView(status)
             }
-            page.queue?.let { queue ->
+            val queue = page.queue
+            if (queue != null) {
                 fun queueEntry(label: String, entry: PhoneQueueEntry) {
                     line(getString(R.string.phone_queue_entry, label, entry.text))
                     if (entry.truncated) line(getString(R.string.phone_truncated))
@@ -4621,7 +4622,7 @@ class PhoneControlActivity : Activity() {
                     queueEntry(getString(R.string.phone_queue_replacement, queueState(replacement.status)), replacement.entry)
                     line(getString(R.string.phone_queue_cancellation, queueCancellation(replacement.cancellation)))
                 }
-            } ?: line(getString(R.string.phone_queue_unavailable))
+            } else line(getString(R.string.phone_queue_unavailable))
             page.currentPermission?.let { permission ->
                 line(getString(R.string.phone_current_permission, value(permission.title)))
                 val selected = target
