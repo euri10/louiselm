@@ -386,13 +386,14 @@ local function record_observation(self, kind, data)
     turn.finished = true
   end
   self.state.recording_pending = true
-  self.owner.recording:append({
+  local observation = {
     turn_id = turn.id,
     sequence = turn.sequence,
     kind = kind,
     observed_at = tostring(os.date("!%Y-%m-%dT%H:%M:%SZ")),
     data = data,
-  })
+  }
+  self.owner.recording:append(observation, nil, kind == "outcome" and turn.dispatched)
 end
 
 ---Retire ownership before any write or event can reenter the Session. A dead transport

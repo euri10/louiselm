@@ -204,6 +204,82 @@ T["canonical retries preserve typed options and reject conflicting facts"] = fun
   )
 end
 
+T["exit recording and the normal writer retain one identical Disposal fact"] = function()
+  local writer = store()
+  MiniTest.expect.equality(append(writer, prepared()), nil)
+  local outcome = {
+    turn_id = "one",
+    sequence = 1,
+    kind = "outcome",
+    observed_at = "2026-12-09T00:00:00Z",
+    data = { outcome = "disposed", peer_response = false },
+  }
+  local normal_done, normal_error, exit_done, exit_error
+  writer:append(outcome, function(err)
+    normal_done, normal_error = true, err
+  end, true)
+  assert(writer:record_exit_outcomes(function(err)
+    assert(not nvim.in_fast_event())
+    exit_done, exit_error = true, err
+  end))
+  MiniTest.expect.equality(exit_done, nil)
+  wait_for(function()
+    return normal_done and exit_done
+  end)
+  MiniTest.expect.equality({ normal_error, exit_error }, {})
+  local rows = query(writer, "SELECT data FROM turn_events WHERE turn_id='one' AND kind='outcome'")
+  MiniTest.expect.equality(#rows, 1)
+  MiniTest.expect.equality(nvim.json.decode(rows[1].data), outcome.data)
+end
+
+T["exit recording retains a pending peer-confirmed outcome"] = function()
+  local writer = store()
+  MiniTest.expect.equality(append(writer, prepared()), nil)
+  local outcome = {
+    turn_id = "one",
+    sequence = 1,
+    kind = "outcome",
+    observed_at = "2026-12-09T00:00:00Z",
+    data = { outcome = "completed", peer_response = true, usage = { input_tokens = 3 } },
+  }
+  local done, failure, normal_done
+  writer:append(outcome, function()
+    normal_done = true
+  end, true)
+  assert(writer:record_exit_outcomes(function(err)
+    done, failure = true, err
+  end))
+  wait_for(function()
+    return done and normal_done
+  end)
+  MiniTest.expect.equality(failure, nil)
+  local rows = query(writer, "SELECT data FROM turn_events WHERE turn_id='one' AND kind='outcome'")
+  MiniTest.expect.equality(#rows, 1)
+  MiniTest.expect.equality(nvim.json.decode(rows[1].data), outcome.data)
+end
+
+T["exit recording reports a failed child write on the main loop"] = function()
+  local writer = store()
+  local done, failure, normal_done
+  writer:append({
+    turn_id = "missing-prepared-turn",
+    sequence = 1,
+    kind = "outcome",
+    observed_at = "2026-12-09T00:00:00Z",
+    data = { outcome = "disposed", peer_response = false },
+  }, function()
+    normal_done = true
+  end, true)
+  assert(writer:record_exit_outcomes(function(err)
+    assert(not nvim.in_fast_event())
+    done, failure = true, err
+  end))
+  wait_for(function()
+    return done and normal_done
+  end)
+  MiniTest.expect.equality(type(failure), "string")
+end
+
 -- Any recorded terminal outcome settles a turn; only a missing one is unresolved.
 -- The saved active turn still needs a usable outcome (louiselm-rm0n6).
 T["queue reconciliation settles old disposed turns but keeps missing outcomes unresolved"] = function()
@@ -237,6 +313,19 @@ T["queue reconciliation settles old disposed turns but keeps missing outcomes un
   MiniTest.expect.equality(reconcile("disposed"), { unresolved = false, outcome = "disposed" })
   outcome("open", nil)
   MiniTest.expect.equality(reconcile(nil), { unresolved = true })
+end
+
+T["cancelling an exit evidence read suppresses its pending callback"] = function()
+  local writer = store()
+  MiniTest.expect.equality(append(writer, prepared()), nil)
+  local called = false
+  local cancel = writer:queue_reconciliation("mock", "session", "one", function()
+    called = true
+  end, true)
+  nvim.wait(50)
+  cancel()
+  nvim.wait(200)
+  MiniTest.expect.equality(called, false)
 end
 
 T["missing sqlite and corrupt or unsafe files report typed failures"] = function()

@@ -1349,6 +1349,140 @@ T["VimLeavePre retains the saved queue for paused restart recovery"] = function(
   MiniTest.expect.equality(restored:inspect().current_turn, 0)
 end
 
+local function resend_and_quit(directory, options)
+  options = options or {}
+  local process = nvim.system({
+    nvim.v.progpath,
+    "--headless",
+    "--noplugin",
+    "-u",
+    "tests/minimal_init.lua",
+    "-c",
+    "luafile tests/fixtures/queue_resend_exit.lua",
+    "-c",
+    "cquit",
+  }, {
+    text = true,
+    env = {
+      LOUISELM_QUEUE_TEST_DIR = directory,
+      LOUISELM_QUEUE_TEST_LOCK = options.locked and "1" or "0",
+      LOUISELM_QUEUE_TEST_UNSAFE = options.unsafe and "1" or "0",
+      LOUISELM_QUEUE_TEST_OTHER_UNRESOLVED = options.other_unresolved and "1" or "0",
+      LOUISELM_QUEUE_TEST_OTHER_PREPARING = options.other_preparing and "1" or "0",
+      LOUISELM_QUEUE_TEST_PEER_RESULT = options.peer_result and "1" or "0",
+    },
+    timeout = 25000,
+  })
+  MiniTest.finally(function()
+    if not process:is_closing() then
+      process:kill(9)
+      process:wait()
+    end
+  end)
+  local result = process:wait()
+  assert(result.code == 0, result.stderr)
+  return result
+end
+
+for _, scenario in ipairs({
+  { name = "", options = {} },
+  { name = " while recording is locked", options = { locked = true } },
+  { name = " while another Session is preparing", options = { other_preparing = true } },
+}) do
+  T["quitting during an explicit resend preserves review" .. scenario.name] = function()
+    local directory = nvim.fn.tempname()
+    local acp_id = crash_editor(directory, false, false, "disposed_active")
+    resend_and_quit(directory, scenario.options)
+    local _, restored = fixture(directory, acp_id, "hold")
+    local queue = restored:queue_inspect()
+    MiniTest.expect.equality(queue.active.display_text, "interrupted instruction")
+    MiniTest.expect.equality(queue.recovery_review, true)
+    local recorded = nvim
+      .system({
+        "sqlite3",
+        "-readonly",
+        "-json",
+        restored.owner.recording.path,
+        "SELECT json_extract(data,'$.outcome') AS outcome, json_extract(data,'$.peer_response') AS peer_response"
+          .. " FROM turn_events WHERE kind='outcome' AND turn_id='"
+          .. queue.active_turn_id
+          .. "';",
+      }, { text = true })
+      :wait()
+    assert(recorded.code == 0, recorded.stderr)
+    MiniTest.expect.equality(nvim.json.decode(recorded.stdout), { { outcome = "disposed", peer_response = 0 } })
+    MiniTest.expect.equality(restored:inspect().current_turn, 0)
+    nvim.wait(100)
+    MiniTest.expect.equality(restored:inspect().current_turn, 0)
+    assert(change(function(callback)
+      return restored:queue_resolve_active(queue.active.id, queue.revision, "drop", callback)
+    end))
+    MiniTest.expect.equality(restored:queue_inspect().active, nil)
+    local decisions = nvim
+      .system({
+        "sqlite3",
+        "-readonly",
+        "-json",
+        restored.owner.queue_store.path,
+        "SELECT choice FROM queue_decisions ORDER BY rowid;",
+      }, { text = true })
+      :wait()
+    assert(decisions.code == 0, decisions.stderr)
+    MiniTest.expect.equality(nvim.json.decode(decisions.stdout), { { choice = "resend" }, { choice = "drop" } })
+  end
+end
+
+T["quitting as the peer completes preserves its terminal evidence without replay"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, false, "disposed_active")
+  resend_and_quit(directory, { peer_result = true })
+  local _, restored = fixture(directory, acp_id, "hold")
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality({ queue.active, queue.uncertain }, { nil, false })
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  local turn_id = assert(nvim.fn.readfile(directory .. "/resent-turn")[1])
+  local recorded = nvim
+    .system({
+      "sqlite3",
+      "-readonly",
+      "-json",
+      restored.owner.recording.path,
+      "SELECT json_extract(data,'$.outcome') AS outcome, json_extract(data,'$.peer_response') AS peer_response"
+        .. " FROM turn_events WHERE kind='outcome' AND turn_id='"
+        .. turn_id
+        .. "';",
+    }, { text = true })
+    :wait()
+  assert(recorded.code == 0, recorded.stderr)
+  MiniTest.expect.equality(nvim.json.decode(recorded.stdout), { { outcome = "completed", peer_response = 1 } })
+end
+
+T["an exit recording refusal leaves the interrupted queue blocked without replay"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, false, "disposed_active")
+  local result = resend_and_quit(directory, { unsafe = true })
+  assert(result.stderr:find("Session stop evidence unavailable", 1, true), result.stderr)
+  assert(nvim.uv.fs_chmod(directory .. "/turns.sqlite3", 384))
+  local _, restored = fixture(directory, acp_id, "hold")
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality({ queue.uncertain, queue.recovery_review }, { true, nil })
+  local accepted, err = restored:enqueue("new instruction", function() end)
+  MiniTest.expect.equality({ accepted, err }, { false, "saved queue has unresolved turn outcomes" })
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+end
+
+T["a different unresolved turn still blocks recovery after exit"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, false, "disposed_active")
+  resend_and_quit(directory, { other_unresolved = true })
+  local _, restored = fixture(directory, acp_id, "hold")
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality({ queue.uncertain, queue.recovery_review }, { true, nil })
+  local accepted, err = restored:enqueue("new instruction", function() end)
+  MiniTest.expect.equality({ accepted, err }, { false, "saved queue has unresolved turn outcomes" })
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+end
+
 T["Stop-and-send waits for cancellation and keeps ordinary work paused"] = function()
   local holding, release, released = true, nil, false
   MiniTest.finally(function()

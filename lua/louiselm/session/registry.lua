@@ -512,6 +512,14 @@ function M.abandon_all()
         end
       end
     end
+    local recorded, record_error = registry.recording:record_exit_outcomes(function(err)
+      if err ~= nil then
+        registry.disposal_error = registry.disposal_error or err
+      end
+    end)
+    if not recorded then
+      failure = failure or record_error
+    end
     local _, err = registry:dispose()
     failure = failure or err
   end

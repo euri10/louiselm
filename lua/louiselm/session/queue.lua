@@ -51,6 +51,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field stopped boolean
 ---@field pause_requested boolean
 ---@field recovered? boolean A saved queue awaits identity and outcome reconciliation.
+---@field cancel_reconciliation? fun() Cancel the pending evidence read on Disposal.
 ---@field abandoned? boolean Editor exit retains the saved queue for review.
 ---@field current_turn_id? string Active queued admission in this live Session.
 ---@field replacement_target? string Target reserved by a live Stop-and-send operation.
@@ -494,11 +495,12 @@ function Queue:reconcile(snapshot, callback)
       return
     end
     local session = self.session:inspect()
-    self.session.owner.recording:queue_reconciliation(
+    self.cancel_reconciliation = self.session.owner.recording:queue_reconciliation(
       session.agent,
       session.acp_session_id,
       state.active_turn_id or unresolved_stop,
       function(unresolved, outcome, err)
+        self.cancel_reconciliation = nil
         if self.stopped then
           callback()
           return
@@ -571,7 +573,8 @@ function Queue:reconcile(snapshot, callback)
           end
           callback()
         end)
-      end
+      end,
+      state.active ~= nil and state.active_status == "dispatched" and unresolved_stop == nil
     )
   end)
 end
@@ -1761,6 +1764,10 @@ function Queue:dispose(callback)
     return
   end
   self.stopped = true
+  if self.cancel_reconciliation ~= nil then
+    self.cancel_reconciliation()
+    self.cancel_reconciliation = nil
+  end
   finish_phone_dispatch(self, "unknown")
   finish_phone_queue(self, false)
   self.pause_requested = true
@@ -1780,6 +1787,10 @@ end
 function Queue:abandon()
   self.abandoned = true
   self.stopped = true
+  if self.cancel_reconciliation ~= nil then
+    self.cancel_reconciliation()
+    self.cancel_reconciliation = nil
+  end
   self.pause_requested = true
   self.operations = {}
 end

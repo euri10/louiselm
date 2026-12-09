@@ -705,6 +705,11 @@ function M.register()
             nvim.log.levels.WARN
           )
         end
+      elseif not stopped then
+        nvim.notify(
+          "louiselm: Session stop evidence unavailable: " .. (stop_error or "unknown error"),
+          nvim.log.levels.WARN
+        )
       end
     end,
     desc = "Stop live louiselm Sessions and record restart guidance",

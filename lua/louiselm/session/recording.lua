@@ -63,6 +63,7 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@field sql string Encoded immutable transaction fragment.
 ---@field error? louiselm.session.RecordingError Invalid metadata fences the queue; it cannot become a successful admission barrier.
 ---@field callback? louiselm.session.RecordingCallback Cleared after its first acknowledgement, including failure.
+---@field exit_outcome? boolean The dispatched turn's prepared fact is already durable.
 
 ---@class louiselm.session.RecordingStore
 ---@field directory string Private storage directory.
@@ -71,7 +72,7 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@field busy boolean Whether a bounded write is scheduled/running.
 ---@field error? louiselm.session.RecordingError Last failed write.
 ---@field changed fun(error: louiselm.session.RecordingError?, pending: boolean) Main-loop observer.
----@field append fun(self: louiselm.session.RecordingStore, record: louiselm.session.PreparedTurn|louiselm.session.TurnObservation|louiselm.session.OptionTransition|louiselm.session.AdmissionObservation, callback?: louiselm.session.RecordingCallback)
+---@field append fun(self: louiselm.session.RecordingStore, record: louiselm.session.PreparedTurn|louiselm.session.TurnObservation|louiselm.session.OptionTransition|louiselm.session.AdmissionObservation, callback?: louiselm.session.RecordingCallback, exit_outcome?: boolean)
 ---@field flush fun(self: louiselm.session.RecordingStore, callback: louiselm.session.RecordingCallback)
 ---@field usage_history fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, callback: louiselm.session.UsageHistoryCallback)
 ---@field usage_summaries fun(self: louiselm.session.RecordingStore, cohorts: louiselm.session.UsageCohort[], callback: louiselm.session.UsageSummariesCallback)
@@ -82,7 +83,8 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@field save_session_name fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, name: string, callback?: louiselm.session.RecordingCallback)
 ---@field session_name fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, callback: fun(name: string?, error?: louiselm.session.RecordingError)): fun()
 ---@field session_names fun(self: louiselm.session.RecordingStore, callback: fun(names: table<string, table<string, string>>?, error?: louiselm.session.RecordingError)): fun()
----@field queue_reconciliation fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, turn_id: string?, callback: fun(unresolved: boolean?, outcome: string?, error?: louiselm.session.RecordingError))
+---@field queue_reconciliation fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, turn_id: string?, callback: fun(unresolved: boolean?, outcome: string?, error?: louiselm.session.RecordingError), await_exit?: boolean): fun()
+---@field record_exit_outcomes fun(self: louiselm.session.RecordingStore, callback: fun(error?: string)): boolean, string?
 
 ---@class louiselm.session.UsageCohort
 ---@field agent string Exact configured Agent.
@@ -718,7 +720,8 @@ end
 ---@param self louiselm.session.RecordingStore
 ---@param record louiselm.session.PreparedTurn|louiselm.session.TurnObservation|louiselm.session.OptionTransition|louiselm.session.AdmissionObservation
 ---@param callback? louiselm.session.RecordingCallback
-function Store:append(record, callback)
+---@param exit_outcome? boolean The dispatched turn's prepared fact is already durable.
+function Store:append(record, callback, exit_outcome)
   local reserved = false
   if type(record) == "table" then
     for _, id in ipairs({ record.id or "", record.turn_id or "" }) do
@@ -736,7 +739,12 @@ function Store:append(record, callback)
     sql = ""
     invalid = failure("invalid")
   end
-  self.queue[#self.queue + 1] = { sql = sql, error = invalid, callback = callback }
+  self.queue[#self.queue + 1] = {
+    sql = sql,
+    error = invalid,
+    callback = callback,
+    exit_outcome = invalid == nil and exit_outcome == true and rawget(record, "kind") == "outcome" or nil,
+  }
   -- Active work may keep appending after a failure; only explicit flush retries it.
   if self.error == nil then
     drain(self)
@@ -750,6 +758,66 @@ end
 function Store:flush(callback)
   self.queue[#self.queue + 1] = { sql = "", callback = callback }
   drain(self)
+end
+
+---Start an independent final write before the editor stops its event loop.
+---Only normalized outcomes for already-prepared dispatched turns are passed to
+---the child process. Concurrent identical writes are safe and never replay work.
+---@param self louiselm.session.RecordingStore
+---@param callback fun(error?: string) Completion while the editor is still running.
+---@return boolean started
+---@return string? error_message
+function Store:record_exit_outcomes(callback)
+  if type(callback) ~= "function" then
+    return false, failure("invalid").message
+  end
+  local pending = {}
+  for _, item in ipairs(self.queue) do
+    if item.exit_outcome then
+      pending[#pending + 1] = item.sql
+    end
+  end
+  if #pending == 0 then
+    nvim.schedule(callback)
+    return true
+  end
+  local err = private_store(self, true)
+  if err ~= nil then
+    return false, err.message
+  end
+  local sql = write_header()
+  table.remove(sql, 1)
+  for _, statement in ipairs(pending) do
+    sql[#sql + 1] = statement
+  end
+  sql[#sql + 1] = "COMMIT;"
+  local started, process = pcall(
+    nvim.system,
+    {
+      "sqlite3",
+      "-batch",
+      "-bail",
+      "-json",
+      "-nofollow",
+      "-init",
+      "/dev/null",
+      self.path,
+      ".timeout 1000",
+      table.concat(sql, "\n"),
+    },
+    { cwd = self.directory, env = {}, detach = true, stdout = false, stderr = false },
+    nvim.schedule_wrap(function(result)
+      if result.code == 0 then
+        callback()
+      else
+        callback(failure("storage").message)
+      end
+    end)
+  )
+  if not started or process == nil then
+    return false, failure("unavailable").message
+  end
+  return true
 end
 
 ---@param self louiselm.session.RecordingStore
@@ -842,7 +910,9 @@ end
 ---@param acp_session_id string
 ---@param turn_id string?
 ---@param callback fun(unresolved: boolean?, outcome: string?, error?: louiselm.session.RecordingError)
-function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback)
+---@param await_exit? boolean Allow an in-flight exit write to finish before refusing recovery.
+---@return fun() cancel Suppress pending reads and callback.
+function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback, await_exit)
   local terminal = "(json_extract(e.data,'$.peer_response')=1 OR json_extract(e.data,'$.outcome')='not_sent'"
     .. " OR (json_extract(e.data,'$.outcome')='disposed' AND json_extract(e.data,'$.peer_response')=0))"
   local subject = "t.agent=" .. sql_text(agent) .. " AND t.acp_session_id=" .. sql_text(acp_session_id)
@@ -856,26 +926,59 @@ function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback)
     .. " AND "
     .. terminal
     .. " LIMIT 1) AS outcome;"
-  read(self, sql, function(rows, err)
-    if err ~= nil or rows == nil then
-      callback(nil, nil, err or failure("storage"))
+  local attempts, cancelled = 0, false
+  local cancel_read, timer
+  local function reconcile()
+    if cancelled then
       return
     end
-    if #rows == 0 then
-      callback(nil, nil, failure("storage"))
-      return
+    cancel_read = read(self, sql, function(rows, err)
+      cancel_read = nil
+      if err ~= nil or rows == nil then
+        callback(nil, nil, err or failure("storage"))
+        return
+      end
+      if #rows == 0 then
+        callback(nil, nil, failure("storage"))
+        return
+      end
+      local row = rows[1]
+      if
+        #rows ~= 1
+        or (row.unresolved ~= 0 and row.unresolved ~= 1)
+        or (row.outcome ~= nil and type(row.outcome) ~= "string")
+      then
+        callback(nil, nil, failure("corrupt"))
+        return
+      end
+      -- Allow the exit writer's one-second SQLite lock timeout plus startup;
+      -- only the evidence read is retried, never the instruction.
+      if await_exit and row.unresolved == 1 and row.outcome == nil and attempts < 15 then
+        attempts = attempts + 1
+        timer = nvim.defer_fn(function()
+          timer = nil
+          reconcile()
+        end, 100)
+        return
+      end
+      callback(row.unresolved == 1, row.outcome)
+    end)
+  end
+  reconcile()
+  return function()
+    cancelled = true
+    if cancel_read ~= nil then
+      cancel_read()
+      cancel_read = nil
     end
-    local row = rows[1]
-    if
-      #rows ~= 1
-      or (row.unresolved ~= 0 and row.unresolved ~= 1)
-      or (row.outcome ~= nil and type(row.outcome) ~= "string")
-    then
-      callback(nil, nil, failure("corrupt"))
-      return
+    if timer ~= nil then
+      if not timer:is_closing() then
+        timer:stop()
+        timer:close()
+      end
+      timer = nil
     end
-    callback(row.unresolved == 1, row.outcome)
-  end)
+  end
 end
 
 -- Older stores have no import tables. Probe without migrating, then require the
