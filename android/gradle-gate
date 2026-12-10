@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+mkdir -p .gate-runs
+run_dir=$(mktemp -d "$PWD/.gate-runs/run.XXXXXXXX")
+printf 'Android gate outputs: %s\n' "$run_dir"
+exec ./gradlew --project-cache-dir "$run_dir/project-cache" \
+    "-Pkotlin.project.persistent.dir=$run_dir/kotlin" \
+    "-PlouiselmGateRun=${run_dir##*/}" "$@"

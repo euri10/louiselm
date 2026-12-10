@@ -544,6 +544,19 @@ jobs:
           ./gradlew --no-daemon -PlouiselmFirebase=false test lint lintQa assembleDebug assembleQa
           test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id \
             app/build/outputs/apk/qa/app-qa.apk)" = "dev.louiselm.capture.qa"
+          # Repeated isolated gates must retain distinct caches and reports.
+          for run in 1 2; do
+            ./gradle-gate --no-daemon -PlouiselmFirebase=false \
+              :app:testDebugUnitTest --tests dev.louiselm.capture.ProtocolTest
+          done
+          set -- .gate-runs/run.*
+          test "$#" -eq 2
+          for run_dir in "$@"; do
+            test -d "$run_dir/project-cache"
+            test -d "$run_dir/kotlin"
+            test -s "$run_dir/build/app/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.ProtocolTest.xml"
+            test -s "$run_dir/build/app/reports/tests/testDebugUnitTest/index.html"
+          done
 
       - uses: rhysd/action-setup-vim@v1
         with:

@@ -170,6 +170,15 @@ then clarity, simplicity, and performance.
   build. Resolve warnings in changed code; no new baselines, global suppression
   or `ignoreFailures` to make gates green. A narrow suppression names the
   diagnostic and explains the unavoidable boundary.
+- In a shared checkout with parallel Sessions, use
+  `./gradle-gate test lint assembleDebug` (from `android/`) instead.
+  It forwards Gradle arguments and prints a fresh, ignored
+  `.gate-runs/run.*` directory per invocation, containing `build/<project>/`,
+  `project-cache/` and `kotlin/`. Find app test results, HTML/lint reports and
+  APKs under its `build/app/`. Let the wrapper choose all three directories;
+  never pass your own relocation options or share a run directory. Remove only
+  your own completed run directories after retaining needed evidence.
+  The ordinary wrapper and default output paths are unchanged (louiselm-c2v9b).
 - Keep SDK/dependency upgrades intentional and tested. Target SDK changes can
   alter runtime permissions; cover denial/revocation as well as granted access.
   Do not weaken security to satisfy a version advisory. Dependabot proposes

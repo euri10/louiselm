@@ -11,6 +11,7 @@ blog/_build/
 /site/
 android/.gradle/
 android/.gradle-user/
+android/.gate-runs/
 android/local.properties
 android/**/google-services.json
 android/**/build/
