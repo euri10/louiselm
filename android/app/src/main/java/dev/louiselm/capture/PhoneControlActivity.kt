@@ -85,13 +85,12 @@ class PhoneControlActivity : Activity() {
     @Volatile internal var foreground = false
     private var voicePermission: PendingVoicePermission? = null
     internal var sendReview: AlertDialog? = null
+    private val screenResumeCheck = Runnable { resumeScreenIfReady() }
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> suspendScreen()
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    if (foreground && screenSuspended && phoneLocalDeviceUsable(this@PhoneControlActivity)) resumeScreen()
-                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> resumeScreenIfReady()
                 PHONE_OFFLINE_REVOKED -> {
                     lockWorkspace()
                     render(R.string.phone_revoked)
@@ -152,15 +151,21 @@ class PhoneControlActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
-        if (!phoneLocalDeviceUsable(this)) {
-            suspendScreen()
-            return
-        }
+        if (!phoneLocalDeviceUsable(this)) suspendScreen()
         if (screenSuspended) {
-            resumeScreen()
+            resumeScreenIfReady()
             return
         }
         resumeWorkspace()
+    }
+
+    private fun resumeScreenIfReady() {
+        handler.removeCallbacks(screenResumeCheck)
+        if (!foreground || !screenSuspended || isDestroyed || isFinishing) return
+        // The Activity can resume before keyguard finishes going away, with screen-on
+        // already delivered. Keep the fence until Android reports an unlocked device.
+        if (phoneLocalDeviceUsable(this)) resumeScreen()
+        else handler.postDelayed(screenResumeCheck, 250L)
     }
 
     private fun resumeScreen() {
@@ -249,6 +254,7 @@ class PhoneControlActivity : Activity() {
         dismissReview()
         voice.stopVoicePlayback()
         foreground = false
+        handler.removeCallbacks(screenResumeCheck)
         localData.dismissLostDraftDialog()
         queueControls.dismissEditDialog()
         reconciliation.invalidateAvailability()
@@ -325,6 +331,10 @@ class PhoneControlActivity : Activity() {
         refreshButton = Button(this).apply {
             text = getString(R.string.phone_refresh)
             setOnClickListener {
+                if (screenSuspended) {
+                    resumeScreenIfReady()
+                    return@setOnClickListener
+                }
                 if (sessionSelection.showingSelection) {
                     sessionSelection.clearProjectAndAgent()
                     conversation.removeAllViews()
@@ -539,6 +549,7 @@ class PhoneControlActivity : Activity() {
 
     /** Clear presentation immediately, independently of when Android reports the keyguard locked. */
     internal fun suspendScreen() {
+        handler.removeCallbacks(screenResumeCheck)
         if (screenSuspended) return
         screenSuspended = true
         generation.incrementAndGet()

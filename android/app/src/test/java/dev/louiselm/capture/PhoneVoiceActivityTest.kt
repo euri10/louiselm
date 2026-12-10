@@ -11,6 +11,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 import java.io.RandomAccessFile
@@ -26,6 +28,7 @@ import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -52,6 +55,7 @@ private object VoiceScreenFixture {
     val working = phoneControlWorkingKey()
     val material = ByteArray(32) { 7 }
     var sends = 0
+    var authentications = 0
     var archive: PhoneVoiceTranscript? = null
     var nextArchivePage: PhoneVoicePage? = null
     var archivePageFailure: PhoneControlOutcome? = null
@@ -181,6 +185,7 @@ class VoiceScreenPairing {
 @Implements(PhoneControlAuthenticator::class, isInAndroidSdk = false)
 class VoiceScreenAuthenticator {
     @Implementation fun start(signing: Signature, success: (Signature?) -> Unit, error: (Boolean) -> Unit): CancellationSignal {
+        VoiceScreenFixture.authentications++
         success(signing)
         return CancellationSignal()
     }
@@ -218,6 +223,7 @@ class PhoneVoiceActivityTest {
     @Before fun setup() {
         val app = RuntimeEnvironment.getApplication()
         VoiceScreenFixture.sends = 0
+        VoiceScreenFixture.authentications = 0
         VoiceScreenFixture.voiceAccepted = false
         VoiceScreenFixture.voiceSubmissions = 0
         VoiceScreenFixture.voiceCancellations = 0
@@ -424,6 +430,156 @@ class PhoneVoiceActivityTest {
         drain()
         assertEquals(PhoneVoiceIntent.REQUESTED, recordings().single().intent)
         assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("no job was submitted") })
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    @Test @Config(sdk = [37])
+    fun recordingScreenOffRestoresEvenWhenRecorderFinishesBeforeResume() =
+        interruptedRecordingRestores(finishBeforeResume = true)
+
+    @Test @Config(sdk = [37])
+    fun recordingScreenOffRestoresEvenWhenRecorderFinishesAfterResume() =
+        interruptedRecordingRestores(finishBeforeResume = false)
+
+    @Test @Config(sdk = [37])
+    fun refreshRestoresAWorkspaceWaitingForDeviceUnlock() =
+        interruptedRecordingRestores(finishBeforeResume = true, refresh = true)
+
+    private fun interruptedRecordingRestores(finishBeforeResume: Boolean, refresh: Boolean = false) {
+        button("Sessions").performClick()
+        drain()
+        views().filterIsInstance<Button>().single { it.isShown && it.text.toString().contains("named session") }.performClick()
+        drain()
+        val input = views().filterIsInstance<EditText>().single()
+        input.setText("retained draft")
+        drain()
+        val id = beginWithDummyAudio()
+        assertTrue(button("Stop voice recording").isShown)
+        val read = requireNotNull(activity.authority.period)
+        val metadata = File(activity.filesDir, "phone-voice-v1/$id.voice")
+        val recordMetadata = metadata.readBytes()
+        val original = File(activity.filesDir, "voice-captures-v1/$id/audio.m4a")
+        val scroll = views().filterIsInstance<ScrollView>().single()
+        fun layout() {
+            scroll.measure(View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY))
+            scroll.layout(0, 0, 500, 400)
+        }
+        layout()
+        scroll.scrollTo(0, 50)
+        assertEquals(50, scroll.scrollY)
+        val power = shadowOf(activity.getSystemService(PowerManager::class.java))
+        val keyguard = shadowOf(activity.getSystemService(KeyguardManager::class.java))
+
+        // louiselm-yh31x, Pixel QA 2026-12-10: system screen-off completed before pause/stop;
+        // screen-on completed before onResume, which preceded keyguard-hidden by ~520ms.
+        // The device-lock query, USER_PRESENT and recorder completion callbacks were not logged.
+        power.turnScreenOn(false)
+        shadowOf(Looper.getMainLooper()).idle() // Real screen-off while the recorder is active.
+        assertNull(activity.authority.period)
+        assertFalse(read.isActive(android.os.SystemClock.elapsedRealtime()))
+        assertNull(activity.sessionScreen.sessionPage)
+        assertEquals(0, activity.conversation.childCount)
+        assertEquals("", input.text.toString())
+        assertFalse(input.isShown)
+        assertFalse(button("Record voice instruction").isShown)
+        assertFalse(original.exists()) // Finalization is still queued on the background executor.
+        assertTrue(activity.voice.voiceSaving)
+        keyguard.setIsDeviceLocked(true)
+        screen.pause().stop()
+        if (finishBeforeResume) {
+            drain()
+            assertFalse(activity.voice.voiceSaving)
+            assertEquals(listOf<Byte>(1, 2, 3, 4), original.readBytes().toList())
+        }
+        assertThrows(java.security.GeneralSecurityException::class.java) { recordings() }
+        layout()
+        scroll.scrollTo(0, 0)
+
+        power.turnScreenOn(true)
+        shadowOf(Looper.getMainLooper()).idle()
+        screen.restart().start().resume() // Still reported locked at resume.
+        // Both a too-early USER_PRESENT and a missing callback must recover.
+        if (finishBeforeResume) activity.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT).setPackage(activity.packageName))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertEquals(0, activity.conversation.childCount)
+        assertFalse(input.isShown)
+        assertNull(activity.authority.period)
+        if (!finishBeforeResume) {
+            assertFalse(original.exists())
+            assertTrue(activity.voice.voiceSaving)
+        }
+
+        keyguard.setIsDeviceLocked(false) // No further usable unlock broadcast or resume.
+        assertTrue(phoneLocalDeviceUsable(activity))
+        if (refresh) {
+            assertTrue(button("Refresh").isShown && button("Refresh").isEnabled)
+            button("Refresh").performClick()
+        } else shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        drain()
+        layout()
+        val identity = activity.getString(R.string.phone_session_identity, VoiceScreenFixture.target.controllerId,
+            VoiceScreenFixture.target.subjectId)
+        assertTrue("same Session must return silently, status: ${activity.statusView.text}",
+            views().filterIsInstance<TextView>().any { it.isShown && it.text.toString() == identity })
+        assertEquals(50, scroll.scrollY)
+        assertTrue(input.isShown && input.isEnabled)
+        assertEquals("retained draft", input.text.toString())
+        assertTrue(button("Record voice instruction").isShown && button("Record voice instruction").isEnabled)
+
+        val record = recordings().single()
+        assertEquals(id, record.id)
+        assertEquals(VoiceScreenFixture.target, record.source.target)
+        assertEquals("named session", record.source.name)
+        assertEquals(PhoneVoiceIntent.UNDECIDED, record.intent)
+        assertEquals(original, requireNotNull(record.audio).audio)
+        assertEquals(listOf<Byte>(1, 2, 3, 4), original.readBytes().toList())
+        button("More tools").performClick()
+        assertTrue(button("Session voice recordings").isShown && button("Session voice recordings").isEnabled)
+        button("Session voice recordings").performClick()
+        drain()
+        assertTrue(button("Keep without transcription").isShown && button("Keep without transcription").isEnabled)
+        assertTrue(views().filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString().contains(activity.getString(R.string.phone_voice_choose))
+        })
+        assertTrue(button("Play original").isShown && button("Play original").isEnabled)
+        ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(original.absolutePath), ShadowMediaPlayer.MediaInfo(10_000, 0))
+        button("Play original").performClick()
+        drain()
+        assertTrue(button(activity.getString(R.string.phone_voice_stop_playback)).isShown)
+        assertTrue(recordMetadata.contentEquals(metadata.readBytes()))
+        assertEquals(listOf<Byte>(1, 2, 3, 4), original.readBytes().toList())
+        assertEquals(0, VoiceScreenFixture.voiceSubmissions)
+        assertEquals(0, VoiceScreenFixture.authentications)
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    @Test @Config(sdk = [37])
+    fun anotherScreenOffCancelsThePendingUnlockCheck() {
+        val power = shadowOf(activity.getSystemService(PowerManager::class.java))
+        val keyguard = shadowOf(activity.getSystemService(KeyguardManager::class.java))
+        power.turnScreenOn(false)
+        drain()
+        screen.pause().stop()
+        keyguard.setIsDeviceLocked(true)
+        power.turnScreenOn(true)
+        shadowOf(Looper.getMainLooper()).idle()
+        screen.restart().start().resume()
+
+        // A newer screen-off must fence even when the device-state query lags it.
+        activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
+        shadowOf(Looper.getMainLooper()).idle()
+        keyguard.setIsDeviceLocked(false)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        drain()
+        assertNull(activity.authority.period)
+        assertEquals(0, activity.conversation.childCount)
+        assertFalse(views().filterIsInstance<EditText>().single().isShown)
+
+        activity.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT).setPackage(activity.packageName))
+        drain()
+        assertTrue(button("Record voice instruction").isShown && button("Record voice instruction").isEnabled)
+        assertEquals(0, VoiceScreenFixture.authentications)
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
