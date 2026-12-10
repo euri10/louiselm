@@ -16,7 +16,6 @@ import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.KeyStoreException
-import java.security.SecureRandom
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -282,9 +281,11 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             .put("name", source.name).put("agent", source.agent).put("project", source.project)
             .put("draft", record.draftId).put("revision", record.draftRevision).put("intent", record.intent.name)
             .put("retry", record.retryOperation ?: JSONObject.NULL)
-        val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce))
+        // AndroidKeyStore requires the provider to choose the IV on encryption.
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val nonce = cipher.iv
+        if (nonce == null || nonce.size != 12) throw GeneralSecurityException("invalid voice metadata IV")
         cipher.updateAAD(record.id.toByteArray(Charsets.US_ASCII))
         val encrypted = nonce + cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
         if (encrypted.size > MAX_METADATA_BYTES) throw IOException("voice metadata is too large")

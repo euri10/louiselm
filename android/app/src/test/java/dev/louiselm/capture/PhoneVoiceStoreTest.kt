@@ -3,7 +3,20 @@ package dev.louiselm.capture
 import java.io.File
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import java.security.AlgorithmParameters
+import java.security.InvalidAlgorithmParameterException
+import java.security.InvalidKeyException
+import java.security.Key
+import java.security.Provider
+import java.security.SecureRandom
+import java.security.Security
+import java.security.spec.AlgorithmParameterSpec
+import javax.crypto.Cipher
+import javax.crypto.CipherSpi
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +31,52 @@ import org.robolectric.shadows.ShadowMediaMetadataRetriever
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30])
 class PhoneVoiceStoreTest {
+    @Test fun metadataUsesProviderGeneratedIvsForPreparationAndUpdates() {
+        val context = RuntimeEnvironment.getApplication()
+        val material = SecretKeySpec(ByteArray(32) { 9 }, "AES")
+        val key = VoiceMetadataFixtureKey(material)
+        val source = PhoneOfflineSource("aa".repeat(32), PhoneControlTarget("11".repeat(16), "22".repeat(16)),
+            "private session", "agent", "project")
+        val draftId = PhoneDraftStore(File(context.filesDir, "phone-drafts-v1")).id(source)
+        val revision = "33".repeat(32)
+        val audio = byteArrayOf(1, 2, 3)
+        val provider = VoiceMetadataFixtureProvider()
+        assertEquals(1, Security.insertProviderAt(provider, 1))
+        try {
+            val store = PhoneVoiceStore(context) { key }
+            val pending = store.begin(source, draftId, revision)
+            val id = pending.recording.id
+            val initial = PhoneVoiceRecord(id, source, draftId, revision, PhoneVoiceIntent.UNDECIDED, null)
+            val original = try {
+                assertEquals(initial, store.list().records.single())
+                pending.recording.file.writeBytes(audio)
+                store.finish(pending, 10, requested = true)
+            } finally {
+                pending.lease.close()
+            }
+            val reopened = PhoneVoiceStore(context) { key }
+            val requested = initial.copy(intent = PhoneVoiceIntent.REQUESTED, audio = original)
+            assertEquals(requested, reopened.list().records.single())
+            assertTrue(reopened.markSubmitted(id) { true })
+            val listing = PhoneVoiceStore(context) { key }.list()
+            assertEquals(0, listing.damaged)
+            val accepted = listing.records.single()
+            assertEquals(requested.copy(intent = PhoneVoiceIntent.ACCEPTED), accepted)
+            assertArrayEquals(audio, requireNotNull(accepted.audio).audio.readBytes())
+
+            // The existing v1 layout is a 12-byte IV followed by ciphertext and a 128-bit tag.
+            val bytes = File(context.filesDir, "phone-voice-v1/$id.voice").readBytes()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding", "SunJCE")
+            cipher.init(Cipher.DECRYPT_MODE, material, GCMParameterSpec(128, bytes, 0, 12))
+            cipher.updateAAD(id.toByteArray(Charsets.US_ASCII))
+            val json = JSONObject(String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8))
+            assertEquals(1, json.getInt("v"))
+            assertEquals(PhoneVoiceIntent.ACCEPTED.name, json.getString("intent"))
+        } finally {
+            Security.removeProvider(provider.name)
+        }
+    }
+
     @Test fun cancellationAndRetryIntentsSurviveRestartAndCannotReopenADiscardedJob() {
         val context = RuntimeEnvironment.getApplication()
         val key = SecretKeySpec(ByteArray(32) { 9 }, "AES")
@@ -54,6 +113,7 @@ class PhoneVoiceStoreTest {
         val spec = phoneVoiceMetadataKeySpec()
         assertEquals(Build.VERSION.SDK_INT >= 35, spec.isUnlockedDeviceRequired)
         assertFalse(spec.isUserAuthenticationRequired)
+        assertTrue(spec.isRandomizedEncryptionRequired)
         assertEquals(256, spec.keySize)
     }
 
@@ -149,4 +209,61 @@ class PhoneVoiceStoreTest {
         assertEquals(2, isolated.damaged)
         assertEquals(2, isolated.records.size)
     }
+}
+
+// Model an opaque AndroidKeyStore key: JCE cannot fall back to a permissive
+// provider after the fixture refuses a caller-supplied encryption IV.
+private class VoiceMetadataFixtureKey(val material: SecretKey) : SecretKey {
+    override fun getAlgorithm() = "AES"
+    override fun getFormat(): String? = null
+    override fun getEncoded(): ByteArray? = null
+}
+
+private class VoiceMetadataFixtureProvider : Provider("VoiceMetadataFixture", 1.0, "Randomized encryption required") {
+    init {
+        putService(object : Service(this, "Cipher", "AES/GCM/NoPadding", VoiceMetadataFixtureCipher::class.java.name,
+            emptyList(), emptyMap()) {
+            override fun supportsParameter(parameter: Any?) = parameter is VoiceMetadataFixtureKey
+            override fun newInstance(constructorParameter: Any?) = VoiceMetadataFixtureCipher()
+        })
+    }
+}
+
+// Enforce the AndroidKeyStore initialization rule, then delegate real AES-GCM
+// including IV generation, authentication and decryption to the JVM provider.
+private class VoiceMetadataFixtureCipher : CipherSpi() {
+    private val cipher = Cipher.getInstance("AES/GCM/NoPadding", "SunJCE")
+
+    private fun material(key: Key): SecretKey =
+        (key as? VoiceMetadataFixtureKey)?.material ?: throw InvalidKeyException("expected opaque fixture key")
+
+    private fun rejectCallerIv(mode: Int, params: Any?) {
+        if (mode == Cipher.ENCRYPT_MODE && params != null) {
+            throw InvalidAlgorithmParameterException("caller-supplied IV forbidden for randomized encryption")
+        }
+    }
+
+    override fun engineInit(mode: Int, key: Key, random: SecureRandom?) = cipher.init(mode, material(key), random)
+    override fun engineInit(mode: Int, key: Key, params: AlgorithmParameterSpec?, random: SecureRandom?) {
+        rejectCallerIv(mode, params)
+        cipher.init(mode, material(key), params, random)
+    }
+    override fun engineInit(mode: Int, key: Key, params: AlgorithmParameters?, random: SecureRandom?) {
+        rejectCallerIv(mode, params)
+        cipher.init(mode, material(key), params, random)
+    }
+
+    override fun engineSetMode(mode: String) { require(mode == "GCM") }
+    override fun engineSetPadding(padding: String) { require(padding == "NoPadding") }
+    override fun engineGetBlockSize() = cipher.blockSize
+    override fun engineGetOutputSize(inputLen: Int) = cipher.getOutputSize(inputLen)
+    override fun engineGetIV() = cipher.iv
+    override fun engineGetParameters() = cipher.parameters
+    override fun engineUpdateAAD(src: ByteArray, offset: Int, len: Int) = cipher.updateAAD(src, offset, len)
+    override fun engineUpdate(input: ByteArray, offset: Int, len: Int) = cipher.update(input, offset, len)
+    override fun engineUpdate(input: ByteArray, offset: Int, len: Int, output: ByteArray, outputOffset: Int) =
+        cipher.update(input, offset, len, output, outputOffset)
+    override fun engineDoFinal(input: ByteArray, offset: Int, len: Int) = cipher.doFinal(input, offset, len)
+    override fun engineDoFinal(input: ByteArray, offset: Int, len: Int, output: ByteArray, outputOffset: Int) =
+        cipher.doFinal(input, offset, len, output, outputOffset)
 }
