@@ -361,7 +361,13 @@
     <string name="phone_voice_choose">Interrupted recording: choose whether to request transcription.</string>
     <string name="phone_voice_kept">Original retained; transcription was not requested.</string>
     <string name="phone_voice_unavailable">Transcription requested, but not available yet; no job was submitted.</string>
-    <string name="phone_voice_row">%1$s · %2$s · %3$s\nSource %4$s / %5$s / %6$s\nRecording %7$s\n%8$s</string>
+    <string name="phone_voice_unnamed_session">Unnamed Session</string>
+    <string name="phone_voice_recording_short">Recording %1$s…</string>
+    <string name="phone_voice_recording_timed">Recording %1$s… · %2$s · %3$s</string>
+    <string name="phone_voice_row_action">%1$s for %2$s, recording %3$s</string>
+    <string name="phone_voice_details">Details</string>
+    <string name="phone_voice_details_title">Recording details</string>
+    <string name="phone_voice_details_text">Recording UUID: %1$s\nSession: %2$s\nAgent: %3$s\nProject: %4$s\nReceiver: %5$s\nController ID: %6$s\nSession ID: %7$s</string>
     <string name="phone_voice_request">Request transcription when available</string>
     <string name="phone_voice_keep">Keep without transcription</string>
     <string name="phone_voice_permission_denied">Microphone permission denied. The Session remains available.</string>

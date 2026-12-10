@@ -1,12 +1,20 @@
 package dev.louiselm.capture
 
+import android.app.AlertDialog
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.SystemClock
+import android.text.TextUtils
+import android.text.format.DateUtils
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
 import java.util.concurrent.atomic.AtomicReference
 
 private data class VoicePreparation(val pending: PendingPhoneVoice?, val save: PhoneDraftSave?)
@@ -388,39 +396,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             activity.conversation.visibility = View.VISIBLE
             if (listing.records.isEmpty() && listing.damaged == 0) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_voice_empty) })
             if (listing.damaged > 0) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_voice_damaged) })
-            for (recording in listing.records) {
-                val source = recording.source
-                val status = when {
-                    recording.audio == null -> R.string.phone_voice_incomplete
-                    recording.audio.bytes > 20L * 1024 * 1024 -> R.string.phone_voice_too_large
-                    recording.intent == PhoneVoiceIntent.UNDECIDED -> R.string.phone_voice_choose
-                    recording.intent == PhoneVoiceIntent.KEPT -> R.string.phone_voice_kept
-                    recording.intent == PhoneVoiceIntent.ACCEPTED -> R.string.phone_voice_job_accepted
-                    recording.intent == PhoneVoiceIntent.READY -> R.string.phone_voice_job_ready
-                    recording.intent == PhoneVoiceIntent.RETRY_PENDING -> R.string.phone_voice_job_retry_pending
-                    recording.intent == PhoneVoiceIntent.CANCEL_PENDING -> R.string.phone_voice_job_cancel_pending
-                    recording.intent == PhoneVoiceIntent.CANCELLED -> R.string.phone_voice_job_cancelled
-                    else -> R.string.phone_voice_unavailable
-                }
-                activity.conversation.addView(TextView(activity).apply {
-                    text = activity.getString(R.string.phone_voice_row, source.name, source.agent, source.project,
-                        source.receiver, source.target.controllerId, source.target.subjectId, recording.id, activity.getString(status))
-                })
-                if (recording.audio != null) activity.conversation.addView(Button(activity).apply {
-                    setText(R.string.phone_voice_play)
-                    setOnClickListener { playVoice(recording.id) }
-                })
-                if (recording.audio != null && recording.intent in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT)) {
-                    activity.conversation.addView(Button(activity).apply {
-                        setText(R.string.phone_voice_request)
-                        setOnClickListener { chooseVoice(recording.id, true) }
-                    })
-                    if (recording.intent == PhoneVoiceIntent.UNDECIDED) activity.conversation.addView(Button(activity).apply {
-                        setText(R.string.phone_voice_keep)
-                        setOnClickListener { chooseVoice(recording.id, false) }
-                    })
-                }
-            }
+            for (recording in listing.records) activity.conversation.addView(voiceRow(recording))
             if (after != null) activity.conversation.addView(Button(activity).apply {
                 setText(R.string.phone_voice_first)
                 setOnClickListener { showVoiceRecordings() }
@@ -430,6 +406,79 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                 setOnClickListener { showVoiceRecordings(cursor) }
             }) }
         }
+    }
+
+    private fun voiceRow(recording: PhoneVoiceRecord): LinearLayout {
+        val source = recording.source
+        val sessionName = source.name.ifBlank { activity.getString(R.string.phone_voice_unnamed_session) }
+        val shortId = recording.id.take(8)
+        val audio = recording.audio
+        val status = when {
+            audio == null -> R.string.phone_voice_incomplete
+            audio.bytes > 20L * 1024 * 1024 -> R.string.phone_voice_too_large
+            recording.intent == PhoneVoiceIntent.UNDECIDED -> R.string.phone_voice_choose
+            recording.intent == PhoneVoiceIntent.KEPT -> R.string.phone_voice_kept
+            recording.intent == PhoneVoiceIntent.ACCEPTED -> R.string.phone_voice_job_accepted
+            recording.intent == PhoneVoiceIntent.READY -> R.string.phone_voice_job_ready
+            recording.intent == PhoneVoiceIntent.RETRY_PENDING -> R.string.phone_voice_job_retry_pending
+            recording.intent == PhoneVoiceIntent.CANCEL_PENDING -> R.string.phone_voice_job_cancel_pending
+            recording.intent == PhoneVoiceIntent.CANCELLED -> R.string.phone_voice_job_cancelled
+            else -> R.string.phone_voice_unavailable
+        }
+        val spacing = (8 * activity.resources.displayMetrics.density).toInt()
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, spacing, 0, spacing)
+        }
+        row.addView(TextView(activity).apply {
+            text = sessionName
+            textSize = 18f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            isAccessibilityHeading = true
+        })
+        row.addView(TextView(activity).apply {
+            text = if (audio == null) activity.getString(R.string.phone_voice_recording_short, shortId)
+            else activity.getString(R.string.phone_voice_recording_timed, shortId,
+                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(audio.recordedAtMs)),
+                DateUtils.formatElapsedTime(audio.durationMs / 1000))
+        })
+        row.addView(TextView(activity).apply { setText(status) })
+
+        fun action(label: Int, click: () -> Unit) = Button(activity).apply {
+            isAllCaps = false
+            setText(label)
+            contentDescription = activity.getString(R.string.phone_voice_row_action, text, sessionName, shortId)
+            setOnClickListener {
+                if (activity.foreground && activity.deviceUsable() && showingVoice && !showingVoiceArchive &&
+                    row.parent === activity.conversation) click()
+            }
+        }
+        val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addToBar(button: Button) {
+            bar.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        if (audio != null) addToBar(action(R.string.phone_voice_play) { playVoice(recording.id) })
+        addToBar(action(R.string.phone_voice_details) { showRecordingDetails(recording) })
+        row.addView(bar)
+        if (audio != null && recording.intent in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT)) {
+            row.addView(action(R.string.phone_voice_request) { chooseVoice(recording.id, true) })
+            if (recording.intent == PhoneVoiceIntent.UNDECIDED) {
+                row.addView(action(R.string.phone_voice_keep) { chooseVoice(recording.id, false) })
+            }
+        }
+        return row
+    }
+
+    private fun showRecordingDetails(recording: PhoneVoiceRecord) {
+        val source = recording.source
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_voice_details_title)
+            .setMessage(activity.getString(R.string.phone_voice_details_text, recording.id, source.name, source.agent,
+                source.project, source.receiver, source.target.controllerId, source.target.subjectId))
+            .setPositiveButton(android.R.string.ok, null).create()
+        // A dialog has its own window; use the Activity's review lifecycle and protect that window too.
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        activity.showReview(dialog)
     }
 
     private fun chooseVoice(id: String, transcribe: Boolean) {

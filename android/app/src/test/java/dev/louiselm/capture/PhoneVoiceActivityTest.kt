@@ -9,12 +9,15 @@ import android.os.Looper
 import android.os.PowerManager
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.Signature
+import java.text.DateFormat
 import java.time.Duration
+import java.util.Date
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
@@ -402,7 +405,7 @@ class PhoneVoiceActivityTest {
         screen.pause().stop()
         drain()
         assertThrows(java.security.GeneralSecurityException::class.java) { recordings() }
-        assertTrue(views().filterIsInstance<TextView>().none { it.isShown && it.text.toString().contains(id) })
+        assertTrue(views().filterIsInstance<TextView>().none { it.isShown && it.text.toString().contains(id.take(8)) })
         screen.destroy()
         drain()
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
@@ -410,7 +413,12 @@ class PhoneVoiceActivityTest {
         button("Session voice recordings").performClick()
         drain()
         assertEquals(PhoneVoiceIntent.UNDECIDED, recordings().single().intent)
-        assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains(id) && it.text.toString().contains("choose") })
+        assertTrue(views(voiceRow(id)).filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("choose") })
+        voiceRowButton(id, "Details").performClick()
+        val details = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(requireNotNull(details.findViewById<TextView>(android.R.id.message)).text.toString().contains(id))
+        details.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        drain()
         assertEquals(VoiceScreenFixture.target, recordings().single().source.target)
         button("Request transcription when available").performClick()
         drain()
@@ -824,6 +832,188 @@ class PhoneVoiceActivityTest {
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
+    @Test fun compactRowsReviewAndActOnTheExactRecording() {
+        val firstSource = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity,
+            PhoneControlTarget("12".repeat(16), "13".repeat(16)), "same named Session", "first agent", "/long/project/first")
+        val secondSource = PhoneOfflineSource("bb".repeat(32),
+            PhoneControlTarget("14".repeat(16), "15".repeat(16)), firstSource.name, "second agent", "/long/project/second")
+        val first = retainedVoice(firstSource, 12_000)
+        val second = retainedVoice(secondSource, 65_000)
+        button("Session voice recordings").performClick()
+        drain()
+
+        val defaultText = views(activity.conversation).filterIsInstance<TextView>().filter { it.isShown }
+            .joinToString("\n") { it.text.toString() }
+        for ((original, source) in listOf(first to firstSource, second to secondSource)) {
+            assertTrue(defaultText.contains(original.id.take(8)))
+            for (identity in listOf(original.id, source.receiver, source.project, source.target.controllerId, source.target.subjectId)) {
+                assertFalse("Full identity belongs in details, not the default row: $identity", defaultText.contains(identity))
+            }
+            val row = voiceRow(original.id)
+            val texts = views(row).filterIsInstance<TextView>().filter { it.isShown }.toList()
+            assertTrue(texts.any { it.isAccessibilityHeading && it.text.toString() == source.name })
+            assertTrue(texts.any { it.text.toString().contains(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                .format(Date(original.recordedAtMs))) })
+            assertTrue(texts.any { it.text.toString() == activity.getString(R.string.phone_voice_choose) })
+            for (action in texts.filterIsInstance<Button>()) {
+                val node = action.createAccessibilityNodeInfo()
+                assertTrue(action.isFocusable && node.isClickable)
+                assertTrue(node.contentDescription.toString().startsWith(action.text.toString()))
+                assertTrue(node.contentDescription.toString().contains(source.name))
+                assertTrue(node.contentDescription.toString().contains(original.id.take(8)))
+            }
+            assertTrue(voiceRowButton(original.id, "Play original").parent === voiceRowButton(original.id, "Details").parent)
+        }
+        assertTrue(voiceRow(first.id) !== voiceRow(second.id))
+        assertTrue(views(voiceRow(first.id)).filterIsInstance<TextView>().any { it.text.toString().contains("00:12") })
+        assertTrue(views(voiceRow(second.id)).filterIsInstance<TextView>().any { it.text.toString().contains("01:05") })
+
+        voiceRowButton(second.id, "Details").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(dialog.isShowing)
+        assertTrue(requireNotNull(dialog.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        val details = requireNotNull(dialog.findViewById<TextView>(android.R.id.message))
+        assertTrue(details.isShown)
+        val detailText = details.createAccessibilityNodeInfo().text.toString()
+        for (identity in listOf(second.id, secondSource.name, secondSource.agent, secondSource.project, secondSource.receiver,
+                secondSource.target.controllerId, secondSource.target.subjectId)) {
+            assertTrue("Exact association must be available to TalkBack: $identity", detailText.contains(identity))
+        }
+        assertFalse(detailText.contains(first.id) || detailText.contains(firstSource.target.subjectId))
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(dialog.isShowing)
+        assertTrue(recordings().all { it.intent == PhoneVoiceIntent.UNDECIDED })
+        assertEquals(0, VoiceScreenFixture.voiceSubmissions)
+
+        val audioSource = DataSource.toDataSource(second.audio.absolutePath)
+        ShadowMediaPlayer.addMediaInfo(audioSource, ShadowMediaPlayer.MediaInfo(65_000, 0))
+        var player: ShadowMediaPlayer? = null
+        ShadowMediaPlayer.setCreateListener { _, shadow -> player = shadow }
+        try {
+            voiceRowButton(second.id, "Play original").performClick()
+            drain()
+            assertEquals(audioSource, requireNotNull(player).dataSource)
+            assertEquals(ShadowMediaPlayer.State.STARTED, requireNotNull(player).state)
+            button("Stop playback").performClick()
+        } finally {
+            ShadowMediaPlayer.setCreateListener(null)
+        }
+
+        voiceRowButton(first.id, "Keep without transcription").performClick()
+        drain()
+        voiceRowButton(second.id, "Request transcription when available").performClick()
+        drain()
+        val records = recordings().associateBy { it.id }
+        assertEquals(PhoneVoiceIntent.KEPT, records.getValue(first.id).intent)
+        assertEquals(firstSource, records.getValue(first.id).source)
+        assertEquals(PhoneVoiceIntent.REQUESTED, records.getValue(second.id).intent)
+        assertEquals(secondSource, records.getValue(second.id).source)
+        assertEquals(0, VoiceScreenFixture.voiceSubmissions) // The second recording belongs to a different receiver.
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    @Test fun localRowsKeepEveryStatusAndItsExistingActions() {
+        val store = activity.voiceStore
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity,
+            VoiceScreenFixture.target, "status Session", "agent", "/project")
+        val statuses = mapOf(
+            PhoneVoiceIntent.UNDECIDED to R.string.phone_voice_choose,
+            PhoneVoiceIntent.KEPT to R.string.phone_voice_kept,
+            PhoneVoiceIntent.REQUESTED to R.string.phone_voice_unavailable,
+            PhoneVoiceIntent.ACCEPTED to R.string.phone_voice_job_accepted,
+            PhoneVoiceIntent.READY to R.string.phone_voice_job_ready,
+            PhoneVoiceIntent.RETRY_PENDING to R.string.phone_voice_job_retry_pending,
+            PhoneVoiceIntent.CANCEL_PENDING to R.string.phone_voice_job_cancel_pending,
+            PhoneVoiceIntent.CANCELLED to R.string.phone_voice_job_cancelled,
+        )
+        val expected = statuses.entries.mapIndexed { index, (intent, status) ->
+            val target = source.copy(target = PhoneControlTarget(source.target.controllerId, "%032x".format(index + 1)))
+            val original = retainedVoice(target, 1_000, requested = intent !in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT))
+            val id = original.id
+            if (intent in setOf(PhoneVoiceIntent.ACCEPTED, PhoneVoiceIntent.READY, PhoneVoiceIntent.RETRY_PENDING)) {
+                assertTrue(store.markSubmitted(id) { true })
+            }
+            when (intent) {
+                PhoneVoiceIntent.KEPT -> assertTrue(store.choose(id, false) { true })
+                PhoneVoiceIntent.READY -> assertTrue(store.markReady(id) { true })
+                PhoneVoiceIntent.RETRY_PENDING -> assertTrue(store.requestRetry(id, "77".repeat(16)) { true })
+                PhoneVoiceIntent.CANCEL_PENDING, PhoneVoiceIntent.CANCELLED -> {
+                    assertTrue(store.requestCancellationForDraft(target) { true })
+                    if (intent == PhoneVoiceIntent.CANCELLED) assertTrue(store.markCancelled(id) { true })
+                }
+                else -> Unit
+            }
+            val actions = mutableSetOf("Details", "Play original")
+            if (intent in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT)) actions.add("Request transcription when available")
+            if (intent == PhoneVoiceIntent.UNDECIDED) actions.add("Keep without transcription")
+            Triple(id, status, actions.toSet())
+        }
+        val oversize = retainedVoice(source, 1_000, bytes = 20L * 1024 * 1024 + 1)
+        val unnamed = source.copy(name = "")
+        val incomplete = store.begin(unnamed, activity.draftStore.id(unnamed), "33".repeat(32))
+        File(activity.filesDir, "phone-voice-v1/damaged.voice").writeBytes(byteArrayOf(1))
+        try {
+            button("Session voice recordings").performClick()
+            drain()
+            assertTrue(views(activity.conversation).filterIsInstance<TextView>().any {
+                it.isShown && it.text.toString() == activity.getString(R.string.phone_voice_damaged)
+            })
+            val cases = expected + listOf(
+                Triple(oversize.id, R.string.phone_voice_too_large,
+                    setOf("Details", "Play original", "Request transcription when available", "Keep without transcription")),
+                Triple(incomplete.recording.id, R.string.phone_voice_incomplete, setOf("Details")),
+            )
+            for ((id, status, actions) in cases) {
+                val texts = views(voiceRow(id)).filterIsInstance<TextView>().filter { it.isShown }.toList()
+                assertTrue("Missing status for $id", texts.any { it.text.toString() == activity.getString(status) })
+                assertEquals(actions, texts.filterIsInstance<Button>().map { it.text.toString() }.toSet())
+            }
+            assertTrue(views(voiceRow(incomplete.recording.id)).filterIsInstance<TextView>().any {
+                it.isAccessibilityHeading && it.text.toString() == activity.getString(R.string.phone_voice_unnamed_session)
+            })
+            assertEquals(0, VoiceScreenFixture.voiceSubmissions)
+            assertEquals(0, VoiceScreenFixture.sends)
+        } finally {
+            incomplete.lease.close()
+        }
+    }
+
+    @Test fun recordingDetailsAreDismissedAndCannotBeReopenedFromAStaleRowOnScreenOff() {
+        val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity,
+            VoiceScreenFixture.target, "private Session", "agent", "/private/project")
+        val original = retainedVoice(source, 1_000)
+        button("Session voice recordings").performClick()
+        drain()
+        val details = voiceRowButton(original.id, "Details")
+        details.performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(dialog.isShowing)
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+        shadowOf(Looper.getMainLooper()).idle()
+        drain()
+        assertFalse(dialog.isShowing)
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().none {
+            it.isShown && (it.text.toString().contains(original.id.take(8)) || it.text.toString().contains(source.project))
+        })
+        details.performClick()
+        assertFalse(ShadowAlertDialog.getLatestAlertDialog().isShowing)
+        assertThrows(java.security.GeneralSecurityException::class.java) { recordings() }
+        assertEquals(0, VoiceScreenFixture.sends)
+    }
+
+    private fun retainedVoice(source: PhoneOfflineSource, durationMs: Long, requested: Boolean = false, bytes: Long = 4): CaptureRecord {
+        val pending = activity.voiceStore.begin(source, activity.draftStore.id(source), "33".repeat(32))
+        RandomAccessFile(pending.recording.file, "rw").use { it.setLength(bytes) }
+        return activity.voiceStore.finish(pending, durationMs, requested)
+    }
+
+    private fun voiceRow(id: String): ViewGroup = views(activity.conversation).filterIsInstance<TextView>()
+        .single { it.isShown && it.text.toString().startsWith("Recording ${id.take(8)}") }.parent as ViewGroup
+
+    private fun voiceRowButton(id: String, text: String): Button = views(voiceRow(id)).filterIsInstance<Button>()
+        .single { it.text.toString() == text }
+
     private fun prepareArchivedEmptyDraft(): PhoneDraftStore {
         button("Sessions").performClick()
         drain()
@@ -856,12 +1046,12 @@ class PhoneVoiceActivityTest {
     private fun recordings() = PhoneVoiceStore(activity) { SecretKeySpec(VoiceScreenFixture.material, "AES") }.list().records
 
     private fun drain() { repeat(12) { executor.runQueued(); shadowOf(Looper.getMainLooper()).idle() } }
-    private fun views(): Sequence<View> {
+    private fun views(root: View = activity.window.decorView): Sequence<View> {
         fun traverse(view: View): Sequence<View> = sequence {
             yield(view)
             if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(traverse(view.getChildAt(index)))
         }
-        return traverse(activity.window.decorView)
+        return traverse(root)
     }
     private fun button(text: String) = views().filterIsInstance<Button>().single { it.text.toString() == text }
 }

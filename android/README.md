@@ -291,8 +291,11 @@ Unavailable and offline requests remain pending until read authority is availabl
 playback, reconnect, or transcription request sends a Session prompt.
 
 Locking the phone or leaving the Activity stops an active recording. On the
-unlocked phone, **Session voice recordings** shows its original Session association and
-asks whether to request transcription or keep it without requesting transcription.
+unlocked phone, **Session voice recordings** shows each recording's Session name,
+short recording ID, local recording time and duration (when available), and status.
+Open **Details** to review the exact recording UUID and original receiver, project,
+Agent, controller and Session identifiers. Interrupted recordings ask whether to
+request transcription or keep them without requesting transcription.
 Keeping an original does not prevent explicitly requesting transcription later.
 The list works offline after restart and can play a saved original; playback stops
 when the app backgrounds or locks. A recording exceeding 20 MiB remains on the
@@ -535,7 +538,10 @@ in `louiselm-qbr.9.9`.
 - Session voice (`louiselm-qbr.12.22`): in the isolated QA app, record the APK
   build, original Session identity and each recording UUID. Check explicit Stop
   and screen lock while recording in both orders, then reopen offline after an
-  app restart. Confirm the original plays, its Session association is unchanged,
+  app restart. With multiple retained recordings, locate the desired row by its
+  Session, short ID and recording time/duration. Check the exact association in
+  Details, including with TalkBack, and that screen lock dismisses Details.
+  Confirm the original plays, its Session association is unchanged,
   an interrupted recording requires a post-unlock choice, and pending or
   unavailable transcription status is truthful. With the explicitly configured
   test receiver, check protected transcription and draft review separately.
