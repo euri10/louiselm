@@ -73,8 +73,10 @@ class SettingScreenClient {
         PhoneControlResult.Value(PhoneControlStatus.Granted(SettingScreenState.grant))
 
     @Implementation(methodName = "openRead")
-    internal fun openRead(@Suppress("UNUSED_PARAMETER") maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> =
-        PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+    internal fun openRead(maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> =
+        if (!maySend()) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        else PhoneControlResult.Value(PhoneControlPeriod(SettingScreenState.grant, "67".repeat(16),
+            phoneControlWorkingKey().private, android.os.SystemClock.elapsedRealtime(), false, readOnly = true))
 
     @Implementation(methodName = "prepareUnlock") internal fun prepareUnlock(maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> {
         if (!maySend()) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
@@ -227,7 +229,7 @@ class PhoneSettingScreenTest {
             screen.setup()
             ReflectionHelpers.setField(activity, "pendingActionsStore", store)
             drain()
-            button(R.string.phone_unlock).performClick()
+
             drain()
             button(R.string.phone_setting_change).performClick()
             drain()
@@ -418,7 +420,7 @@ class PhoneSettingScreenTest {
         fun visible(id: Int) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == activity.getString(id) }
         try {
             repeat(3) { drain() }
-            button(R.string.phone_unlock).performClick()
+
             repeat(10) { drain() }
             val change = button(R.string.phone_setting_change)
             assertTrue(change.isEnabled)

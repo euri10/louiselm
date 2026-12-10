@@ -59,7 +59,7 @@ class PhonePermissionEndToEndTest {
         try {
             screen.setup()
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             repeat(12) { drain() }
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
@@ -76,9 +76,11 @@ class PhonePermissionEndToEndTest {
             draft.setText("")
             repeat(3) { drain() }
             assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("mock.txt") })
-            button(activity.getString(R.string.phone_lock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+            shadowOf(Looper.getMainLooper()).idle()
             assertFalse(visible("Current permission request: Edit mock file"))
-            button(activity.getString(R.string.phone_unlock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+
             repeat(12) { drain() }
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
@@ -97,7 +99,8 @@ class PhonePermissionEndToEndTest {
             assertFalse(visible("Current permission request: Edit mock file"))
             assertFalse(visible("Offered choice: Allow once"))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
-            button(activity.getString(R.string.phone_lock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+            shadowOf(Looper.getMainLooper()).idle()
             assertFalse(visible("Offered choice: Reject"))
         } finally {
             screen.close()

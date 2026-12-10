@@ -414,6 +414,7 @@ fn aborting_one_prepared_controller_cuts_only_its_socket() {
                 gate_capable: true,
                 gate: None,
                 used_gates: std::collections::BTreeSet::new(),
+                pending_gates: std::collections::BTreeSet::new(),
             },
         );
         owners.push(owner);
@@ -442,6 +443,7 @@ fn gate_registration_is_excluded_from_durable_revocation() {
             gate_capable: true,
             gate: None,
             used_gates: std::collections::BTreeSet::new(),
+            pending_gates: std::collections::BTreeSet::new(),
         },
     );
     let (inside, entered) = std::sync::mpsc::channel();
@@ -515,6 +517,7 @@ fn gate_authorization_does_not_hold_the_controller_lock() {
             gate_capable: true,
             gate: None,
             used_gates: std::collections::BTreeSet::new(),
+            pending_gates: std::collections::BTreeSet::new(),
         },
     );
     let (finished, received) = std::sync::mpsc::channel();
@@ -549,6 +552,7 @@ fn gate_authorization_cannot_move_to_a_replacement_connection() {
             gate_capable: true,
             gate: None,
             used_gates: std::collections::BTreeSet::new(),
+            pending_gates: std::collections::BTreeSet::new(),
         },
     );
     let (_second, replacement) = UnixStream::pair().unwrap();
@@ -562,6 +566,7 @@ fn gate_authorization_cannot_move_to_a_replacement_connection() {
                 gate_capable: true,
                 gate: None,
                 used_gates: std::collections::BTreeSet::new(),
+                pending_gates: std::collections::BTreeSet::new(),
             },
         );
         Ok(())
@@ -800,6 +805,7 @@ fn detach_shuts_the_original_connection_before_discarding_it() {
             gate_capable: false,
             gate: None,
             used_gates: std::collections::BTreeSet::new(),
+            pending_gates: std::collections::BTreeSet::new(),
         },
     );
     let registration = Registration {
@@ -831,6 +837,7 @@ fn invalidation_cuts_all_active_controller_connections() {
                 gate_capable: false,
                 gate: None,
                 used_gates: std::collections::BTreeSet::new(),
+                pending_gates: std::collections::BTreeSet::new(),
             },
         );
         peers.push(owner);
@@ -856,6 +863,7 @@ fn failed_shutdown_refuses_dispatch_but_retains_the_handle_for_retry() {
         gate_capable: false,
         gate: None,
         used_gates: std::collections::BTreeSet::new(),
+        pending_gates: std::collections::BTreeSet::new(),
     };
     assert!(entry.cut().is_err());
     assert!(entry.sender.is_none());
@@ -881,6 +889,7 @@ fn poisoned_registry_still_cuts_the_original_connection() {
             gate_capable: false,
             gate: None,
             used_gates: std::collections::BTreeSet::new(),
+            pending_gates: std::collections::BTreeSet::new(),
         },
     );
     let registration = Registration {
@@ -923,6 +932,7 @@ fn detach_still_cuts_a_connection_when_the_registry_is_poisoned() {
             gate_capable: false,
             gate: None,
             used_gates: std::collections::BTreeSet::new(),
+            pending_gates: std::collections::BTreeSet::new(),
         },
     );
     let registration = Registration {
@@ -1069,6 +1079,99 @@ async fn gate_capable_registration_and_authority_invalidation_share_the_real_bar
 }
 
 #[tokio::test]
+async fn period_replacement_preserves_idle_registered_controller_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, generation, owner) = super::super::barrier::receiver_fixture(root.path());
+    let path = root.path().join("controller.sock");
+    let capability = root.path().join("operator-capability");
+    let registry = Arc::new(ControllerRegistry::new(Some((generation.clone(), owner))));
+    let server = ControllerSocket::bind(&path, &capability, Arc::clone(&registry))
+        .await
+        .unwrap();
+    let token = std::fs::read_to_string(&capability).unwrap();
+    let task = tokio::spawn(server.serve());
+    let (mut peer, id) = register_write(&path, &token, &generation, &registry).await;
+    registry.replace_period_if(|| Ok(true), || Ok(())).unwrap();
+    assert!(
+        registry.write_capable(&id),
+        "idle replacement must keep the exact reviewed controller"
+    );
+
+    let settled_operation = "56".repeat(16);
+    let settled_gate = "78".repeat(16);
+    registry
+        .register_gate(&id, &settled_operation, &settled_gate, |_, _| Ok(()))
+        .unwrap();
+    let commit = serde_json::json!({"v":2,"type":"action_commit","controller_id":id,
+        "operation_id":settled_operation,"gate_id":settled_gate,"remaining_ms":5000});
+    let delivery = tokio::spawn({
+        let registry = registry.clone();
+        let id = id.clone();
+        async move {
+            registry
+                .dispatch(&id, serde_json::to_vec(&commit).unwrap())
+                .await
+        }
+    });
+    let mut line = String::new();
+    BufReader::new(&mut peer)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    let witness = serde_json::json!({"v":2,"type":"gate_use","controller_id":id,
+        "operation_id":settled_operation,"gate_id":settled_gate});
+    let result = serde_json::json!({"v":1,"type":"action_result","operation_id":settled_operation,
+        "state":"accepted","code":"","evidence":"12".repeat(32)});
+    peer.write_all(format!("{witness}\n{result}\n").as_bytes())
+        .await
+        .unwrap();
+    let bytes = delivery.await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        result
+    );
+    registry.settle_gate(&id, &settled_gate).unwrap();
+    registry.replace_period_if(|| Ok(true), || Ok(())).unwrap();
+    assert!(registry.write_capable(&id));
+    assert_eq!(
+        registry.register_gate(&id, &settled_operation, &settled_gate, |_, _| Ok(())),
+        Err(super::super::authority::Refusal::Unavailable)
+    );
+
+    let op = "12".repeat(16);
+    let gate = "34".repeat(16);
+    registry
+        .register_gate(&id, &op, &gate, |_, _| Ok(()))
+        .unwrap();
+    let commit = serde_json::json!({"v":2,"type":"action_commit","controller_id":id,
+        "operation_id":op,"gate_id":gate,"remaining_ms":5000});
+    let delivery = tokio::spawn({
+        let registry = registry.clone();
+        let id = id.clone();
+        async move {
+            registry
+                .dispatch(&id, serde_json::to_vec(&commit).unwrap())
+                .await
+        }
+    });
+    let mut line = String::new();
+    BufReader::new(&mut peer)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()["gate_id"],
+        gate
+    );
+    // The registration slot was consumed, but the native gate has not finished.
+    registry.replace_period_if(|| Ok(true), || Ok(())).unwrap();
+    assert!(!registry.contains(&id));
+    assert!(delivery.await.unwrap().is_err());
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
 async fn period_replacement_cuts_old_gate_connections_but_keeps_read_attachments() {
     let root = tempfile::tempdir().unwrap();
     let (_, generation, owner) = super::super::barrier::receiver_fixture(root.path());
@@ -1099,6 +1202,9 @@ async fn period_replacement_cuts_old_gate_connections_but_keeps_read_attachments
         .get_mut(gate_id)
         .unwrap()
         .gate_capable = true;
+    registry
+        .register_gate(gate_id, &"12".repeat(16), &"34".repeat(16), |_, _| Ok(()))
+        .unwrap();
     registry
         .replace_period_if(
             || Ok(true),
@@ -1133,6 +1239,7 @@ fn period_replacement_refuses_if_an_old_gate_cannot_be_cut() {
             gate_capable: true,
             gate: None,
             used_gates: std::collections::BTreeSet::new(),
+            pending_gates: std::collections::BTreeSet::from(["34".repeat(16)]),
         },
     );
     let mut called = false;

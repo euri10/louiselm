@@ -176,7 +176,7 @@ class PhoneAnswerEndToEndTest {
             ReflectionHelpers.setField(activity, "client", PhoneControlClient(app, transport = transport))
             ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(app, keyAccess))
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+            arrangeFixtureAct(activity, ::drain)
             repeat(12) { drain() }
             if (case == "noRead") {
                 assertTrue("Missing Read must be refused or yield an empty authorized list",
@@ -289,14 +289,12 @@ class PhoneAnswerEndToEndTest {
                 val reopenedExecutor = PausedExecutorService()
                 ReflectionHelpers.setField(reopenedActivity, "networkExecutor", reopenedExecutor)
                 fun reopenDrain() { reopenedExecutor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
-                fun reopenedButton(text: String) = views(reopenedActivity.window.decorView).filterIsInstance<Button>()
-                    .single { it.text.toString() == text }
+
                 try {
                     reopened.setup()
                     ReflectionHelpers.setField(reopenedActivity, "client", PhoneControlClient(app, transport = transport))
                     ReflectionHelpers.setField(reopenedActivity, "pendingActionsStore", PendingPhoneActionStore(app, keyAccess))
                     reopenDrain()
-                    reopenedButton(reopenedActivity.getString(R.string.phone_unlock)).performClick()
                     repeat(12) { reopenDrain() }
                     assertTrue("Reopen must read the original operation with fresh authority",
                         reconciledPeriod != null && reconciledPeriod != originalPeriod)

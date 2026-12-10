@@ -112,6 +112,7 @@ pub(super) fn router(
         .route("/v1/phone-control/enrollment/status", post(handle))
         .route("/v1/phone-control/challenge", post(handle))
         .route("/v1/phone-control/unlock", post(handle))
+        .route("/v1/phone-control/end", post(handle))
         .route("/v1/phone-control/request", post(handle))
         .route("/v1/phone-control/voice", put(voice_upload::upload))
         .layer(DefaultBodyLimit::max(MAX_FRAME))
@@ -179,6 +180,18 @@ struct UnlockRequest {
     #[serde(rename = "type")]
     _kind: String,
     proof: Proof,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndPeriodRequest {
+    #[serde(rename = "v")]
+    _version: u64,
+    #[serde(rename = "type")]
+    _kind: String,
+    grant_id: String,
+    grant_revision: u64,
+    period_id: String,
 }
 
 #[derive(Deserialize)]
@@ -393,6 +406,39 @@ fn begin_unlock(state: &HttpState, device: String, body: &[u8]) -> Result<Starte
     })
 }
 
+fn end_period(state: &HttpState, device: &str, body: &[u8]) -> Result<Started, Refusal> {
+    let request: EndPeriodRequest = decode(body, "end")?;
+    fixed::<16>(&request.grant_id).map_err(|_| Refusal::Malformed)?;
+    fixed::<16>(&request.period_id).map_err(|_| Refusal::Malformed)?;
+    if request.grant_revision == 0 || request.grant_revision > MAX_INTEGER {
+        return Err(Refusal::Malformed);
+    }
+    // The same exclusion/cutoff used for Act replacement also fences explicit end.
+    // The paired device can only relinquish its own exact period, never grant authority.
+    let check = || {
+        state.authority.validate_end(
+            device,
+            &request.grant_id,
+            request.grant_revision,
+            &request.period_id,
+        )
+    };
+    state.controllers.replace_period_if(
+        || check().map(|()| true),
+        || {
+            state.authority.end_act_period(
+                device,
+                &request.grant_id,
+                request.grant_revision,
+                &request.period_id,
+            )
+        },
+    )?;
+    Ok(Started::Response(
+        json!({"v":1,"type":"ended","period_id":request.period_id}),
+    ))
+}
+
 fn begin_http(
     state: &HttpState,
     credential: &str,
@@ -406,6 +452,9 @@ fn begin_http(
         .ok_or(Refusal::Unauthenticated)?;
     if path == "/v1/phone-control/unlock" {
         return begin_unlock(state, device, body);
+    }
+    if path == "/v1/phone-control/end" {
+        return end_period(state, &device, body);
     }
     if path == "/v1/phone-control/request" {
         let signed: SignedRequest = decode(body, "request")?;
@@ -2260,6 +2309,121 @@ mod tests {
             replay,
             json!({"v":1,"type":"error","code":"unauthenticated"})
         );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One paired-device sequence checks malformed, foreign, read, ended and successor periods."
+    )]
+    async fn end_act_period_refuses_old_requests_but_keeps_read_authority() {
+        let root = tempfile::tempdir().unwrap();
+        let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+        let receiver = "02".repeat(32);
+        let offer = pairing
+            .issue("https://192.0.2.1:7391", &receiver, 1_000, 10_000)
+            .unwrap();
+        let phone = pairing.consume(&offer.token, "phone", 1_001).unwrap();
+        let service = Service::open(
+            &root.path().join("phone/grants"),
+            &receiver,
+            pairing.clone(),
+        )
+        .unwrap();
+        let app = service.router();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/phone-control-v1.json"
+        ))
+        .unwrap();
+        let (grant, act) = history_grant(
+            &service,
+            &app,
+            &phone,
+            &fixture,
+            root.path(),
+            vec!["read".into(), "operate_sessions".into()],
+        )
+        .await;
+        let read = history_period_for_key(&app, &phone, &fixture, &grant, true).await;
+        let end = |period: &str| {
+            json!({"v":1,"type":"end","grant_id":grant.grant_id,
+            "grant_revision":grant.grant_revision,"period_id":period})
+            .to_string()
+        };
+        let (_, refused) = post(
+            app.clone(),
+            "/v1/phone-control/end",
+            &phone.credential,
+            &end(&read),
+        )
+        .await;
+        assert_eq!(refused["code"], "unauthenticated");
+        let (_, malformed) = post(
+            app.clone(), "/v1/phone-control/end", &phone.credential,
+            &json!({"v":1,"type":"end","grant_id":grant.grant_id,"grant_revision":0,"period_id":act}).to_string(),
+        ).await;
+        assert_eq!(malformed["code"], "malformed");
+        let (_, foreign) = post(
+            app.clone(),
+            "/v1/phone-control/end",
+            "not-the-paired-credential",
+            &end(&act),
+        )
+        .await;
+        assert_eq!(foreign["code"], "unauthenticated");
+        let (status, ended) = post(
+            app.clone(),
+            "/v1/phone-control/end",
+            &phone.credential,
+            &end(&act),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ended, json!({"v":1,"type":"ended","period_id":act}));
+        let discovery = |period: &str, operation| {
+            signed_discovery(&fixture, &grant, period, &"00".repeat(16), 48, operation).to_string()
+        };
+        let (_, refused) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &discovery(&act, 701),
+        )
+        .await;
+        assert_eq!(refused["code"], "unauthenticated");
+        let acting = json!({"v":1,"type":"request","request":
+            super::send_tests::signed_send_to(&fixture, &grant, &act, 703, &"03".repeat(16), &"04".repeat(16))});
+        let (_, refused) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &acting.to_string(),
+        )
+        .await;
+        assert_eq!(refused["code"], "unauthenticated");
+        let (_, still_read) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &discovery(&read, 702),
+        )
+        .await;
+        // Discovery may be unavailable without a controller, but the read period is still authenticated.
+        assert_eq!(still_read["code"], "unavailable");
+
+        let next = history_period(&app, &phone, &fixture, &grant).await;
+        let (_, stale) = post(
+            app.clone(),
+            "/v1/phone-control/end",
+            &phone.credential,
+            &end(&act),
+        )
+        .await;
+        assert_eq!(stale["code"], "unauthenticated");
+        let (status, ended) =
+            post(app, "/v1/phone-control/end", &phone.credential, &end(&next)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ended["period_id"], next);
     }
 
     #[tokio::test]

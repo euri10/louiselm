@@ -115,8 +115,10 @@ class VoiceScreenClient {
     internal fun status(): PhoneControlResult<PhoneControlStatus> = PhoneControlResult.Value(PhoneControlStatus.Granted(VoiceScreenFixture.grant))
 
     @Implementation(methodName = "openRead")
-    internal fun openRead(@Suppress("UNUSED_PARAMETER") maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> =
-        PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+    internal fun openRead(maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> =
+        if (!maySend()) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        else PhoneControlResult.Value(PhoneControlPeriod(VoiceScreenFixture.grant, "67".repeat(16),
+            phoneControlWorkingKey().private, android.os.SystemClock.elapsedRealtime(), false, readOnly = true))
 
     @Implementation(methodName = "prepareUnlock")
     internal fun prepareUnlock(maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> {
@@ -227,7 +229,7 @@ class PhoneVoiceActivityTest {
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
         create()
-        button(activity.getString(R.string.phone_unlock)).performClick()
+
         drain()
     }
 
@@ -388,7 +390,7 @@ class PhoneVoiceActivityTest {
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         screen.restart().start().resume()
         drain()
-        button(activity.getString(R.string.phone_unlock)).performClick()
+
         drain()
         assertEquals(PhoneVoiceIntent.ACCEPTED, recordings().single { it.id == id }.intent)
         assertEquals(0, VoiceScreenFixture.sends)
@@ -471,7 +473,7 @@ class PhoneVoiceActivityTest {
         screen.pause().stop().destroy()
         val replacement = PhoneControlTarget("66".repeat(16), "77".repeat(16))
         create(replacement)
-        button(activity.getString(R.string.phone_unlock)).performClick()
+
         drain()
         val record = recordings().single { it.id == id }
         assertEquals(VoiceScreenFixture.target, record.source.target)
@@ -498,7 +500,7 @@ class PhoneVoiceActivityTest {
         screen.close()
         drain()
         create(null)
-        button(activity.getString(R.string.phone_unlock)).performClick()
+
         drain()
         views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
         drain()
@@ -522,7 +524,7 @@ class PhoneVoiceActivityTest {
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         screen.restart().start().resume()
         drain()
-        button(activity.getString(R.string.phone_unlock)).performClick()
+
         drain()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(0))
@@ -599,7 +601,7 @@ class PhoneVoiceActivityTest {
             assertEquals(PhoneDraftSave.SAVED, store.save(PhoneDraft(source, "retained", emptyList()), key) { true })
         }
         create()
-        button(activity.getString(R.string.phone_unlock)).performClick()
+
         drain()
         button("Record voice instruction").performClick()
         drain()
@@ -768,7 +770,8 @@ class PhoneVoiceActivityTest {
         drain()
         button("Next transcript page").performClick()
         executor.runQueued()
-        button("Lock workspace").performClick()
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+        shadowOf(Looper.getMainLooper()).idle()
         drain()
         assertTrue(views().filterIsInstance<TextView>().none { it.isShown && it.text.toString().contains("protected second") })
         assertEquals("", store.list(SecretKeySpec(VoiceScreenFixture.material, "AES")).drafts.single().text)

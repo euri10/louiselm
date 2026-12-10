@@ -134,23 +134,32 @@ request voice transcriptions (including retry and cancel), and dismiss verified
 stopped-Session Attention items. It can never Send, answer, stop, change a
 queue or settings, create a Session, control a Run or apply a saved result.
 
-For acting operations, **Unlock actions** asks Android for a strong biometric
-or device credential to open the Act period. The permanent act key remains
-authentication-per-operation; individual signed requests use the temporary
-working key. Phone drafts, selected context, offline copies and locally saved
-voice metadata open automatically while the phone is unlocked. They grant no
-online action authority and never request a separate LouiseLM authentication.
-The current screen discards temporary read and act keys on screen lock, expiry
-or destruction; brief app switching retains them. The computer enforces
-five minutes of interaction inactivity and a one-hour absolute limit; read
-renewal cannot extend or replace the Act period. **Refresh** can re-open
-read authority silently. Disabling workspace access on the computer leaves
+The first acting operation (Send, Answer, Stop, queue change, Session creation
+or a setting change) asks Android inline for a strong biometric or device
+credential. The Act period uses a temporary signing key; the phone reserves no
+action identity until the proof succeeds. Cancelling, failing or timing out
+does not submit an action and keeps typed text. The status shows **Fingerprint
+needed to act** before the first action and the time left after authentication.
+Individual acting requests use the working key without another prompt.
+
+Phone drafts, selected context, offline copies and voice metadata need only
+the unlocked phone. They provide no online acting authority. Screen-off
+discards read authority and decrypted content but not an established Act
+period. Its key is process-only and expires five minutes after the last
+admitted acting interaction or one hour after opening, whichever comes first;
+read renewal and background polling cannot extend it. **Lock actions**
+discards the Act key immediately and requests the exact period end on the
+computer without locking reads or drafts. If ending cannot be confirmed
+(for example offline), the computer's original deadlines still bind; work
+already admitted is not cancelled. A cut controller must be selected and
+reviewed again; it is never silently retargeted. **Refresh** reopens read
+authority without prompting. Disabling workspace access on the computer leaves
 capture pairing and recordings intact. Forgetting the phone also revokes pairing.
 To read a Session, enable `phone_control.enabled` in the owning Neovim.
 **Phone control** lists live Sessions in the approved project and
 Agent scope, even without Attention. The Session list appears first; **More tools**
 contains workspace tools such as Runs, drafts, and offline copies. **Refresh**
-and **Lock workspace** remain at the top. Each row shows the Session name,
+remains at the top, alongside **Lock actions** while an Act period is open. Each row shows the Session name,
 Agent, project and current state. Open a Session to see its full controller and
 Session IDs; screen readers can also read the IDs from the row. Use **More Sessions**
 to continue a large list and **Refresh** to start again. Select a row to open that Session,
@@ -200,7 +209,7 @@ matching displayed results as seen. Physical Keystore and authentication accepta
 
 The Session screen offers an explicit **Send** for a reviewed text instruction
 when the displayed Session is ready and the receiver supports Send. A refusal
-is displayed and the text remains on screen. The phone stores a private,
+is displayed and the text remains on screen. After Act authentication succeeds, the phone stores a private,
 payload-free operation identity before sending and checks retained owner evidence
 while the workspace is open and unlocked. A lost response is not confirmation,
 and reopening never resends. Another attempt requires owner evidence that the
@@ -513,7 +522,7 @@ in `louiselm-qbr.9.9`.
   remains the separate physical Pixel round.
 - Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the phone and
   open **Phone control** with two Sessions available. Confirm the Sessions are easy to find before
-  **Session choices**, **Refresh** and **Lock workspace** are easy to reach,
+  **Session choices**, **Refresh** and, during an Act period, **Lock actions** are easy to reach,
   and **More tools** opens the other workspace tools. Confirm the rows are short,
   then open each Session and check its full IDs. Record the installed APK/build
   and your observations.

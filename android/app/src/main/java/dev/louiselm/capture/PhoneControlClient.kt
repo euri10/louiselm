@@ -211,9 +211,29 @@ internal class PhoneControlClient(
         if (reply.grantId != prepared.grant.grantId || reply.revision != prepared.grant.revision) return@guarded malformed()
         val readOnly = prepared.proof.enrolledKeyHash == prepared.grant.readKeyHash
         if (readOnly && reply.sendSupported != false) return@guarded malformed()
-        if (!maySend()) return@guarded unavailable()
-        val workingKey = prepared.takeWorkingKey() ?: return@guarded unavailable()
+        val workingKey = if (maySend()) prepared.takeWorkingKey() else null
+        if (workingKey == null) {
+            // An acknowledged Act proof can race a local cancellation. End only this period;
+            // if the computer cannot be reached, its original deadlines remain binding.
+            if (!readOnly) endAct(prepared.grant, reply.periodId)
+            return@guarded unavailable()
+        }
         PhoneControlResult.Value(PhoneControlPeriod(prepared.grant, reply.periodId, workingKey, startedAtMs, reply.sendSupported, readOnly))
+    }
+
+    /** Relinquish one exact Act period even after its working key has been discarded. */
+    fun endAct(grant: PhoneControlGrant, periodId: String): PhoneControlResult<Unit> = guarded {
+        phoneControlHex(periodId, 16)
+        val config = pairingStore.load() ?: return@guarded unavailable()
+        if (currentGrant(config) != grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+        val body = message("end").put("grant_id", grant.grantId)
+            .put("grant_revision", grant.revision).put("period_id", periodId)
+        when (val reply = transport(config, "end", body) { true }) {
+            // A stale end is not evidence of enrollment revocation.
+            is PhoneControlReply.Failure -> PhoneControlResult.Failure(reply.outcome)
+            is PhoneControlReply.Ended -> if (reply.periodId == periodId) PhoneControlResult.Value(Unit) else malformed()
+            else -> malformed()
+        }
     }
 
     /** Read only the exact current incarnation; callbacks cannot extend a locked or replaced period. */
@@ -719,6 +739,10 @@ internal class PhoneControlClient(
             record.grantRevision != request.grantRevision || record.periodId != request.periodId ||
             record.expectedRevision != request.expectedRevision) {
             return PhoneControlResult.Value(attempt)
+        }
+        if (request.interaction && record.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED,
+                PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) {
+            period.confirmInteraction(SystemClock.elapsedRealtime(), nowMs)
         }
         return PhoneControlResult.Value(PhoneActionAttempt(pending, null, record))
     }

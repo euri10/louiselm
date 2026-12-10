@@ -159,7 +159,7 @@ class PhoneQueueEndToEndTest {
             ReflectionHelpers.setField(activity, "client", client)
             ReflectionHelpers.setField(activity, "pendingActionsStore", store)
             drain()
-            buttons(R.string.phone_unlock).single().performClick()
+
             settle()
             assertEquals(2, requireNotNull(page().queue).entries.size)
             assertNotEquals(page().revision, requireNotNull(page().queue).revision)

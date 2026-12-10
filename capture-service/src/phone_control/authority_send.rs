@@ -3,7 +3,7 @@
 use std::{path::Path, time::Instant};
 
 use super::{
-    Authority, History, KeyRole, Proof, ReadPermit, Refusal, Request, elapsed_now, refusal,
+    Authority, History, KeyRole, Proof, ReadPermit, Refusal, Request, State, elapsed_now, refusal,
     require_paired, validate_proof_shape,
 };
 use crate::{PairingRegistry, phone_control::ActionIdentity};
@@ -98,6 +98,55 @@ impl Authority {
             role,
             role == KeyRole::Act && state.periods.contains_key(device),
         ))
+    }
+
+    pub(in crate::phone_control) fn validate_end(
+        &self,
+        device: &str,
+        grant_id: &str,
+        revision: u64,
+        period_id: &str,
+    ) -> Result<(), Refusal> {
+        let state = self.lock()?;
+        self.check_act_end(&state, device, grant_id, revision, period_id)
+    }
+
+    /// Remove only the exact Act lease after the caller has cut its native gates.
+    pub(in crate::phone_control) fn end_act_period(
+        &self,
+        device: &str,
+        grant_id: &str,
+        revision: u64,
+        period_id: &str,
+    ) -> Result<(), Refusal> {
+        let mut state = self.lock()?;
+        self.check_act_end(&state, device, grant_id, revision, period_id)?;
+        state.periods.remove(device);
+        Ok(())
+    }
+
+    fn check_act_end(
+        &self,
+        state: &State,
+        device: &str,
+        grant_id: &str,
+        revision: u64,
+        period_id: &str,
+    ) -> Result<(), Refusal> {
+        let grant = state.grants.get(device).ok_or(Refusal::Revoked)?;
+        grant.require_approved_scope()?;
+        if grant.grant_id != grant_id
+            || grant.grant_revision != revision
+            || grant.receiver_identity != self.receiver_identity
+        {
+            return Err(Refusal::Revoked);
+        }
+        let lease = state.periods.get(device).ok_or(Refusal::Unauthenticated)?;
+        if lease.public.period_id != period_id {
+            return Err(Refusal::Unauthenticated);
+        }
+        // Even an expired lease may have an earlier gate winner completing.
+        Ok(())
     }
 
     pub(in crate::phone_control) fn send_capable(

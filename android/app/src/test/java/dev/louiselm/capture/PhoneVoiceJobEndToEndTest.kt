@@ -85,7 +85,7 @@ class PhoneVoiceJobEndToEndTest {
             val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
             ReflectionHelpers.setField(activity, "voiceStore", PhoneVoiceStore(activity) { secret })
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             drain()
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
             views().filterIsInstance<Button>().single { it.isShown && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()

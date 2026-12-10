@@ -58,8 +58,7 @@ class PhoneControlBrowseEndToEndTest {
         try {
             screen.setup()
             drain()
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == activity.getString(R.string.phone_unlock) }.performClick()
+
             repeat(12) { drain() }
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_OTHER_SUBJECT"))
             val rows = views(activity.window.decorView).filterIsInstance<Button>()
@@ -127,8 +126,7 @@ class PhoneControlBrowseEndToEndTest {
             try {
                 reopened.setup()
                 drainRestored()
-                views(restored.window.decorView).filterIsInstance<Button>()
-                    .single { it.text.toString() == restored.getString(R.string.phone_unlock) }.performClick()
+
                 repeat(12) { drainRestored() }
                 views(restored.window.decorView).filterIsInstance<Button>()
                     .single { it.contentDescription?.toString().orEmpty() == secondRow }.performClick()

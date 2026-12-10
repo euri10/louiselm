@@ -152,6 +152,9 @@ struct ControllerEntry {
     gate_capable: bool,
     gate: Option<GateWitness>,
     used_gates: BTreeSet<String>,
+    // A consumed dispatch slot is not a settled native gate. Keep its identity
+    // until the exact owner result has been validated or the original socket cut.
+    pending_gates: BTreeSet<String>,
 }
 
 impl ControllerEntry {
@@ -174,6 +177,7 @@ impl ControllerEntry {
                 .map_err(|_| Refusal::Unavailable)?;
         }
         self.socket = None;
+        self.pending_gates.clear();
         Ok(())
     }
 }
@@ -918,6 +922,7 @@ impl ControllerRegistry {
                             gate_capable: false,
                             gate: None,
                             used_gates: BTreeSet::new(),
+                            pending_gates: BTreeSet::new(),
                         },
                     );
                     return Ok(id);
@@ -1029,6 +1034,7 @@ impl ControllerRegistry {
                 return Err(Refusal::Unavailable);
             }
             entry.used_gates.insert(gate_id.to_owned());
+            entry.pending_gates.insert(gate_id.to_owned());
             entry.gate = Some(GateWitness {
                 v: 2,
                 kind: "gate_use".into(),
@@ -1053,6 +1059,18 @@ impl ControllerRegistry {
             }
             Err(Refusal::Unavailable)
         }
+    }
+
+    /// The caller has validated the exact final owner result, not merely the
+    /// gate-use witness. Retain the one-use replay identity.
+    pub(super) fn settle_gate(&self, id: &str, gate_id: &str) -> Result<(), Refusal> {
+        let mut attached = self.attached.lock().map_err(|_| Refusal::Unavailable)?;
+        let entry = attached.get_mut(id).ok_or(Refusal::StaleSubject)?;
+        if !entry.used_gates.contains(gate_id) {
+            return Err(Refusal::Unavailable);
+        }
+        entry.pending_gates.remove(gate_id);
+        Ok(())
     }
 
     pub(super) fn cutoff<T>(
@@ -1108,7 +1126,15 @@ impl ControllerRegistry {
     ) -> Result<T, Refusal> {
         let cut = || {
             if existing()? {
-                self.cut_matching(|entry| entry.gate_capable)?;
+                // Registration is excluded by the same barrier. An idle write
+                // attachment has no old native gate to cut and can keep the
+                // exact reviewed controller/subject identity for inline proof.
+                self.cut_matching(|entry| {
+                    entry.gate_capable
+                        && (entry.gate.is_some()
+                            || !entry.pending_gates.is_empty()
+                            || (entry.sender.is_none() && entry.socket.is_some()))
+                })?;
             }
             Ok(())
         };
@@ -1978,6 +2004,8 @@ async fn dispatch_queued(
         });
     if result.is_err() {
         controllers.cut_controller(&controller_id)?;
+    } else {
+        controllers.settle_gate(&controller_id, &gate_id)?;
     }
     result
 }

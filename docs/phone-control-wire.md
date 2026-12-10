@@ -77,7 +77,7 @@ devices and require the operator to compare it and explicitly approve the exact
 two distinct keys, projects, configured Agents and four independent groups on the computer.
 No offer, submission, notification, or successful comparison is approval.
 
-All five HTTPS endpoints use POST with these exact request/response objects.
+All six HTTPS endpoints use POST with these exact request/response objects.
 Errors use the outcome object below. `expires_at_ms` is an informational Unix
 millisecond timestamp; the computer enforces expiry using its monotonic clock.
 
@@ -88,6 +88,7 @@ millisecond timestamp; the computer enforces expiry using its monotonic clock.
 | `/v1/phone-control/enrollment/status` | `{v,type:"enrollment_status",enrollment_id:hex16}` | `{v,type:"enrollment_granted",enrollment_id:hex16,grant_id:hex16,grant_revision:integer,enrolled_key_hash:hex32,read_key_hash:hex32,receiver_identity:hex32}` or `{v,type:"enrollment_pending",enrollment_id:hex16}` |
 | `/v1/phone-control/challenge` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer}` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer,receiver_identity:hex32,challenge_id:hex16,challenge:hex32,expires_at_ms:integer}` |
 | `/v1/phone-control/unlock` | `{v,type:"unlock",proof:Proof}` | `{v,type:"unlocked",grant_id:hex16,grant_revision:integer,period_id:hex16,idle_expires_at_ms:integer,absolute_expires_at_ms:integer,send_supported:boolean}` |
+| `/v1/phone-control/end` | `{v,type:"end",grant_id:hex16,grant_revision:integer,period_id:hex16}` | `{v,type:"ended",period_id:hex16}` |
 
 The paired receiver advertises Send availability on the authenticated unlock
 response for that authority period. Read-key proofs always return `false`.
@@ -96,8 +97,10 @@ grant, healthy bound evidence stores and a live registered write-capable
 controller. A missing value means availability is unknown; the phone refuses a
 new Send before reserving an identity. The signal is a snapshot, not action
 authority; each Send rechecks the grant, storage, controller and native gate.
-After an Act period replacement the receiver waits briefly for a fresh automatic
-registration before responding. A timeout reports `false`.
+If an Act replacement cuts an unsettled native gate, the receiver waits briefly
+for fresh automatic registration before responding. A timeout reports `false`.
+Idle write registrations retain their exact identity; a cut registration is not
+silently rebound to a new controller/subject.
 
 The approved grant is persisted with a nonzero revision and the exact enrolled
 act (`enrolled_key`) and read (`read_key`) keys and scope. A valid one-key
@@ -290,9 +293,22 @@ interaction may refresh only an unexpired period and never the absolute limit;
 its idle deadline starts at the interaction, not delayed response delivery.
 Both limits include computer suspend. An unavailable or inconsistent Linux
 boot clock refuses workspace authority instead of extending it.
-Locking the phone or process death destroys the working key; brief app switching
-does not reset either timer. Recheck revocation, scope and both deadlines before
-protected delivery and admission, serialized with their owning state changes.
+Screen-off discards read authority, not an established Act key. Act authority
+is process-only on the phone and ends on idle/absolute expiry, app process
+restart or explicit Lock actions. Only an admitted real interaction signed
+under an Act period renews its idle deadline; read-key traffic cannot renew it.
+
+The end endpoint authenticates the paired device, then checks its exact current
+grant, revision and Act period ID. It only relinquishes authority; it cannot sign
+or authorize an operation. Under the native generation barrier it cuts every
+unsettled gate (registered or dispatched without a validated final owner
+result), then removes the Act lease. Old, read-only or foreign period IDs cannot
+end a successor. Settled gate IDs remain replay-protected; failed cuts refuse
+confirmation. Read authority and idle controller attachments remain independent.
+The phone discards its key before requesting end; if delivery is unconfirmed,
+the original computer deadlines still bind. A gate that already won is not
+rolled back. Recheck revocation, scope and both deadlines before protected
+delivery and admission, serialized with their owning state changes.
 Already admitted work is not rolled back. The owner verifies the proof and
 request; an `unlocked` or `approved` Boolean from the receiver is not authority.
 

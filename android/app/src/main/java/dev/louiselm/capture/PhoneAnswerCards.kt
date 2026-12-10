@@ -261,7 +261,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 current.entries.filterIsInstance<PhoneControlEntry.Question>().filter { it.requestId == questions.first().requestId } == questions &&
                     answerableQuestions(questions, current)
             } != true ||
-            authority.period?.isActive(SystemClock.elapsedRealtime()) != true || authority.period?.readOnly == true ||
+            authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return false
         return relatedAnswers().none { action ->
             when (reconciliation.evidence[action.operationId]?.state) {
@@ -310,7 +310,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             runReview.showingPrepared || runReview.showingRuns || voice.showingVoice || runReview.linkedRunSession != null || sessionScreen.target != card.target ||
             page.revision != card.revision || page.currentInteractions?.let {
                 !it.incomplete && !card.plan.truncated && card.plan in it.entries
-            } != true || authority.period?.isActive(SystemClock.elapsedRealtime()) != true || authority.period?.readOnly == true ||
+            } != true || authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return false
         return relatedAnswers().none { action ->
             when (reconciliation.evidence[action.operationId]?.state) {
@@ -339,20 +339,17 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             activity.render(R.string.phone_unavailable)
             return
         }
-        answerNoticeTarget = requested
-        answerNotice = R.string.phone_answer_checking
-        reconciliation.invalidateAvailability()
-        authority.task({ maySend ->
-            activity.client.answerInteraction(current, requested, revision, sequence, response, activity.pendingActionsStore,
+        authority.actTask({ act, maySend ->
+            activity.client.answerInteraction(act, requested, revision, sequence, response, activity.pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
         }, { outcome ->
-            if (!activity.foreground) return@task
+            if (!activity.foreground) return@actTask
             if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(outcome)
-                return@task
+                return@actTask
             }
             answerNotice = when (outcome) {
                 PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
@@ -361,9 +358,13 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             }
             activity.render()
             reconciliation.scheduleReconciliation(0)
+        }, before = {
+            answerNoticeTarget = requested
+            answerNotice = R.string.phone_answer_checking
+            reconciliation.invalidateAvailability()
         }) { attempt, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberPending(attempt.pending)
             answerNotice = when (attempt.outcome) {
                 null -> R.string.phone_answer_checking
@@ -374,7 +375,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(requireNotNull(attempt.outcome))
-                return@task
+                return@actTask
             }
             activity.render()
             reconciliation.scheduleReconciliation(0)
@@ -387,7 +388,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             runReview.showingPrepared || runReview.showingRuns || voice.showingVoice || runReview.linkedRunSession != null || sessionScreen.target != card.target ||
             page.revision != card.revision || page.currentPermission != card.permission ||
             card.permission.incomplete || card.permission.options.size !in 1..50 ||
-            authority.period?.isActive(SystemClock.elapsedRealtime()) != true || authority.period?.readOnly == true ||
+            authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return false
         return relatedAnswers().none { action ->
             when (reconciliation.evidence[action.operationId]?.state) {
@@ -407,20 +408,17 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
         }?.plus(1) ?: return
         val pairing = PairingStore(activity.applicationContext)
-        answerNoticeTarget = requested
-        answerNotice = R.string.phone_answer_checking
-        reconciliation.invalidateAvailability()
-        authority.task({ maySend ->
-            activity.client.answerQuestion(current, requested, revision, revision, option, activity.pendingActionsStore,
+        authority.actTask({ act, maySend ->
+            activity.client.answerQuestion(act, requested, revision, revision, option, activity.pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && pairing.binding() != null && current.isActive(SystemClock.elapsedRealtime())
             }
         }, { outcome ->
-            if (!activity.foreground) return@task
+            if (!activity.foreground) return@actTask
             if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(outcome)
-                return@task
+                return@actTask
             }
             answerNotice = when (outcome) {
                 PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
@@ -429,9 +427,13 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             }
             activity.render()
             reconciliation.scheduleReconciliation(0)
+        }, before = {
+            answerNoticeTarget = requested
+            answerNotice = R.string.phone_answer_checking
+            reconciliation.invalidateAvailability()
         }) { attempt, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!activity.foreground || authority.period !== current || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberPending(attempt.pending)
             answerNotice = when (attempt.outcome) {
                 null -> R.string.phone_answer_checking

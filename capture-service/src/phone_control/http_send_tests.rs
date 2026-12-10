@@ -1117,6 +1117,30 @@ async fn unlock_advertises_only_a_live_registered_controller_and_reconnects() {
     .await;
     assert_eq!(replay["code"], "unauthenticated");
     assert!(service.controllers.contains(&first_id));
+    // Replacing an Act period before any gate is outstanding leaves the
+    // previously reviewed exact controller registered.
+    let (_, challenge) = post(
+        app.clone(),
+        "/v1/phone-control/challenge",
+        &phone.credential,
+        &challenge_request,
+    )
+    .await;
+    let (_, result) = post(
+        app.clone(),
+        "/v1/phone-control/unlock",
+        &phone.credential,
+        &signed_unlock(&fixture, &challenge).to_string(),
+    )
+    .await;
+    assert_eq!(result["send_supported"], true);
+    assert!(service.controllers.contains(&first_id));
+
+    // An unsettled registration still needs the same proactive cutoff.
+    service
+        .controllers
+        .register_gate(&first_id, &"31".repeat(16), &"32".repeat(16), |_, _| Ok(()))
+        .unwrap();
     let (_, challenge) = post(
         app.clone(),
         "/v1/phone-control/challenge",
@@ -1142,6 +1166,17 @@ async fn unlock_advertises_only_a_live_registered_controller_and_reconnects() {
     let (_, result) = pending.await.unwrap();
     assert_eq!(result["send_supported"], true);
     assert_ne!(first_id, second_id);
+    let (_, ended) = post(
+        app,
+        "/v1/phone-control/end",
+        &phone.credential,
+        &json!({"v":1,"type":"end","grant_id":grant.grant_id,"grant_revision":grant.grant_revision,
+            "period_id": result["period_id"]})
+        .to_string(),
+    )
+    .await;
+    assert_eq!(ended["type"], "ended");
+    assert!(service.controllers.contains(&second_id));
     server_task.abort();
 }
 

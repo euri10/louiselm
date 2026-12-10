@@ -60,7 +60,7 @@ class PhoneSelectionEndToEndTest {
         try {
             screen.setup()
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             repeat(12) { drain() }
             assertTrue(text().contains(activity.getString(R.string.phone_no_sessions)))
             button("Session choices").performClick()
@@ -99,7 +99,8 @@ class PhoneSelectionEndToEndTest {
             button("Neovim 1").performClick()
             repeat(3) { drain() }
             assertTrue(text().contains(project.path))
-            button(activity.getString(R.string.phone_lock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+            shadowOf(Looper.getMainLooper()).idle()
             assertFalse(text().contains(project.path))
         } finally {
             if (moved.exists()) assertTrue(moved.renameTo(project))

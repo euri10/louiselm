@@ -187,7 +187,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
             })
             activity.conversation.addView(Button(activity).apply {
                 setText(R.string.phone_selection_create)
-                isEnabled = !activity.busy && !unresolved && reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && authority.period?.sendSupported == true
+                isEnabled = !activity.busy && !unresolved && reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && authority.canRequestSessionActions
                 setOnClickListener { createSelectedSession(page.controllerId, selectedProject, selectedAgent) }
             })
         }
@@ -200,18 +200,18 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
     private fun createSelectedSession(controller: String, project: PhoneSelectionProject, agent: String) {
         val current = authority.period ?: return
         val binding = PairingStore(activity.applicationContext).binding() ?: run { activity.lockWorkspace(); return }
-        reconciliation.reconciliationLoaded = false
-        authority.task({ maySend -> activity.client.createSession(current, controller, project.id, agent, activity.pendingActionsStore, SystemClock.elapsedRealtime()) {
+        authority.actTask({ act, maySend -> activity.client.createSession(act, controller, project.id, agent, activity.pendingActionsStore, SystemClock.elapsedRealtime()) {
             activity.foreground && maySend() && PairingStore(activity.applicationContext).binding() == binding && current.isActive(SystemClock.elapsedRealtime())
-        } }, { outcome -> if (activity.foreground) { activity.showFailure(outcome); reconciliation.scheduleReconciliation(0) } }) { attempt, _ ->
+        } }, { outcome -> if (activity.foreground) { activity.showFailure(outcome); reconciliation.scheduleReconciliation(0) } },
+            before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || PairingStore(activity.applicationContext).binding() != binding ||
-                !current.isActive(SystemClock.elapsedRealtime())) return@task
+                !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberAttempt(attempt)
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(requireNotNull(attempt.outcome))
-                return@task
+                return@actTask
             }
             if (attempt.record?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED)) {
                 openCreatedSession(attempt.pending, project, agent)

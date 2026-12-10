@@ -86,7 +86,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         if (!activity.foreground || activity.busy || offline.showingOffline || composer.showingDrafts || sessionSelection.showingSelection || actionHistory.showingActionHistory ||
             runReview.showingPrepared || runReview.showingRuns || voice.showingVoice || runReview.linkedRunSession != null || sessionScreen.target != card.target ||
             page.revision != card.revision || (page.stopTurnId != card.turnId && pending?.targetTurnId != card.turnId) ||
-            authority.period?.isActive(SystemClock.elapsedRealtime()) != true || authority.period?.sendSupported != true ||
+            authority.period?.isActive(SystemClock.elapsedRealtime()) != true || !authority.canRequestSessionActions ||
             !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return false
         val digest = stopDigest(card.turnId)
         return relatedStops().none { action ->
@@ -148,9 +148,9 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         if (authority.period !== current || !stopAvailable(card) || !stopAndSendButton.isEnabled) return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: return
-        reconciliation.reconciliationLoaded = false
         // A transient pause may delay the reply; retaining its identity is not dispatch authority.
         fun remember(attempt: PhoneActionAttempt): Boolean {
+            val act = authority.actPeriod?.takeIf { it.periodId == attempt.pending.periodId } ?: return false
             if (activity.isDestroyed || activity.isFinishing || !activity.deviceUsable() || authority.period !== current || sessionScreen.target != card.target ||
                 pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime()) ||
                 attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) return false
@@ -161,20 +161,20 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             if (known == null) attempt.record?.let(reconciliation::rememberRecord)
             if (attempt.record?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED) ||
                 attempt.record == null && attempt.outcome == PhoneControlOutcome.UNAVAILABLE) {
-                replacementFlight = PhoneReplacementFlight(card.target, card.turnId, attempt.pending.operationId, current)
+                replacementFlight = PhoneReplacementFlight(card.target, card.turnId, attempt.pending.operationId, act)
             }
             if (attempt.record?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED)) {
                 composer.noteSendOutcome(R.string.phone_send_unknown)
             }
             return true
         }
-        authority.task({ maySend ->
-            activity.client.stopAndSend(current, card.target, card.revision, card.turnId, text, activity.pendingActionsStore,
+        authority.actTask({ act, maySend ->
+            activity.client.stopAndSend(act, card.target, card.revision, card.turnId, text, activity.pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
         }, { outcome ->
-            if (!activity.foreground) return@task
+            if (!activity.foreground) return@actTask
             if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(outcome)
@@ -187,16 +187,16 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
                 reconciliation.scheduleReconciliation(0)
                 sessionScreen.scheduleRefresh()
             }
-        }) { attempt, _ ->
+        }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 if (activity.foreground && authority.period === current && pairing.binding() == binding) {
                     activity.lockWorkspace()
                     activity.showFailure(requireNotNull(attempt.outcome))
                 }
-                return@task
+                return@actTask
             }
-            if (!remember(attempt) || !activity.foreground) return@task
+            if (!remember(attempt) || !activity.foreground) return@actTask
             activity.render()
             reconciliation.scheduleReconciliation(0)
             sessionScreen.scheduleRefresh()
@@ -205,8 +205,8 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
 
     fun maybeDispatchReplacement(page: PhoneControlReply.SessionPage) {
         val flight = replacementFlight ?: return
-        val current = authority.period
-        if (!activity.foreground || current !== flight.period || sessionScreen.target != flight.target || !flight.period.isActive(SystemClock.elapsedRealtime())) {
+        val current = authority.period ?: return
+        if (!activity.foreground || authority.actPeriod !== flight.period || sessionScreen.target != flight.target || !flight.period.isActive(SystemClock.elapsedRealtime())) {
             replacementFlight = null
             return
         }
@@ -242,7 +242,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             reconciliation.scheduleReconciliation(0)
         }) { attempt, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== flight.period || pairing.binding() != binding || !flight.period.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!activity.foreground || authority.period !== current || authority.actPeriod !== flight.period || pairing.binding() != binding || !flight.period.isActive(SystemClock.elapsedRealtime())) return@task
             reconciliation.rememberAttempt(attempt)
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
@@ -272,14 +272,13 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: return
-        reconciliation.reconciliationLoaded = false
-        authority.task({ maySend ->
-            activity.client.stopTurn(current, card.target, card.revision, card.turnId, activity.pendingActionsStore,
+        authority.actTask({ act, maySend ->
+            activity.client.stopTurn(act, card.target, card.revision, card.turnId, activity.pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
         }, { outcome ->
-            if (!activity.foreground) return@task
+            if (!activity.foreground) return@actTask
             if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(outcome)
@@ -287,9 +286,9 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
                 activity.render()
                 reconciliation.scheduleReconciliation(0)
             }
-        }) { attempt, _ ->
+        }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberAttempt(attempt)
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()

@@ -81,18 +81,18 @@ class PhoneSendAvailabilityEndToEndTest {
                 screen.setup()
                 ReflectionHelpers.setField(activity, "pendingActionsStore", store)
                 drain()
-                val onlineUnlock = views(activity.window.decorView).filterIsInstance<Button>()
-                    .single { it.text.toString() == activity.getString(R.string.phone_unlock) }
                 if (offlineDraft) {
+                    repeat(10) { drain() }
+                    views(activity.window.decorView).filterIsInstance<Button>()
+                        .singleOrNull { it.isShown && it.text.toString() == activity.getString(R.string.phone_tools_more) }?.performClick()
                     views(activity.window.decorView).filterIsInstance<Button>()
                         .single { it.text.toString() == activity.getString(R.string.phone_draft_list) }.performClick()
                     repeat(10) { drain() }
-                    assertTrue(onlineUnlock.isShown)
                     views(activity.window.decorView).filterIsInstance<Button>()
                         .single { it.text.toString().contains(controller) && it.text.toString().contains(subject) }.performClick()
                     drain()
                 } else {
-                    onlineUnlock.performClick()
+                    arrangeFixtureAct(activity, ::drain)
                     repeat(10) { drain() }
                     assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
                         .any { it.text.toString().contains("fixture request") })

@@ -84,7 +84,7 @@ class PhoneSettingWriteEndToEndTest {
             ReflectionHelpers.setField(activity, "client", PhoneControlClient(app, transport = transport))
             ReflectionHelpers.setField(activity, "pendingActionsStore", store)
             drain()
-            button(R.string.phone_unlock).performClick()
+
             drain()
             assertTrue(text().contains("Model: Model A"))
             button(R.string.phone_setting_change).performClick()

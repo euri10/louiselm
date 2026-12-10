@@ -238,7 +238,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         sendButton = Button(activity).apply {
             text = activity.getString(R.string.phone_send)
             setOnClickListener {
-                if (authority.period?.sendSupported == true) activity.withNetwork { sendPrompt() } else sendPrompt()
+                if (authority.canRequestSessionActions) activity.withNetwork { sendPrompt() } else sendPrompt()
             }
         }
         add(sendButton)
@@ -310,7 +310,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             sendNotice in setOf(R.string.phone_send_pending, R.string.phone_send_unknown, R.string.phone_send_unsupported) -> R.string.phone_send_ready
             else -> sendNotice ?: if (saved) R.string.phone_draft_saved else R.string.phone_send_ready
         })
-        sendButton.isEnabled = saved && unlocked && authority.period?.readOnly != true && draftAvailable &&
+        sendButton.isEnabled = saved && unlocked && draftAvailable &&
             !showingDrafts && !activity.busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
             reconciliation.reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
             !settingControls.settingBlocked() &&
@@ -762,36 +762,35 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val source = snapshot.source
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: return
-        reconciliation.reconciliationLoaded = false
-        authority.task({ maySend ->
+        authority.actTask({ act, maySend ->
             offlineResult {
                 val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                 val draftRevision = activity.draftStore.revision(snapshot, secret) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                 val submitted = PhoneSubmittedDraft(activity.draftStore.id(source), draftRevision)
-                activity.client.sendPrompt(current, requested, revision, text, activity.pendingActionsStore, SystemClock.elapsedRealtime(), submitted) {
+                activity.client.sendPrompt(act, requested, revision, text, activity.pendingActionsStore, SystemClock.elapsedRealtime(), submitted) {
                     activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
                         local.isAvailable()
                 }
             }
         }, { outcome ->
-            if (!activity.foreground) return@task
+            if (!activity.foreground) return@actTask
             if (outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED ||
                 outcome == PhoneControlOutcome.EXPIRED) {
                 activity.lockWorkspace()
                 activity.showFailure(outcome)
-                return@task
+                return@actTask
             }
             sendNotice = if (outcome == PhoneControlOutcome.UNSUPPORTED) R.string.phone_unsupported else R.string.phone_send_unavailable
-            if (current.sendSupported != true) {
+            if (authority.actPeriod?.sendSupported != true) {
                 reconciliation.reconciliationLoaded = true
                 activity.render()
-                return@task
+                return@actTask
             }
             activity.render()
             reconciliation.scheduleReconciliation(0)
-        }) { attempt, _ ->
+        }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberPending(attempt.pending)
             sendNotice = when (attempt.outcome) {
                 PhoneControlOutcome.UNSUPPORTED -> R.string.phone_send_unsupported
@@ -802,7 +801,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 attempt.outcome == PhoneControlOutcome.EXPIRED) {
                 activity.lockWorkspace()
                 activity.showFailure(attempt.outcome)
-                return@task
+                return@actTask
             }
             activity.render()
             reconciliation.scheduleReconciliation(0)

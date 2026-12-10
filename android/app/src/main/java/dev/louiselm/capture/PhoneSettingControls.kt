@@ -69,7 +69,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         !composer.showingDrafts && !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice &&
         runReview.linkedRunSession == null && sessionScreen.target == card.target && sessionScreen.sessionPage?.revision == card.revision &&
         sessionScreen.sessionPage?.status == "ready" && authority.period?.isActive(SystemClock.elapsedRealtime()) == true &&
-        authority.period?.sendSupported == true && reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && !settingBlocked()
+        authority.canRequestSessionActions && reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && !settingBlocked()
 
     fun updateSettingControl() {
         val settings = sessionScreen.sessionPage?.settings
@@ -96,7 +96,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
     fun settingStatus(): Int {
         val related = relatedSettings()
         return when {
-            authority.period?.sendSupported != true -> R.string.phone_setting_read_only
+            !authority.canRequestSessionActions -> R.string.phone_setting_read_only
             related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reconciliation.reviewed } -> R.string.phone_setting_review
             related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REJECTED } -> R.string.phone_setting_rejected
             related.any { reconciliation.evidence[it.operationId]?.state !in
@@ -182,23 +182,22 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: run { activity.lockWorkspace(); return }
-        reconciliation.invalidateAvailability()
-        authority.task({ maySend ->
-            activity.client.changeSetting(current, card.target, card.revision, option, choice, activity.pendingActionsStore,
+        authority.actTask({ act, maySend ->
+            activity.client.changeSetting(act, card.target, card.revision, option, choice, activity.pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
         }, { outcome ->
             if (activity.foreground) activity.showFailure(outcome)
             reconciliation.scheduleReconciliation(0)
-        }) { attempt, _ ->
+        }, before = { reconciliation.invalidateAvailability() }) { attempt, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberAttempt(attempt)
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(requireNotNull(attempt.outcome))
-                return@task
+                return@actTask
             }
             activity.render()
             reconciliation.scheduleReconciliation(0)

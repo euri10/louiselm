@@ -260,8 +260,11 @@ Session creation/loading options when an operation needs no supplied servers.
   manage transcription. The source-built Android companion records offline,
   uploads later to a paired private receiver, and shows Attention. With a
   two-key phone-control enrollment, an unlocked phone reads authorized Sessions
-  without a LouiseLM prompt; acting requires a separate fingerprint-opened
-  Act period. Existing one-key grants require re-enrollment.
+  without a LouiseLM prompt. The first acting operation opens a fingerprint-
+  or PIN-authenticated Act period inline; cancellation sends nothing. It
+  survives screen-off until its five-minute idle or one-hour absolute limit,
+  app process restart, or **Lock actions**. Existing one-key grants require
+  re-enrollment.
 - **Build on the headless API.** The same Agent configuration, Session
   lifecycle, permission policies, and typed events are available without the
   chat buffer.

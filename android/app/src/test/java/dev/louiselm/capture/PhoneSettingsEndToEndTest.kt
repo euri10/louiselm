@@ -65,7 +65,7 @@ class PhoneSettingsEndToEndTest {
         try {
             screen.setup()
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             repeat(12) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")))
             assertTrue(visible("Model: Model A"))
@@ -110,9 +110,11 @@ class PhoneSettingsEndToEndTest {
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_QUEUE_SUBJECT")))
             assertTrue(visible("Waiting 1: Desktop second"))
-            button(activity.getString(R.string.phone_lock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+            shadowOf(Looper.getMainLooper()).idle()
             assertFalse(visible("Waiting 1: Desktop second"))
-            button(activity.getString(R.string.phone_unlock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+
             repeat(12) { drain() }
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }

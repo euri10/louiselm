@@ -143,7 +143,7 @@ class PhoneSendUpgradeEndToEndTest {
 
         // The current client refuses before reservation or a Send POST.
         screen { activity, drain, controls ->
-            button(activity, controls, R.string.phone_unlock).performClick(); drain()
+            arrangeFixtureAct(activity, drain); drain()
             assertEquals(false, support.last())
             select(controls, "Phone Send target"); drain()
             val input = controls().filterIsInstance<EditText>().single()
@@ -163,7 +163,7 @@ class PhoneSendUpgradeEndToEndTest {
             button(activity, controls, R.string.phone_sessions).performClick(); drain()
             select(controls, "Second phone Session"); drain()
             controls().filterIsInstance<EditText>().single().setText(oldText); drain()
-            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
+            val period = requireNotNull(activity.authority.actPeriod)
             val revision = ReflectionHelpers.getField<PhoneControlReply.SessionPage>(activity.sessionScreen, "sessionPage").revision
             val worker = Executors.newSingleThreadExecutor()
             try {
@@ -187,7 +187,7 @@ class PhoneSendUpgradeEndToEndTest {
         assertEquals(oldIds.toSet(), original.map { it.operationId }.toSet())
         val originalBytes = snapshot.readBytes().toList()
         screen { activity, drain, controls ->
-            button(activity, controls, R.string.phone_unlock).performClick(); drain()
+            arrangeFixtureAct(activity, drain); drain()
             select(controls, "Second phone Session"); drain()
             val oldInput = controls().filterIsInstance<EditText>().single()
             assertEquals(oldText, oldInput.text.toString())
@@ -230,7 +230,7 @@ class PhoneSendUpgradeEndToEndTest {
             assertEquals(text, savedText)
         }
         screen { activity, drain, controls ->
-            button(activity, controls, R.string.phone_unlock).performClick(); drain()
+            arrangeFixtureAct(activity, drain); drain()
             assertEquals(true, support.last())
             assertEquals(oldIds.toSet(), unavailableHistory)
             select(controls, "Phone Send target"); drain()

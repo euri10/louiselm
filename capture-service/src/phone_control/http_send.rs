@@ -340,6 +340,9 @@ async fn commit_owner(
         .await
         .and_then(|bytes| owner_outcome(&bytes, &request.operation_id, request.action));
     if let Ok(outcome) = outcome {
+        state
+            .controllers
+            .settle_gate(&request.controller_id, &gate_id)?;
         return Ok(outcome);
     }
     cut(state, &request.controller_id)?;

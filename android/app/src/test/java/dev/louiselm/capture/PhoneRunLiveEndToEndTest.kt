@@ -60,7 +60,7 @@ class PhoneRunLiveEndToEndTest {
         try {
             screen.setup()
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             repeat(8) { drain() }
             button(activity.getString(R.string.phone_tools_more)).performClick()
             button(activity.getString(R.string.phone_runs)).performClick()
@@ -112,7 +112,7 @@ class PhoneRunLiveEndToEndTest {
         try {
             screen.setup()
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             repeat(8) { drain() }
             var text = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
             assertTrue(text, text.contains("saved before"))

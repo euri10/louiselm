@@ -34,6 +34,7 @@ internal sealed class PhoneControlReply {
     ) : PhoneControlReply()
     data class SessionSettings(val controllerId: String, val subjectId: String, val operationId: String,
         val revision: Long, val options: List<PhoneSettingChoice>, val turn: PhoneTurnSettings? = null) : PhoneControlReply()
+    data class Ended(val periodId: String) : PhoneControlReply()
     data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
         val sessions: List<PhoneControlSessionSummary>, val nextAfter: String) : PhoneControlReply()
@@ -436,6 +437,10 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 val absolute = number("absolute_expires_at_ms")
                 require(idle <= absolute)
                 PhoneControlReply.Unlocked(hex("grant_id", 16), revision, hex("period_id", 16), idle, absolute, sendSupported)
+            }
+            "ended" -> {
+                keys("period_id")
+                PhoneControlReply.Ended(hex("period_id", 16))
             }
             "session_settings" -> {
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "options")

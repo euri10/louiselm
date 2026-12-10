@@ -143,7 +143,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     private fun queueAvailable(): Boolean = activity.foreground && !activity.busy && !offline.showingOffline && !composer.showingDrafts &&
         !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice &&
         runReview.linkedRunSession == null && sessionScreen.target != null && sessionScreen.sessionPage?.queue?.uncertain == false &&
-        authority.period?.isActive(SystemClock.elapsedRealtime()) == true && authority.period?.sendSupported == true &&
+        authority.period?.isActive(SystemClock.elapsedRealtime()) == true && authority.canRequestSessionActions &&
         reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && !queueBlocked()
 
     fun updateQueueControls() {
@@ -172,9 +172,8 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         }
         val current = authority.period ?: return
         val binding = PairingStore(activity.applicationContext).binding() ?: return
-        reconciliation.reconciliationLoaded = false
-        authority.task({ maySend ->
-            activity.client.queueAction(current, requested, revision, action, entry?.id ?: "00".repeat(16), position, text,
+        authority.actTask({ act, maySend ->
+            activity.client.queueAction(act, requested, revision, action, entry?.id ?: "00".repeat(16), position, text,
                 activity.pendingActionsStore, SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && PairingStore(activity.applicationContext).binding() == binding &&
                     current.isActive(SystemClock.elapsedRealtime())
@@ -184,9 +183,9 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
                 activity.showFailure(outcome)
                 reconciliation.scheduleReconciliation(0)
             }
-        }) { attempt, _ ->
+        }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!activity.foreground || authority.period !== current || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberAttempt(attempt)
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()

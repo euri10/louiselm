@@ -276,9 +276,12 @@ as the receiver. When you approve enrollment on the computer, include
 the phone to use.
 
 Approve both keys once. With the phone unlocked, open **Phone control** to read
-authorized Sessions without a LouiseLM prompt. Use **Unlock actions** to open
-the Act period before acting; choose a ready Session, review the message and tap
-**Send**. The same approval covers current and future Sessions in the approved
+authorized Sessions without a LouiseLM prompt. Choose a ready Session, review a
+message and tap **Send**. The first acting request asks for a strong biometric
+or device credential inline before reserving an identity. **Lock actions**
+discards the phone's Act key and asks the receiver to end that exact period
+under the native gate cutoff; idle write registrations and read authority
+remain available. The same approval covers current and future Sessions in the approved
 scope, including after ordinary receiver and editor restarts. When the Act
 period ends, acting requires another authentication; read authority does not. Each Agent keeps its configured permission policy.
 

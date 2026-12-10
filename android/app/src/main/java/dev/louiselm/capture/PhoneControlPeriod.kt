@@ -3,7 +3,7 @@ package dev.louiselm.capture
 import java.security.PrivateKey
 import java.security.Signature
 
-/** Process-only authority from either enrolled key. The owning screen must discard it on lock or destruction. */
+/** Process-only authority from one enrolled key; the read and Act owners have independent lifetimes. */
 internal class PhoneControlPeriod(
     val grant: PhoneControlGrant,
     val periodId: String,
@@ -28,9 +28,9 @@ internal class PhoneControlPeriod(
 
     /** Call only after an actual user interaction was accepted, never for background traffic. */
     @Synchronized
-    fun confirmInteraction(nowMs: Long): Boolean {
-        if (!isActive(nowMs)) return false
-        idleDeadline = minOf(nowMs + 300_000L, absoluteDeadline)
+    fun confirmInteraction(nowMs: Long, startedMs: Long = nowMs): Boolean {
+        if (!isActive(nowMs) || startedMs < startedAtMs || startedMs > nowMs) return false
+        idleDeadline = maxOf(idleDeadline, minOf(startedMs + 300_000L, absoluteDeadline))
         return true
     }
 

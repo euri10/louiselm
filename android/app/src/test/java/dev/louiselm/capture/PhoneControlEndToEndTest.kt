@@ -83,6 +83,17 @@ class EndToEndAuthenticatorFixture {
     }
 }
 
+/** Arrange an already-open Act period for an existing admission/race fixture.
+ * The focused PhoneActActivityTest exercises the first-action UI itself. */
+internal fun arrangeFixtureAct(activity: PhoneControlActivity, drain: () -> Unit) {
+    repeat(10) { drain() }
+    val read = activity.authority.period ?: return
+    if (activity.authority.actPeriod == null) {
+        activity.authority.withAct(read) {}
+        repeat(10) { drain() }
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class, EndToEndAuthenticatorFixture::class,
     PhoneScreenLocalKeyFixture::class],
@@ -128,9 +139,6 @@ class PhoneControlEndToEndTest {
         try {
             phone.setup()
             drain(phoneExecutor)
-            val unlock = views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == phoneActivity.getString(R.string.phone_unlock) }
-            unlock.performClick()
             repeat(8) { drain(phoneExecutor) }
             if (System.getenv("LOUISELM_E2E_STALE") == "1") {
                 assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()

@@ -94,7 +94,7 @@ class PhoneCreateEndToEndTest {
             ReflectionHelpers.setField(activity, "client", client)
             ReflectionHelpers.setField(activity, "pendingActionsStore", pendingStore)
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             drain()
             assertTrue(text().contains(activity.getString(R.string.phone_no_sessions)))
             button(activity.getString(R.string.phone_selection)).performClick()

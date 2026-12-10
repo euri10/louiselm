@@ -415,11 +415,11 @@ class PhoneControlActivity : Activity() {
         stopControls.updateStopAndSendControl()
         settingControls.updateSettingControl()
         queueControls.updateQueueControls()
-        authority.renderEnrollment(unlocked)
+        authority.renderEnrollment()
         composer.renderDraftTool(draftAvailable)
         voice.renderVoiceControls(unlocked, draftAvailable, showComposer)
         offline.renderOfflineControls(unlocked, offlineAvailable)
-        authority.renderLockControl(unlocked)
+        authority.renderLockControl()
         val returnFromLocal = canOpenSessions() && (offline.showingOffline || composer.showingDrafts)
         sessionsButton.visibility = if (returnFromLocal || unlocked && (sessionScreen.target != null || sessionSelection.showingSelection ||
                 actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts ||
@@ -559,13 +559,13 @@ class PhoneControlActivity : Activity() {
         }
     }
 
-    internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false) {
+    internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false, preserveAct: Boolean = screenOff) {
         attention.clearRecordedPage()
         generation.incrementAndGet()
         stopControls.clearReplacement()
         queueControls.clearEdit()
         pendingNetworkAction = null
-        authority.clearAuthority()
+        authority.clearAuthority(preserveAct)
         offline.closeOfflineKey()
         composer.clearDrafts()
         if (!screenOff) {

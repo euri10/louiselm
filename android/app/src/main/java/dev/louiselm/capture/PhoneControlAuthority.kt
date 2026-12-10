@@ -4,6 +4,7 @@ import android.os.CancellationSignal
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
+import android.widget.TextView
 import java.security.GeneralSecurityException
 import java.util.concurrent.atomic.AtomicReference
 
@@ -11,13 +12,12 @@ private data class PendingPreparation(val token: Long, val value: PreparedPhoneC
 private data class PendingPeriod(val token: Long, val value: PhoneControlPeriod)
 
 /**
- * Owns the screen's online period, enrollment and biometric challenge.
+ * Owns the screen's read lease, enrollment and inline Act proof.
  * Submits work to the Activity's shared executor; all completions retain its generation fence.
  */
 internal class PhoneControlAuthority(private val activity: PhoneControlActivity) {
     private val attention get() = activity.attention
     private val composer get() = activity.composer
-    private val localData get() = activity.localData
     private val offline get() = activity.offline
     private val queueControls get() = activity.queueControls
     private val reconciliation get() = activity.reconciliation
@@ -30,7 +30,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     private val pendingPeriod = AtomicReference<PendingPeriod?>()
     private lateinit var enableButton: Button
     private lateinit var checkButton: Button
-    private lateinit var unlockButton: Button
+    private lateinit var actStatusView: TextView
     private lateinit var lockButton: Button
     var currentStatus: PhoneControlStatus = PhoneControlStatus.Disabled
         private set
@@ -38,16 +38,47 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         private set
     private var preparedUnlock: PreparedPhoneControlUnlock? = null
     private var cancellation: CancellationSignal? = null
+    private var endUnconfirmed = false
+    private var openingAct = false
+    private var proofSubmitted = false
+    private var openingToken: Long? = null
+    private val openingTimeout = Runnable { if (openingAct) failOpening(R.string.phone_auth_timed_out) }
+    private val actState get() = (activity.application as CaptureApplication).phoneAct
+    val actPeriod: PhoneControlPeriod?
+        get() = actState.current()?.takeIf { it.grant == (currentStatus as? PhoneControlStatus.Granted)?.value }
+    // A read proof does not advertise acting support. Check that on the inline Act proof.
+    val canRequestSessionActions: Boolean get() = actPeriod == null || actPeriod?.sendSupported == true
+    private val actTick = Runnable { if (activity.foreground) activity.render(preserveStatus = true) }
     private val expiryCheck = Runnable { scheduleExpiry() }
 
-    fun clearAuthority() {
+    /** Device lock drops read authority and any unfinished proof, not an established Act period. */
+    fun clearAuthority(preserveAct: Boolean = true) {
+        cancelOpening()
+        lockPeriod()
+        if (!preserveAct) actState.lock()
+    }
+
+    private fun cancelOpening() {
+        openingAct = false
+        proofSubmitted = false
+        openingToken = null
+        activity.handler.removeCallbacks(openingTimeout)
         pendingPreparation.getAndSet(null)?.value?.discard()
-        pendingPeriod.getAndSet(null)?.value?.lock()
+        pendingPeriod.getAndSet(null)?.value?.let(::discardOpened)
         preparedUnlock?.discard()
         preparedUnlock = null
-        cancellation?.cancel()
+        val prompt = cancellation
         cancellation = null
-        lockPeriod()
+        prompt?.cancel()
+    }
+
+    private fun discardOpened(opened: PhoneControlPeriod) {
+        opened.lock()
+        if (!opened.readOnly && !activity.networkExecutor.isShutdown) {
+            // Best-effort cleanup of a proof completed after its callback became stale.
+            // The key is already gone and the computer's original deadlines remain binding.
+            activity.networkExecutor.execute { activity.client.endAct(opened.grant, opened.periodId) }
+        }
     }
 
     fun lockPeriod() {
@@ -56,12 +87,14 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     }
 
     fun markDisabled() {
+        actState.lock()
         currentStatus = PhoneControlStatus.Disabled
     }
 
     fun initializeStatus() {
         task({ activity.client.status() }) { status, _ ->
             currentStatus = status
+            if (actState.current()?.grant != (status as? PhoneControlStatus.Granted)?.value) actState.lock()
             activity.busy = false
             activity.render(if (attention.invalidTarget()) R.string.phone_stale else null)
             if (!attention.invalidTarget()) openReadIfNeeded()
@@ -98,44 +131,77 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
             setOnClickListener { activity.withNetwork { checkEnrollment() } }
         }
         add(checkButton)
-        unlockButton = Button(activity).apply {
-            text = activity.getString(R.string.phone_unlock)
-            setOnClickListener { activity.withNetwork { prepareUnlock() } }
-        }
-        add(unlockButton)
+        actStatusView = TextView(activity).apply { textSize = 18f }
+        add(actStatusView)
     }
 
     fun addLockControl(addBarButton: (Button) -> Unit) {
-        lockButton = Button(activity).apply { text = activity.getString(R.string.phone_lock); setOnClickListener { activity.lockWorkspace() } }
+        lockButton = Button(activity).apply {
+            setText(R.string.phone_lock)
+            setOnClickListener { lockActions() }
+        }
         addBarButton(lockButton)
     }
 
     fun renderAuthorityStatus(message: Int?, preserveStatus: Boolean) {
-        if (!preserveStatus) activity.statusView.text = when {
-            message != null -> activity.getString(message)
-            activity.busy -> activity.getString(R.string.phone_busy)
-            period?.isActive(SystemClock.elapsedRealtime()) == true ->
-                activity.getString(if (period?.readOnly == true) R.string.phone_read_unlocked else R.string.phone_unlocked)
-            currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.phone_pending, (currentStatus as PhoneControlStatus.Pending).value.matchingCode)
-            currentStatus is PhoneControlStatus.Granted -> activity.getString(R.string.phone_locked)
-            else -> activity.getString(R.string.phone_disabled)
+        if (!preserveStatus) {
+            activity.statusView.text = when {
+                message != null -> activity.getString(message)
+                activity.busy -> activity.getString(R.string.phone_busy)
+                period?.isActive(SystemClock.elapsedRealtime()) == true -> ""
+                currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.phone_pending, (currentStatus as PhoneControlStatus.Pending).value.matchingCode)
+                currentStatus is PhoneControlStatus.Granted -> activity.getString(R.string.phone_locked)
+                else -> activity.getString(R.string.phone_disabled)
+            }
+            activity.statusView.visibility = if (activity.statusView.text.isEmpty()) View.GONE else View.VISIBLE
         }
     }
 
-    fun renderEnrollment(unlocked: Boolean) {
+    fun renderEnrollment() {
         enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
-        unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && (!unlocked || period?.readOnly == true)) View.VISIBLE else View.GONE
     }
 
-    fun renderLockControl(unlocked: Boolean) {
-        lockButton.visibility = if (unlocked) View.VISIBLE else View.GONE
+    fun renderLockControl() {
+        activity.handler.removeCallbacks(actTick)
+        val visible = currentStatus is PhoneControlStatus.Granted && activity.foreground && activity.deviceUsable()
+        val remaining = actPeriod?.remainingMs(SystemClock.elapsedRealtime()) ?: 0
+        actStatusView.visibility = if (visible) View.VISIBLE else View.GONE
+        actStatusView.text = when {
+            remaining > 0 -> activity.getString(R.string.phone_act_remaining, (remaining + 59_999L) / 60_000L)
+            endUnconfirmed -> activity.getString(R.string.phone_act_end_unconfirmed)
+            else -> activity.getString(R.string.phone_read_unlocked)
+        }
+        lockButton.visibility = if (visible && (remaining > 0 || openingAct)) View.VISIBLE else View.GONE
+        if (visible && remaining > 0) activity.handler.postDelayed(actTick, (remaining - 1L) % 60_000L + 1L)
     }
 
     fun renderEnrollmentEnabled() {
         enableButton.isEnabled = !activity.busy
         checkButton.isEnabled = !activity.busy
-        unlockButton.isEnabled = !activity.busy
+    }
+
+    private fun lockActions() {
+        activity.generation.incrementAndGet()
+        val ended = actState.lock()
+        cancelOpening()
+        activity.stopControls.clearReplacement()
+        activity.busy = ended != null
+        activity.render(if (ended == null) R.string.phone_auth_cancelled else null)
+        if (ended != null) {
+            val token = activity.generation.get()
+            activity.networkExecutor.execute {
+                val result = activity.client.endAct(ended.grant, ended.periodId)
+                activity.runOnUiThread {
+                    if (!activity.active(token)) return@runOnUiThread
+                    activity.busy = false
+                    endUnconfirmed = result is PhoneControlResult.Failure
+                    activity.render()
+                    reconciliation.scheduleReconciliation(0)
+                    sessionScreen.scheduleRefresh()
+                }
+            }
+        } else reconciliation.scheduleReconciliation(0)
     }
 
     private fun beginEnrollment() {
@@ -168,97 +234,175 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         activity.busy = true
         activity.render()
         activity.networkExecutor.execute {
-            completeUnlock(token, activity.client.openRead { activity.foreground && activity.active(token) })
-        }
-    }
-
-    private fun prepareUnlock() {
-        localData.openLocalData()
-        task({ maySend -> activity.client.prepareUnlock(maySend) }) { prepared, token ->
-            try {
-                cancellation = PhoneControlAuthenticator(activity).start(prepared.signing, { signature ->
-                    if (!activity.active(token)) return@start
-                    cancellation = null
-                    if (signature == null || signature !== prepared.signing) {
-                        preparedUnlock?.discard()
-                        preparedUnlock = null
-                        activity.busy = false
-                        activity.render(R.string.phone_auth_denied)
-                    } else finishUnlock(prepared, signature, token)
-                }, { cancelled ->
-                    if (!activity.active(token)) return@start
-                    cancellation = null
-                    preparedUnlock?.discard()
-                    preparedUnlock = null
-                    activity.busy = false
-                    activity.render(if (cancelled) R.string.phone_auth_cancelled else R.string.phone_auth_denied)
-                })
-            } catch (_: IllegalArgumentException) {
-                preparedUnlock?.discard()
-                preparedUnlock = null
-                activity.busy = false
-                activity.render(R.string.phone_auth_denied)
-            } catch (_: SecurityException) {
-                preparedUnlock?.discard()
-                preparedUnlock = null
-                activity.busy = false
-                activity.render(R.string.phone_auth_denied)
+            val result = activity.client.openRead { activity.foreground && activity.active(token) }
+            deliverPeriod(token, result, activity::showFailure) { opened ->
+                if (!opened.readOnly || !activity.foreground) {
+                    opened.lock()
+                    return@deliverPeriod
+                }
+                period?.lock()
+                period = opened
+                reconciliation.resetReconciliation()
+                scheduleExpiry()
+                offline.schedulePinRefresh()
+                activity.render()
+                if (!attention.openRecordedOrDismiss()) {
+                    reconciliation.scheduleReconciliation(0)
+                    if (runReview.showingRuns && runReview.selectedRunId != null) activity.withNetwork { runReview.readSelectedRun() }
+                    else if (sessionScreen.target != null) activity.withNetwork { sessionScreen.readTarget() }
+                    else if (!attention.attentionNavigation) activity.withNetwork { sessionScreen.readSessions() }
+                    voice.resumeVoiceJobs()
+                }
             }
         }
     }
 
-    private fun finishUnlock(prepared: PreparedPhoneControlUnlock, signature: java.security.Signature, token: Long) {
+    /** Open the Act period only in response to an explicit acting operation. */
+    fun withAct(read: PhoneControlPeriod, start: (PhoneControlPeriod) -> Unit) {
+        if (activity.busy || !activity.foreground || !activity.deviceUsable() || period !== read ||
+            !read.isActive(SystemClock.elapsedRealtime())) return
+        val current = actPeriod
+        if (current != null && current.grant == read.grant) {
+            start(current)
+            return
+        }
+        actState.lock()
+        val epoch = actState.begin()
+        openingAct = true
+        val deadline = SystemClock.elapsedRealtime() + 120_000L
+        openingToken = activity.generation.get() + 1L
+        activity.handler.postDelayed(openingTimeout, 120_000L)
+        task({ maySend -> activity.client.prepareUnlock { maySend() && actState.active(epoch) } },
+            { failOpening(R.string.phone_act_not_sent) }) { prepared, token ->
+            if (!actState.active(epoch) || prepared.grant != read.grant) {
+                failOpening(R.string.phone_act_not_sent)
+                return@task
+            }
+            try {
+                val prompt = PhoneControlAuthenticator(activity).start(prepared.signing, { signature ->
+                    if (!activity.active(token) || !openingAct || proofSubmitted || preparedUnlock !== prepared) return@start
+                    cancellation = null
+                    if (SystemClock.elapsedRealtime() >= deadline) {
+                        failOpening(R.string.phone_auth_timed_out)
+                    } else if (signature == null || signature !== prepared.signing || !actState.active(epoch)) {
+                        failOpening(R.string.phone_auth_denied)
+                    } else finishAct(prepared, signature, token, epoch, deadline, read, start)
+                }, { cancelled ->
+                    if (!activity.active(token) || !openingAct || proofSubmitted || preparedUnlock !== prepared) return@start
+                    cancellation = null
+                    failOpening(if (cancelled) R.string.phone_auth_cancelled else R.string.phone_auth_denied)
+                })
+                // Test doubles and platform failures can complete synchronously.
+                if (openingAct && !proofSubmitted && activity.active(token) && preparedUnlock === prepared) cancellation = prompt
+            } catch (_: IllegalArgumentException) {
+                failOpening(R.string.phone_auth_denied)
+            } catch (_: SecurityException) {
+                failOpening(R.string.phone_auth_denied)
+            }
+        }
+    }
+
+    private fun failOpening(message: Int) {
+        activity.generation.incrementAndGet()
+        cancelOpening()
+        activity.busy = false
+        activity.render(message)
+    }
+
+    private fun finishAct(
+        prepared: PreparedPhoneControlUnlock, signature: java.security.Signature, token: Long, epoch: Long, deadline: Long,
+        read: PhoneControlPeriod, start: (PhoneControlPeriod) -> Unit,
+    ) {
+        // Consume the callback before scheduling: a duplicate callback cannot submit twice.
+        proofSubmitted = true
         activity.networkExecutor.execute {
-            val startedAt = SystemClock.elapsedRealtime()
+            val permitted = { activity.active(token) && actState.active(epoch) && SystemClock.elapsedRealtime() < deadline }
             val result = try {
-                if (!activity.active(token)) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                if (!permitted() || !prepared.available()) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                 else {
+                    val startedAt = SystemClock.elapsedRealtime()
                     signature.update(prepared.proof.transcript())
-                    activity.client.finishUnlock(prepared, signature.sign(), startedAt) { activity.active(token) }
+                    activity.client.finishUnlock(prepared, signature.sign(), startedAt, permitted)
                 }
             } catch (_: GeneralSecurityException) {
                 PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             }
-            if (result is PhoneControlResult.Failure) prepared.discard()
-            completeUnlock(token, result)
+            prepared.discard()
+            deliverPeriod(token, result, { failOpening(R.string.phone_act_not_sent) }) { opened ->
+                openingAct = false
+                proofSubmitted = false
+                preparedUnlock = null
+                openingToken = null
+                cancellation = null
+                activity.handler.removeCallbacks(openingTimeout)
+                if (!activity.foreground || period !== read || !read.isActive(SystemClock.elapsedRealtime()) ||
+                    opened.grant != read.grant || !actState.install(epoch, opened)) {
+                    discardOpened(opened)
+                    failOpening(R.string.phone_act_not_sent)
+                } else {
+                    endUnconfirmed = false
+                    activity.render()
+                    start(opened)
+                }
+            }
         }
     }
 
-    private fun completeUnlock(token: Long, result: PhoneControlResult<PhoneControlPeriod>) {
+    /** The only UI route to a new acting request; [before] runs after proof, never before it. */
+    fun actTask(
+        operation: (PhoneControlPeriod, () -> Boolean) -> PhoneControlResult<PhoneActionAttempt>,
+        failure: ((PhoneControlOutcome) -> Unit)? = null,
+        stale: ((PhoneControlResult<PhoneActionAttempt>) -> Unit)? = null,
+        before: () -> Unit = {},
+        complete: (PhoneActionAttempt, Long) -> Unit,
+    ) {
+        val read = period ?: return
+        withAct(read) { act ->
+            before()
+            task({ maySend -> operation(act) { maySend() && act.isActive(SystemClock.elapsedRealtime()) } },
+                { outcome ->
+                    if (outcome == PhoneControlOutcome.EXPIRED) expireAction(null)
+                    else if (failure == null) activity.showFailure(outcome) else failure(outcome)
+                }, stale) { attempt, token ->
+                actState.scheduleExpiry()
+                if (attempt.outcome == PhoneControlOutcome.EXPIRED) expireAction(attempt)
+                else complete(attempt, token)
+            }
+        }
+    }
+
+    private fun expireAction(attempt: PhoneActionAttempt?) {
+        actState.lock()
+        activity.busy = false
+        if (attempt != null) reconciliation.rememberAttempt(attempt)
+        activity.render(if (attempt == null) R.string.phone_act_not_sent else R.string.phone_send_unknown)
+        reconciliation.scheduleReconciliation(0)
+        sessionScreen.scheduleRefresh()
+    }
+
+    private fun deliverPeriod(
+        token: Long, result: PhoneControlResult<PhoneControlPeriod>,
+        failure: (PhoneControlOutcome) -> Unit, opened: (PhoneControlPeriod) -> Unit,
+    ) {
         if (result is PhoneControlResult.Value) {
             val pending = PendingPeriod(token, result.value)
-            if (!activity.active(token) || !pendingPeriod.compareAndSet(null, pending)) result.value.lock()
-            else if (!activity.active(token) && pendingPeriod.compareAndSet(pending, null)) result.value.lock()
+            if (!activity.active(token) || !pendingPeriod.compareAndSet(null, pending)) {
+                result.value.lock()
+                if (!result.value.readOnly) activity.client.endAct(result.value.grant, result.value.periodId)
+            } else if (!activity.active(token) && pendingPeriod.compareAndSet(pending, null)) {
+                result.value.lock()
+                if (!result.value.readOnly) activity.client.endAct(result.value.grant, result.value.periodId)
+            }
         }
         activity.runOnUiThread {
             if (!activity.active(token)) {
-                takePeriod(token)?.lock()
+                takePeriod(token)?.let(::discardOpened)
                 return@runOnUiThread
             }
-            preparedUnlock = null
             activity.busy = false
             when (result) {
-                is PhoneControlResult.Value -> {
-                    val opened = takePeriod(token) ?: return@runOnUiThread
-                    if (opened.readOnly && !activity.foreground) {
-                        opened.lock()
-                        return@runOnUiThread
-                    }
-                    period?.lock()
-                    period = opened
-                    reconciliation.resetReconciliation()
-                    scheduleExpiry()
-                    offline.schedulePinRefresh()
-                    activity.render()
-                    if (!attention.openRecordedOrDismiss()) {
-                        reconciliation.scheduleReconciliation(0)
-                        if (runReview.showingRuns && runReview.selectedRunId != null) activity.withNetwork { runReview.readSelectedRun() }
-                        else if (sessionScreen.target != null) activity.withNetwork { sessionScreen.readTarget() }
-                        else if (!attention.attentionNavigation) activity.withNetwork { sessionScreen.readSessions() }
-                        voice.resumeVoiceJobs()
-                    }
-                }
-                is PhoneControlResult.Failure -> activity.showFailure(result.outcome)
+                is PhoneControlResult.Value -> takePeriod(token)?.let(opened)
+                is PhoneControlResult.Failure -> failure(result.outcome)
             }
         }
     }
@@ -275,6 +419,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         complete: (T, Long) -> Unit,
     ) {
         val token = activity.generation.incrementAndGet()
+        if (openingAct && openingToken != token) cancelOpening()
         if (showBusy) {
             activity.busy = true
             activity.render()

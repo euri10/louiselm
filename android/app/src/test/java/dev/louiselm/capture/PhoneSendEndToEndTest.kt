@@ -149,6 +149,7 @@ class PhoneSendEndToEndTest {
                 intent.putExtra(PhoneControlActivity.CONTROLLER_ID, requireNotNull(System.getenv("LOUISELM_E2E_OLD_CONTROLLER")))
                 intent.putExtra(PhoneControlActivity.SUBJECT_ID, requireNotNull(System.getenv("LOUISELM_E2E_OLD_SUBJECT")))
             }
+            (app as CaptureApplication).phoneAct.lock()
             val screen = Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
             val activity = screen.get()
             ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
@@ -175,7 +176,6 @@ class PhoneSendEndToEndTest {
                     assertFalse(rows(selectedName).any() || rows(otherName).any())
                     return
                 }
-                button(R.string.phone_unlock).performClick()
                 drain()
                 if (historyProof != null) {
                     originalHistory = null
@@ -248,6 +248,7 @@ class PhoneSendEndToEndTest {
                     drain()
                     val send = button(R.string.phone_send)
                     assertTrue("second Session was ready before Disable", send.isEnabled)
+                    arrangeFixtureAct(activity, ::drain)
                     desktopStep("disable")
                     disabled = true
                     assertTrue(send.performClick())
@@ -269,7 +270,7 @@ class PhoneSendEndToEndTest {
                 drain()
                 if (loseAcknowledgement) {
                     val pending = requireNotNull(original)
-                    val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
+                    val period = requireNotNull(activity.authority.actPeriod)
                     val deadline = SystemClock.elapsedRealtime() + period.remainingMs(SystemClock.elapsedRealtime())
                     fun retainedInput() {
                         val editor = controls().filterIsInstance<EditText>().single()
@@ -310,17 +311,16 @@ class PhoneSendEndToEndTest {
                     authorizedBefore = authorizedReads()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
                     drain()
+                    assertEquals("locked phone must not read action history", readsBefore, historyReads)
                     shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
                     screen.resume()
-                    drain()
-                    assertEquals("locked workspace must not read action history", readsBefore, historyReads)
-                    assertTrue(button(R.string.phone_unlock).performClick())
+                    assertTrue(activity.authority.actPeriod === period)
                     drain()
                     drain()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
                     drain()
-                    assertTrue("fresh unlock permits the original history read", historyReads > readsBefore)
-                    assertTrue("fresh unlock receives owner evidence", authorizedReads() > authorizedBefore)
+                    assertTrue("phone unlock permits the original history read", historyReads > readsBefore)
+                    assertTrue("phone unlock receives owner evidence", authorizedReads() > authorizedBefore)
                     retainedInput()
 
                     screen.pause()
@@ -329,15 +329,13 @@ class PhoneSendEndToEndTest {
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
                     drain()
                     screen.resume()
-                    drain()
-                    assertEquals("expired working period must not read action history", readsBefore, historyReads)
-                    assertTrue(button(R.string.phone_unlock).performClick())
+                    assertTrue(activity.authority.actPeriod == null)
                     drain()
                     drain()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
                     drain()
-                    assertTrue("unlock after expiry permits the original history read", historyReads > readsBefore)
-                    assertTrue("unlock after expiry receives owner evidence", authorizedReads() > authorizedBefore)
+                    assertTrue("read reopens silently after expiry", historyReads > readsBefore)
+                    assertTrue("fresh read receives owner evidence", authorizedReads() > authorizedBefore)
                     retainedInput()
                     reconnected = true
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))

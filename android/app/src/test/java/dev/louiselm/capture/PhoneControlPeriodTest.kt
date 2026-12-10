@@ -42,6 +42,16 @@ class PhoneControlPeriodTest {
     }
 
     @Test
+    fun delayedActReplyDoesNotRenewFromDeliveryTime() {
+        val key = phoneControlWorkingKey()
+        val grant = PhoneControlGrant("11".repeat(16), 1, "22".repeat(32), "33".repeat(32), "44".repeat(32), TEST_PHONE_READ_KEY_HASH)
+        val period = PhoneControlPeriod(grant, "55".repeat(16), key.private, 0)
+        assertTrue(period.confirmInteraction(200_000, startedMs = 100_000))
+        assertEquals(1L, period.remainingMs(399_999))
+        assertEquals(0L, period.remainingMs(400_000))
+    }
+
+    @Test
     fun onlyConfirmedInteractionCanRefreshIdleAndNeverTheAbsoluteLimit() {
         val key = phoneControlWorkingKey()
         val grant = PhoneControlGrant("11".repeat(16), 1, "22".repeat(32), "33".repeat(32), "44".repeat(32), TEST_PHONE_READ_KEY_HASH)

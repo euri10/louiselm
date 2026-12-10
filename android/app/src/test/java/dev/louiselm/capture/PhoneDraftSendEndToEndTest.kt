@@ -134,7 +134,7 @@ class PhoneDraftSendEndToEndTest {
             ReflectionHelpers.setField(activity, "client", PhoneControlClient(app, transport = transport))
             ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(app, keyAccess))
             drain()
-            button(R.string.phone_unlock).performClick()
+
             drain()
             openSession()
             drain()
@@ -215,7 +215,7 @@ class PhoneDraftSendEndToEndTest {
             drain2()
             assertEquals("same enrollment after the receiver restart", grant, PhoneControlStore(app).grant())
             assertEquals("reopening must not send", 2, posts)
-            controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_unlock) }.performClick()
+
             drain2()
             drain2()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_tools_more) }.performClick()
@@ -264,7 +264,7 @@ class PhoneDraftSendEndToEndTest {
             ReflectionHelpers.setField(activity3, "client", PhoneControlClient(app, transport = transport))
             ReflectionHelpers.setField(activity3, "pendingActionsStore", PendingPhoneActionStore(app, keyAccess))
             drain3()
-            controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_unlock) }.performClick()
+
             drain3()
             drain3()
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_tools_more) }.performClick()

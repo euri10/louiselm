@@ -63,7 +63,7 @@ class PhoneInteractionEndToEndTest {
         try {
             screen.setup()
             drain()
-            button(activity.getString(R.string.phone_unlock)).performClick()
+
             repeat(12) { drain() }
             openSession()
             assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
@@ -73,9 +73,11 @@ class PhoneInteractionEndToEndTest {
             assertTrue(visible("Multiple selections offered"))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
             assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().contains("QA blue") })
-            button(activity.getString(R.string.phone_lock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+            shadowOf(Looper.getMainLooper()).idle()
             assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
-            button(activity.getString(R.string.phone_unlock)).performClick()
+            shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+
             repeat(12) { drain() }
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
