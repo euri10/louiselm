@@ -182,7 +182,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -194,13 +194,13 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground) return@task
             if (pairing.binding() != binding) {
-                activity.lockWorkspace()
+                activity.lockWorkspace(preserveAct = false)
                 activity.render(R.string.phone_unavailable)
                 return@task
             }
             val now = SystemClock.elapsedRealtime()
             if (authority.period !== current || !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                activity.renewReadWorkspace()
                 return@task
             }
             browsePage = page
@@ -263,7 +263,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -338,13 +338,13 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground || (!interaction && !stillViewingTarget())) return@task
             if (pairing.binding() != binding) {
-                activity.lockWorkspace()
+                activity.lockWorkspace(preserveAct = false)
                 activity.render(R.string.phone_unavailable)
                 return@task
             }
             val now = SystemClock.elapsedRealtime()
             if (authority.period !== current || !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                activity.renewReadWorkspace()
                 return@task
             }
             val refresh = result.refresh

@@ -146,7 +146,7 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -158,9 +158,11 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground) return@task
             val now = SystemClock.elapsedRealtime()
-            if (pairing.binding() != binding || authority.period !== current ||
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current ||
                 !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             runPage = page
@@ -191,7 +193,7 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -212,9 +214,11 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground || !showingRuns || selectedRunId != runId) return@task
             val now = SystemClock.elapsedRealtime()
-            if (pairing.binding() != binding || authority.period !== current ||
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current ||
                 !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             authority.scheduleExpiry()
@@ -232,7 +236,7 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -245,9 +249,11 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground || !showingRuns || selectedRunId != runId || selectedSavedResult != resultId) return@task
             val now = SystemClock.elapsedRealtime()
-            if (pairing.binding() != binding || authority.period !== current ||
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current ||
                 !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             authority.scheduleExpiry()
@@ -302,7 +308,7 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -314,9 +320,11 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground) return@task
             val now = SystemClock.elapsedRealtime()
-            if (pairing.binding() != binding || authority.period !== current ||
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current ||
                 !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             preparedPage = page
@@ -346,7 +354,7 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -358,9 +366,11 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground) return@task
             val now = SystemClock.elapsedRealtime()
-            if (pairing.binding() != binding || authority.period !== current ||
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current ||
                 !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             authority.scheduleExpiry()

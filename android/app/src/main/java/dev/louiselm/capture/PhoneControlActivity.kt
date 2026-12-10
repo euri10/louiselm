@@ -93,8 +93,12 @@ class PhoneControlActivity : Activity() {
                 Intent.ACTION_SCREEN_OFF -> suspendScreen()
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> resumeScreenIfReady()
                 PHONE_OFFLINE_REVOKED -> {
-                    lockWorkspace()
+                    lockWorkspace(preserveAct = false)
                     render(R.string.phone_revoked)
+                }
+                PHONE_OFFLINE_DENIED -> {
+                    lockWorkspace()
+                    render(R.string.phone_out_of_scope)
                 }
             }
         }
@@ -150,6 +154,7 @@ class PhoneControlActivity : Activity() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(PHONE_OFFLINE_REVOKED)
+            addAction(PHONE_OFFLINE_DENIED)
         }
         ContextCompat.registerReceiver(this, screenOff, lockEvents, ContextCompat.RECEIVER_NOT_EXPORTED)
         authority.initializeStatus()
@@ -580,7 +585,13 @@ class PhoneControlActivity : Activity() {
         }
     }
 
-    internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false, preserveAct: Boolean = screenOff) {
+    /** A stale read lease needs a fresh silent read, not another Act proof. */
+    internal fun renewReadWorkspace() {
+        lockWorkspace()
+        authority.openReadIfNeeded()
+    }
+
+    internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false, preserveAct: Boolean = true) {
         attention.clearRecordedPage()
         generation.incrementAndGet()
         stopControls.clearReplacement()

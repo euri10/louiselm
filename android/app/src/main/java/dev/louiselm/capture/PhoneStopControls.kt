@@ -236,7 +236,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         }, { outcome ->
             if (!activity.foreground) return@task
             if (outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
-                activity.lockWorkspace()
+                activity.lockWorkspace(preserveAct = false)
                 activity.showFailure(outcome)
             } else activity.render(R.string.phone_send_unknown)
             reconciliation.scheduleReconciliation(0)
@@ -245,7 +245,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             if (!activity.foreground || authority.period !== current || authority.actPeriod !== flight.period || pairing.binding() != binding || !flight.period.isActive(SystemClock.elapsedRealtime())) return@task
             reconciliation.rememberAttempt(attempt)
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
-                activity.lockWorkspace()
+                activity.lockWorkspace(preserveAct = false)
                 activity.showFailure(requireNotNull(attempt.outcome))
                 return@task
             }

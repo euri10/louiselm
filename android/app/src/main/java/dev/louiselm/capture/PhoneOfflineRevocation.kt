@@ -5,6 +5,7 @@ import android.content.Intent
 import java.io.File
 
 internal const val PHONE_OFFLINE_REVOKED = "dev.louiselm.capture.PHONE_OFFLINE_REVOKED"
+internal const val PHONE_OFFLINE_DENIED = "dev.louiselm.capture.PHONE_OFFLINE_DENIED"
 
 /** Fence first, notify local screens, then erase only this computer's downloads. */
 internal fun revokePhoneOffline(context: Context, receiver: String) {
@@ -19,5 +20,5 @@ internal fun revokePhoneOffline(context: Context, receiver: String) {
 internal fun denyPhoneOffline(context: Context, source: PhoneOfflineSource) {
     val app = context.applicationContext
     PhoneOfflineStore(File(app.filesDir, "phone-offline-v1")).denySource(source)
-    app.sendBroadcast(Intent(PHONE_OFFLINE_REVOKED).setPackage(app.packageName))
+    app.sendBroadcast(Intent(PHONE_OFFLINE_DENIED).setPackage(app.packageName))
 }

@@ -343,7 +343,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: run {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }

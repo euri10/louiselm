@@ -60,7 +60,7 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = false)
             activity.render(R.string.phone_unavailable)
             return
         }
@@ -78,8 +78,10 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { page, _ ->
             activity.busy = false
             if (!activity.foreground) return@task
-            if (pairing.binding() != binding || authority.period !== current || !current.isActive(SystemClock.elapsedRealtime())) {
-                activity.lockWorkspace()
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current || !current.isActive(SystemClock.elapsedRealtime())) {
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             actionHistoryPage = page

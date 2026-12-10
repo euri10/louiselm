@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -17,6 +18,7 @@ import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -31,12 +33,34 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 
 private object ActPrompt {
     var count = 0
     var success: (() -> Unit)? = null
     var failure: ((Boolean) -> Unit)? = null
+}
+
+private object ActPairing {
+    var config: PairingConfig? = null
+    var binding = "fixture-pairing"
+    var failNextLoad = false
+}
+
+@Implements(PairingStore::class, isInAndroidSdk = false)
+class ActPairingFixture {
+    @Implementation(methodName = "load")
+    internal fun load(): PairingConfig? {
+        if (ActPairing.failNextLoad) {
+            ActPairing.failNextLoad = false
+            throw SecurityException("temporary fixture pairing failure")
+        }
+        return ActPairing.config
+    }
+
+    @Implementation
+    fun binding(): String? = ActPairing.binding.takeIf { ActPairing.config != null }
 }
 
 @Implements(PhoneControlAuthenticator::class, isInAndroidSdk = false)
@@ -51,7 +75,7 @@ class ActPromptFixture {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], shadows = [SilentReadPairingFixture::class, ActPromptFixture::class,
+@Config(sdk = [34], shadows = [ActPairingFixture::class, ActPromptFixture::class,
     PhoneScreenLocalKeyFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneActActivityTest {
@@ -67,12 +91,19 @@ class PhoneActActivityTest {
     private val endedPeriods = mutableListOf<String>()
     private var readOpens = 0
     private var actOpens = 0
+    private var pageReads = 0
+    private var pageFailure: PhoneControlOutcome? = null
+    private var actFailure: PhoneControlOutcome? = null
+    private lateinit var grant: PhoneControlGrant
 
     @Before
     fun prepare() {
         ActPrompt.count = 0
         ActPrompt.success = null
         ActPrompt.failure = null
+        ActPairing.config = PairingConfig("https://example.invalid", "aa".repeat(32), "device", "credential")
+        ActPairing.binding = "fixture-pairing"
+        ActPairing.failNextLoad = false
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions("${app.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
@@ -84,7 +115,7 @@ class PhoneActActivityTest {
             override fun publicKey() = phoneControlPublicKey(act.public)
             override fun signingOperation(): Signature = AuthGatedSignature().apply { initSign(act.private) }
         }
-        val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config),
+        grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config),
             phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(app).saveGrant(grant)
         var initialized = false
@@ -118,9 +149,15 @@ class PhoneActActivityTest {
                         48 -> PhoneControlReply.ControllerList(operation, listOf(controller), "")
                         49 -> PhoneControlReply.SessionList(controller, operation,
                             listOf(PhoneControlSessionSummary(subject, "Act target", "codex", "/project", "ready", false)), "")
-                        1 -> PhoneControlReply.SessionPage(controller, subject, operation, 1, "ready",
-                            listOf(PhoneControlEntry.Message(1, "assistant", "Ready", false)), 0, true,
-                            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+                        1 -> {
+                            pageReads++
+                            val failure = pageFailure
+                            pageFailure = null
+                            if (failure != null) PhoneControlReply.Failure(failure)
+                            else PhoneControlReply.SessionPage(controller, subject, operation, 1, "ready",
+                                listOf(PhoneControlEntry.Message(1, "assistant", "Ready", false)), 0, true,
+                                PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+                        }
                         2 -> records[request.getString("payload").removePrefix("00")]?.let { PhoneControlReply.ActionHistory(operation, it) }
                             ?: PhoneControlReply.ActionHistoryPage(operation, emptyList(), "")
                         3 -> {
@@ -129,6 +166,7 @@ class PhoneActActivityTest {
                             val retained = pending.pending().single { it.operationId == operation }
                             assertEquals(period, retained.periodId)
                             sentPeriods += period
+                            actFailure?.let { return@PhoneControlClient PhoneControlReply.Failure(it) }
                             val digest = "66".repeat(32)
                             val record = PhoneActionRecord(operation, grant.receiverIdentity, controller, subject, 3,
                                 retained.payloadHash, grant.grantId, grant.revision, period, retained.expectedRevision,
@@ -266,6 +304,187 @@ class PhoneActActivityTest {
         drain()
         send("after idle")
         assertEquals(3, ActPrompt.count)
+    }
+
+    private fun refreshReading() {
+        drain()
+        if (activity.authority.period == null) {
+            button(activity.getString(R.string.phone_refresh)).performClick()
+            drain()
+        }
+        if (visible(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().startsWith("Act target") }) select()
+        assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text.toString() == activity.getString(R.string.phone_agent_message, "Ready") })
+    }
+
+    private fun assertSecondSendUsesOriginalActPeriod() {
+        val original = sentPeriods.single()
+        refreshReading()
+        send("after read recovery")
+        assertEquals("read recovery must not request another fingerprint", 1, ActPrompt.count)
+        assertEquals(listOf(original, original), sentPeriods)
+        assertTrue(endedPeriods.isEmpty())
+    }
+
+    @Test
+    fun resumeStatusFailureClearsReadingWithoutEndingActPeriod() {
+        send("before resume")
+        authenticate()
+        val read = requireNotNull(activity.authority.period)
+        screen.pause()
+        ActPairing.failNextLoad = true
+        screen.resume()
+        executor.runAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("the resume status check failed", ActPairing.failNextLoad)
+        assertFalse(read.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.period)
+        assertEquals(0, activity.conversation.childCount)
+        drain()
+        assertEquals("resume retries reading silently", 2, readOpens)
+        assertSecondSendUsesOriginalActPeriod()
+    }
+
+    @Test
+    fun readExpiryBetweenPageReplyAndUiDeliveryDoesNotEndActPeriod() {
+        // The read lease is older than the Act period opened by the first Send.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(4))
+        drain()
+        send("before read expiry")
+        authenticate()
+        val read = requireNotNull(activity.authority.period)
+        val act = requireNotNull(activity.authority.actPeriod)
+        val deadline = SystemClock.elapsedRealtime() + act.remainingMs(SystemClock.elapsedRealtime())
+        val reads = pageReads
+        button(activity.getString(R.string.phone_refresh)).performClick()
+        executor.runAll() // A real client page reply is queued, but not yet displayed.
+        assertTrue(pageReads > reads)
+        val remaining = read.remainingMs(SystemClock.elapsedRealtime())
+        assertTrue(remaining in 1 until act.remainingMs(SystemClock.elapsedRealtime()))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(remaining + 1))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(read.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.period)
+        assertEquals(0, activity.conversation.childCount)
+        drain()
+        assertEquals("the expired read lease is silently replaced", 2, readOpens)
+        assertEquals("reading must not extend the Act deadline", deadline,
+            SystemClock.elapsedRealtime() + act.remainingMs(SystemClock.elapsedRealtime()))
+        assertSecondSendUsesOriginalActPeriod()
+    }
+
+    @Test
+    fun scopedReadDenialDoesNotEndActPeriod() {
+        send("before scoped denial")
+        authenticate()
+        pageFailure = PhoneControlOutcome.OUT_OF_SCOPE
+        button(activity.getString(R.string.phone_refresh)).performClick()
+        drain()
+        assertNull(activity.authority.period)
+        assertEquals(0, activity.conversation.childCount)
+        assertSecondSendUsesOriginalActPeriod()
+    }
+
+    @Test
+    fun revokedReadDropsActKeyImmediately() {
+        send("before revocation")
+        authenticate()
+        val act = requireNotNull(activity.authority.actPeriod)
+        pageFailure = PhoneControlOutcome.REVOKED
+        button(activity.getString(R.string.phone_refresh)).performClick()
+        drain()
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.actPeriod)
+        assertNull(PhoneControlStore(activity).grant())
+        assertTrue(endedPeriods.isEmpty()) // The grant is no longer valid for End.
+        assertEquals(1, sentPeriods.size)
+    }
+
+    @Test
+    fun unpairingOnResumeDropsActKeyImmediately() {
+        send("before unpairing")
+        authenticate()
+        val act = requireNotNull(activity.authority.actPeriod)
+        screen.pause()
+        ActPairing.config = null
+        screen.resume()
+        drain()
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.actPeriod)
+        assertNull(PhoneControlStore(activity).grant())
+        assertTrue(endedPeriods.isEmpty())
+    }
+
+    @Test
+    fun changedGrantOnResumeDropsActKeyImmediately() {
+        send("before grant revision change")
+        authenticate()
+        val act = requireNotNull(activity.authority.actPeriod)
+        screen.pause()
+        grant = grant.copy(revision = grant.revision + 1)
+        PhoneControlStore(activity).saveGrant(grant)
+        screen.resume()
+        drain()
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.actPeriod)
+        assertTrue(endedPeriods.isEmpty())
+    }
+
+    @Test
+    fun changedGrantWhileReadingIsUnavailableDropsActBeforeNextSend() {
+        send("before grant replacement")
+        authenticate()
+        val act = requireNotNull(activity.authority.actPeriod)
+        pageFailure = PhoneControlOutcome.OUT_OF_SCOPE
+        button(activity.getString(R.string.phone_refresh)).performClick()
+        drain()
+        assertTrue(act.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.period)
+        grant = grant.copy(grantId = "12".repeat(16))
+        PhoneControlStore(activity).saveGrant(grant)
+        refreshReading()
+        assertEquals(grant, requireNotNull(activity.authority.period).grant)
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.actPeriod)
+        assertTrue(endedPeriods.isEmpty())
+        send("after grant replacement")
+        assertEquals(2, ActPrompt.count)
+        assertEquals(1, sentPeriods.size)
+    }
+
+    @Test
+    fun pairingBindingChangeDuringPageLoadEndsActEvenIfGrantStillMatches() {
+        send("before binding change")
+        authenticate()
+        val act = requireNotNull(activity.authority.actPeriod)
+        val reads = pageReads
+        button(activity.getString(R.string.phone_refresh)).performClick()
+        executor.runAll()
+        assertTrue(pageReads > reads)
+        ActPairing.binding = "changed-fixture-pairing"
+        drain()
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertNull(activity.authority.actPeriod)
+        assertEquals(listOf(act.periodId), endedPeriods)
+        refreshReading()
+        send("after binding change")
+        assertEquals(2, ActPrompt.count)
+        assertEquals(1, sentPeriods.size)
+    }
+
+    @Test
+    fun expiredActRefusalDiscardsKeyWithoutEndingReading() {
+        send("before Act refusal")
+        authenticate()
+        val act = requireNotNull(activity.authority.actPeriod)
+        val read = requireNotNull(activity.authority.period)
+        actFailure = PhoneControlOutcome.EXPIRED
+        send("receiver refuses expired Act period")
+        assertEquals(listOf(act.periodId, act.periodId), sentPeriods)
+        assertNull(activity.authority.actPeriod)
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertTrue(read.isActive(SystemClock.elapsedRealtime()))
+        assertEquals(listOf(act.periodId), endedPeriods)
     }
 
     @Test

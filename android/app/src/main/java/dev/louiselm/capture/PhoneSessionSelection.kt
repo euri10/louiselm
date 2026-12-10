@@ -63,7 +63,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
     private fun readSelectionControllers(after: String? = null, interaction: Boolean = true) {
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
-        val binding = pairing.binding() ?: run { activity.lockWorkspace(); return }
+        val binding = pairing.binding() ?: run { activity.lockWorkspace(preserveAct = false); return }
         selectionProject = null
         selectionAgent = null
         selectionPage = null
@@ -76,9 +76,11 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
             activity.busy = false
             if (!activity.foreground || !showingSelection || selectionController != null) return@task
             val now = SystemClock.elapsedRealtime()
-            if (pairing.binding() != binding || authority.period !== current ||
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current ||
                 !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             authority.scheduleExpiry()
@@ -100,7 +102,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
     private fun readSelectionProjects(controller: String, after: String? = null, interaction: Boolean = true) {
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
-        val binding = pairing.binding() ?: run { activity.lockWorkspace(); return }
+        val binding = pairing.binding() ?: run { activity.lockWorkspace(preserveAct = false); return }
         val previousProject = if (interaction) null else selectionProject
         val previousAgent = if (interaction) null else selectionAgent
         selectionController = controller
@@ -116,9 +118,11 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
             activity.busy = false
             if (!activity.foreground || !showingSelection || selectionController != controller) return@task
             val now = SystemClock.elapsedRealtime()
-            if (pairing.binding() != binding || authority.period !== current ||
+            val bindingChanged = pairing.binding() != binding
+            if (bindingChanged || authority.period !== current ||
                 !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.lockWorkspace()
+                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
+                else activity.renewReadWorkspace()
                 return@task
             }
             selectionProject = page.projects.firstOrNull { it == previousProject }
@@ -199,7 +203,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
 
     private fun createSelectedSession(controller: String, project: PhoneSelectionProject, agent: String) {
         val current = authority.period ?: return
-        val binding = PairingStore(activity.applicationContext).binding() ?: run { activity.lockWorkspace(); return }
+        val binding = PairingStore(activity.applicationContext).binding() ?: run { activity.lockWorkspace(preserveAct = false); return }
         authority.actTask({ act, maySend -> activity.client.createSession(act, controller, project.id, agent, activity.pendingActionsStore, SystemClock.elapsedRealtime()) {
             activity.foreground && maySend() && PairingStore(activity.applicationContext).binding() == binding && current.isActive(SystemClock.elapsedRealtime())
         } }, { outcome -> if (activity.foreground) { activity.showFailure(outcome); reconciliation.scheduleReconciliation(0) } },

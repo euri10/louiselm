@@ -51,11 +51,11 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     private val actTick = Runnable { if (activity.foreground) activity.render(preserveStatus = true) }
     private val expiryCheck = Runnable { scheduleExpiry() }
 
-    /** Device lock drops read authority and any unfinished proof, not an established Act period. */
+    /** Read loss drops read authority and any unfinished proof; only invalidation drops Act. */
     fun clearAuthority(preserveAct: Boolean = true) {
         cancelOpening()
         lockPeriod()
-        if (!preserveAct) actState.lock()
+        if (!preserveAct) invalidateAct()
     }
 
     private fun cancelOpening() {
@@ -75,10 +75,14 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     private fun discardOpened(opened: PhoneControlPeriod) {
         opened.lock()
         if (!opened.readOnly && !activity.networkExecutor.isShutdown) {
-            // Best-effort cleanup of a proof completed after its callback became stale.
+            // Best-effort cleanup after discarding an Act period (including a stale proof).
             // The key is already gone and the computer's original deadlines remain binding.
             activity.networkExecutor.execute { activity.client.endAct(opened.grant, opened.periodId) }
         }
+    }
+
+    private fun invalidateAct() {
+        actState.lock()?.let(::discardOpened)
     }
 
     fun lockPeriod() {
@@ -86,15 +90,17 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         period = null
     }
 
-    fun markDisabled() {
-        actState.lock()
-        currentStatus = PhoneControlStatus.Disabled
+    private fun updateStatus(status: PhoneControlStatus) {
+        // A confirmed different or absent grant cannot authorize End for the old period.
+        if (status !is PhoneControlStatus.Granted || actState.current()?.grant != status.value) actState.lock()
+        currentStatus = status
     }
+
+    fun markDisabled() = updateStatus(PhoneControlStatus.Disabled)
 
     fun initializeStatus() {
         task({ activity.client.status() }) { status, _ ->
-            currentStatus = status
-            if (actState.current()?.grant != (status as? PhoneControlStatus.Granted)?.value) actState.lock()
+            updateStatus(status)
             activity.busy = false
             activity.render(if (attention.invalidTarget()) R.string.phone_stale else null)
             if (!attention.invalidTarget()) openReadIfNeeded()
@@ -103,14 +109,19 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
 
     fun recheckOnResume(current: PhoneControlPeriod, onReady: () -> Unit) {
         task({ activity.client.status() }, { outcome ->
-            activity.lockWorkspace()
+            activity.lockWorkspace(preserveAct = outcome != PhoneControlOutcome.REVOKED &&
+                outcome != PhoneControlOutcome.UNAUTHENTICATED)
             activity.showFailure(outcome)
+            // A temporary pairing/status failure gets one silent retry, never another Act proof.
+            if (outcome == PhoneControlOutcome.UNAVAILABLE && activity.foreground) initializeStatus()
         }) { status, _ ->
             activity.busy = false
-            currentStatus = status
-            if (period !== current || status !is PhoneControlStatus.Granted || status.value != current.grant) {
-                activity.lockWorkspace()
+            updateStatus(status)
+            if (status !is PhoneControlStatus.Granted || status.value != current.grant) {
+                activity.lockWorkspace(preserveAct = false)
                 activity.showFailure(PhoneControlOutcome.REVOKED)
+            } else if (period !== current) {
+                activity.renewReadWorkspace()
             } else if (!current.isActive(SystemClock.elapsedRealtime())) {
                 scheduleExpiry()
             } else {
@@ -207,12 +218,12 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     private fun beginEnrollment() {
         task({ maySend -> activity.client.enroll(maySend) }, { outcome ->
             task({ activity.client.status() }) { status, _ ->
-                currentStatus = status
+                updateStatus(status)
                 activity.busy = false
                 activity.showFailure(outcome)
             }
         }) { pending, _ ->
-            currentStatus = PhoneControlStatus.Pending(pending)
+            updateStatus(PhoneControlStatus.Pending(pending))
             activity.busy = false
             activity.render()
         }
@@ -220,7 +231,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
 
     private fun checkEnrollment() {
         task({ maySend -> activity.client.checkEnrollment(maySend) }) { grant, _ ->
-            if (grant != null) currentStatus = PhoneControlStatus.Granted(grant)
+            if (grant != null) updateStatus(PhoneControlStatus.Granted(grant))
             activity.busy = false
             activity.render()
             openReadIfNeeded()
@@ -240,6 +251,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                     opened.lock()
                     return@deliverPeriod
                 }
+                updateStatus(PhoneControlStatus.Granted(opened.grant))
                 period?.lock()
                 period = opened
                 reconciliation.resetReconciliation()
@@ -372,7 +384,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     }
 
     private fun expireAction(attempt: PhoneActionAttempt?) {
-        actState.lock()
+        invalidateAct()
         activity.busy = false
         if (attempt != null) reconciliation.rememberAttempt(attempt)
         activity.render(if (attempt == null) R.string.phone_act_not_sent else R.string.phone_send_unknown)

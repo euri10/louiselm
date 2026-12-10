@@ -299,7 +299,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     return@runOnUiThread
                 }
                 if (result.failure != null) {
-                    activity.lockWorkspace()
+                    activity.lockWorkspace(preserveAct = result.failure == PhoneControlOutcome.EXPIRED)
                     return@runOnUiThread
                 }
                 reconciliationLoaded = true

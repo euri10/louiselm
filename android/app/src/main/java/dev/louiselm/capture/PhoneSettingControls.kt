@@ -112,7 +112,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         if (!settingAvailable(card)) return
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
-        val binding = pairing.binding() ?: run { activity.lockWorkspace(); return }
+        val binding = pairing.binding() ?: run { activity.lockWorkspace(preserveAct = false); return }
         authority.task({ maySend ->
             activity.client.readSettings(current, card.target, card.revision, SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
@@ -120,7 +120,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { settings, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding) return@task
-            if (!current.confirmInteraction(SystemClock.elapsedRealtime())) { activity.lockWorkspace(); return@task }
+            if (!current.confirmInteraction(SystemClock.elapsedRealtime())) { activity.renewReadWorkspace(); return@task }
             if (!settingAvailable(card)) return@task
             if (settings.options.isEmpty()) { activity.render(R.string.phone_setting_unavailable); return@task }
             val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_setting_change)
@@ -137,7 +137,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
             sessionScreen.sessionPage?.revision != revision || sessionScreen.sessionPage?.stopTurnId != activeTurn ||
             !current.isActive(SystemClock.elapsedRealtime())) return
         val pairing = PairingStore(activity.applicationContext)
-        val binding = pairing.binding() ?: run { activity.lockWorkspace(); return }
+        val binding = pairing.binding() ?: run { activity.lockWorkspace(preserveAct = false); return }
         authority.task({ maySend ->
             activity.client.readSettings(current, selected, revision, SystemClock.elapsedRealtime()) {
                 activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
@@ -146,7 +146,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding || sessionScreen.target != selected ||
                 sessionScreen.sessionPage?.revision != revision || sessionScreen.sessionPage?.stopTurnId != activeTurn || runReview.linkedRunSession != null) return@task
-            if (!current.confirmInteraction(SystemClock.elapsedRealtime())) { activity.lockWorkspace(); return@task }
+            if (!current.confirmInteraction(SystemClock.elapsedRealtime())) { activity.renewReadWorkspace(); return@task }
             val turn = reply.turn
             if (turn == null || (activeTurn != null && turn.id != activeTurn)) {
                 activity.render(R.string.phone_setting_unavailable)
@@ -182,7 +182,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         if (!settingAvailable(card)) return
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
-        val binding = pairing.binding() ?: run { activity.lockWorkspace(); return }
+        val binding = pairing.binding() ?: run { activity.lockWorkspace(preserveAct = false); return }
         authority.actTask({ act, maySend ->
             activity.client.changeSetting(act, card.target, card.revision, option, choice, activity.pendingActionsStore,
                 SystemClock.elapsedRealtime()) {
