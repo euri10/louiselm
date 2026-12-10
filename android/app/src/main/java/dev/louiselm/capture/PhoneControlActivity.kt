@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -129,13 +130,16 @@ class PhoneControlActivity : Activity() {
         voiceStore = PhoneVoiceStore(applicationContext)
         val page = contentView()
         scroll = page
+        // Resize the actual scroll viewport so native focus scrolling keeps the editor above the IME.
+        val safeArea = FrameLayout(this).apply { addView(page) }
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        ViewCompat.setOnApplyWindowInsetsListener(page) { view, insets ->
-            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        ViewCompat.setOnApplyWindowInsetsListener(safeArea) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
-        setContentView(page)
+        setContentView(safeArea)
         val lockEvents = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)

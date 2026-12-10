@@ -4,17 +4,23 @@ import android.Manifest
 import android.app.KeyguardManager
 import android.content.Intent
 import android.content.DialogInterface
+import android.graphics.Rect
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.RadioButton
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -36,6 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
@@ -770,6 +777,103 @@ class PhoneControlActivityTest {
             scroll.offsetDescendantRectToMyCoords(row, bounds)
             assertTrue("$name should be visible without scrolling", bounds.top >= scroll.scrollY && bounds.bottom <= scroll.scrollY + scroll.height)
         }
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun focusedComposerStaysAboveTheKeyboard() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.latest = (1L..20L).map { PhoneControlEntry.Message(it, "assistant", "Session history", false) }
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        openFixtureAccess(act = false)
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val page = views(content).filterIsInstance<ScrollView>().single()
+        page.isSmoothScrollingEnabled = false
+        val input = draftInput(R.string.phone_send_hint)
+        val baseInsets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 24, 0, 48))
+            .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of(12, 32, 16, 0))
+            .build()
+        fun keyboard(bottom: Int) = WindowInsetsCompat.Builder(baseInsets)
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, bottom))
+            .setVisible(WindowInsetsCompat.Type.ime(), true)
+            .build()
+        fun layout(insets: WindowInsetsCompat) {
+            ViewCompat.dispatchApplyWindowInsets(content, insets)
+            content.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY))
+            content.layout(0, 0, 360, 640)
+        }
+        fun bounds(view: View) = Rect().apply {
+            view.getDrawingRect(this)
+            content.offsetDescendantRectToMyCoords(view, this)
+        }
+        fun viewport() = bounds(page).apply {
+            left += page.paddingLeft
+            top += page.paddingTop
+            right -= page.paddingRight
+            bottom -= page.paddingBottom
+        }
+        layout(baseInsets)
+        assertEquals(Rect(12, 32, 344, 592), viewport())
+        assertTrue(input.isShown && input.isEnabled && input.requestFocus())
+        input.setText("Draft instruction")
+        input.setSelection(input.length())
+        drainBackground()
+        layout(baseInsets)
+        // Start where the Pixel composer was visible with the keyboard closed.
+        page.scrollBy(0, bounds(input).bottom - viewport().bottom)
+        assertTrue(viewport().contains(bounds(input)))
+        assertTrue("The original editor position would be covered by the IME", bounds(input).top >= 400)
+
+        // The window stays edge-to-edge; a nonzero IME inset is dispatched to the actual Activity.
+        layout(keyboard(240))
+        assertTrue(input.hasFocus())
+        assertTrue("Focused composer is still behind the keyboard: ${bounds(input)}", bounds(input).bottom <= 400)
+        assertEquals(Rect(12, 32, 344, 400), viewport())
+        assertTrue(viewport().contains(bounds(input)))
+        assertEquals("Draft instruction", input.text.toString())
+        assertEquals(input.length(), input.selectionEnd)
+
+        // Grow past the editor's minimum line count while the IME remains open.
+        val typed = "\nSecond line\nThird line\nFourth line"
+        input.append(typed)
+        drainBackground()
+        layout(keyboard(240))
+        content.viewTreeObserver.dispatchOnPreDraw()
+        // TextView's cursor rectangle request can start a native smooth scroll.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        page.computeScroll()
+        fun caretBounds() = Rect().apply {
+            input.getFocusedRect(this)
+            content.offsetDescendantRectToMyCoords(input, this)
+        }
+        assertTrue("Caret is outside the keyboard-safe viewport: ${caretBounds()}", viewport().contains(caretBounds()))
+        layout(keyboard(280))
+        assertEquals(Rect(12, 32, 344, 360), viewport())
+        assertTrue(viewport().contains(caretBounds()))
+        assertEquals("Draft instruction$typed", input.text.toString())
+        assertEquals(input.length(), input.selectionEnd)
+        assertTrue(input.hasFocus())
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+
+        layout(baseInsets)
+        assertEquals(Rect(12, 32, 344, 592), viewport())
+        val send = button(R.string.phone_send)
+        page.scrollBy(0, bounds(send).bottom - viewport().bottom)
+        assertTrue(viewport().contains(bounds(send)))
+        screenOff()
+        layout(keyboard(280))
+        assertFalse(input.isShown)
+        assertEquals("", input.text.toString())
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
     }
 
     @Test
