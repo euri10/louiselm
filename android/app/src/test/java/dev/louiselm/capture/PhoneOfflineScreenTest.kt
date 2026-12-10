@@ -335,6 +335,56 @@ class PhoneOfflineScreenTest {
         drain()
         assertFalse(metadata.exists())
     }
+
+    @Test
+    fun offlineBudgetShowsASecureDialog() {
+        openCopy()
+        assertTrue(button(R.string.phone_offline_budget).isShown)
+        button(R.string.phone_offline_budget).performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(dialog.isShowing)
+        assertTrue(requireNotNull(dialog.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+    }
+
+    private fun restoreQueueEdits(count: Int) {
+        val source = PhoneOfflineSource(OfflineScreenFixture.receiver, OfflineScreenFixture.target, "saved session", "agent", "project")
+        val store = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        for (index in 1..count) {
+            val draft = PhoneDraft(source, "saved replacement $index", emptyList(),
+                PhoneDraftEditor(PhoneDraftInput.QUEUE, "%032x".format(index)))
+            assertEquals(PhoneDraftSave.SAVED, store.save(draft, key) { true })
+        }
+        controller.close()
+        drain()
+        create()
+        assertTrue(button(R.string.phone_queue_recover).isShown)
+    }
+
+    @Test
+    fun recoveringOneQueueEditShowsASecureTextEditor() {
+        restoreQueueEdits(1)
+        button(R.string.phone_queue_recover).performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(dialog.isShowing)
+        val window = requireNotNull(dialog.window)
+        assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertEquals("saved replacement 1", views(window.decorView).filterIsInstance<EditText>().single().text.toString())
+        dialog.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+    }
+
+    @Test
+    fun recoveringSeveralQueueEditsShowsASecurePicker() {
+        restoreQueueEdits(2)
+        button(R.string.phone_queue_recover).performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(dialog.isShowing)
+        assertTrue(requireNotNull(dialog.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertEquals(2, dialog.listView.count)
+        dialog.dismiss()
+    }
+
     @Test
     fun authorsAndRestoresASelectedOfflineExcerptWithoutSending() {
         val captures = CaptureStore(activity)

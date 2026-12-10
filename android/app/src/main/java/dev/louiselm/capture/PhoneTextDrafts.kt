@@ -325,7 +325,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
             }
             if (activity.foreground && !activity.isDestroyed && !activity.isFinishing) activity.render()
         }
-        value.show()
+        activity.showSecureDialog(value)
     }
 
     private fun discard(id: String) {

@@ -189,7 +189,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             if (index + 1 < count) add(activity.getString(R.string.phone_queue_move_later))
             add(activity.getString(R.string.phone_queue_replace))
         }.toTypedArray()
-        AlertDialog.Builder(activity).setTitle(R.string.phone_queue_manage).setItems(actions) { _, which ->
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_queue_manage).setItems(actions) { _, which ->
             when (actions[which]) {
                 activity.getString(R.string.phone_queue_cancel) -> mutateQueue(5, target, revision, entry)
                 activity.getString(R.string.phone_queue_move_earlier) -> mutateQueue(6, target, revision, entry, index)
@@ -207,6 +207,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
                     }
                 }
             }
-        }.show()
+        }.create()
+        activity.showSecureDialog(dialog)
     }
 }

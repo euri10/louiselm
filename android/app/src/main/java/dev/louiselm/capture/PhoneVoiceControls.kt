@@ -8,7 +8,6 @@ import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -476,8 +475,6 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             .setMessage(activity.getString(R.string.phone_voice_details_text, recording.id, source.name, source.agent,
                 source.project, source.receiver, source.target.controllerId, source.target.subjectId))
             .setPositiveButton(android.R.string.ok, null).create()
-        // A dialog has its own window; use the Activity's review lifecycle and protect that window too.
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         activity.showReview(dialog)
     }
 

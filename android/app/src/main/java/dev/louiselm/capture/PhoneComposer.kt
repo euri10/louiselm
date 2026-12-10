@@ -602,7 +602,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val source = draftSource ?: return
         val current = draftKey ?: return
         val key = source.receiver to source.target
-        AlertDialog.Builder(activity).setTitle(R.string.phone_draft_discard_title).setMessage(R.string.phone_draft_discard_warning)
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_draft_discard_title).setMessage(R.string.phone_draft_discard_warning)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.phone_draft_discard) { _, _ ->
                 draftMutation.incrementAndGet()
@@ -632,7 +632,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     if (showingDrafts) showDrafts() else activity.render()
                     voice.resumeVoiceJobs()
                 }
-            }.show()
+            }.create()
+        activity.showSecureDialog(dialog)
     }
 
     fun clearDrafts() {

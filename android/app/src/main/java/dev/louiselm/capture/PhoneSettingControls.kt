@@ -158,9 +158,10 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
                 activity.getString(R.string.phone_setting_effort, value(turn.settings.effort)),
                 activity.getString(R.string.phone_setting_access, value(turn.settings.mode)),
             )
-            activity.sendReview = AlertDialog.Builder(activity).setTitle(R.string.phone_setting_turn)
+            val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_setting_turn)
                 .setMessage(labels.joinToString("\n"))
-                .setPositiveButton(android.R.string.ok, null).show()
+                .setPositiveButton(android.R.string.ok, null).create()
+            activity.showReview(dialog)
         }
     }
 

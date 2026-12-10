@@ -167,6 +167,6 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
             }.create()
         lostDraftDialog = dialog
         dialog.setOnDismissListener { if (lostDraftDialog === dialog) lostDraftDialog = null }
-        dialog.show()
+        activity.showSecureDialog(dialog)
     }
 }

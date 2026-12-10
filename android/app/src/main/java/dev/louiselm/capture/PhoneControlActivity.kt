@@ -3,6 +3,7 @@ package dev.louiselm.capture
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -84,7 +85,7 @@ class PhoneControlActivity : Activity() {
     internal var busy = false
     @Volatile internal var foreground = false
     private var voicePermission: PendingVoicePermission? = null
-    internal var sendReview: AlertDialog? = null
+    private var sendReview: AlertDialog? = null
     private val screenResumeCheck = Runnable { resumeScreenIfReady() }
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -99,11 +100,17 @@ class PhoneControlActivity : Activity() {
         }
     }
 
+    /** Protect the dialog's independent window before showing it on the main thread. */
+    internal fun showSecureDialog(dialog: Dialog) {
+        checkNotNull(dialog.window).addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+    }
+
     internal fun showReview(dialog: AlertDialog) {
         sendReview?.dismiss()
         sendReview = dialog
         dialog.setOnDismissListener { if (sendReview === dialog) sendReview = null }
-        dialog.show()
+        showSecureDialog(dialog)
     }
 
     internal fun dismissReview() {

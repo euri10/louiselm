@@ -200,7 +200,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     private fun confirmRemoveDamaged(id: String) {
-        AlertDialog.Builder(activity).setTitle(R.string.phone_offline_remove_damaged_title)
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_offline_remove_damaged_title)
             .setMessage(R.string.phone_offline_remove_damaged_warning)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.phone_offline_remove) { _, _ ->
@@ -215,7 +215,8 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                     activity.busy = false
                     if (activity.foreground && offlineKey === current) showOfflineCopies()
                 }
-            }.show()
+            }.create()
+        activity.showSecureDialog(dialog)
     }
 
     private fun openOfflinePage(index: Int, markOpened: Boolean, restore: LockedCopy? = null) {
@@ -284,14 +285,15 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(String.format(Locale.ROOT, "%d", offlineBudget() / MEBIBYTE))
         }
-        AlertDialog.Builder(activity).setTitle(R.string.phone_offline_budget_title).setView(input)
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_offline_budget_title).setView(input)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.phone_offline_budget_apply) { _, _ ->
                 val amount = input.text.toString().toLongOrNull()
                 if (amount == null || amount <= 0 || amount > Long.MAX_VALUE / MEBIBYTE) {
                     activity.render(R.string.phone_offline_budget_invalid)
                 } else saveOfflineBudget(amount * MEBIBYTE)
-            }.show()
+            }.create()
+        activity.showSecureDialog(dialog)
     }
 
     @android.annotation.SuppressLint("UseKtx") // A confirmed limit must be durably stored before it is reported.
