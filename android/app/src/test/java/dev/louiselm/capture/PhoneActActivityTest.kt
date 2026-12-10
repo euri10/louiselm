@@ -34,6 +34,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 
 private object ActPrompt {
@@ -253,6 +254,71 @@ class PhoneActActivityTest {
         assertEquals(1, ActPrompt.count)
         assertEquals(1, actOpens)
         assertEquals(listOf(sentPeriods.first(), sentPeriods.first()), sentPeriods)
+    }
+
+    @Test
+    fun sendDuringPassivePageRefreshStillAuthenticatesBeforeReservation() {
+        input().setText("send during refresh")
+        drain()
+        val send = button(activity.getString(R.string.phone_send))
+        val reads = pageReads
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        executor.runAll() // Passive refresh has received a page; its UI completion is still queued.
+        assertTrue(pageReads > reads)
+        assertTrue(send.isEnabled)
+        assertTrue(send.performClick())
+        drain()
+        assertEquals(1, ActPrompt.count)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertTrue(sentPeriods.isEmpty())
+        authenticate()
+        assertEquals(1, sentPeriods.size)
+    }
+
+    @Test
+    fun sendAfterReadExpiresBeforeUiRefreshReportsNotSentAndRequiresAnotherTap() {
+        val text = "retain after read expiry"
+        input().setText(text)
+        drain()
+        val send = button(activity.getString(R.string.phone_send))
+        val read = requireNotNull(activity.authority.period)
+        val remaining = read.remainingMs(SystemClock.elapsedRealtime())
+        assertTrue(remaining > 0)
+        assertTrue(send.isEnabled)
+        // Elapsed time moves before the posted expiry callback can update the visible controls.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(remaining + 1))
+        assertTrue("Send is still visibly enabled", send.isEnabled)
+        assertTrue(send.performClick())
+        assertEquals(text, input().text.toString())
+        assertEquals(0, ActPrompt.count)
+        assertEquals(0, actOpens)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertTrue(sentPeriods.isEmpty())
+        assertTrue(records.isEmpty())
+        val refusal = activity.getString(R.string.phone_act_read_not_sent)
+        assertTrue(activity.statusView.text.toString(), activity.statusView.text.contains(refusal))
+        assertEquals(refusal, ShadowToast.getTextOfLatestToast())
+        assertFalse(send.isEnabled)
+
+        drain()
+        assertEquals(2, readOpens)
+        assertEquals(text, input().text.toString())
+        assertTrue("Read recovery must not erase the refusal", activity.statusView.text.contains(refusal))
+        assertEquals(0, ActPrompt.count)
+        assertEquals(0, actOpens)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertTrue(sentPeriods.isEmpty())
+
+        val retry = button(activity.getString(R.string.phone_send))
+        assertTrue(retry.isEnabled)
+        assertTrue(retry.performClick())
+        drain()
+        assertEquals(1, ActPrompt.count)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertTrue(sentPeriods.isEmpty())
+        authenticate()
+        assertEquals(1, sentPeriods.size)
+        assertFalse(activity.statusView.text.contains(refusal))
     }
 
     @Test

@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
+import android.widget.Toast
 import java.security.GeneralSecurityException
 import java.util.concurrent.atomic.AtomicReference
 
@@ -39,6 +40,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     private var preparedUnlock: PreparedPhoneControlUnlock? = null
     private var cancellation: CancellationSignal? = null
     private var endUnconfirmed = false
+    private var actAdmissionNotice: Int? = null
     private var openingAct = false
     private var proofSubmitted = false
     private var openingToken: Long? = null
@@ -156,13 +158,19 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
 
     fun renderAuthorityStatus(message: Int?, preserveStatus: Boolean) {
         if (!preserveStatus) {
-            activity.statusView.text = when {
+            val status = when {
                 message != null -> activity.getString(message)
                 activity.busy -> activity.getString(R.string.phone_busy)
                 period?.isActive(SystemClock.elapsedRealtime()) == true -> ""
                 currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.phone_pending, (currentStatus as PhoneControlStatus.Pending).value.matchingCode)
                 currentStatus is PhoneControlStatus.Granted -> activity.getString(R.string.phone_locked)
                 else -> activity.getString(R.string.phone_disabled)
+            }
+            val notice = actAdmissionNotice
+            activity.statusView.text = when {
+                notice == null -> status
+                status.isEmpty() -> activity.getString(notice)
+                else -> activity.getString(R.string.phone_status_with_notice, status, activity.getString(notice))
             }
             activity.statusView.visibility = if (activity.statusView.text.isEmpty()) View.GONE else View.VISIBLE
         }
@@ -270,9 +278,18 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     }
 
     /** Open the Act period only in response to an explicit acting operation. */
-    fun withAct(read: PhoneControlPeriod, start: (PhoneControlPeriod) -> Unit) {
-        if (activity.busy || !activity.foreground || !activity.deviceUsable() || period !== read ||
-            !read.isActive(SystemClock.elapsedRealtime())) return
+    fun withAct(read: PhoneControlPeriod?, start: (PhoneControlPeriod) -> Unit) {
+        if (activity.isDestroyed || activity.isFinishing) return
+        if (activity.busy) {
+            refuseAct(R.string.phone_act_busy_not_sent)
+            return
+        }
+        if (!activity.foreground || !activity.deviceUsable() || read == null || period !== read ||
+            !read.isActive(SystemClock.elapsedRealtime())) {
+            refuseAct(R.string.phone_act_read_not_sent)
+            return
+        }
+        actAdmissionNotice = null
         val current = actPeriod
         if (current != null && current.grant == read.grant) {
             start(current)
@@ -311,6 +328,16 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
             } catch (_: SecurityException) {
                 failOpening(R.string.phone_auth_denied)
             }
+        }
+    }
+
+    private fun refuseAct(message: Int) {
+        // Read recovery and other operation results must not erase this tap's refusal.
+        actAdmissionNotice = message
+        if (activity.foreground && activity.deviceUsable()) {
+            activity.render()
+            // The authority status line can be off-screen while the operator is composing.
+            Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -368,8 +395,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         before: () -> Unit = {},
         complete: (PhoneActionAttempt, Long) -> Unit,
     ) {
-        val read = period ?: return
-        withAct(read) { act ->
+        withAct(period) { act ->
             before()
             task({ maySend -> operation(act) { maySend() && act.isActive(SystemClock.elapsedRealtime()) } },
                 { outcome ->

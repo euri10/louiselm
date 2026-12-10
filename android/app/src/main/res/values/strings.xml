@@ -20,6 +20,9 @@
     <string name="phone_act_remaining">Actions unlocked · %1$d min left</string>
     <string name="phone_act_end_unconfirmed">Actions locked on this phone. Ending the Act period on the computer was not confirmed. Fingerprint needed to act.</string>
     <string name="phone_act_not_sent">Action not sent. Act authority is unavailable.</string>
+    <string name="phone_act_busy_not_sent">This tap did not send a new action because phone control was busy.</string>
+    <string name="phone_act_read_not_sent">Action not sent. Reading is not ready. Tap again when available.</string>
+    <string name="phone_status_with_notice">%1$s\n%2$s</string>
     <string name="phone_tools_more">More tools</string>
     <string name="phone_tools_less">Close tools</string>
     <string name="phone_tools_show">Show workspace tools</string>
