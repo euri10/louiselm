@@ -136,7 +136,7 @@ class PhoneQueueEndToEndTest {
         }
         fun buttons(id: Int) = views(activity.window.decorView).filterIsInstance<Button>()
             .filter { it.isShown && it.text.toString() == activity.getString(id) }.toList()
-        fun page() = ReflectionHelpers.getField<PhoneControlReply.SessionPage>(activity, "sessionPage")
+        fun page() = ReflectionHelpers.getField<PhoneControlReply.SessionPage>(activity.sessionScreen, "sessionPage")
         fun manage(index: Int, label: Int) {
             val before = requireNotNull(page().queue).revision
             val button = buttons(R.string.phone_queue_manage)[index]
@@ -174,7 +174,7 @@ class PhoneQueueEndToEndTest {
             assertEquals(listOf(5, 6, 7, 8), controlActions.map { it.action }.sorted())
             assertEquals(4, controlActions.map { it.operationId }.toSet().size)
             assertTrue(store.pending().all { pending -> controlActions.any { it.operationId == pending.operationId } })
-            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
             val current = background {
                 (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }

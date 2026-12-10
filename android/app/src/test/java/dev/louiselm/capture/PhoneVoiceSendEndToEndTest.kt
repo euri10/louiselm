@@ -137,7 +137,7 @@ class PhoneVoiceSendEndToEndTest {
             val target = JSONObject(Files.readString(directory.resolve("target.json")))
             subject = target.getString("subject_id")
             controller = target.getString("controller_id")
-            assertEquals("the current controller must support Send", true, ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period").sendSupported)
+            assertEquals("the current controller must support Send", true, ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period").sendSupported)
             val row = controls().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains(subject) }
                 ?: error("Missing target $subject; buttons=${controls().filterIsInstance<Button>().map { it.text }.toList()}")
             row.performClick()

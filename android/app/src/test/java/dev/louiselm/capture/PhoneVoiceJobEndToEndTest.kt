@@ -117,7 +117,7 @@ class PhoneVoiceJobEndToEndTest {
             val saved = PhoneDraftStore(File(app.filesDir, "phone-drafts-v1")).list(secret).drafts.single()
             assertEquals("edited locally", saved.text)
             assertEquals("isolated dummy audio", requireNotNull(voice.list().records.single().audio).audio.readText())
-            assertEquals(false, ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period").sendSupported)
+            assertEquals(false, ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period").sendSupported)
         } finally {
             screen.close()
             executor.runQueued()

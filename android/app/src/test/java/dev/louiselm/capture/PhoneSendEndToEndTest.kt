@@ -269,7 +269,7 @@ class PhoneSendEndToEndTest {
                 drain()
                 if (loseAcknowledgement) {
                     val pending = requireNotNull(original)
-                    val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+                    val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
                     val deadline = SystemClock.elapsedRealtime() + period.remainingMs(SystemClock.elapsedRealtime())
                     fun retainedInput() {
                         val editor = controls().filterIsInstance<EditText>().single()

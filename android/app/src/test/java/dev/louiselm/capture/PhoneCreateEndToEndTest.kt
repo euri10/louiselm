@@ -138,7 +138,7 @@ class PhoneCreateEndToEndTest {
             val stale = io.submit<PhoneControlReply> { PinnedHttps.phoneControl(pairing, "request", message) { true } }.get()
             assertEquals("original create must remain refused after replacement", PhoneControlOutcome.UNAVAILABLE,
                 (stale as PhoneControlReply.Failure).outcome)
-            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
             val history = io.submit<PhoneControlResult<PhoneActionRecord>> {
                 client.readActionHistory(period, pending, android.os.SystemClock.elapsedRealtime()) { true }
             }.get()

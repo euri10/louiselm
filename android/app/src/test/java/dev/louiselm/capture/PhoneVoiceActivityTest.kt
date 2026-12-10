@@ -312,7 +312,7 @@ class PhoneVoiceActivityTest {
         assertEquals(PhoneVoiceIntent.REQUESTED, requireNotNull(records[old.recording.id]).intent)
         assertEquals(PhoneVoiceIntent.ACCEPTED, requireNotNull(records[current]).intent)
         assertEquals(1, VoiceScreenFixture.voiceSubmissions)
-        assertTrue(ReflectionHelpers.getField<PhoneControlPeriod?>(activity, "period")?.isActive(android.os.SystemClock.elapsedRealtime()) == true)
+        assertTrue(ReflectionHelpers.getField<PhoneControlPeriod?>(activity.authority, "period")?.isActive(android.os.SystemClock.elapsedRealtime()) == true)
         assertEquals(0, VoiceScreenFixture.sends)
     }
 

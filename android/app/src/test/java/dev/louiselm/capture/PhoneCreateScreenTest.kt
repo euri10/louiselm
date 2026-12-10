@@ -19,7 +19,6 @@ import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import org.robolectric.util.ReflectionHelpers
-import org.robolectric.util.ReflectionHelpers.ClassParameter
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], instrumentedPackages = ["dev.louiselm.capture"])
@@ -52,15 +51,14 @@ class PhoneCreateScreenTest {
             val pending = PendingPhoneAction("88".repeat(16), grant.receiverIdentity, controller, "99".repeat(16),
                 51, hash, grant.grantId, 1, period.periodId, 0)
             ReflectionHelpers.setField(activity, "foreground", true)
-            ReflectionHelpers.setField(activity, "showingSelection", true)
-            ReflectionHelpers.setField(activity, "selectionController", controller)
-            ReflectionHelpers.setField(activity, "period", period)
-            ReflectionHelpers.setField(activity, "pendingActions", listOf(pending))
-            ReflectionHelpers.setField(activity, "reconciliationLoaded", true)
-            ReflectionHelpers.setField(activity, "answerStorageAvailable", true)
+            ReflectionHelpers.setField(activity.sessionSelection, "showingSelection", true)
+            ReflectionHelpers.setField(activity.sessionSelection, "selectionController", controller)
+            ReflectionHelpers.setField(activity.authority, "period", period)
+            ReflectionHelpers.setField(activity.reconciliation, "pendingActions", listOf(pending))
+            ReflectionHelpers.setField(activity.reconciliation, "reconciliationLoaded", true)
+            ReflectionHelpers.setField(activity.reconciliation, "answerStorageAvailable", true)
             val page = PhoneControlReply.SelectionList(controller, "aa".repeat(16), listOf("mock"), listOf(project), "", true)
-            fun display() = ReflectionHelpers.callInstanceMethod<Unit>(activity, "displaySelection",
-                ClassParameter.from(PhoneControlReply.SelectionList::class.java, page))
+            fun display() = activity.sessionSelection.displaySelection(page)
             fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == text }
             display()
@@ -70,7 +68,7 @@ class PhoneCreateScreenTest {
             val record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, controller, pending.subjectId,
                 51, hash, grant.grantId, 1, pending.periodId, 0, 1, 2, PhoneActionState.ACCEPTED, "bb".repeat(32),
                 "bb".repeat(32), "", "")
-            ReflectionHelpers.getField<MutableMap<String, PhoneActionRecord>>(activity, "actionEvidence")[pending.operationId] = record
+            ReflectionHelpers.getField<MutableMap<String, PhoneActionRecord>>(activity.reconciliation, "actionEvidence")[pending.operationId] = record
             display()
             assertTrue(button(activity.getString(R.string.phone_selection_create)).isEnabled)
             assertTrue(button(activity.getString(R.string.phone_selection_open_created)).isEnabled)

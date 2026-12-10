@@ -163,8 +163,8 @@ class PhoneSendUpgradeEndToEndTest {
             button(activity, controls, R.string.phone_sessions).performClick(); drain()
             select(controls, "Second phone Session"); drain()
             controls().filterIsInstance<EditText>().single().setText(oldText); drain()
-            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
-            val revision = ReflectionHelpers.getField<PhoneControlReply.SessionPage>(activity, "sessionPage").revision
+            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
+            val revision = ReflectionHelpers.getField<PhoneControlReply.SessionPage>(activity.sessionScreen, "sessionPage").revision
             val worker = Executors.newSingleThreadExecutor()
             try {
                 worker.submit {
@@ -251,11 +251,11 @@ class PhoneSendUpgradeEndToEndTest {
             send.performClick(); drain()
             val action = requireNotNull(submittedAction)
             assertEquals("the Send owns the exact reviewed draft revision", reference, action.draft)
-            val evidence = ReflectionHelpers.getField<Map<String, PhoneActionRecord>>(activity, "actionEvidence")[action.operationId]
+            val evidence = ReflectionHelpers.getField<Map<String, PhoneActionRecord>>(activity.reconciliation, "actionEvidence")[action.operationId]
             val retired = pendingStore().pending().none { it.operationId == action.operationId }
             if (retired) {
                 val client = ReflectionHelpers.getField<PhoneControlClient>(activity, "client")
-                val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+                val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
                 val worker = Executors.newSingleThreadExecutor()
                 val history = try {
                     worker.submit<PhoneControlResult<PhoneActionRecord>> {

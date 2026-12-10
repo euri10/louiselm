@@ -254,7 +254,7 @@ class PhoneSettingScreenTest {
             drain()
             assertFalse(text(activity).contains("Model: B"))
             assertTrue(text(activity).contains(activity.getString(R.string.phone_setting_pending)))
-            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
             val idleDeadline = SystemClock.elapsedRealtime() + period.remainingMs(SystemClock.elapsedRealtime())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(444))
             SettingScreenState.model = "B"
@@ -287,7 +287,7 @@ class PhoneSettingScreenTest {
     fun retainedActionHistoryDoesNotDelayCurrentSettingConfirmation() {
         settingChoice { activity, _, _, drain ->
             val store = ReflectionHelpers.getField<PendingPhoneActionStore>(activity, "pendingActionsStore")
-            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity, "period")
+            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
             val seed = FutureTask {
                 repeat(16) { index ->
                     store.reserve(PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
