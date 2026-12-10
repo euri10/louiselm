@@ -80,7 +80,7 @@ class PhoneDraftStoreTest {
         val original = PhoneDraft(source, "saved", emptyList())
         assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
         val newer = original.copy(text = "typed just before locking")
-        val sealed = requireNotNull(store.sealComposerDraft(newer, key))
+        val sealed = requireNotNull(store.sealDraft(newer, key))
         assertFalse(sealed.ciphertext.toString(Charsets.ISO_8859_1).contains(newer.text))
         val other = PhoneDraftStore(root)
         val changed = original.copy(text = "newer durable edit")
@@ -130,6 +130,49 @@ class PhoneDraftStoreTest {
         assertTrue(store.discard(draft(1).source, key) { true })
         assertEquals(PhoneDraftSave.SAVED, store.save(draft(129), key) { true })
         assertEquals(128, store.list(key).drafts.size)
+    }
+
+    @Test fun editorTargetsUseTheSameCountQuotaWithoutReplacingTheComposer() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val composer = PhoneDraft(source, "composer", emptyList())
+        val queue = composer.copy(text = "replace", editor = PhoneDraftEditor(PhoneDraftInput.QUEUE, "ab".repeat(16)))
+        val plan = composer.copy(text = "feedback", editor = PhoneDraftEditor(PhoneDraftInput.PLAN, "7"))
+        val question = composer.copy(text = "notes", editor = PhoneDraftEditor(PhoneDraftInput.QUESTION, "7"))
+        val editors = listOf(composer, queue, plan, question)
+        assertEquals(4, editors.map { store.id(it.source, it.editor) }.distinct().size)
+        for (draft in editors) assertEquals(PhoneDraftSave.SAVED, store.save(draft, key) { true })
+        assertEquals(editors.toSet(), PhoneDraftStore(root).list(key).drafts.toSet())
+        for (index in 1..124) {
+            val another = composer.copy(source = source.copy(target = PhoneControlTarget(source.target.controllerId, "%032x".format(index))))
+            assertEquals(PhoneDraftSave.SAVED, store.save(another, key) { true })
+        }
+        val extra = question.copy(editor = PhoneDraftEditor(PhoneDraftInput.QUESTION, "8"))
+        assertEquals(PhoneDraftSave.COUNT_LIMIT, store.save(extra, key) { true })
+        assertEquals(128, store.list(key).drafts.size)
+        assertTrue(store.discard(queue.source, key, queue.editor) { true })
+        assertEquals(PhoneDraftSave.SAVED, store.save(extra, key) { true })
+        assertTrue(store.list(key).drafts.containsAll(listOf(composer, plan, question, extra)))
+        assertFalse(root.walk().filter { it.isFile }.any { it.readBytes().toString(Charsets.ISO_8859_1).contains("feedback") })
+    }
+
+    @Test fun completedEditorReferenceCannotConsumeAnotherKindOrSession() {
+        val store = PhoneDraftStore(temporary.newFolder())
+        val plan = PhoneDraft(source, "feedback", emptyList(), PhoneDraftEditor(PhoneDraftInput.PLAN, "12"))
+        val composer = PhoneDraft(source, "instruction", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, store.save(plan, key) { true })
+        assertEquals(PhoneDraftSave.SAVED, store.save(composer, key) { true })
+        val reference = PhoneSubmittedDraft(store.id(plan.source, plan.editor), requireNotNull(store.revision(plan, key)))
+        val other = PhoneSubmittedDraft(store.id(composer.source), requireNotNull(store.revision(composer, key)))
+        val action = PendingPhoneAction("aa".repeat(16), source.receiver, source.target.controllerId, source.target.subjectId,
+            4, "bb".repeat(32), "cc".repeat(16), 1, "dd".repeat(16), 2, textDrafts = listOf(reference))
+        assertThrows(IOException::class.java) { store.settle(reference, key, action.copy(subjectId = "ff".repeat(16))) { true } }
+        assertThrows(IOException::class.java) { store.settle(reference, key, action.copy(action = 7)) { true } }
+        assertThrows(IOException::class.java) { store.settle(other, key, action.copy(textDrafts = listOf(other))) { true } }
+        assertThrows(IOException::class.java) { store.settle(reference, key) { true } }
+        assertEquals(setOf(plan, composer), store.list(key).drafts.toSet())
+        assertEquals(PhoneDraftSettlement.CONSUMED, store.settle(reference, key, action) { true })
+        assertEquals(listOf(composer), store.list(key).drafts)
     }
 
     @Test fun malformedUnicodeCannotReplaceTheLastSavedVersion() {

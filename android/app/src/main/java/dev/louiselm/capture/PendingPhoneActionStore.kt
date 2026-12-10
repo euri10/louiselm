@@ -33,6 +33,7 @@ internal data class PendingPhoneAction(
     val operationId: String, val receiverIdentity: String, val controllerId: String, val subjectId: String,
     val action: Int, val payloadHash: String, val grantId: String, val grantRevision: Long,
     val periodId: String, val expectedRevision: Long, val draft: PhoneSubmittedDraft? = null,
+    val textDrafts: List<PhoneSubmittedDraft> = emptyList(),
 )
 
 internal data class PhoneSubmittedDraft(val id: String, val revision: String)
@@ -64,12 +65,13 @@ internal class PendingPhoneActionStore(
      * Persist the exact Send, Answer, queue change, Stop, setting change, or creation before transmission. NEW is evidence, not authority;
      * EXISTING must never be resent. Refusals throw [PendingPhoneActionStoreException].
      */
-    fun reserve(request: PhoneControlRequest, draft: PhoneSubmittedDraft? = null): PendingReservation = synchronized(lock) {
+    fun reserve(request: PhoneControlRequest, draft: PhoneSubmittedDraft? = null,
+        textDrafts: List<PhoneSubmittedDraft> = emptyList()): PendingReservation = synchronized(lock) {
         val action = try {
             require((request.action in 3..11 || request.action in setOf(13, 51)) && (request.action == 3 || draft == null))
             PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId, request.subjectId,
                 request.action, request.payloadHash, request.grantId, request.grantRevision, request.periodId,
-                request.expectedRevision, draft).also(::validate)
+                request.expectedRevision, draft, textDrafts.toList()).also(::validate)
         } catch (_: IllegalArgumentException) {
             throw PendingPhoneActionStoreException(PendingPhoneActionFailure.MALFORMED)
         }
@@ -239,6 +241,9 @@ private fun validate(action: PendingPhoneAction) {
     phoneControlHex(action.receiverIdentity, 32)
     phoneControlHex(action.payloadHash, 32)
     action.draft?.let { phoneControlHex(it.id, 32); phoneControlHex(it.revision, 32) }
+    require(action.textDrafts.size <= when (action.action) { 4 -> PhoneDraftStore.MAX_DRAFTS; 7 -> 1; else -> 0 })
+    require(action.textDrafts.map { it.id }.distinct().size == action.textDrafts.size)
+    action.textDrafts.forEach { phoneControlHex(it.id, 32); phoneControlHex(it.revision, 32) }
     require(action.action in 3..255 && action.grantRevision in 1..9_007_199_254_740_991L &&
         action.expectedRevision in 0..9_007_199_254_740_991L && (action.draft == null || action.action == 3))
 }
@@ -248,13 +253,19 @@ private fun encode(action: PendingPhoneAction): JSONObject = JSONObject()
     .put("controller_id", action.controllerId).put("subject_id", action.subjectId).put("action", action.action)
     .put("payload_hash", action.payloadHash).put("grant_id", action.grantId).put("grant_revision", action.grantRevision)
     .put("period_id", action.periodId).put("expected_revision", action.expectedRevision)
-    .apply { action.draft?.let { put("draft_id", it.id); put("draft_revision", it.revision) } }
+    .apply {
+        action.draft?.let { put("draft_id", it.id); put("draft_revision", it.revision) }
+        if (action.textDrafts.isNotEmpty()) put("text_drafts", JSONArray().apply {
+            action.textDrafts.forEach { put(JSONObject().put("id", it.id).put("revision", it.revision)) }
+        })
+    }
 
 private fun decode(value: JSONObject): PendingPhoneAction {
     val fields = value.keys().asSequence().toSet()
     val required = setOf("operation_id", "receiver_identity", "controller_id", "subject_id",
         "action", "payload_hash", "grant_id", "grant_revision", "period_id", "expected_revision")
-    require(fields == required || fields == required + setOf("draft_id", "draft_revision"))
+    require(fields == required || fields == required + setOf("draft_id", "draft_revision") ||
+        fields == required + "text_drafts")
     fun text(name: String) = value.get(name) as? String ?: throw IllegalArgumentException("invalid action identity")
     fun number(name: String): Long = when (val number = value.get(name)) {
         is Int -> number.toLong()
@@ -263,9 +274,20 @@ private fun decode(value: JSONObject): PendingPhoneAction {
     }
     val action = number("action")
     require(action in 3..255)
+    val textDrafts = if ("text_drafts" in fields) {
+        val array = value.getJSONArray("text_drafts")
+        require(array.length() in 1..PhoneDraftStore.MAX_DRAFTS)
+        (0 until array.length()).map { index ->
+            val item = array.getJSONObject(index)
+            require(item.keys().asSequence().toSet() == setOf("id", "revision"))
+            PhoneSubmittedDraft(item.get("id") as? String ?: throw IllegalArgumentException("invalid draft identity"),
+                item.get("revision") as? String ?: throw IllegalArgumentException("invalid draft revision"))
+        }
+    } else emptyList()
     return PendingPhoneAction(text("operation_id"), text("receiver_identity"), text("controller_id"), text("subject_id"),
         action.toInt(), text("payload_hash"), text("grant_id"), number("grant_revision"), text("period_id"),
-        number("expected_revision"), if ("draft_id" in fields) PhoneSubmittedDraft(text("draft_id"), text("draft_revision")) else null).also(::validate)
+        number("expected_revision"), if ("draft_id" in fields) PhoneSubmittedDraft(text("draft_id"), text("draft_revision")) else null,
+        textDrafts).also(::validate)
 }
 
 private fun pendingActionKey(create: Boolean): SecretKey? {

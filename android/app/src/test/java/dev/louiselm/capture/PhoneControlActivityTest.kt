@@ -21,7 +21,6 @@ import java.io.IOException
 import java.security.Signature
 import java.time.Duration
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 import org.junit.After
@@ -456,13 +455,13 @@ class PhoneScreenClientFixture {
     @Implementation(methodName = "queueAction")
     internal fun queueAction(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, action: Int,
         entry: String, position: Int, text: String, store: PendingPhoneActionStore, now: Long,
-        maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        textDrafts: List<PhoneSubmittedDraft>, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.queueFailure?.let { return PhoneControlResult.Failure(it) }
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlQueuePayload(action, entry, position, text),
             "96".repeat(16), revision, true, action)
-        assertEquals(PendingReservation.NEW, store.reserve(request))
+        assertEquals(PendingReservation.NEW, store.reserve(request, textDrafts = textDrafts))
         PhoneScreenFixture.queueCalls++
         PhoneScreenFixture.queueRevision = revision
         PhoneScreenFixture.queueOnMain = Looper.myLooper() == Looper.getMainLooper()
@@ -537,12 +536,13 @@ class PhoneScreenClientFixture {
 
     @Implementation(methodName = "answerInteraction")
     internal fun answerInteraction(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, sequence: Long,
-        response: JSONObject, store: PendingPhoneActionStore, now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        response: JSONObject, store: PendingPhoneActionStore, now: Long, textDrafts: List<PhoneSubmittedDraft>,
+        maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlInteractionPayload(sequence, response),
             "98".repeat(16), revision, true, 4)
-        assertEquals(PendingReservation.NEW, store.reserve(request))
+        assertEquals(PendingReservation.NEW, store.reserve(request, textDrafts = textDrafts))
         PhoneScreenFixture.answerCalls++
         PhoneScreenFixture.answerOnMain = Looper.myLooper() == Looper.getMainLooper()
         PhoneScreenFixture.reviewedPlan = sequence to response.toString()
@@ -1600,6 +1600,341 @@ class PhoneControlActivityTest {
         assertEquals(1, store.pending().size)
     }
 
+    private fun textDraftIntent() = Intent(activity, PhoneControlActivity::class.java)
+        .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+        .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+
+    private fun openTextDraftSession(intent: Intent, pending: PendingPhoneActionStore? = null): PendingPhoneActionStore {
+        controller.close()
+        create(intent)
+        val store = pending ?: disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        openFixtureAccess(act = false)
+        activity.reconciliation.scheduleReconciliation(0)
+        repeat(6) { drainBackground() }
+        return store
+    }
+
+    private fun draftInput(hint: Int): EditText = views(activity.window.decorView).filterIsInstance<EditText>()
+        .single { it.isShown && it.hint?.toString() == activity.getString(hint) }
+
+    private fun replaceEditor(index: Int = 0): EditText {
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .filter { it.isShown && it.text.toString() == activity.getString(R.string.phone_queue_manage) }.toList()[index].performClick()
+        val choices = ShadowAlertDialog.getLatestAlertDialog().listView
+        val replace = (0 until choices.count).single { choices.getItemAtPosition(it).toString() == activity.getString(R.string.phone_queue_replace) }
+        choices.performItemClick(choices.getChildAt(replace), replace, choices.getItemIdAtPosition(replace))
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        return views(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>().single()
+    }
+
+    private fun durableEditorTexts(): Set<String> {
+        lateinit var listing: PhoneDraftListing
+        val thread = Thread {
+            listing = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+                .list(SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES"))
+        }
+        thread.start()
+        thread.join()
+        assertTrue(listing.damaged.isEmpty())
+        return listing.drafts.map { it.text }.toSet()
+    }
+
+    @Test
+    fun queuePlanAndQuestionTextSurviveFreshActivityAndGoneTargets() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false), PhoneQueueEntry("ac".repeat(16), "other", false)), null, null)
+        val plan = PhoneControlEntry.Plan(12, "plan-request", "Review this plan", false)
+        val questions = listOf(
+            PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "default"),
+            PhoneControlEntry.Question(14, "set", "Second?", emptyList(), false, false, "default"),
+        )
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan) + questions, false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        draftInput(R.string.phone_send_hint).setText("ordinary composer")
+        views(activity.window.decorView).filterIsInstance<RadioButton>()
+            .single { it.isShown && it.text.toString() == "Request changes" }.performClick()
+        draftInput(R.string.phone_plan_feedback).setText("saved plan feedback")
+        views(activity.window.decorView).filterIsInstance<EditText>()
+            .filter { it.isShown && it.hint?.toString() == activity.getString(R.string.phone_question_notes) }
+            .toList().forEachIndexed { index, input -> input.setText("saved question ${index + 1}") }
+        for (index in 0..1) {
+            replaceEditor(index).setText("saved replace ${index + 1}")
+            ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+            repeat(4) { drainBackground() }
+        }
+        val expected = setOf("ordinary composer", "saved plan feedback", "saved question 1", "saved question 2", "saved replace 1", "saved replace 2")
+        assertEquals(expected, durableEditorTexts())
+        assertTrue(store.pendingForAdmission().isEmpty())
+
+        // Construct a fresh Activity, not a retained non-configuration instance.
+        openTextDraftSession(intent, store)
+        assertEquals("ordinary composer", draftInput(R.string.phone_send_hint).text.toString())
+        assertEquals("saved plan feedback", draftInput(R.string.phone_plan_feedback).text.toString())
+        val notes = views(activity.window.decorView).filterIsInstance<EditText>()
+            .filter { it.isShown && it.hint?.toString() == activity.getString(R.string.phone_question_notes) }.toList()
+        assertEquals(listOf("saved question 1", "saved question 2"), notes.map { it.text.toString() })
+        for (index in 0..1) {
+            assertEquals("saved replace ${index + 1}", replaceEditor(index).text.toString())
+            ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        PhoneScreenFixture.sessionQueue = PhoneScreenFixture.sessionQueue?.copy(revision = 8, entries = emptyList())
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(6) { drainBackground() }
+        openWorkspaceTool("Phone drafts")
+        val rows = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }.toList()
+        val detached = rows.single { it.text.toString().contains("Question notes") && it.text.toString().contains("13") }
+        assertTrue(detached.text.toString().contains("bb".repeat(16)))
+        detached.performClick()
+        val recovery = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals("saved question 1", views(requireNotNull(recovery.window).decorView).filterIsInstance<EditText>().single().text.toString())
+        assertEquals(expected, durableEditorTexts())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+        assertTrue(store.pendingForAdmission().isEmpty())
+    }
+
+    private fun submitTextAction(click: () -> Unit) {
+        val prompts = PhoneScreenFixture.prompts
+        click()
+        shadowOf(Looper.getMainLooper()).idle()
+        repeat(4) { drainBackground() }
+        if (PhoneScreenFixture.prompts > prompts) {
+            requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+            repeat(6) { drainBackground() }
+        }
+    }
+
+    private fun reconcileTextActions() {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(8) { drainBackground() }
+    }
+
+    @Test
+    fun screenOffBeforeTextWritesRunRetainsEverySealedEditWithoutPlaintextViews() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val plan = PhoneControlEntry.Plan(12, "plan-request", "Review plan", false)
+        val question = PhoneControlEntry.Question(13, "question-request", "Anything else?", emptyList(), false, false, "default")
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan, question), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val store = openTextDraftSession(textDraftIntent())
+        val prompts = PhoneScreenFixture.prompts
+        buttonText("Request changes").performClick()
+        val feedback = draftInput(R.string.phone_plan_feedback).apply { setText("latest feedback") }
+        val notes = draftInput(R.string.phone_question_notes).apply { setText("latest notes") }
+        val replacement = replaceEditor().apply { setText("latest replacement") }
+        // The executor has not saved any of these edits at screen-off.
+        screenOff()
+        assertTrue(listOf(feedback, notes, replacement).all { it.text.isEmpty() })
+        assertFalse(activity.textDrafts.available)
+        repeat(4) { drainBackground() }
+        assertEquals(setOf("latest feedback", "latest notes", "latest replacement"), durableEditorTexts())
+        openFixtureAccess(act = false)
+        assertEquals("latest feedback", draftInput(R.string.phone_plan_feedback).text.toString())
+        assertEquals("latest notes", draftInput(R.string.phone_question_notes).text.toString())
+        assertEquals("latest replacement", replaceEditor().text.toString())
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertTrue(store.pendingForAdmission().isEmpty())
+    }
+
+    @Test
+    fun editorSaveAtSharedDraftLimitCannotReserveAnAction() {
+        val root = File(activity.filesDir, "phone-drafts-v1")
+        val secret = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        var failure: Throwable? = null
+        val thread = Thread {
+            try {
+                val drafts = PhoneDraftStore(root)
+                for (index in 1..PhoneDraftStore.MAX_DRAFTS) {
+                    val source = PhoneOfflineSource(PhoneScreenFixture.grant.receiverIdentity,
+                        PhoneControlTarget("aa".repeat(16), "%032x".format(index)), "", "", "")
+                    assertEquals(PhoneDraftSave.SAVED, drafts.save(PhoneDraft(source, "retained", emptyList()), secret) { true })
+                }
+            } catch (error: Throwable) { failure = error }
+        }
+        thread.start()
+        thread.join()
+        failure?.let { throw AssertionError(it) }
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val store = openTextDraftSession(textDraftIntent())
+        replaceEditor().setText("would exceed quota")
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(setOf("retained"), durableEditorTexts())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == activity.getString(R.string.phone_draft_limit)
+        })
+    }
+
+    @Test
+    fun exactCompletedQueueReplaceConsumesOnlyTheSubmittedEditor() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val store = openTextDraftSession(textDraftIntent())
+        draftInput(R.string.phone_send_hint).setText("keep composer")
+        replaceEditor().setText("explicit replacement")
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        assertEquals(setOf("keep composer", "explicit replacement"), durableEditorTexts())
+        val pending = store.pending().single()
+        assertEquals(7, pending.action)
+        assertEquals(1, pending.textDrafts.size)
+        assertFalse(pending.toString().contains("explicit replacement"))
+
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.sessionQueue = PhoneScreenFixture.sessionQueue?.copy(revision = 8, entries = emptyList())
+        PhoneScreenFixture.revision++
+        repeat(2) { reconcileTextActions() }
+        assertEquals(setOf("keep composer"), durableEditorTexts())
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+    }
+
+    @Test
+    fun questionCompletionKeepsNewerNotesEvenWhenTextMatchesTheOldSnapshot() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val questions = listOf(
+            PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "default"),
+            PhoneControlEntry.Question(14, "set", "Second?", emptyList(), false, false, "default"),
+        )
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(questions, false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        fun notes() = views(activity.window.decorView).filterIsInstance<EditText>()
+            .filter { it.isShown && it.hint?.toString() == activity.getString(R.string.phone_question_notes) }.toList()
+        notes()[0].setText("first note")
+        notes()[1].setText("second note")
+        submitTextAction { button(R.string.phone_answer).performClick() }
+        val pending = store.pending().single()
+        assertEquals(2, pending.textDrafts.size)
+        assertFalse(pending.toString().contains("first note"))
+
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        reconcileTextActions()
+        assertEquals(setOf("first note", "second note"), durableEditorTexts())
+        // Even equal content is a different authored version after editing.
+        notes()[0].setText("newer text")
+        notes()[0].setText("first note")
+        repeat(4) { drainBackground() }
+        openTextDraftSession(intent, store)
+        assertEquals(listOf("first note", "second note"), notes().map { it.text.toString() })
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        repeat(2) { reconcileTextActions() }
+        assertEquals(setOf("first note"), durableEditorTexts())
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun planFeedbackRefusalAndAcceptedWriteDoNotConsumeButCompletionDoes() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val plan = PhoneControlEntry.Plan(12, "plan-request", "Review plan", false)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.answerOutcome = PhoneControlOutcome.UNAVAILABLE
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        buttonText("Request changes").performClick()
+        draftInput(R.string.phone_plan_feedback).setText("review feedback")
+        submitTextAction { button(R.string.phone_answer).performClick() }
+        assertEquals(1, store.pending().single().textDrafts.size)
+        assertEquals(setOf("review feedback"), durableEditorTexts())
+        openTextDraftSession(intent, store)
+        assertEquals("review feedback", draftInput(R.string.phone_plan_feedback).text.toString())
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        reconcileTextActions()
+        assertEquals(setOf("review feedback"), durableEditorTexts())
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.revision++
+        repeat(2) { reconcileTextActions() }
+        assertTrue(durableEditorTexts().isEmpty())
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun completingAnswerWithoutFeedbackLeavesUnsubmittedTextDetached() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val plan = PhoneControlEntry.Plan(12, "plan-request", "Review plan", false)
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(plan), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val store = openTextDraftSession(textDraftIntent())
+        buttonText("Request changes").performClick()
+        draftInput(R.string.phone_plan_feedback).setText("not included")
+        buttonText("Approve").performClick()
+        submitTextAction { button(R.string.phone_answer).performClick() }
+        assertTrue(store.pending().single().textDrafts.isEmpty())
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.revision++
+        repeat(2) { reconcileTextActions() }
+        assertEquals(setOf("not included"), durableEditorTexts())
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun partialQuestionOutcomeNeverConsumesNotesItDoesNotDeliver() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "plan")
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val store = openTextDraftSession(textDraftIntent())
+        draftInput(R.string.phone_question_notes).setText("not delivered by the partial response")
+        submitTextAction { button(R.string.phone_question_discuss).performClick() }
+        assertTrue(store.pending().single().textDrafts.isEmpty())
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.revision++
+        repeat(2) { reconcileTextActions() }
+        assertEquals(setOf("not delivered by the partial response"), durableEditorTexts())
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun editedQuestionDuringInlineProofCannotReserveTheOldSnapshot() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val question = PhoneControlEntry.Question(13, "set", "First?", emptyList(), false, false, "default")
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        val store = openTextDraftSession(textDraftIntent())
+        val notes = draftInput(R.string.phone_question_notes)
+        notes.setText("reviewed note")
+        val prompts = PhoneScreenFixture.prompts
+        button(R.string.phone_answer).performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(prompts + 1, PhoneScreenFixture.prompts)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        notes.setText("new edit")
+        notes.setText("reviewed note")
+        repeat(4) { drainBackground() }
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(8) { drainBackground() }
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+        assertEquals(setOf("reviewed note"), durableEditorTexts())
+    }
+
     @Test
     fun refusedQueueReplacementKeepsTextSeparateFromComposer() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
@@ -1635,9 +1970,13 @@ class PhoneControlActivityTest {
         recovered.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
         shadowOf(Looper.getMainLooper()).idle()
         screenOff()
-        openFixtureAccess()
-        assertFalse(views(activity.window.decorView).filterIsInstance<Button>()
-            .any { it.isShown && it.text.toString() == "Recover queue replacement" })
+        openFixtureAccess(act = false)
+        assertEquals(setOf("composer remains", "replacement to recover"), durableEditorTexts())
+        buttonText("Recover queue replacement").performClick()
+        val afterLock = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals("replacement to recover", views(requireNotNull(afterLock.window).decorView)
+            .filterIsInstance<EditText>().single().text.toString())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
     }
 
     @Test
@@ -1674,16 +2013,8 @@ class PhoneControlActivityTest {
         val recovery = ShadowAlertDialog.getLatestAlertDialog()
         views(requireNotNull(recovery.window).decorView).filterIsInstance<EditText>().single().setText("newer edit")
 
-        controller.recreate()
-        activity = controller.get()
-        val startup = ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor")
-        startup.shutdown()
-        assertTrue(startup.awaitTermination(5, TimeUnit.SECONDS))
-        executor = PausedExecutorService()
-        ReflectionHelpers.setField(activity, "networkExecutor", executor)
-        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
-        shadowOf(Looper.getMainLooper()).idle()
-        openFixtureAccess()
+        repeat(4) { drainBackground() }
+        openTextDraftSession(intent, store)
         assertEquals(1, PhoneScreenFixture.queueCalls)
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
         buttonText("Recover queue replacement").performClick()
@@ -1691,7 +2022,8 @@ class PhoneControlActivityTest {
         assertEquals("newer edit", views(requireNotNull(reopened.window).decorView)
             .filterIsInstance<EditText>().single().text.toString())
         reopened.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
-        shadowOf(Looper.getMainLooper()).idle()
+        repeat(4) { drainBackground() }
+        assertTrue(durableEditorTexts().isEmpty())
         assertFalse(views(activity.window.decorView).filterIsInstance<Button>()
             .any { it.isShown && it.text.toString() == "Recover queue replacement" })
         assertEquals(1, PhoneScreenFixture.queueCalls)

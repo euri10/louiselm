@@ -1,9 +1,7 @@
 package dev.louiselm.capture
 
 import android.os.SystemClock
-import android.text.Editable
 import android.text.InputFilter
-import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -127,6 +125,8 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                         setHint(R.string.phone_plan_feedback)
                         filters = arrayOf(InputFilter.LengthFilter(500))
                     }
+                    val feedbackNotice = activity.textDrafts.bind(feedback,
+                        activity.textDrafts.template(selected, PhoneDraftEditor(PhoneDraftInput.PLAN, entry.seq.toString())))
                     val answer = Button(activity).apply { setText(R.string.phone_answer) }
                     val card = PhonePlanCard(selected, page.revision, entry, choices, feedback, answer)
                     planCards.add(card)
@@ -134,6 +134,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                     answer.setOnClickListener { activity.withNetwork { answerPlan(card) } }
                     activity.conversation.addView(choices)
                     activity.conversation.addView(feedback)
+                    activity.conversation.addView(feedbackNotice)
                     activity.conversation.addView(answer)
                 }
             }
@@ -166,13 +167,11 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             val notes = EditText(activity).apply {
                 setHint(R.string.phone_question_notes)
                 filters = arrayOf(InputFilter.LengthFilter(4000))
-                addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                    override fun afterTextChanged(s: Editable?) { updateAnswerControls() }
-                })
             }
             panel.addView(notes)
+            panel.addView(activity.textDrafts.bind(notes,
+                activity.textDrafts.template(selected, PhoneDraftEditor(PhoneDraftInput.QUESTION, question.seq.toString())),
+                ::updateAnswerControls))
             inputs.add(PhoneQuestionInput(question, choices, notes, clear))
         }
         val answer = Button(activity).apply { setText(R.string.phone_answer) }
@@ -281,7 +280,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 true
             } catch (_: IllegalArgumentException) { false }
             for (input in card.inputs) {
-                input.notes.isEnabled = available
+                input.notes.isEnabled = activity.foreground && activity.textDrafts.available
                 input.choices.forEach { it.isEnabled = available }
                 input.clear?.isEnabled = available && input.choices.any { it.isChecked }
             }
@@ -299,7 +298,8 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         for (card in planCards) {
             val available = planAvailable(card)
             for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
-            card.feedback.isEnabled = available && card.choices.checkedRadioButtonId == card.choices.getChildAt(1).id
+            card.feedback.isEnabled = activity.foreground && activity.textDrafts.available &&
+                card.choices.checkedRadioButtonId == card.choices.getChildAt(1).id
             card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
         }
     }
@@ -327,11 +327,19 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
         } ?: return
         val response = JSONObject().put("outcome", listOf("approved", "cancelled", "abandoned")[selected])
-        if (selected == 1 && card.feedback.text.isNotEmpty()) response.put("feedback", card.feedback.text.toString())
-        submitInteraction(card.target, card.revision, card.plan.seq, response)
+        val snapshot = if (selected == 1 && card.feedback.text.isNotEmpty()) {
+            val saved = activity.textDrafts.snapshot(card.feedback) ?: run {
+                activity.render(R.string.phone_draft_save_failed)
+                return
+            }
+            response.put("feedback", saved.draft.text)
+            saved
+        } else null
+        submitInteraction(card.target, card.revision, card.plan.seq, response, listOfNotNull(snapshot))
     }
 
-    private fun submitInteraction(requested: PhoneControlTarget, revision: Long, sequence: Long, response: JSONObject) {
+    private fun submitInteraction(requested: PhoneControlTarget, revision: Long, sequence: Long, response: JSONObject,
+        snapshots: List<PhoneTextSnapshot> = emptyList()) {
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: run {
@@ -339,10 +347,14 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             activity.render(R.string.phone_unavailable)
             return
         }
+        val local = composer.draftKey
         authority.actTask({ act, maySend ->
-            activity.client.answerInteraction(act, requested, revision, sequence, response, activity.pendingActionsStore,
-                SystemClock.elapsedRealtime()) {
-                activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            when (val submitted = activity.textDrafts.references(snapshots, local)) {
+                is PhoneControlResult.Failure -> submitted
+                is PhoneControlResult.Value -> activity.client.answerInteraction(act, requested, revision, sequence,
+                    response, activity.pendingActionsStore, SystemClock.elapsedRealtime(), submitted.value) {
+                    activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+                }
             }
         }, { outcome ->
             if (!activity.foreground) return@actTask
@@ -365,7 +377,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         }) { attempt, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
-            reconciliation.rememberPending(attempt.pending)
+            reconciliation.rememberAttempt(attempt)
             answerNotice = when (attempt.outcome) {
                 null -> R.string.phone_answer_checking
                 PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
@@ -464,6 +476,15 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
 
     private fun answerQuestions(card: PhoneQuestionCard, button: Button, outcome: String) {
         if (!button.isEnabled || !questionAvailable(card)) return
-        submitInteraction(card.target, card.revision, card.inputs.first().question.seq, questionResponse(card, outcome))
+        val snapshots = mutableListOf<PhoneTextSnapshot>()
+        // Partial/cancel outcomes omit notes at the native owner; they cannot consume those drafts.
+        if (outcome == "accepted") for (input in card.inputs) if (input.notes.text.isNotEmpty()) {
+            val draft = activity.textDrafts.snapshot(input.notes) ?: run {
+                activity.render(R.string.phone_draft_save_failed)
+                return
+            }
+            snapshots.add(draft)
+        }
+        submitInteraction(card.target, card.revision, card.inputs.first().question.seq, questionResponse(card, outcome), snapshots)
     }
 }

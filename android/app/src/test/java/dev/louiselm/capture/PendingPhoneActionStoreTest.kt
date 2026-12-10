@@ -125,12 +125,15 @@ class PendingPhoneActionStoreTest {
                 payload = phoneControlQueuePayload(action, "ab".repeat(16), 1, "private replacement"),
                 operationId = "%02x".format(action).repeat(16), expectedRevision = 7, interaction = true, action = action,
             )
-            assertEquals(PendingReservation.NEW, store.reserve(request))
-            assertEquals(PendingReservation.EXISTING, PendingPhoneActionStore(context, keys).reserve(request))
+            val refs = if (action == 7) listOf(PhoneSubmittedDraft("aa".repeat(32), "bb".repeat(32))) else emptyList()
+            assertEquals(PendingReservation.NEW, store.reserve(request, textDrafts = refs))
+            assertEquals(PendingReservation.EXISTING, PendingPhoneActionStore(context, keys).reserve(request, textDrafts = refs))
         }
         val pending = PendingPhoneActionStore(context, keys).pending()
         assertEquals(listOf(5, 6, 7, 8), pending.map { it.action })
         assertTrue(pending.all { it.expectedRevision == 7L && it.draft == null })
+        assertEquals(listOf(PhoneSubmittedDraft("aa".repeat(32), "bb".repeat(32))), pending.single { it.action == 7 }.textDrafts)
+        assertTrue(pending.filter { it.action != 7 }.all { it.textDrafts.isEmpty() })
         val encrypted = snapshot.readBytes()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, encrypted.copyOfRange(0, 12)))
@@ -139,6 +142,46 @@ class PendingPhoneActionStoreTest {
         val plaintext = cipher.doFinal(encrypted, 12, encrypted.size - 12).toString(Charsets.UTF_8)
         assertFalse(plaintext.contains("private replacement"))
         assertFalse(plaintext.contains(phoneControlHex(phoneControlQueuePayload(7, "ab".repeat(16), 1, "private replacement"))))
+    }
+
+    @Test
+    fun answerReferencesArePayloadFreeAndBoundToTheirOriginalReservation() {
+        val answer = PhoneControlRequest(
+            grantId = "06".repeat(16), grantRevision = 1, periodId = "07".repeat(16),
+            receiverIdentity = "02".repeat(32), controllerId = "03".repeat(16), subjectId = "04".repeat(16),
+            payload = phoneControlInteractionPayload(4, JSONObject().put("outcome", "accepted").put("selections",
+                JSONArray().put(JSONObject().put("options", JSONArray()).put("notes", "private notes"))
+                    .put(JSONObject().put("options", JSONArray()).put("notes", "other notes")))),
+            operationId = "01".repeat(16), expectedRevision = 7, interaction = true, action = 4,
+        )
+        val refs = listOf(PhoneSubmittedDraft("aa".repeat(32), "bb".repeat(32)), PhoneSubmittedDraft("cc".repeat(32), "dd".repeat(32)))
+        val store = PendingPhoneActionStore(context, keys)
+        assertEquals(PendingReservation.NEW, store.reserve(answer, textDrafts = refs))
+        val reopened = PendingPhoneActionStore(context, keys)
+        assertEquals(refs, reopened.pending().single().textDrafts)
+        assertEquals(PendingReservation.EXISTING, reopened.reserve(answer, textDrafts = refs))
+        assertThrows(PendingPhoneActionStoreException::class.java) {
+            reopened.reserve(answer, textDrafts = refs.take(1))
+        }.also { assertEquals(PendingPhoneActionFailure.CONFLICT, it.reason) }
+        assertThrows(PendingPhoneActionStoreException::class.java) {
+            reopened.reserve(answer, textDrafts = refs + refs.first())
+        }.also { assertEquals(PendingPhoneActionFailure.MALFORMED, it.reason) }
+        assertThrows(PendingPhoneActionStoreException::class.java) {
+            reopened.reserve(request(2), textDrafts = refs)
+        }.also { assertEquals(PendingPhoneActionFailure.MALFORMED, it.reason) }
+
+        val encrypted = snapshot.readBytes()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, encrypted.copyOfRange(0, 12)))
+            updateAAD("louiselm-phone-action-pending-v1".toByteArray(Charsets.UTF_8))
+        }
+        val plain = JSONObject(cipher.doFinal(encrypted, 12, encrypted.size - 12).toString(Charsets.UTF_8)).getJSONArray("actions").getJSONObject(0)
+        assertFalse(plain.toString().contains("private notes"))
+        assertFalse(plain.toString().contains("other notes"))
+        val references = plain.getJSONArray("text_drafts")
+        assertEquals(2, references.length())
+        for (index in 0 until references.length())
+            assertEquals(setOf("id", "revision"), references.getJSONObject(index).keys().asSequence().toSet())
     }
 
     @Test

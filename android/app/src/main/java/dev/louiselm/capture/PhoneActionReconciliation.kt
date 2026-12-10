@@ -9,6 +9,7 @@ private data class PhoneReconciliation(
     val failure: PhoneControlOutcome?,
     val consumed: List<Pair<String, PhoneControlTarget>>,
     val cleanup: Map<String, Boolean>,
+    val textSettlements: Map<String, PhoneDraftSettlement?>,
 )
 
 private const val RECONCILE_INTERVAL_MS = 10_000L
@@ -113,6 +114,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
         val eligible = if (inspectDrafts) composer.eligibleSubmittedDrafts() else emptyMap()
         val presentDraftIds = if (inspectDrafts) composer.presentDraftIds() else emptySet()
         val savedWork = if (inspectDrafts) composer.savedDraftsForDigest() else emptyList()
+        val textVersions = activity.textDrafts.settlementVersions()
         activity.networkExecutor.execute {
             val savedDigests = savedWork.mapNotNull(composer::draftDigest).toSet()
             val mayContinue = {
@@ -148,6 +150,8 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
             val consumed = mutableListOf<Pair<String, PhoneControlTarget>>()
             val cleanup = mutableMapOf<String, Boolean>()
             val resolved = mutableListOf<Pair<PendingPhoneAction, PhoneActionRecord>>()
+            val textSettlements = mutableMapOf<String, PhoneDraftSettlement?>()
+            val settledTextActions = mutableSetOf<String>()
             val known = prior.toMutableMap().apply { records.forEach { put(it.operationId, it) } }
             fun newerOutcome(action: PendingPhoneAction, record: PhoneActionRecord, state: PhoneActionState,
                 matches: (PendingPhoneAction) -> Boolean): Boolean =
@@ -189,6 +193,33 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     }
                 }
             }
+            if (failure == null && local != null && textVersions != null) {
+                for (action in selected) {
+                    if (action.textDrafts.isEmpty()) continue
+                    // A completed reply is exact owner evidence too. Acceptance, disappearance,
+                    // refusal and missing history never establish delivery of authored text.
+                    val record = listOfNotNull(known[action.operationId], prior[action.operationId]).firstOrNull {
+                        it.state == PhoneActionState.COMPLETED && it.completedEvidence.isNotEmpty()
+                    } ?: continue
+                    var settled = true
+                    for (submitted in action.textDrafts) {
+                        if (submitted.id in textVersions && textVersions[submitted.id] == null) {
+                            settled = false
+                            continue
+                        }
+                        val result = offlineResult {
+                            val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                            PhoneControlResult.Value(activity.draftStore.settle(submitted, secret, textAction = action) {
+                                mayContinue() && local.isAvailable() && composer.draftEpoch == draftToken
+                            })
+                        }
+                        val disposition = (result as? PhoneControlResult.Value)?.value
+                        textSettlements[submitted.id] = disposition
+                        if (disposition == null || disposition == PhoneDraftSettlement.CANCELLED) settled = false
+                    }
+                    if (settled) settledTextActions.add(record.operationId)
+                }
+            }
             if (failure == null) {
                 for (action in pending.orEmpty()) {
                     val record = prior[action.operationId] ?: continue
@@ -208,6 +239,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     if (record.state != PhoneActionState.COMPLETED || record.completedEvidence.isEmpty()) continue
                     val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
                     if (action.draft != null) continue
+                    if (action.textDrafts.isNotEmpty() && action.operationId !in settledTextActions) continue
                     val actionTarget = PhoneControlTarget(action.controllerId, action.subjectId)
                     val page = if (selectedTarget == actionTarget) viewedPage else if (action.action in 4..11 && mayContinue()) {
                         if (!otherPages.containsKey(actionTarget)) {
@@ -256,8 +288,11 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
             } catch (_: PendingPhoneActionStoreException) {
                 null
             }
-            val result = PhoneReconciliation(remaining, records, selected.lastOrNull()?.operationId, failure, consumed, cleanup)
+            val result = PhoneReconciliation(remaining, records, selected.lastOrNull()?.operationId, failure, consumed, cleanup, textSettlements)
             activity.runOnUiThread {
+                // Local settlement is independent of a later read generation. It can clear only
+                // a still-current local editor version, even when this online UI result is stale.
+                activity.textDrafts.applySettlements(local, textVersions, result.textSettlements)
                 if (!activity.foreground || !activity.active(token) || authority.period !== current || pairing.binding() != binding ||
                     !current.isActive(SystemClock.elapsedRealtime())) {
                     scheduleReconciliation()

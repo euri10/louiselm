@@ -641,10 +641,11 @@ internal class PhoneControlClient(
         text: String = "",
         pendingStore: PendingPhoneActionStore,
         nowMs: Long,
+        textDrafts: List<PhoneSubmittedDraft> = emptyList(),
         maySend: () -> Boolean,
     ): PhoneControlResult<PhoneActionAttempt> = guarded {
         submitAction(period, target, expectedRevision, { phoneControlQueuePayload(action, entryId, position, text) },
-            action, pendingStore, nowMs, null, maySend)
+            action, pendingStore, nowMs, null, maySend, textDrafts)
     }
 
     /** Read only the current Session's advertised setting choices at the reviewed revision. */
@@ -687,15 +688,17 @@ internal class PhoneControlClient(
     /** Sign and reserve an explicit response to one current interaction. */
     fun answerInteraction(
         period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, sequence: Long,
-        response: JSONObject, pendingStore: PendingPhoneActionStore, nowMs: Long, maySend: () -> Boolean,
+        response: JSONObject, pendingStore: PendingPhoneActionStore, nowMs: Long,
+        textDrafts: List<PhoneSubmittedDraft> = emptyList(), maySend: () -> Boolean,
     ): PhoneControlResult<PhoneActionAttempt> = guarded {
         submitAction(period, target, expectedRevision, { phoneControlInteractionPayload(sequence, response) }, 4,
-            pendingStore, nowMs, null, maySend)
+            pendingStore, nowMs, null, maySend, textDrafts)
     }
 
     private fun submitAction(
         period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, payload: () -> ByteArray, action: Int,
         pendingStore: PendingPhoneActionStore, nowMs: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean,
+        textDrafts: List<PhoneSubmittedDraft> = emptyList(),
     ): PhoneControlResult<PhoneActionAttempt> {
         if (period.readOnly) return PhoneControlResult.Failure(PhoneControlOutcome.OUT_OF_SCOPE)
         if (!period.isActive(nowMs)) return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
@@ -713,10 +716,10 @@ internal class PhoneControlClient(
             operationId, expectedRevision, action != 11, action = action)
         val signature = period.sign(request, nowMs) ?: return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
         if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return unavailable()
-        if (pendingStore.reserve(request, draft) != PendingReservation.NEW) return unavailable()
+        if (pendingStore.reserve(request, draft, textDrafts) != PendingReservation.NEW) return unavailable()
         val pending = PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId,
             request.subjectId, request.action, request.payloadHash, request.grantId, request.grantRevision,
-            request.periodId, request.expectedRevision, draft)
+            request.periodId, request.expectedRevision, draft, textDrafts.toList())
         val attempt = PhoneActionAttempt(pending, PhoneControlOutcome.UNAVAILABLE)
         if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return PhoneControlResult.Value(attempt)
         val currentConfig = pairingStore.load() ?: return PhoneControlResult.Value(attempt)

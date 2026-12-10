@@ -327,11 +327,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
 
     fun installDrafts(data: LocalDraftData) {
         draftKey = data.key
+        activity.textDrafts.install(data.listing)
         drafts.clear()
         draftSources.clear()
         draftContexts.clear()
         savedDrafts.clear()
-        for (draft in data.listing.drafts) {
+        for (draft in data.listing.drafts.filter { it.editor == null }) {
             val key = draft.source.receiver to draft.source.target
             drafts[key] = draft.text
             draftSources[key] = draft.source
@@ -494,7 +495,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         selectedDraft = null
         activity.conversation.removeAllViews()
         activity.conversation.visibility = View.VISIBLE
-        if (drafts.isEmpty()) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_empty) })
+        if (drafts.isEmpty() && activity.textDrafts.isEmpty) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_empty) })
         if (draftsDamaged) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_damaged) })
         for ((key, _) in drafts) {
             val source = draftSources[key] ?: continue
@@ -508,7 +509,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 }
             })
         }
+        activity.textDrafts.addRows()
         activity.render()
+    }
+
+    fun refreshDraftRows() {
+        if (showingDrafts && selectedDraft == null) showDrafts()
     }
 
     fun addDraftContext(source: PhoneOfflineSource, page: PhoneControlReply.SessionPage, entry: PhoneControlEntry) {
@@ -630,6 +636,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     }
 
     fun clearDrafts() {
+        activity.textDrafts.clear()
         activity.dismissReview()
         voice.stopVoicePlayback()
         if (voice.recording) voice.stopVoice(false)

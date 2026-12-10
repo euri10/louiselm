@@ -20,8 +20,28 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal data class PhoneDraftSelection(val source: PhoneOfflineSource, val page: PhoneControlReply.SessionPage)
-internal data class PhoneDraft(val source: PhoneOfflineSource, val text: String, val context: List<PhoneDraftSelection>)
-internal data class PhoneDraftListing(val drafts: List<PhoneDraft>, val damaged: List<String>)
+internal enum class PhoneDraftInput { QUEUE, PLAN, QUESTION }
+
+/** The queue entry or history sequence within one exact Session, not a reusable ACP request ID. */
+internal data class PhoneDraftEditor(val kind: PhoneDraftInput, val targetId: String) {
+    init {
+        if (kind == PhoneDraftInput.QUEUE) {
+            phoneControlHex(targetId, 16)
+            require(targetId != "00".repeat(16))
+        } else {
+            val sequence = targetId.toLongOrNull()
+            require(sequence != null && sequence in 1..9_007_199_254_740_991L && sequence.toString() == targetId)
+        }
+    }
+}
+
+internal data class PhoneDraft(
+    val source: PhoneOfflineSource, val text: String, val context: List<PhoneDraftSelection>,
+    val editor: PhoneDraftEditor? = null,
+)
+internal data class PhoneDraftListing(
+    val drafts: List<PhoneDraft>, val damaged: List<String>, val revisions: Map<String, String> = emptyMap(),
+)
 internal enum class PhoneDraftSave { SAVED, BYTE_LIMIT, COUNT_LIMIT, DAMAGED, CANCELLED, INVALID, CONFLICT }
 internal enum class PhoneDraftSettlement { CONSUMED, MISSING, DIFFERENT, CANCELLED }
 
@@ -34,15 +54,16 @@ internal class PhoneDraftStore(private val root: File) {
     // authenticated, never an unreadable or externally changed record.
     private val authenticatedRevisions = mutableMapOf<String, Pair<String, String>>()
 
-    fun id(source: PhoneOfflineSource): String {
+    fun id(source: PhoneOfflineSource, editor: PhoneDraftEditor? = null): String {
         validateSource(source)
-        val identity = "draft:${source.receiver}:${source.target.controllerId}:${source.target.subjectId}"
+        val identity = "draft:${source.receiver}:${source.target.controllerId}:${source.target.subjectId}" +
+            (editor?.let { ":${it.kind.name}:${it.targetId}" } ?: "")
         return phoneControlHex(MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8)))
     }
 
     /** The authenticated ciphertext identifies this exact saved version, including after recreation. */
     fun revision(draft: PhoneDraft, key: SecretKey): String? = locked {
-        val file = File(root, "${id(draft.source)}.draft")
+        val file = File(root, "${id(draft.source, draft.editor)}.draft")
         if (!file.exists()) return@locked null
         if (!keyMatches(key, false)) throw IOException("draft key changed")
         if (read(file, key) != draft) return@locked null
@@ -83,13 +104,14 @@ internal class PhoneDraftStore(private val root: File) {
     fun editVoiceTranscript(source: PhoneOfflineSource, previous: PhoneDraft?, text: String,
         key: SecretKey, mayCommit: () -> Boolean): PhoneDraftSave {
         if (previous == null) return save(PhoneDraft(source, text, emptyList()), key, onlyIfAbsentOrSame = true, mayCommit = mayCommit)
-        if (previous.source != source) return PhoneDraftSave.CONFLICT
+        if (previous.source != source || previous.editor != null) return PhoneDraftSave.CONFLICT
         val revision = revision(previous, key) ?: return PhoneDraftSave.CONFLICT
         return save(previous.copy(text = text), key, false, revision, mayCommit)
     }
 
     private fun save(draft: PhoneDraft, key: SecretKey, onlyIfAbsentOrSame: Boolean, expectedRevision: String?, mayCommit: () -> Boolean): PhoneDraftSave {
-        val id = id(draft.source)
+        val id = id(draft.source, draft.editor)
+        if (draft.editor != null && draft.context.isNotEmpty()) return PhoneDraftSave.INVALID
         if (!validText(draft.text)) return PhoneDraftSave.INVALID
         val encoded = encodeWithinLimit(draft) ?: return PhoneDraftSave.BYTE_LIMIT
         val encrypted = encrypt(encoded, id, key)
@@ -113,10 +135,11 @@ internal class PhoneDraftStore(private val root: File) {
         }
     }
 
-    /** Seal an already-authored composer snapshot without touching disk. */
-    fun sealComposerDraft(draft: PhoneDraft, key: SecretKey): PhoneSealedDraft? {
+    /** Seal an already-authored draft snapshot without touching disk. */
+    fun sealDraft(draft: PhoneDraft, key: SecretKey): PhoneSealedDraft? {
+        if (draft.editor != null && draft.context.isNotEmpty()) return null
         if (!validText(draft.text)) return null
-        val id = id(draft.source)
+        val id = id(draft.source, draft.editor)
         val encoded = encodeWithinLimit(draft) ?: return null
         return try {
             PhoneSealedDraft(id, keyId(key), encrypt(encoded, id, key))
@@ -173,12 +196,17 @@ internal class PhoneDraftStore(private val root: File) {
             catch (_: IllegalArgumentException) { damaged.add(file.name) }
             catch (_: JSONException) { damaged.add(file.name) }
         }
-        PhoneDraftListing(drafts, damaged)
+        PhoneDraftListing(drafts, damaged, authenticatedRevisions.mapValues { it.value.second })
     }
 
     /** Only explicit discard removes a readable draft; pending actions and recordings live elsewhere. */
-    fun discard(source: PhoneOfflineSource, key: SecretKey, mayCommit: () -> Boolean): Boolean = locked {
-        val file = File(root, "${id(source)}.draft")
+    fun discard(source: PhoneOfflineSource, key: SecretKey, editor: PhoneDraftEditor? = null, mayCommit: () -> Boolean): Boolean =
+        discard(id(source, editor), key, mayCommit)
+
+    /** The UI may discard the opaque ID it already resolved without retaining decrypted source text. */
+    fun discard(id: String, key: SecretKey, mayCommit: () -> Boolean): Boolean = locked {
+        phoneControlHex(id, 32)
+        val file = File(root, "$id.draft")
         if (!file.exists()) return@locked false
         if (!keyMatches(key, false)) throw IOException("draft key changed")
         read(file, key)
@@ -188,10 +216,12 @@ internal class PhoneDraftStore(private val root: File) {
         true
     }
 
-    /** Consume only the confirmed version, or prove that it is absent or has changed. */
-    fun settle(submitted: PhoneSubmittedDraft, key: SecretKey, mayCommit: () -> Boolean): PhoneDraftSettlement = locked {
+    /** Consume only the confirmed version of the expected draft kind/source, or prove it absent or changed. */
+    fun settle(submitted: PhoneSubmittedDraft, key: SecretKey, textAction: PendingPhoneAction? = null,
+        mayCommit: () -> Boolean): PhoneDraftSettlement = locked {
         phoneControlHex(submitted.id, 32)
         phoneControlHex(submitted.revision, 32)
+        if (textAction != null && submitted !in textAction.textDrafts) throw IOException("draft is not part of the action")
         val file = File(root, "${submitted.id}.draft")
         if (!file.exists()) {
             if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) throw IOException("invalid draft path")
@@ -201,7 +231,15 @@ internal class PhoneDraftStore(private val root: File) {
             return@locked PhoneDraftSettlement.MISSING
         }
         if (!keyMatches(key, false)) throw IOException("draft key changed")
-        read(file, key)
+        val draft = read(file, key)
+        val matches = if (textAction == null) draft.editor == null else
+            draft.source.receiver == textAction.receiverIdentity && draft.source.target.controllerId == textAction.controllerId &&
+                draft.source.target.subjectId == textAction.subjectId && when (textAction.action) {
+                    4 -> draft.editor?.kind in setOf(PhoneDraftInput.PLAN, PhoneDraftInput.QUESTION)
+                    7 -> draft.editor?.kind == PhoneDraftInput.QUEUE
+                    else -> false
+                }
+        if (!matches) throw IOException("draft settlement target changed")
         val revision = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(readCiphertext(file)))
         if (revision != submitted.revision) {
             if (!mayCommit()) return@locked PhoneDraftSettlement.CANCELLED
@@ -271,7 +309,7 @@ internal class PhoneDraftStore(private val root: File) {
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, encrypted, 0, NONCE_BYTES))
         cipher.updateAAD(id.toByteArray(Charsets.US_ASCII))
         val draft = decode(cipher.doFinal(encrypted, NONCE_BYTES, encrypted.size - NONCE_BYTES))
-        if (id(draft.source) != id) throw IOException("draft identity changed")
+        if (id(draft.source, draft.editor) != id) throw IOException("draft identity changed")
         authenticatedRevisions[id] = keyId(key) to ciphertextRevision(encrypted)
         return draft
     }
@@ -334,7 +372,9 @@ internal class PhoneDraftStore(private val root: File) {
                 .put("page", String(page, Charsets.UTF_8)))
         }
         return JSONObject().put("v", 1).put("source", sourceJson(draft.source)).put("text", draft.text)
-            .put("context", selections).toString().toByteArray(Charsets.UTF_8)
+            .put("context", selections).apply {
+                draft.editor?.let { put("editor", JSONObject().put("kind", it.kind.name).put("target", it.targetId)) }
+            }.toString().toByteArray(Charsets.UTF_8)
     }
 
     private fun decode(bytes: ByteArray): PhoneDraft {
@@ -352,7 +392,15 @@ internal class PhoneDraftStore(private val root: File) {
             require(page.controllerId == selectedSource.target.controllerId && page.subjectId == selectedSource.target.subjectId && page.entries.size == 1)
             PhoneDraftSelection(selectedSource, page)
         }
-        return PhoneDraft(source, text, selections)
+        val editor = if (json.has("editor")) {
+            val value = json.getJSONObject("editor")
+            require(value.keys().asSequence().toSet() == setOf("kind", "target"))
+            val kind = value.get("kind") as? String ?: throw IOException("invalid draft editor")
+            val target = value.get("target") as? String ?: throw IOException("invalid draft target")
+            PhoneDraftEditor(PhoneDraftInput.valueOf(kind), target)
+        } else null
+        require(editor == null || selections.isEmpty())
+        return PhoneDraft(source, text, selections, editor)
     }
 
     private fun sourceJson(source: PhoneOfflineSource): JSONObject {
@@ -384,7 +432,7 @@ internal class PhoneDraftStore(private val root: File) {
 
     companion object {
         const val MAX_DRAFT_BYTES = 8 * 1024 * 1024
-        private const val MAX_DRAFTS = 128
+        const val MAX_DRAFTS = 128
         private const val MAX_TOTAL_BYTES = 64L * 1024 * 1024
         // Even the shortest encoded selection exceeds 32 bytes; the byte quota is tighter.
         private const val MAX_SELECTIONS = MAX_DRAFT_BYTES / 32

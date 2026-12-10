@@ -231,12 +231,18 @@ Refresh Sessions and inspect action history and the reserved replacement before
 deciding what to do.
 Cancellation acknowledgement alone does not confirm replacement delivery.
 
-Queue Replace text has a separate **Recover queue replacement** control after
-editing. It remains in memory through an Activity configuration change and can
-be copied or explicitly discarded, including while its action is uncertain.
-It is lost on workspace lock, app process death, or Activity destruction
-outside a configuration change; it is not a saved phone draft. Recovery never
-sends it or bypasses the pending-action check.
+Queue Replace, plan feedback and question notes save as protected phone drafts
+for their exact queue entry, plan or question, separately from the composer.
+They reopen in their original editors after app restart. **Recover queue
+replacement** and **Phone drafts** also open source-labelled saved work, even
+if its target has disappeared. Recovery never sends or retargets an action:
+return to the exact live target for an explicit submission, or copy text into
+another reviewed draft. Confirmed completion consumes only the exact submitted
+version; newer edits, refused or uncertain submissions, and text omitted from
+an answer remain. Answer acceptance alone proves only a local response write,
+not completed delivery. Explicit **Discard** removes the draft, not action
+evidence. These editors share the composer’s encrypted storage and limits;
+the action journal carries only their record IDs and ciphertext revisions.
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. The composer is visible when a Session is selected; its
 independent local key needs only an unlocked device, including in airplane mode.

@@ -50,7 +50,7 @@ internal class PhoneLocalKey(context: Context, material: ByteArray) {
         try {
             val key = material?.let { SecretKeySpec(it, "AES") } ?: return List(drafts.size) { null }
             return drafts.map { draft ->
-                when (val sealed = offlineResult { PhoneControlResult.Value(store.sealComposerDraft(draft, key)) }) {
+                when (val sealed = offlineResult { PhoneControlResult.Value(store.sealDraft(draft, key)) }) {
                     is PhoneControlResult.Value -> sealed.value
                     is PhoneControlResult.Failure -> null
                 }

@@ -38,6 +38,7 @@ class PhoneControlActivity : Activity() {
     internal val authority = PhoneControlAuthority(this)
     internal val localData = PhoneLocalData(this)
     internal val composer = PhoneComposer(this)
+    internal val textDrafts = PhoneTextDrafts(this)
     internal val voice = PhoneVoiceControls(this)
     internal val voiceArchive = PhoneVoiceArchive(this)
     internal val offline = PhoneOfflineCopies(this)
@@ -114,7 +115,6 @@ class PhoneControlActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        queueControls.restoreEdit(lastNonConfigurationInstance)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         attention.readIntent(intent)
         client = PhoneControlClient(applicationContext)
@@ -294,9 +294,6 @@ class PhoneControlActivity : Activity() {
         super.onDestroy()
     }
 
-    // Keep only process-memory state across a configuration change; never put text in a Bundle.
-    override fun onRetainNonConfigurationInstance(): Any? = queueControls.retainedEdit()
-
     private fun contentView(): ScrollView {
         val padding = (16 * resources.displayMetrics.density).toInt()
         val column = LinearLayout(this).apply {
@@ -379,6 +376,7 @@ class PhoneControlActivity : Activity() {
         conversation = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         add(conversation)
         queueControls.addQueueRecovery(::add)
+        textDrafts.addSaveStatus(::add)
         add(moreSessionsButton)
         answers.addAnswerStatus(::add)
         composer.addSendStatus(::add)
@@ -405,10 +403,11 @@ class PhoneControlActivity : Activity() {
         val offlineAvailable = offline.offlineKey?.isAvailable() == true
         val draftAvailable = composer.draftKey?.isAvailable() == true && composer.draftsReady
         localData.renderRetry(offlineAvailable, draftAvailable)
-        queueControls.renderRecovery(unlocked)
+        queueControls.renderRecovery()
         introView.visibility = if (unlocked) View.GONE else View.VISIBLE
         renderWorkspaceTools(unlocked)
         val showComposer = composer.renderComposer(unlocked, draftAvailable)
+        textDrafts.render()
         answers.renderAnswerStatus(unlocked)
         answers.updateAnswerControls()
         stopControls.updateStopControl()

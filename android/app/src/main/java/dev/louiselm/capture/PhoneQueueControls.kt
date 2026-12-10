@@ -2,23 +2,11 @@ package dev.louiselm.capture
 
 import android.app.AlertDialog
 import android.os.SystemClock
-import android.text.Editable
-import android.text.InputFilter
-import android.text.InputType
-import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
-import android.widget.EditText
 import android.widget.TextView
 
-private data class PhoneQueueEdit(
-    val receiver: String, val target: PhoneControlTarget, val entryId: String, var text: String,
-)
-
-/**
- * Owns queue presentation, the temporary Replace editor and revision-bound queue actions.
- * Only the editor's text snapshot crosses configuration recreation.
- */
+/** Owns queue presentation and explicit revision-bound queue operations. */
 internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     private val actionHistory get() = activity.actionHistory
     private val authority get() = activity.authority
@@ -31,35 +19,21 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     private val voice get() = activity.voice
 
     private lateinit var queueEditButton: Button
-    private var queueEdit: PhoneQueueEdit? = null
-    private var queueEditDialog: AlertDialog? = null
+    fun dismissEditDialog() = activity.textDrafts.dismissDialog()
 
-    fun restoreEdit(previous: Any?) {
-        queueEdit = previous as? PhoneQueueEdit
-    }
-
-    fun retainedEdit(): Any? = queueEdit?.takeIf { it.text.isNotEmpty() }
-
-    fun dismissEditDialog() {
-        queueEditDialog?.dismiss()
-        queueEditDialog = null
-    }
-
-    fun clearEdit() {
-        queueEdit = null
-        dismissEditDialog()
-    }
+    fun clearEdit() = dismissEditDialog()
 
     fun addQueueRecovery(add: (View) -> Unit) {
         queueEditButton = Button(activity).apply {
             setText(R.string.phone_queue_recover)
-            setOnClickListener { queueEdit?.let { showQueueEdit(it) } }
+            setOnClickListener { activity.textDrafts.recoverQueue() }
         }
         add(queueEditButton)
     }
 
-    fun renderRecovery(unlocked: Boolean) {
-        queueEditButton.visibility = if (activity.foreground && unlocked && !queueEdit?.text.isNullOrEmpty()) View.VISIBLE else View.GONE
+    fun renderRecovery() {
+        queueEditButton.visibility = if (activity.foreground && activity.textDrafts.available &&
+            activity.textDrafts.hasQueueEdits) View.VISIBLE else View.GONE
     }
 
     fun addQueue(page: PhoneControlReply.SessionPage, line: (String) -> TextView) {
@@ -165,18 +139,27 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     }
 
     private fun mutateQueue(action: Int, requested: PhoneControlTarget, revision: Long,
-        entry: PhoneQueueEntry? = null, position: Int = 0, text: String = "") {
+        entry: PhoneQueueEntry? = null, position: Int = 0, snapshot: PhoneTextSnapshot? = null) {
+        if (action == 7 && snapshot == null) {
+            activity.render(R.string.phone_draft_save_failed)
+            return
+        }
         if (!queueAvailable() || sessionScreen.target != requested || sessionScreen.sessionPage?.queue?.revision != revision) {
             activity.render(R.string.phone_queue_changed)
             return
         }
         val current = authority.period ?: return
         val binding = PairingStore(activity.applicationContext).binding() ?: return
+        val local = composer.draftKey
         authority.actTask({ act, maySend ->
-            activity.client.queueAction(act, requested, revision, action, entry?.id ?: "00".repeat(16), position, text,
-                activity.pendingActionsStore, SystemClock.elapsedRealtime()) {
-                activity.foreground && maySend() && PairingStore(activity.applicationContext).binding() == binding &&
-                    current.isActive(SystemClock.elapsedRealtime())
+            when (val submitted = activity.textDrafts.references(listOfNotNull(snapshot), local)) {
+                is PhoneControlResult.Failure -> submitted
+                is PhoneControlResult.Value -> activity.client.queueAction(act, requested, revision,
+                    action, entry?.id ?: "00".repeat(16), position, snapshot?.draft?.text.orEmpty(), activity.pendingActionsStore,
+                    SystemClock.elapsedRealtime(), submitted.value) {
+                    activity.foreground && maySend() && PairingStore(activity.applicationContext).binding() == binding &&
+                        current.isActive(SystemClock.elapsedRealtime())
+                }
             }
         }, { outcome ->
             if (activity.foreground) {
@@ -212,48 +195,18 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
                 activity.getString(R.string.phone_queue_move_earlier) -> mutateQueue(6, target, revision, entry, index)
                 activity.getString(R.string.phone_queue_move_later) -> mutateQueue(6, target, revision, entry, index + 2)
                 activity.getString(R.string.phone_queue_replace) -> {
-                    val receiver = authority.period?.grant?.receiverIdentity ?: return@setItems
-                    val existing = queueEdit
-                    if (existing != null && (existing.receiver != receiver || existing.target != target || existing.entryId != entry.id)) {
-                        showQueueEdit(existing)
-                    } else {
-                        val edit = existing ?: PhoneQueueEdit(receiver, target, entry.id, "").also { queueEdit = it }
-                        showQueueEdit(edit) { text -> mutateQueue(7, target, revision, entry, text = text) }
+                    if (entry.id == "00".repeat(16)) {
+                        activity.render(R.string.phone_invalid)
+                        return@setItems
+                    }
+                    val draft = activity.textDrafts.template(target, PhoneDraftEditor(PhoneDraftInput.QUEUE, entry.id))
+                    if (draft == null || !activity.textDrafts.available) {
+                        activity.render(R.string.phone_draft_unavailable)
+                    } else activity.textDrafts.showEditor(draft) { snapshot ->
+                        mutateQueue(7, target, revision, entry, snapshot = snapshot)
                     }
                 }
             }
         }.show()
-    }
-
-    private fun showQueueEdit(edit: PhoneQueueEdit, submit: ((String) -> Unit)? = null) {
-        val input = EditText(activity).apply {
-            hint = activity.getString(R.string.phone_queue_replace_hint)
-            isSaveEnabled = false
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            filters = arrayOf(InputFilter.LengthFilter(4095))
-            setText(edit.text)
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                    if (!s.isNullOrEmpty()) edit.text = s.toString()
-                }
-            })
-        }
-        val builder = AlertDialog.Builder(activity).setTitle(R.string.phone_queue_replace)
-            .setMessage(R.string.phone_queue_temporary).setView(input)
-            .setNegativeButton(R.string.phone_queue_discard) { _, _ -> if (queueEdit === edit) queueEdit = null }
-            .setNeutralButton(R.string.phone_queue_keep, null)
-        if (submit != null) builder.setPositiveButton(android.R.string.ok) { _, _ ->
-            if (input.text.isNotEmpty()) submit(input.text.toString())
-        }
-        queueEditDialog = builder.create().apply {
-            setOnDismissListener {
-                queueEditDialog = null
-                if (queueEdit === edit && edit.text.isEmpty()) queueEdit = null
-                if (activity.foreground && !activity.isDestroyed && !activity.isFinishing) activity.render()
-            }
-            show()
-        }
     }
 }

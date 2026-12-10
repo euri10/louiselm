@@ -414,7 +414,11 @@
     <string name="phone_queue_continue">Continue queue</string>
     <string name="phone_queue_replace_hint">Replacement instruction</string>
     <string name="phone_queue_recover">Recover queue replacement</string>
-    <string name="phone_queue_temporary">This text is temporary and is lost when the workspace locks or the app process ends. Check action history before submitting it again.</string>
+    <string name="phone_text_draft_queue">Queue replacement · Entry %1$s</string>
+    <string name="phone_text_draft_plan">Plan feedback · Plan #%1$s</string>
+    <string name="phone_text_draft_question">Question notes · Question #%1$s</string>
+    <string name="phone_text_draft_source">%1$s\n%2$s · %3$s · %4$s\nSource %5$s / %6$s / %7$s</string>
+    <string name="phone_text_draft_recovery">Saved or detached work from:\n%1$s\nRecovery does not send. Return to the exact live target to submit, or copy the text into another reviewed draft.</string>
     <string name="phone_queue_keep">Keep</string>
     <string name="phone_queue_discard">Discard</string>
 </resources>
