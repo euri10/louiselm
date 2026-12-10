@@ -1273,6 +1273,22 @@ for _, choice in ipairs({ "drop", "resend" }) do
     local _, reloaded = fixture(directory, acp_id, "hold")
     nvim.wait(100)
     MiniTest.expect.equality(reloaded:inspect().current_turn, 0)
+    -- Same-editor reload proves the abandoned owner gone (louiselm-ya8jy). A
+    -- settled drop fences normally; a resend still in flight needs review.
+    -- Settle either before the first fixture deletes the store.
+    if choice == "resend" then
+      MiniTest.expect.equality(reloaded:queue_inspect().uncertain, true)
+      assert(reloaded:abandon())
+      return
+    end
+    local disposed, disposal_error
+    assert(reloaded:dispose(nil, function(ok, err)
+      disposed, disposal_error = ok, err
+    end))
+    wait_for(function()
+      return disposed ~= nil
+    end)
+    MiniTest.expect.equality({ disposed, disposal_error }, { true, nil })
   end
 end
 
@@ -1349,6 +1365,29 @@ T["an empty saved queue does not hold the first Send after resume"] = function()
   assert(admit(restored, "after resume"))
   wait_for(function()
     return restored:inspect().current_turn == 1
+  end)
+end
+
+-- louiselm-ya8jy: a saved owner that is this very editor is proven gone by no
+-- live queue here holding it, not by PID, so a same-editor resume can Send.
+T["resuming in the same editor after the queue owner stopped drains the next Send"] = function()
+  local api, original = fixture(nil, nil, "echo")
+  assert(admit(original, "before"))
+  wait_for(function()
+    return original:inspect().current_turn == 1 and original:inspect().status == "ready"
+  end)
+  local acp_id = original:inspect().acp_session_id
+  assert(original:abandon())
+  local resumed = assert(api:load_session("mock", acp_id, { cwd = nvim.fn.getcwd() }))
+  wait_for(function()
+    return resumed:inspect().status == "ready"
+  end)
+  local queue = resumed:queue_inspect()
+  MiniTest.expect.equality({ queue.paused, queue.uncertain, queue.reason }, { false, false, nil })
+  local before = resumed:inspect().current_turn
+  assert(admit(resumed, "after resume"))
+  wait_for(function()
+    return resumed:inspect().current_turn == before + 1
   end)
 end
 

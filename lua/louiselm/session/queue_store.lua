@@ -9,7 +9,7 @@ local M = {}
 ---@field identity_waiters? fun(owner: { pid: integer, boot?: string, namespace?: string })[]
 ---@field save fun(self: louiselm.session.QueueStore, id: string, expected: integer, snapshot: table, callback: fun(error_message?: string))
 ---@field load fun(self: louiselm.session.QueueStore, agent: string, acp_id: string, cwd: string, callback: fun(records: table[]?, error_message?: string))
----@field owner_dead fun(self: louiselm.session.QueueStore, owner: table?, callback: fun(dead: boolean))
+---@field owner_dead fun(self: louiselm.session.QueueStore, owner: table?, callback: fun(dead: boolean), queue_id?: string, claimant?: table)
 ---@field next_phone_report fun(self: louiselm.session.QueueStore, after: integer, callback: fun(report: table?, error_message?: string))
 ---@field ack_phone_report fun(self: louiselm.session.QueueStore, id: integer, callback: fun(error_message?: string))
 ---@field record_phone_report fun(self: louiselm.session.QueueStore, id: string, revision: integer, report: table, callback: fun(error_message?: string))
@@ -17,6 +17,31 @@ local M = {}
 
 local Store = {}
 Store.__index = Store
+
+-- Queues this editor process holds, by store path. A saved owner that is this
+-- very process cannot be proven dead by PID; only by no live holder here.
+---@type table<table, string>
+local holders = setmetatable({}, { __mode = "k" })
+
+---Record that this process holds a queue in a store, until the queue stops.
+---@param queue table A queue with `id`, `stopped` and `session`.
+---@param path string Store path the queue persists to.
+function M.hold(queue, path)
+  holders[queue] = path
+end
+
+local function held_here(path, queue_id, claimant)
+  for queue, held_path in pairs(holders) do
+    if held_path == path and queue ~= claimant and queue.id == queue_id and not queue.stopped then
+      local status = queue.session ~= nil and queue.session.state ~= nil and queue.session.state.status or nil
+      -- An errored or disposed Session can no longer dispatch from its queue.
+      if status ~= "error" and status ~= "disposed" then
+        return true
+      end
+    end
+  end
+  return false
+end
 
 local function text(value)
   return "CAST(X'"
@@ -190,10 +215,14 @@ end
 ---Prove the exact old editor process is absent. A different well-formed boot id
 ---proves it: no process survives a reboot. Otherwise require the same boot and PID
 ---namespace. PID reuse and unavailable evidence are conservatively treated as live.
+---When the old owner is this process, it is dead for `queue_id` only if no other
+---live queue here holds that id (louiselm-ya8jy).
 ---@param self louiselm.session.QueueStore
 ---@param old table?
 ---@param callback fun(dead: boolean)
-function Store:owner_dead(old, callback)
+---@param queue_id? string Saved queue whose ownership is being proven.
+---@param claimant? table The queue asking, excluded from live holders.
+function Store:owner_dead(old, callback, queue_id, claimant)
   process_identity(self, function(current)
     if
       type(old) == "table"
@@ -217,6 +246,10 @@ function Store:owner_dead(old, callback)
       or old.namespace ~= current.namespace
     then
       callback(false)
+      return
+    end
+    if old.pid == current.pid then
+      callback(type(queue_id) == "string" and not held_here(self.path, queue_id, claimant))
       return
     end
     local ok, _, code = nvim.uv.kill(old.pid, 0)

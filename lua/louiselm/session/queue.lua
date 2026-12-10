@@ -271,6 +271,9 @@ function M.new(session, store)
     pause_requested = false,
   }, Queue)
   ---@cast queue louiselm.session.Queue
+  if type(store.path) == "string" then
+    require("louiselm.session.queue_store").hold(queue, store.path)
+  end
   return queue
 end
 
@@ -579,7 +582,7 @@ function Queue:reconcile(snapshot, callback)
       end,
       state.active ~= nil and state.active_status == "dispatched" and unresolved_stop == nil
     )
-  end)
+  end, snapshot.queue_id or self.id, self)
 end
 
 local pump

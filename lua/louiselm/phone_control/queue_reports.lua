@@ -167,7 +167,7 @@ local function recover(self, cursor, failed, live)
         end
         recover(self, snapshot.queue_id, failed or write_error ~= nil, live)
       end)
-    end)
+    end, snapshot.queue_id)
   end)
 end
 
