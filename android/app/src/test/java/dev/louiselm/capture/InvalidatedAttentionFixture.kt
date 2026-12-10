@@ -34,12 +34,18 @@ class AttentionFixturePairing {
 
 @Implements(PinnedHttps::class, isInAndroidSdk = false)
 class AttentionFixtureReceiver {
-    @Implementation(methodName = "fetchAttention")
-    internal fun fetchAttention(@Suppress("UNUSED_PARAMETER") config: PairingConfig): AttentionFetch {
-        check(Looper.myLooper() != Looper.getMainLooper())
-        val options = RuntimeEnvironment.getApplication().getSharedPreferences("attention-fixture", Context.MODE_PRIVATE)
-        options.edit().putInt("fetches", options.getInt("fetches", 0) + 1).commit()
-        if (options.getBoolean("offline", false)) return AttentionFetch.Retry("receiver is offline")
-        return parseAttentionResponse(checkNotNull(options.getString("payload", invalidatedAttentionPayload)))
+    companion object {
+        // A reused sandbox may already have initialized PinnedHttps.INSTANCE
+        // without this shadow. Stateless static dispatch avoids casting the
+        // old attached shadow data to AttentionFixtureReceiver.
+        @JvmStatic
+        @Implementation(methodName = "fetchAttention")
+        internal fun fetchAttention(@Suppress("UNUSED_PARAMETER") config: PairingConfig): AttentionFetch {
+            check(Looper.myLooper() != Looper.getMainLooper())
+            val options = RuntimeEnvironment.getApplication().getSharedPreferences("attention-fixture", Context.MODE_PRIVATE)
+            options.edit().putInt("fetches", options.getInt("fetches", 0) + 1).commit()
+            if (options.getBoolean("offline", false)) return AttentionFetch.Retry("receiver is offline")
+            return parseAttentionResponse(checkNotNull(options.getString("payload", invalidatedAttentionPayload)))
+        }
     }
 }
