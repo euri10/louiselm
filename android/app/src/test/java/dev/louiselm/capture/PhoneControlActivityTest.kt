@@ -46,7 +46,7 @@ import org.robolectric.annotation.LooperMode
 import org.robolectric.util.ReflectionHelpers
 
 private object PhoneScreenFixture {
-    var grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32))
+    var grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
     val key = phoneControlWorkingKey()
     val offlineMaterial = ByteArray(32) { 7 }
     var status: PhoneControlStatus = PhoneControlStatus.Disabled
@@ -147,7 +147,7 @@ private object PhoneScreenFixture {
     var savedFailure: PhoneControlOutcome? = null
     var savedState: String? = null
     fun reset() {
-        grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32))
+        grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
         loseEnrollmentReply = false; lastPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); staleRead = false; pairingBinding = "fixture"
         sessionReadTargets.clear(); unavailableReadTargets.clear()
@@ -292,7 +292,7 @@ class PhoneScreenClientFixture {
     @Implementation(methodName = "enroll")
     internal fun enroll(maySend: () -> Boolean): PhoneControlResult<PhoneControlPending> {
         if (!maySend()) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        val pending = PhoneControlPending("44".repeat(16), "00123456", "aa".repeat(32), "22".repeat(32), "33".repeat(32))
+        val pending = PhoneControlPending("44".repeat(16), "00123456", "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         PhoneScreenFixture.status = PhoneControlStatus.Pending(pending)
         if (PhoneScreenFixture.loseEnrollmentReply) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         return PhoneControlResult.Value(pending)
@@ -304,6 +304,10 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         return PhoneControlResult.Value(PhoneScreenFixture.grant)
     }
+
+    @Implementation(methodName = "openRead")
+    internal fun openRead(@Suppress("UNUSED_PARAMETER") maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> =
+        PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
 
     @Implementation(methodName = "prepareUnlock")
     internal fun prepareUnlock(maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> {
@@ -1012,11 +1016,16 @@ class PhoneControlActivityTest {
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
             it.text.toString().contains("private prepared instruction")
         })
+        val prompts = PhoneScreenFixture.prompts
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(5))
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
             it.text.toString().contains("private prepared instruction")
         })
-        assertTrue(hasText(R.string.phone_expired))
+        assertFalse(requireNotNull(PhoneScreenFixture.lastPeriod).isActive(SystemClock.elapsedRealtime()))
+        // The silent read retry is unavailable in this explicit-action fixture; no new prompt.
+        repeat(3) { drain() }
+        assertTrue(hasText(R.string.phone_unavailable))
+        assertEquals(prompts, PhoneScreenFixture.prompts)
     }
 
     @Test

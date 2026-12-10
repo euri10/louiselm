@@ -12,36 +12,54 @@ import java.security.spec.ECGenParameterSpec
 
 internal interface PhoneControlKeyAccess {
     fun enrollmentPublicKey(): ByteArray
+    fun enrollmentReadPublicKey(): ByteArray
     fun publicKey(): ByteArray
+    fun readPublicKey(): ByteArray
     fun signingOperation(): Signature
+    fun readSigningOperation(): Signature
 }
 
 internal class PhoneControlKeys : PhoneControlKeyAccess {
-    /** Create the permanent key only during explicit enrollment; its private key stays in Keystore. */
-    override fun enrollmentPublicKey(): ByteArray {
+    /** Create the permanent keys only during explicit enrollment; their private keys stay in Keystore. */
+    override fun enrollmentPublicKey(): ByteArray = enroll(ALIAS, readOnly = false)
+    override fun enrollmentReadPublicKey(): ByteArray = enroll(READ_ALIAS, readOnly = true)
+
+    private fun enroll(alias: String, readOnly: Boolean): ByteArray {
         val store = keyStore()
-        if (!store.containsAlias(ALIAS)) {
+        if (!store.containsAlias(alias)) {
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
-                initialize(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+                val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_SHA256)
-                    .setUserAuthenticationRequired(true)
-                    .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
-                    .build())
+                if (readOnly) {
+                    spec.setUnlockedDeviceRequired(true).setUserAuthenticationRequired(false)
+                } else {
+                    spec.setUserAuthenticationRequired(true)
+                        .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
+                }
+                initialize(spec.build())
                 generateKeyPair()
             }
         }
-        return publicKey()
+        return publicKey(alias)
     }
 
-    override fun publicKey(): ByteArray {
-        val certificate = keyStore().getCertificate(ALIAS) ?: throw java.security.KeyStoreException("phone-control key is missing")
+    override fun publicKey(): ByteArray = publicKey(ALIAS)
+    override fun readPublicKey(): ByteArray = publicKey(READ_ALIAS)
+
+    private fun publicKey(alias: String): ByteArray {
+        val certificate = keyStore().getCertificate(alias) ?: throw java.security.KeyStoreException("phone-control key is missing")
         return phoneControlPublicKey(certificate.publicKey)
     }
 
     /** Prepare an operation for BiometricPrompt without using it before authentication. */
-    override fun signingOperation(): Signature {
-        val key = keyStore().getKey(ALIAS, null) as? java.security.PrivateKey
+    override fun signingOperation(): Signature = signingOperation(ALIAS)
+
+    /** The read key can sign without a prompt, but only while Android is unlocked. */
+    override fun readSigningOperation(): Signature = signingOperation(READ_ALIAS)
+
+    private fun signingOperation(alias: String): Signature {
+        val key = keyStore().getKey(alias, null) as? java.security.PrivateKey
             ?: throw java.security.KeyStoreException("phone-control key is missing")
         return Signature.getInstance("SHA256withECDSA").apply {
             initSign(key)
@@ -52,6 +70,7 @@ internal class PhoneControlKeys : PhoneControlKeyAccess {
 
     companion object {
         private const val ALIAS = "louiselm-phone-control-v1"
+        private const val READ_ALIAS = "louiselm-phone-read-v1"
     }
 }
 

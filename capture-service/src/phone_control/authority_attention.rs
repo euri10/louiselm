@@ -53,16 +53,12 @@ impl Authority {
             if grant.grant_id != permit.grant_id
                 || grant.grant_revision != request.grant_revision
                 || grant.enrolled_key != frame.grant.enrolled_key
+                || grant.read_key != frame.grant.read_key
                 || grant.receiver_identity != self.receiver_identity
             {
                 return Err(Refusal::Revoked);
             }
-            if !["read", "operate_sessions"]
-                .iter()
-                .all(|required| grant.scope.groups.iter().any(|group| group == required))
-            {
-                return Err(Refusal::OutOfScope);
-            }
+            grant.require_action_group(request.action)?;
             let target = attention_dismiss_query(request).map_err(refusal)?;
             let store = attention.ok_or(Refusal::Unsupported)?;
             let (snapshot, records) = store.stopped_records().map_err(|_| Refusal::Unavailable)?;
@@ -178,6 +174,7 @@ impl Authority {
         if grant.grant_id != permit.grant_id
             || grant.grant_revision != request.grant_revision
             || grant.enrolled_key != frame.grant.enrolled_key
+            || grant.read_key != frame.grant.read_key
             || grant.receiver_identity != self.receiver_identity
         {
             return Err(Refusal::Revoked);

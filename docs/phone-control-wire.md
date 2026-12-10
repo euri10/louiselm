@@ -3,7 +3,8 @@
 This is the frozen interface for louiselm-qbr.12.29 and its initial consumers
 (.30 receiver authority, .31 Neovim controller, .32 Android unlock). It specifies
 bytes and boundaries, not an implementation or installed acceptance. The
-maintainer-confirmed authority decision is louiselm-qbr.12.23. Capture pairing
+maintainer-confirmed authority decision is louiselm-nsyrw (superseding
+louiselm-qbr.12.23). Capture pairing
 alone never grants control; capture transports and verifies phone intent, while
 Neovim owns Session policy, state and admission. The desktop account and the
 enrolled Android app are trusted; this is not isolation from unrestricted
@@ -17,11 +18,14 @@ below are UTF-8 JSON objects, including nested objects. `v` is integer `1`
 except for the version-2 Session page, action history responses and local
 grant inspection and enrollment approval below; `type` is the exact string shown.
 Objects have exactly the listed fields; no duplicates, unknown fields, implicit
-defaults, coercions, or trailing values are accepted. Null is accepted only for
+defaults, coercions, or trailing values are accepted. The two-key grant encoding
+replaces the pre-release one-key encoding; no one-key grants or frames are
+accepted, and the signed transcript bytes retain version 1. Null is accepted only for
 fields explicitly specified as nullable. Unknown versions, message types, action values or enum
 values yield `unsupported`; unknown fields and invalid encodings yield
-`malformed`. Do not ignore unknown signed fields. Adding fields or changing
-semantics requires a new version; no JSON reserialization is signed.
+`malformed`. Do not ignore unknown signed fields. Apart from this clean break,
+adding fields or changing semantics requires a new version; no JSON
+reserialization is signed.
 
 Unless another bound is stated, a JSON body or socket line is at most 262,144
 bytes including the newline on a socket, a string at most 8,192 UTF-8 bytes,
@@ -39,9 +43,10 @@ byte `04`, followed by 32-byte big-endian X and Y. Validate the curve and point.
 `receiver_identity` is the SHA-256 of the already pinned receiver's DER
 SubjectPublicKeyInfo, not of its certificate. The enrolled-key hash is SHA-256
 of its exact 65-byte SEC1 point. Android may use SPKI/PKCS#8 internally; neither
-private key is transmitted. The permanent private key is non-exportable and
-authentication-protected; the working private key exists only in app-process
-memory. No biometric/PIN value is transmitted.
+private key is transmitted. Both enrolled private keys are non-exportable. The act key requires a strong
+biometric or device credential per signing operation; the read key requires only
+an unlocked Android device. Temporary working private keys exist only in
+app-process memory. No biometric/PIN value is transmitted.
 
 Signatures use ECDSA P-256 with SHA-256 over the exact byte transcript described
 below and are **ASN.1 DER** `SEQUENCE(INTEGER r, INTEGER s)`, encoded as
@@ -69,7 +74,7 @@ expiring or cancelling it invalidates the previous offer. The bearer identifies
 the device; a caller-provided device ID cannot select another device. Limit
 failed attempts per offer to five, then invalidate it. Display the code on both
 devices and require the operator to compare it and explicitly approve the exact
-key, projects, configured Agents and four independent groups on the computer.
+two distinct keys, projects, configured Agents and four independent groups on the computer.
 No offer, submission, notification, or successful comparison is approval.
 
 All five HTTPS endpoints use POST with these exact request/response objects.
@@ -79,22 +84,25 @@ millisecond timestamp; the computer enforces expiry using its monotonic clock.
 | Path | Request | Successful response |
 | --- | --- | --- |
 | `/v1/phone-control/enrollment/offer` | `{v,type:"enrollment_offer"}` | `{v,type:"enrollment_offer",enrollment_id:hex16,matching_code:string,receiver_identity:hex32,expires_at_ms:integer}` |
-| `/v1/phone-control/enrollment/submit` | `{v,type:"enrollment_submit",enrollment_id:hex16,matching_code:string,enrolled_key:hex65}` | `{v,type:"enrollment_pending",enrollment_id:hex16}` |
-| `/v1/phone-control/enrollment/status` | `{v,type:"enrollment_status",enrollment_id:hex16}` | `{v,type:"enrollment_granted",enrollment_id:hex16,grant_id:hex16,grant_revision:integer,enrolled_key_hash:hex32,receiver_identity:hex32}` or `{v,type:"enrollment_pending",enrollment_id:hex16}` |
+| `/v1/phone-control/enrollment/submit` | `{v,type:"enrollment_submit",enrollment_id:hex16,matching_code:string,enrolled_key:hex65,read_key:hex65}` | `{v,type:"enrollment_pending",enrollment_id:hex16}` |
+| `/v1/phone-control/enrollment/status` | `{v,type:"enrollment_status",enrollment_id:hex16}` | `{v,type:"enrollment_granted",enrollment_id:hex16,grant_id:hex16,grant_revision:integer,enrolled_key_hash:hex32,read_key_hash:hex32,receiver_identity:hex32}` or `{v,type:"enrollment_pending",enrollment_id:hex16}` |
 | `/v1/phone-control/challenge` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer}` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer,receiver_identity:hex32,challenge_id:hex16,challenge:hex32,expires_at_ms:integer}` |
 | `/v1/phone-control/unlock` | `{v,type:"unlock",proof:Proof}` | `{v,type:"unlocked",grant_id:hex16,grant_revision:integer,period_id:hex16,idle_expires_at_ms:integer,absolute_expires_at_ms:integer,send_supported:boolean}` |
 
 The paired receiver advertises Send availability on the authenticated unlock
-response for that working period. `true` requires the current Operate Sessions
+response for that authority period. Read-key proofs always return `false`.
+`true` requires an act-key proof and the current Operate Sessions
 grant, healthy bound evidence stores and a live registered write-capable
 controller. A missing value means availability is unknown; the phone refuses a
 new Send before reserving an identity. The signal is a snapshot, not action
 authority; each Send rechecks the grant, storage, controller and native gate.
-After a period replacement the receiver waits briefly for a fresh automatic
+After an Act period replacement the receiver waits briefly for a fresh automatic
 registration before responding. A timeout reports `false`.
 
 The approved grant is persisted with a nonzero revision and the exact enrolled
-key and scope. Scope has four independent groups: `read`, `operate_sessions`,
+act (`enrolled_key`) and read (`read_key`) keys and scope. A valid one-key
+record has no authority after upgrade; its revision counter is retained and a new
+enrollment is required, not scope migration. Scope has four independent groups: `read`, `operate_sessions`,
 `control_runs`, `saved_results`. Approved project roots and configured Agent
 names are chosen locally; no phone-supplied cwd, executable, environment or
 role is a scope grant. A revision change invalidates old proofs and periods.
@@ -202,7 +210,7 @@ Run execution authority. Root and project IDs are private `hex16` identities.
   `{v:1,type:"root_registered",root_id:hex16}`. This explicitly records a
   fresh local root identity without granting any phone access.
 - `{v:2,type:"inspect_grant",capability:string,device_id:string}` returns
-  `{v:2,type:"grant_inspection",device_id:string,grant_id:hex16,grant_revision:integer,enrolled_key:hex65,receiver_identity:hex32,scope:Scope,scope_digest:hex32,scope_approved:boolean,project_confirmations_valid:boolean}`.
+  `{v:2,type:"grant_inspection",device_id:string,grant_id:hex16,grant_revision:integer,enrolled_key:hex65,read_key:hex65,receiver_identity:hex32,scope:Scope,scope_digest:hex32,scope_approved:boolean,project_confirmations_valid:boolean}`.
   The scope of a legacy path-only grant without explicit base-scope approval is
   unverified, even when an older project confirmation sealed it. The digest
   identifies the current candidate for review; it does not prove its history.
@@ -240,7 +248,7 @@ Run execution authority. Root and project IDs are private `hex16` identities.
   store with damaged confirmations, preserve its original bytes privately.
   The snapshot is never authority. Neither operation changes the base scope.
 - Local enrollment approval is version 2:
-  `{v:2,type:"approve",capability:string,device_id:string,enrollment_id:hex16,enrolled_key:hex65,scope:Scope,project_root_ids:[hex16]}`.
+  `{v:2,type:"approve",capability:string,device_id:string,enrollment_id:hex16,enrolled_key:hex65,read_key:hex65,scope:Scope,project_root_ids:[hex16]}`.
   `Scope` is exactly `{projects:[string],agents:[string],groups:[string]}`.
   Empty `project_root_ids` creates a fresh identity for each selected project
   root. Otherwise it has one existing root ID per project in the same order;
@@ -260,12 +268,20 @@ of challenge state fails closed. New periods get a fresh random period ID.
 `Proof` has exactly `grant_id:hex16`, `grant_revision:integer`,
 `enrolled_key_hash:hex32`, `receiver_identity:hex32`, `challenge_id:hex16`,
 `challenge:hex32`, `working_key:hex65`, and `signature:hex` (DER as above).
-The permanent key signs kind `01` followed by:
+The enrolled key selected by its signed hash signs kind `01` followed by:
 
 ```text
 grant_id[16] | grant_revision:u64 | enrolled_key_hash[32] |
 receiver_identity[32] | challenge_id[16] | challenge[32] | working_key[65]
 ```
+
+The receiver verifies the proof against the corresponding enrolled key, never
+against a phone-supplied role. The read key can open only read authority, requiring
+the `read` group and permitting actions 1, 2, 12, 48–50, 52–57 and 80–88. All
+other operations require their acting authority; a read proof for a known acting
+operation is `out_of_scope` even if the grant has all groups. Read and Act periods
+have distinct identifiers and independent leases. Opening/replacing the read
+period does not replace the Act period, cut a Send gate or renew acting authority.
 
 The trusted computer enforces five minutes of actual phone-interaction
 inactivity and a one-hour absolute period limit. Background polling, output,
@@ -552,7 +568,7 @@ current grant and pairing. The association identifies an original recording and
 draft revision, not permission to write or send. Neither read starts a job or
 submits a Session prompt.
 
-Actions `83`–`85` are capture-owned voice jobs and require `operate_sessions`,
+Actions `83`–`85` are capture-owned voice jobs and require `read`,
 the current pairing, signed working period, approved project/Agent scope, and
 the exact original controller and subject. They never admit a Session prompt.
 An action reply is `{v:1,type:"voice_job",operation_id:hex16,id:uuid,state:string}`;
@@ -724,8 +740,7 @@ fresh signed operation, `interaction=1`, zero controller and subject IDs,
 current pairing, grant and working period. The expected revision is the
 displayed snapshot generation; any generation change refuses the effect.
 
-Action `86`, `dismiss_stopped_attention`, requires both `read` and
-`operate_sessions`. Its payload is `01 | source_operation_id[16]` for one
+Action `86`, `dismiss_stopped_attention`, requires `read`. Its payload is `01 | source_operation_id[16]` for one
 turn, or `02` for all eligible turns. Only Session `turn_ready` items with a
 matching, valid local stopped record and an approved current project and Agent
 are eligible. The receiver rechecks the exact record before clearing. Other
@@ -897,7 +912,7 @@ probing do not Start or authorize a Run.
 
 For a read, receiver sends the controller exactly
 `{v,type:"read_session",controller_id:hex16,grant:Grant,period:Period,proof:Proof,request:Request}`.
-`Grant` is `{grant_id:hex16,grant_revision:integer,enrolled_key:hex65,projects:[string],agents:[string],groups:[string]}`;
+`Grant` is `{grant_id:hex16,grant_revision:integer,enrolled_key:hex65,read_key:hex65,projects:[string],agents:[string],groups:[string]}`;
 projects are locally approved canonical absolute real paths, agents are exact
 configured names, and groups are the four values above, each list unique and
 bounded to 50. The controller derives the current Session's actual working
@@ -925,7 +940,7 @@ exactly `{v:1,type:"verified"}` or the closed error object followed by a newline
 both are exit status zero. Internal I/O failures use a nonzero status. Missing
 receiver identity is `unavailable`; verification never creates an identity.
 For Send, it also loads the locally approved enrollment independently of the
-forwarded frame and checks the grant, revision, enrolled key and complete
+forwarded frame and checks the grant, revision, both enrolled keys and complete
 project/Agent/group scope. A missing or damaged enrollment is unavailable;
 the verifier never creates one. The controller still checks its own live
 controller, subject, project, Agent and state, and the receiver must check

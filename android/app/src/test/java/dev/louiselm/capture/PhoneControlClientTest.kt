@@ -67,14 +67,14 @@ class PhoneControlClientTest {
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
         val working = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = PairingStore(context).load()!!
         val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0)
         var mismatched = false
@@ -165,7 +165,7 @@ class PhoneControlClientTest {
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val pair = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(pair.public)
             override fun publicKey() = phoneControlPublicKey(pair.public)
             override fun signingOperation(): Signature = AuthGatedSignature().apply {
@@ -175,6 +175,7 @@ class PhoneControlClientTest {
         val keyHash = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey()))
         val calls = mutableListOf<String>()
         var wrongReceiver = false
+        var wrongReadHash = true
         val remote: PhoneControlTransport = { _, path, body, maySend ->
             assertTrue(maySend())
             calls += path
@@ -182,9 +183,11 @@ class PhoneControlClientTest {
                 "enrollment/offer" -> PhoneControlReply.Offer("11".repeat(16), "00123456", "aa".repeat(32), 1000)
                 "enrollment/submit" -> {
                     assertEquals(phoneControlHex(keys.publicKey()), body.getString("enrolled_key"))
+                    assertEquals(phoneControlHex(keys.readPublicKey()), body.getString("read_key"))
                     PhoneControlReply.Pending("11".repeat(16))
                 }
-                "enrollment/status" -> PhoneControlReply.Granted("11".repeat(16), "22".repeat(16), 3, keyHash, "aa".repeat(32))
+                "enrollment/status" -> PhoneControlReply.Granted("11".repeat(16), "22".repeat(16), 3, keyHash, "aa".repeat(32),
+                    if (wrongReadHash) "77".repeat(32) else TEST_PHONE_READ_KEY_HASH)
                 "challenge" -> PhoneControlReply.Challenge("22".repeat(16), 3,
                     (if (wrongReceiver) "bb" else "aa").repeat(32), "33".repeat(16), "44".repeat(32), 1000)
                 "unlock" -> {
@@ -203,10 +206,22 @@ class PhoneControlClientTest {
             }
         }
         val client = PhoneControlClient(context, keys, remote)
+        val config = requireNotNull(PairingStore(context).load())
+        val oldGrant = JSONObject().put("id", "44".repeat(16)).put("revision", 1)
+            .put("receiver", config.receiverIdentitySha256).put("pairing", phoneControlPairingBinding(config)).put("key", keyHash)
+            .toString()
+        val preferences = context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE)
+        assertTrue(preferences.edit().putString("grant", oldGrant).commit())
+        assertEquals(PhoneControlResult.Value(PhoneControlStatus.Disabled), client.status())
+        assertEquals(oldGrant, preferences.getString("grant", null))
         val pending = (client.enroll { true } as PhoneControlResult.Value).value
         assertEquals("00123456", pending.matchingCode)
+        assertEquals(TEST_PHONE_READ_KEY_HASH, pending.readKeyHash)
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.checkEnrollment { true })
+        wrongReadHash = false
         val grant = requireNotNull((client.checkEnrollment { true } as PhoneControlResult.Value).value)
         assertEquals("22".repeat(16), grant.grantId)
+        assertEquals(TEST_PHONE_READ_KEY_HASH, grant.readKeyHash)
         wrongReceiver = true
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.prepareUnlock { true })
         wrongReceiver = false
@@ -224,9 +239,10 @@ class PhoneControlClientTest {
         prepared.signing.update(prepared.proof.transcript())
         val period = (client.finishUnlock(prepared, prepared.signing.sign(), 10) { true } as PhoneControlResult.Value).value
         assertTrue(period.isActive(11))
-        assertEquals(listOf("enrollment/offer", "enrollment/submit", "enrollment/status", "challenge", "challenge", "challenge", "unlock"), calls)
+        assertEquals(listOf("enrollment/offer", "enrollment/submit", "enrollment/status", "enrollment/status",
+            "challenge", "challenge", "challenge", "unlock"), calls)
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), client.prepareUnlock { false })
-        assertEquals(7, calls.size)
+        assertEquals(8, calls.size)
         val pairing = context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE)
         pairing.edit().putString("url", "https://192.0.2.2").commit()
         assertTrue((client.status() as PhoneControlResult.Value).value is PhoneControlStatus.Granted)

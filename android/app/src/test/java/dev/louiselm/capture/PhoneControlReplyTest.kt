@@ -13,6 +13,15 @@ class PhoneControlReplyTest {
     private fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
 
     @Test
+    fun enrollmentApprovalRequiresBothDistinctKeyHashes() {
+        val old = """{"v":1,"type":"enrollment_granted","enrollment_id":"${"01".repeat(16)}","grant_id":"${"02".repeat(16)}","grant_revision":2,"enrolled_key_hash":"${"03".repeat(32)}","receiver_identity":"${"04".repeat(32)}"}"""
+        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parse(old))
+        val both = old.dropLast(1) + ""","read_key_hash":"$TEST_PHONE_READ_KEY_HASH"}"""
+        assertEquals(PhoneControlReply.Granted("01".repeat(16), "02".repeat(16), 2,
+            "03".repeat(32), "04".repeat(32), TEST_PHONE_READ_KEY_HASH), parse(both))
+        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parse(both.replace(TEST_PHONE_READ_KEY_HASH, "03".repeat(32))))
+    }
+    @Test
     fun stoppedAttentionDismissalReplyIsClosedAndCorrelated() {
         val value = """{"v":1,"type":"attention_dismissed","request_id":"${"01".repeat(16)}","generation":43,"dismissed":2}"""
         assertEquals(PhoneControlReply.AttentionDismissed("01".repeat(16), 43, 2), parse(value))

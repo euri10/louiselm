@@ -25,11 +25,11 @@ T["the real capture verifier authenticates both signatures before projection"] =
   end)
   local fixture =
     nvim.json.decode(table.concat(nvim.fn.readfile("android/app/src/test/resources/phone-control-v1.json"), "\n"))
-  local proof, request = fixture.proof, fixture.request
+  local proof, request = fixture.read_proof, fixture.request
   local receiver = "dc6c0b449b76abd2995f03d1f5d52b77658939d341d5f2533270774c29bffee3"
   proof.receiver_identity = receiver
   proof.signature =
-    "3045022100860c6749778a0eb515e28106adff741eef2439caa536c173c9664d8d16f53ead02201d594a12bb89f1ab800bc66056cbad4251331bc297a7d30019674970b4ddc9c1"
+    "3046022100dddd6ae46e2b4a884c8bbfbc25190cd2fad0fed877069fe14fb15dd43c40ce96022100ad3cc2fd3ed0c2fe271af300b37393eb8e1c5626a3adfe0ee9f86c40e3371367"
   proof.signature_der, proof.signature_raw, proof.transcript = nil, nil, nil
   request.receiver_identity = receiver
   request.signature =
@@ -62,6 +62,7 @@ T["the real capture verifier authenticates both signatures before projection"] =
       grant_id = proof.grant_id,
       grant_revision = proof.grant_revision,
       enrolled_key = fixture.keys.enrolled.sec1,
+      read_key = fixture.keys.read.sec1,
       projects = { assert(nvim.uv.fs_realpath(state.working_dir)) },
       agents = { "mock" },
       groups = { "read" },

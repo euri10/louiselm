@@ -43,7 +43,7 @@ import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.util.DataSource
 
 private object VoiceScreenFixture {
-    val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32))
+    val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
     val target = PhoneControlTarget("44".repeat(16), "55".repeat(16))
     var browsedTarget = target
     val working = phoneControlWorkingKey()
@@ -113,6 +113,10 @@ class VoiceScreenClient {
 
     @Implementation(methodName = "status")
     internal fun status(): PhoneControlResult<PhoneControlStatus> = PhoneControlResult.Value(PhoneControlStatus.Granted(VoiceScreenFixture.grant))
+
+    @Implementation(methodName = "openRead")
+    internal fun openRead(@Suppress("UNUSED_PARAMETER") maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> =
+        PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
 
     @Implementation(methodName = "prepareUnlock")
     internal fun prepareUnlock(maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> {
@@ -223,7 +227,7 @@ class PhoneVoiceActivityTest {
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
         create()
-        button("Unlock workspace").performClick()
+        button(activity.getString(R.string.phone_unlock)).performClick()
         drain()
     }
 
@@ -384,7 +388,7 @@ class PhoneVoiceActivityTest {
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         screen.restart().start().resume()
         drain()
-        button("Unlock workspace").performClick()
+        button(activity.getString(R.string.phone_unlock)).performClick()
         drain()
         assertEquals(PhoneVoiceIntent.ACCEPTED, recordings().single { it.id == id }.intent)
         assertEquals(0, VoiceScreenFixture.sends)
@@ -467,7 +471,7 @@ class PhoneVoiceActivityTest {
         screen.pause().stop().destroy()
         val replacement = PhoneControlTarget("66".repeat(16), "77".repeat(16))
         create(replacement)
-        button("Unlock workspace").performClick()
+        button(activity.getString(R.string.phone_unlock)).performClick()
         drain()
         val record = recordings().single { it.id == id }
         assertEquals(VoiceScreenFixture.target, record.source.target)
@@ -494,7 +498,7 @@ class PhoneVoiceActivityTest {
         screen.close()
         drain()
         create(null)
-        button("Unlock workspace").performClick()
+        button(activity.getString(R.string.phone_unlock)).performClick()
         drain()
         views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
         drain()
@@ -518,7 +522,7 @@ class PhoneVoiceActivityTest {
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         screen.restart().start().resume()
         drain()
-        button("Unlock workspace").performClick()
+        button(activity.getString(R.string.phone_unlock)).performClick()
         drain()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(0))
@@ -595,7 +599,7 @@ class PhoneVoiceActivityTest {
             assertEquals(PhoneDraftSave.SAVED, store.save(PhoneDraft(source, "retained", emptyList()), key) { true })
         }
         create()
-        button("Unlock workspace").performClick()
+        button(activity.getString(R.string.phone_unlock)).performClick()
         drain()
         button("Record voice instruction").performClick()
         drain()

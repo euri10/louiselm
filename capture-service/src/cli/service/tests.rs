@@ -274,6 +274,7 @@ async fn damaged_phone_grants_leave_capture_and_revocation_available() {
     ))
     .unwrap();
     let enrolled_key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+    let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
     let enrollment_id = "11".repeat(16);
     let grant_id = "22".repeat(16);
     let scope = Scope {
@@ -288,6 +289,7 @@ async fn damaged_phone_grants_leave_capture_and_revocation_available() {
             &grant_id,
             1_u64,
             enrolled_key,
+            read_key,
             receiver,
             &scope,
         ))
@@ -296,7 +298,7 @@ async fn damaged_phone_grants_leave_capture_and_revocation_available() {
     let mut stored = json!({"grants":{},"revisions":{}});
     stored["grants"][&phone.device_id] = json!({
         "device_id":phone.device_id,"enrollment_id":enrollment_id,"grant_id":grant_id,
-        "grant_revision":1,"enrolled_key":enrolled_key,"receiver_identity":receiver,
+        "grant_revision":1,"enrolled_key":enrolled_key,"read_key":read_key,"receiver_identity":receiver,
         "scope":scope,"grant_scope_sha256":seal
     });
     stored["revisions"][&phone.device_id] = json!(1);

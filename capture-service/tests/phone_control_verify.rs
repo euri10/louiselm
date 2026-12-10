@@ -43,7 +43,7 @@ fn frame() -> (Value, String) {
             "controller_id": request["controller_id"],
             "grant": {
                 "grant_id": proof["grant_id"], "grant_revision": proof["grant_revision"],
-                "enrolled_key": fixture["keys"]["enrolled"]["sec1"],
+                "enrolled_key": fixture["keys"]["enrolled"]["sec1"],"read_key":fixture["keys"]["read"]["sec1"],
                 "projects": ["/work"], "agents": ["codex"], "groups": ["read"]
             },
             "period": {
@@ -58,6 +58,51 @@ fn frame() -> (Value, String) {
 
 fn verify(frame: &Value, receiver: &str) -> Result<(), PhoneControlError> {
     verify_phone_control_frame(&serde_json::to_vec(frame).unwrap(), receiver)
+}
+
+#[test]
+fn read_key_authenticates_read_frames_but_not_acting_frames() {
+    let (mut read, receiver) = frame();
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    // The new grant names two distinct enrolled keys.
+    let mut proof = fixture["read_proof"].clone();
+    let fields = proof.as_object_mut().unwrap();
+    let signature = fields.remove("signature_der").unwrap();
+    fields.insert("signature".into(), signature);
+    fields.remove("signature_raw");
+    fields.remove("transcript");
+    read["proof"] = proof;
+    read["grant"]["groups"] = json!(["read", "operate_sessions", "control_runs", "saved_results"]);
+    assert_eq!(verify(&read, &receiver), Ok(()));
+
+    let send: Value = serde_json::from_str(include_str!(
+        "../../android/app/src/test/resources/phone-control-send-v1.json"
+    ))
+    .unwrap();
+    let mut send_with_read_key = read.clone();
+    send_with_read_key["type"] = json!("send_prompt");
+    send_with_read_key["request"]["action"] = json!(3);
+    send_with_read_key["request"]["payload"] = send["payload"].clone();
+    send_with_read_key["request"]["payload_hash"] = send["payload_hash"].clone();
+    send_with_read_key["request"]["signature"] = send["signature_der"].clone();
+    send_with_read_key["request"]["expected_revision"] = json!(1);
+    send_with_read_key["request"]["interaction"] = json!(1);
+    // A valid signature made by a read-authorized working key cannot authorize Send.
+    assert_eq!(
+        verify(&send_with_read_key, &receiver),
+        Err(PhoneControlError::OutOfScope)
+    );
+
+    let mut single_key = read.clone();
+    single_key["grant"]
+        .as_object_mut()
+        .unwrap()
+        .remove("read_key");
+    single_key["proof"] = frame().0["proof"].clone();
+    assert_eq!(
+        verify(&single_key, &receiver),
+        Err(PhoneControlError::Malformed)
+    );
 }
 
 #[test]

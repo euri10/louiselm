@@ -89,7 +89,7 @@ fn frame(action: u8) -> (Value, String) {
         json!({"v":1,"type":match action { 48 => "list_controllers", 80 => "read_saved_review", _ => "list_sessions" },
             "controller_id":controller,
             "grant":{"grant_id":proof["grant_id"],"grant_revision":7,
-                "enrolled_key":fixture["keys"]["enrolled"]["sec1"],
+                "enrolled_key":fixture["keys"]["enrolled"]["sec1"],"read_key":fixture["keys"]["read"]["sec1"],
                 "projects":["/work"],"agents":["codex"],"groups":["read"]},
             "period":{"period_id":request["period_id"],"challenge_id":proof["challenge_id"],
                 "idle_expires_at_ms":2000,"absolute_expires_at_ms":3000},

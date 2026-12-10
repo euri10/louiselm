@@ -25,14 +25,14 @@ class PhoneOfflineRevocationClientTest {
         val pairing = context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE)
         pairing.edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val target = PhoneControlTarget("22".repeat(16), "33".repeat(16))
         val source = PhoneOfflineSource(grant.receiverIdentity, target, "name", "agent", "project")
@@ -58,14 +58,14 @@ class PhoneOfflineRevocationClientTest {
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val target = PhoneControlTarget("22".repeat(16), "33".repeat(16))
         val other = PhoneControlTarget(target.controllerId, "44".repeat(16))
@@ -108,14 +108,14 @@ class PhoneOfflineRevocationClientTest {
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
         val working = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val target = PhoneControlTarget("22".repeat(16), "33".repeat(16))
         val source = PhoneOfflineSource(grant.receiverIdentity, target, "name", "agent", "project")

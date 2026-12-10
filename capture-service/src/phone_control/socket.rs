@@ -1705,6 +1705,7 @@ enum AdminRequest {
         device_id: String,
         enrollment_id: String,
         enrolled_key: String,
+        read_key: String,
         scope: Scope,
         project_root_ids: Vec<String>,
     },
@@ -2059,9 +2060,11 @@ fn process_admin(
                 EnrollmentStatus::Pending {
                     offer,
                     enrolled_key,
+                    read_key,
                 } => Ok(json!({"v":1,"type":"enrollment_inspection",
                 "device_id":device_id,"enrollment_id":offer.enrollment_id,"matching_code":offer.matching_code,
-                "enrolled_key":enrolled_key.unwrap_or_default(),"expires_at_ms":offer.expires_at_ms})),
+                "enrolled_key":enrolled_key.unwrap_or_default(),"read_key":read_key.unwrap_or_default(),
+                "expires_at_ms":offer.expires_at_ms})),
                 EnrollmentStatus::Granted(_) => Err(Refusal::Unauthenticated),
             }
         }
@@ -2069,6 +2072,7 @@ fn process_admin(
             device_id,
             enrollment_id,
             enrolled_key,
+            read_key,
             scope,
             project_root_ids,
             ..
@@ -2078,6 +2082,7 @@ fn process_admin(
                     &device_id,
                     &enrollment_id,
                     &enrolled_key,
+                    &read_key,
                     scope,
                     &project_root_ids,
                     Instant::now(),
@@ -2336,7 +2341,7 @@ fn process_project_admin(
             Ok(
                 json!({"v":2,"type":"grant_inspection","device_id":device_id,
                 "grant_id":review.grant_id,"grant_revision":review.grant_revision,
-                "enrolled_key":review.enrolled_key,"receiver_identity":review.receiver_identity,
+                "enrolled_key":review.enrolled_key,"read_key":review.read_key,"receiver_identity":review.receiver_identity,
                 "scope":review.scope,"scope_digest":review.scope_digest,
                 "scope_approved":review.scope_approved,
                 "project_confirmations_valid":review.project_confirmations_valid}),
@@ -2461,6 +2466,7 @@ mod tests {
         ))
         .unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let now = Instant::now();
         let offer = authority.start(&phone.device_id, now, 1_000).unwrap();
         authority
@@ -2469,6 +2475,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -2478,7 +2485,15 @@ mod tests {
             groups: vec!["read".into()],
         };
         authority
-            .approve(&phone.device_id, &offer.enrollment_id, key, scope, &[], now)
+            .approve(
+                &phone.device_id,
+                &offer.enrollment_id,
+                key,
+                read_key,
+                scope,
+                &[],
+                now,
+            )
             .unwrap();
         drop(authority);
         let mut persisted: Value =
@@ -3084,6 +3099,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercise exact enrollment approval and revocation over one admin socket."
+    )]
     async fn operator_socket_requires_capability_and_forget_revokes_both() {
         let root = tempfile::tempdir().unwrap();
         let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
@@ -3124,21 +3143,23 @@ mod tests {
         ))
         .unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         authority
             .submit(
                 &phone.device_id,
                 started["enrollment_id"].as_str().unwrap(),
                 started["matching_code"].as_str().unwrap(),
                 key,
+                read_key,
                 Instant::now(),
             )
             .unwrap();
         let old_approval = exchange(&path, json!({"v":1,"type":"approve","capability":token,
-            "device_id":phone.device_id,"enrollment_id":started["enrollment_id"],"enrolled_key":key,
+            "device_id":phone.device_id,"enrollment_id":started["enrollment_id"],"enrolled_key":key,"read_key":read_key,
             "scope":{"projects":[root.path().to_str().unwrap()],"agents":["codex"],"groups":["read"]},"project_root_ids":[]})).await;
         assert_eq!(old_approval["code"], "unsupported");
         let approved = exchange(&path, json!({"v":2,"type":"approve","capability":token,
-            "device_id":phone.device_id,"enrollment_id":started["enrollment_id"],"enrolled_key":key,
+            "device_id":phone.device_id,"enrollment_id":started["enrollment_id"],"enrolled_key":key,"read_key":read_key,
             "scope":{"projects":[root.path().to_str().unwrap()],"agents":["codex"],"groups":["read"]},"project_root_ids":[]})).await;
         assert_eq!(approved["type"], "enrollment_approved");
         assert_eq!(approved["v"], 2);

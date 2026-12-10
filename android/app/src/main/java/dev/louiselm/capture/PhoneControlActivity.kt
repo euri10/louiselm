@@ -395,6 +395,8 @@ class PhoneControlActivity : Activity() {
             busy = false
             render(if (attentionNavigation && target == null && attentionRunId == null && attentionDismiss == null &&
                 attentionRecordedGeneration == null) R.string.phone_stale else null)
+            if (!attentionNavigation || target != null || attentionRunId != null || attentionDismiss != null ||
+                attentionRecordedGeneration != null) openReadIfNeeded()
         }
     }
 
@@ -428,6 +430,7 @@ class PhoneControlActivity : Activity() {
         val current = period ?: run {
             conversation.visibility = View.VISIBLE
             render()
+            openReadIfNeeded()
             return
         }
         conversation.visibility = View.GONE
@@ -437,10 +440,11 @@ class PhoneControlActivity : Activity() {
         }) { status, _ ->
             busy = false
             currentStatus = status
-            if (period !== current || status !is PhoneControlStatus.Granted || status.value != current.grant ||
-                !current.isActive(SystemClock.elapsedRealtime())) {
+            if (period !== current || status !is PhoneControlStatus.Granted || status.value != current.grant) {
                 lockWorkspace()
                 showFailure(PhoneControlOutcome.REVOKED)
+            } else if (!current.isActive(SystemClock.elapsedRealtime())) {
+                scheduleExpiry()
             } else {
                 render()
                 val recorded = attentionRecordedPage
@@ -626,7 +630,8 @@ class PhoneControlActivity : Activity() {
                 }
                 withNetwork {
                     val selected = selectedPrepared
-                    if (showingSelection) refreshSelection()
+                    if (period == null) openReadIfNeeded()
+                    else if (showingSelection) refreshSelection()
                     else if (showingRuns) readSelectedRun()
                     else if (showingPrepared && selected != null) readPreparedDetail(selected)
                     else if (showingPrepared) readPreparedPage()
@@ -1889,7 +1894,8 @@ class PhoneControlActivity : Activity() {
         if (!preserveStatus) statusView.text = when {
             message != null -> getString(message)
             busy -> getString(R.string.phone_busy)
-            period?.isActive(SystemClock.elapsedRealtime()) == true -> getString(R.string.phone_unlocked)
+            period?.isActive(SystemClock.elapsedRealtime()) == true ->
+                getString(if (period?.readOnly == true) R.string.phone_read_unlocked else R.string.phone_unlocked)
             currentStatus is PhoneControlStatus.Pending -> getString(R.string.phone_pending, (currentStatus as PhoneControlStatus.Pending).value.matchingCode)
             currentStatus is PhoneControlStatus.Granted -> getString(R.string.phone_locked)
             else -> getString(R.string.phone_disabled)
@@ -1949,7 +1955,7 @@ class PhoneControlActivity : Activity() {
             sendNotice in setOf(R.string.phone_send_pending, R.string.phone_send_unknown, R.string.phone_send_unsupported) -> R.string.phone_send_ready
             else -> sendNotice ?: if (saved) R.string.phone_draft_saved else R.string.phone_send_ready
         })
-        sendButton.isEnabled = saved && unlocked && draftAvailable && !showingDrafts && !busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
+        sendButton.isEnabled = saved && unlocked && period?.readOnly != true && draftAvailable && !showingDrafts && !busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
             reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
             !settingBlocked() &&
             linkedRunSession == null && sendInput.text.isNotEmpty() &&
@@ -1980,7 +1986,7 @@ class PhoneControlActivity : Activity() {
         updateQueueControls()
         enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
-        unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && !unlocked) View.VISIBLE else View.GONE
+        unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && (!unlocked || period?.readOnly == true)) View.VISIBLE else View.GONE
         draftListButton.visibility = if (draftAvailable) View.VISIBLE else View.GONE
         draftListButton.isEnabled = !busy
         voiceListButton.visibility = if (foreground && deviceUsable()) View.VISIBLE else View.GONE
@@ -2020,7 +2026,7 @@ class PhoneControlActivity : Activity() {
         preparedButton.isEnabled = !busy
         actionHistoryButton.visibility = if (unlocked && !showingOffline) View.VISIBLE else View.GONE
         actionHistoryButton.isEnabled = !busy
-        refreshButton.visibility = if (unlocked && !showingOffline) View.VISIBLE else View.GONE
+        refreshButton.visibility = if (currentStatus is PhoneControlStatus.Granted && !showingOffline) View.VISIBLE else View.GONE
         refreshButton.isEnabled = !busy
         moreSessionsButton.visibility = if (unlocked && !showingSelection && !showingOffline && !showingActionHistory && !showingPrepared && !showingRuns && target == null && browsePage?.next != null) View.VISIBLE else View.GONE
         moreSessionsButton.isEnabled = !busy
@@ -2370,6 +2376,18 @@ class PhoneControlActivity : Activity() {
             if (grant != null) currentStatus = PhoneControlStatus.Granted(grant)
             busy = false
             render()
+            openReadIfNeeded()
+        }
+    }
+
+    private fun openReadIfNeeded() {
+        if (!foreground || !deviceUsable() || busy || period != null || currentStatus !is PhoneControlStatus.Granted ||
+            showingOffline || showingDrafts || showingVoice || !hasReceiverNetworkAccess(this)) return
+        val token = generation.incrementAndGet()
+        busy = true
+        render()
+        networkExecutor.execute {
+            completeUnlock(token, client.openRead { foreground && active(token) })
         }
     }
 
@@ -2420,39 +2438,50 @@ class PhoneControlActivity : Activity() {
             } catch (_: GeneralSecurityException) {
                 PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             }
-            if (result is PhoneControlResult.Value) {
-                val pending = PendingPeriod(token, result.value)
-                if (!active(token) || !pendingPeriod.compareAndSet(null, pending)) result.value.lock()
-                else if (!active(token) && pendingPeriod.compareAndSet(pending, null)) result.value.lock()
-            } else prepared.discard()
-            runOnUiThread {
-                if (!active(token)) {
-                    takePeriod(token)?.lock()
-                    return@runOnUiThread
-                }
-                preparedUnlock = null
-                busy = false
-                when (result) {
-                    is PhoneControlResult.Value -> {
-                        period = takePeriod(token) ?: return@runOnUiThread
-                        resetReconciliation()
-                        scheduleExpiry()
-                        schedulePinRefresh()
-                        render()
-                        val recordedGeneration = attentionRecordedGeneration
-                        val dismissal = attentionDismiss
-                        if (recordedGeneration != null) withNetwork { readRecordedAttention(recordedGeneration) }
-                        else if (dismissal != null) withNetwork { dismissAttention(dismissal) }
-                        else {
-                            scheduleReconciliation(0)
-                            if (showingRuns && selectedRunId != null) withNetwork { readSelectedRun() }
-                            else if (target != null) withNetwork { readTarget() }
-                            else if (!attentionNavigation) withNetwork { readSessions() }
-                            resumeVoiceJobs()
-                        }
+            if (result is PhoneControlResult.Failure) prepared.discard()
+            completeUnlock(token, result)
+        }
+    }
+
+    private fun completeUnlock(token: Long, result: PhoneControlResult<PhoneControlPeriod>) {
+        if (result is PhoneControlResult.Value) {
+            val pending = PendingPeriod(token, result.value)
+            if (!active(token) || !pendingPeriod.compareAndSet(null, pending)) result.value.lock()
+            else if (!active(token) && pendingPeriod.compareAndSet(pending, null)) result.value.lock()
+        }
+        runOnUiThread {
+            if (!active(token)) {
+                takePeriod(token)?.lock()
+                return@runOnUiThread
+            }
+            preparedUnlock = null
+            busy = false
+            when (result) {
+                is PhoneControlResult.Value -> {
+                    val opened = takePeriod(token) ?: return@runOnUiThread
+                    if (opened.readOnly && !foreground) {
+                        opened.lock()
+                        return@runOnUiThread
                     }
-                    is PhoneControlResult.Failure -> showFailure(result.outcome)
+                    period?.lock()
+                    period = opened
+                    resetReconciliation()
+                    scheduleExpiry()
+                    schedulePinRefresh()
+                    render()
+                    val recordedGeneration = attentionRecordedGeneration
+                    val dismissal = attentionDismiss
+                    if (recordedGeneration != null) withNetwork { readRecordedAttention(recordedGeneration) }
+                    else if (dismissal != null) withNetwork { dismissAttention(dismissal) }
+                    else {
+                        scheduleReconciliation(0)
+                        if (showingRuns && selectedRunId != null) withNetwork { readSelectedRun() }
+                        else if (target != null) withNetwork { readTarget() }
+                        else if (!attentionNavigation) withNetwork { readSessions() }
+                        resumeVoiceJobs()
+                    }
                 }
+                is PhoneControlResult.Failure -> showFailure(result.outcome)
             }
         }
     }
@@ -3053,7 +3082,8 @@ class PhoneControlActivity : Activity() {
                 current.entries.filterIsInstance<PhoneControlEntry.Question>().filter { it.requestId == questions.first().requestId } == questions &&
                     answerableQuestions(questions, current)
             } != true ||
-            period?.isActive(SystemClock.elapsedRealtime()) != true || !reconciliationLoaded || !answerStorageAvailable) return false
+            period?.isActive(SystemClock.elapsedRealtime()) != true || period?.readOnly == true ||
+            !reconciliationLoaded || !answerStorageAvailable) return false
         return relatedAnswers().none { action ->
             when (actionEvidence[action.operationId]?.state) {
                 PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
@@ -3101,7 +3131,7 @@ class PhoneControlActivity : Activity() {
             showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
             page.revision != card.revision || page.currentInteractions?.let {
                 !it.incomplete && !card.plan.truncated && card.plan in it.entries
-            } != true || period?.isActive(SystemClock.elapsedRealtime()) != true ||
+            } != true || period?.isActive(SystemClock.elapsedRealtime()) != true || period?.readOnly == true ||
             !reconciliationLoaded || !answerStorageAvailable) return false
         return relatedAnswers().none { action ->
             when (actionEvidence[action.operationId]?.state) {
@@ -3179,7 +3209,8 @@ class PhoneControlActivity : Activity() {
             showingPrepared || showingRuns || showingVoice || linkedRunSession != null || target != card.target ||
             page.revision != card.revision || page.currentPermission != card.permission ||
             card.permission.incomplete || card.permission.options.size !in 1..50 ||
-            period?.isActive(SystemClock.elapsedRealtime()) != true || !reconciliationLoaded || !answerStorageAvailable) return false
+            period?.isActive(SystemClock.elapsedRealtime()) != true || period?.readOnly == true ||
+            !reconciliationLoaded || !answerStorageAvailable) return false
         return relatedAnswers().none { action ->
             when (actionEvidence[action.operationId]?.state) {
                 PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reviewedFences
@@ -4967,6 +4998,7 @@ class PhoneControlActivity : Activity() {
                 openedPages = emptyList()
                 conversation.removeAllViews()
                 render(R.string.phone_expired)
+                openReadIfNeeded()
             } else render()
             return
         }

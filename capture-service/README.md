@@ -78,7 +78,7 @@ attention status
 phone-control start --device-id DEVICE_UUID
 phone-control inspect --device-id DEVICE_UUID
 phone-control cancel --device-id DEVICE_UUID --enrollment-id HEX16
-phone-control approve --device-id DEVICE_UUID --enrollment-id HEX16 --enrolled-key HEX65 --project /absolute/project --agent AGENT --group read
+phone-control approve --device-id DEVICE_UUID --enrollment-id HEX16 --enrolled-key HEX65 --read-key HEX65 --project /absolute/project --agent AGENT --group read
 phone-control project-roots [--after HEX16]
 phone-control projects [--after HEX16]
 phone-control register-root --path /absolute/root
@@ -105,8 +105,11 @@ Phone control also requires `LOUISELM_PHONE_CONTROL_ENABLED=true` and the
 receiver opt-in. Its routes and local sockets are absent when unset. Pairing a
 device only enables capture: on the computer, start enrollment for that paired
 device, compare the eight-digit code with the phone, inspect the submitted
-public key, then approve that exact key and the intended project roots, Agent
-names and permission groups. Repeat `--project`, `--agent` and `--group` as
+public keys (`enrolled_key` for acting and `read_key` for unlocked-device
+reading), then approve both exact, distinct keys and the intended project roots,
+Agent names and permission groups. Old one-key grants no longer authorize
+anything; start a new enrollment for the already paired phone. Re-enrollment
+does not re-pair or remove capture/action evidence. Repeat `--project`, `--agent` and `--group` as
 needed; groups are `read`, `operate_sessions`, `control_runs` and
 `saved_results`. Approval returns private root IDs. To give another phone an
 existing root identity, repeat `--project-root-id` in the same order as
@@ -117,9 +120,10 @@ selected roots. To relate a later-approved root to the same project, explicitly
 use `link-project-roots` while both directories still match their recorded
 identities. This can make that project's historical Runs visible to phones
 already granted the root; it grants no new Agents or action groups.
-Legacy path-only grants need computer-side scope re-approval before they can
-unlock the workspace. Capture pairing stays active. Run `inspect-grant` and
-review the device, receiver and enrolled key; its displayed old scope is
+A two-key grant with legacy path-only project metadata needs computer-side scope
+re-approval before it can authorize access. This is not a way to restore a
+retired one-key grant. Capture pairing stays active. Run `inspect-grant` and
+review the device, receiver and both enrolled keys; its displayed old scope is
 unverified and must not be treated as evidence of the original selection.
 Use `approve-legacy-scope` with the displayed grant ID, revision, digest and
 key, and explicitly supply the complete intended projects, Agents and groups.
@@ -127,7 +131,7 @@ Repeat each option as needed; an omitted list is empty. The required
 `--confirm-complete-scope` affirms that all three lists are deliberate. The
 response shows the canonical approved scope and whether prior individual
 project confirmations remain valid. This preserves the phone's existing grant
-and pairing, ends any old working period, and needs no new pairing. If the
+and pairing, ends both read and act periods, and needs no new pairing. If the
 inspection changes before approval, inspect and review again.
 
 If the grant store is unreadable, structurally invalid, or has an invalid base
@@ -271,11 +275,12 @@ as the receiver. When you approve enrollment on the computer, include
 `--group read --group operate_sessions` and the projects and Agents you want
 the phone to use.
 
-Approve the phone once. After you unlock the workspace on Android, choose a
-ready Session, review the message and tap **Send**. The same approval covers
-current and future Sessions in the approved scope, including after ordinary
-receiver and editor restarts. When the phone's working period ends, unlock
-again. Each Agent keeps its configured permission policy.
+Approve both keys once. With the phone unlocked, open **Phone control** to read
+authorized Sessions without a LouiseLM prompt. Use **Unlock actions** to open
+the Act period before acting; choose a ready Session, review the message and tap
+**Send**. The same approval covers current and future Sessions in the approved
+scope, including after ordinary receiver and editor restarts. When the Act
+period ends, acting requires another authentication; read authority does not. Each Agent keeps its configured permission policy.
 
 Phone-control startup establishes the receiver's native journal, capture
 archive, and shared admission barrier once. When it initializes Send for a

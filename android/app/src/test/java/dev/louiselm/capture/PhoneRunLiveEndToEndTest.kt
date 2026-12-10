@@ -48,7 +48,7 @@ class PhoneRunLiveEndToEndTest {
         val key = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         PhoneControlStore(app).saveGrant(PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
-            config.receiverIdentitySha256, phoneControlPairingBinding(config), key))
+            config.receiverIdentitySha256, phoneControlPairingBinding(config), key, TEST_PHONE_READ_KEY_HASH))
         val screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
         val activity = screen.get()
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
@@ -96,7 +96,7 @@ class PhoneRunLiveEndToEndTest {
         val key = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         PhoneControlStore(app).saveGrant(PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
-            config.receiverIdentitySha256, phoneControlPairingBinding(config), key))
+            config.receiverIdentitySha256, phoneControlPairingBinding(config), key, TEST_PHONE_READ_KEY_HASH))
         val intent = Intent(app, PhoneControlActivity::class.java)
             .putExtra(PhoneControlActivity.ATTENTION, true)
             .putExtra(PhoneControlActivity.RUN_ID, requireNotNull(System.getenv("LOUISELM_E2E_RUN_ID")))

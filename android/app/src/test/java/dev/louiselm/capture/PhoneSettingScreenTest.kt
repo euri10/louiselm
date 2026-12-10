@@ -36,7 +36,7 @@ import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.util.ReflectionHelpers
 
 private object SettingScreenState {
-    val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32))
+    val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
     val target = PhoneControlTarget("44".repeat(16), "55".repeat(16))
     val other = PhoneControlTarget(target.controllerId, "56".repeat(16))
     val run = PhoneRunSummary("11111111-1111-4111-8111-111111111111", 3, PhoneRunState.ACTIVE)
@@ -71,6 +71,10 @@ class SettingScreenAuthenticator {
 class SettingScreenClient {
     @Implementation(methodName = "status") internal fun status(): PhoneControlResult<PhoneControlStatus> =
         PhoneControlResult.Value(PhoneControlStatus.Granted(SettingScreenState.grant))
+
+    @Implementation(methodName = "openRead")
+    internal fun openRead(@Suppress("UNUSED_PARAMETER") maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> =
+        PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
 
     @Implementation(methodName = "prepareUnlock") internal fun prepareUnlock(maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> {
         if (!maySend()) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)

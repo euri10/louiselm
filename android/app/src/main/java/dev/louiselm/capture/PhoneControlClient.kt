@@ -112,12 +112,15 @@ internal class PhoneControlClient(
         if (offer !is PhoneControlReply.Offer) return@guarded refusal(offer)
         if (offer.receiverIdentity != config.receiverIdentitySha256.lowercase()) return@guarded malformed()
         val publicKey = keys.enrollmentPublicKey()
+        val readKey = keys.enrollmentReadPublicKey()
+        if (publicKey.contentEquals(readKey)) return@guarded malformed()
         val pending = PhoneControlPending(offer.enrollmentId, offer.matchingCode, offer.receiverIdentity,
-            phoneControlPairingBinding(config), hash(publicKey))
+            phoneControlPairingBinding(config), hash(publicKey), hash(readKey))
         if (!maySend()) return@guarded unavailable()
         store.savePending(pending)
         val body = message("enrollment_submit").put("enrollment_id", pending.enrollmentId)
             .put("matching_code", pending.matchingCode).put("enrolled_key", phoneControlHex(publicKey))
+            .put("read_key", phoneControlHex(readKey))
         val reply = transport(config, "enrollment/submit", body, maySend)
         if (reply !is PhoneControlReply.Pending) return@guarded refusal(reply)
         if (reply.enrollmentId != pending.enrollmentId) return@guarded malformed()
@@ -141,9 +144,11 @@ internal class PhoneControlClient(
             }
             is PhoneControlReply.Granted -> {
                 if (reply.enrollmentId != pending.enrollmentId || reply.receiverIdentity != pending.receiverIdentity ||
-                    reply.keyHash != pending.keyHash || hash(keys.publicKey()) != pending.keyHash) return@guarded malformed()
+                    reply.keyHash != pending.keyHash || hash(keys.publicKey()) != pending.keyHash ||
+                    reply.readKeyHash != pending.readKeyHash || hash(keys.readPublicKey()) != pending.readKeyHash) return@guarded malformed()
                 if (!maySend()) return@guarded unavailable()
-                val grant = PhoneControlGrant(reply.grantId, reply.revision, reply.receiverIdentity, pending.pairingBinding, reply.keyHash)
+                val grant = PhoneControlGrant(reply.grantId, reply.revision, reply.receiverIdentity, pending.pairingBinding,
+                    reply.keyHash, reply.readKeyHash)
                 offlineStore.allowReceiver(grant.receiverIdentity)
                 store.saveGrant(grant)
                 PhoneControlResult.Value(grant)
@@ -152,10 +157,15 @@ internal class PhoneControlClient(
         }
     }
 
-    fun prepareUnlock(maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> = guarded {
+    /** Prepare an Act period proof without using the authentication-per-operation key. */
+    fun prepareUnlock(maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> =
+        prepareUnlock(false, maySend)
+
+    private fun prepareUnlock(readOnly: Boolean, maySend: () -> Boolean): PhoneControlResult<PreparedPhoneControlUnlock> = guarded {
         if (!maySend()) return@guarded unavailable()
         val config = pairingStore.load() ?: return@guarded unavailable()
         val grant = currentGrant(config) ?: return@guarded unavailable()
+        if (readOnly && hash(keys.readPublicKey()) != grant.readKeyHash) return@guarded unavailable()
         val body = message("challenge").put("grant_id", grant.grantId).put("grant_revision", grant.revision)
         val reply = transport(config, "challenge", body, maySend)
         if (reply !is PhoneControlReply.Challenge) return@guarded refusal(reply)
@@ -164,9 +174,27 @@ internal class PhoneControlClient(
         }
         if (!maySend()) return@guarded unavailable()
         val workingKey = phoneControlWorkingKey()
-        val proof = PhoneControlProof(grant.grantId, grant.revision, grant.keyHash, grant.receiverIdentity,
+        val proof = PhoneControlProof(grant.grantId, grant.revision, if (readOnly) grant.readKeyHash else grant.keyHash, grant.receiverIdentity,
             reply.challengeId, reply.challenge, phoneControlHex(phoneControlPublicKey(workingKey.public)))
-        PhoneControlResult.Value(PreparedPhoneControlUnlock(grant, proof, workingKey, keys.signingOperation()))
+        val signing = if (readOnly) keys.readSigningOperation() else keys.signingOperation()
+        PhoneControlResult.Value(PreparedPhoneControlUnlock(grant, proof, workingKey, signing))
+    }
+
+    /** Open read authority on the background executor without preparing or presenting a biometric prompt. */
+    fun openRead(maySend: () -> Boolean): PhoneControlResult<PhoneControlPeriod> = guarded {
+        when (val result = prepareUnlock(true, maySend)) {
+            is PhoneControlResult.Failure -> result
+            is PhoneControlResult.Value -> {
+                val prepared = result.value
+                try {
+                    if (!maySend()) return@guarded unavailable()
+                    prepared.signing.update(prepared.proof.transcript())
+                    finishUnlock(prepared, prepared.signing.sign(), SystemClock.elapsedRealtime(), maySend)
+                } finally {
+                    prepared.discard()
+                }
+            }
+        }
     }
 
     fun finishUnlock(
@@ -181,9 +209,11 @@ internal class PhoneControlClient(
         val reply = transport(config, "unlock", message("unlock").put("proof", prepared.proof.json(signature)), maySend)
         if (reply !is PhoneControlReply.Unlocked) return@guarded refusal(reply)
         if (reply.grantId != prepared.grant.grantId || reply.revision != prepared.grant.revision) return@guarded malformed()
+        val readOnly = prepared.proof.enrolledKeyHash == prepared.grant.readKeyHash
+        if (readOnly && reply.sendSupported != false) return@guarded malformed()
         if (!maySend()) return@guarded unavailable()
         val workingKey = prepared.takeWorkingKey() ?: return@guarded unavailable()
-        PhoneControlResult.Value(PhoneControlPeriod(prepared.grant, reply.periodId, workingKey, startedAtMs, reply.sendSupported))
+        PhoneControlResult.Value(PhoneControlPeriod(prepared.grant, reply.periodId, workingKey, startedAtMs, reply.sendSupported, readOnly))
     }
 
     /** Read only the exact current incarnation; callbacks cannot extend a locked or replaced period. */
@@ -647,6 +677,7 @@ internal class PhoneControlClient(
         period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, payload: () -> ByteArray, action: Int,
         pendingStore: PendingPhoneActionStore, nowMs: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean,
     ): PhoneControlResult<PhoneActionAttempt> {
+        if (period.readOnly) return PhoneControlResult.Failure(PhoneControlOutcome.OUT_OF_SCOPE)
         if (!period.isActive(nowMs)) return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
         if (!maySend()) return unavailable()
         val config = pairingStore.load() ?: return unavailable()

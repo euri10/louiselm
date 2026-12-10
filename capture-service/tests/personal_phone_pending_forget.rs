@@ -149,13 +149,14 @@ impl Desktop {
         let started = self.admin(&["start", "--device-id", &device]);
         let enrollment = started["enrollment_id"].as_str().unwrap();
         let enrolled_key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let pending = post(
             client,
             &credential,
             "enrollment/submit",
             &json!({
                 "v":1,"type":"enrollment_submit","enrollment_id":enrollment,
-                "matching_code":started["matching_code"],"enrolled_key":enrolled_key
+                "matching_code":started["matching_code"],"enrolled_key":enrolled_key,"read_key":read_key
             }),
         );
         assert_eq!(pending["type"], "enrollment_pending");
@@ -167,6 +168,8 @@ impl Desktop {
             enrollment,
             "--enrolled-key",
             enrolled_key,
+            "--read-key",
+            read_key,
             "--project",
             self.project.to_str().unwrap(),
             "--agent",

@@ -9,9 +9,24 @@ import org.junit.Test
 
 class PhoneControlPeriodTest {
     @Test
+    fun readPeriodNeverSignsAnActingRequest() {
+        val key = phoneControlWorkingKey()
+        val grant = PhoneControlGrant("11".repeat(16), 1, "22".repeat(32), "33".repeat(32), "44".repeat(32), TEST_PHONE_READ_KEY_HASH)
+        val period = PhoneControlPeriod(grant, "55".repeat(16), key.private, 0, false, readOnly = true)
+        fun request(action: Int, payload: ByteArray, controller: String, subject: String, revision: Long) =
+            PhoneControlRequest(grant.grantId, grant.revision, period.periodId, grant.receiverIdentity,
+                controller, subject, payload, "88".repeat(16), revision, true, action)
+        val controller = "66".repeat(16)
+        val subject = "77".repeat(16)
+        assertNotNull(period.sign(request(1, phoneControlReadPayload(0, 20), controller, subject, 0), 1))
+        assertNull(period.sign(request(3, phoneControlSendPayload("test"), controller, subject, 1), 1))
+        assertNotNull(period.sign(request(86, phoneAttentionDismissPayload(null), "00".repeat(16), "00".repeat(16), 1), 1))
+    }
+
+    @Test
     fun signedReadsUseTheTemporaryKeyUntilLockOrExpiry() {
         val key = phoneControlWorkingKey()
-        val grant = PhoneControlGrant("11".repeat(16), 2, "22".repeat(32), "33".repeat(32), "44".repeat(32))
+        val grant = PhoneControlGrant("11".repeat(16), 2, "22".repeat(32), "33".repeat(32), "44".repeat(32), TEST_PHONE_READ_KEY_HASH)
         val period = PhoneControlPeriod(grant, "55".repeat(16), key.private, 1000)
         val request = PhoneControlRequest(grant.grantId, 2, "55".repeat(16), grant.receiverIdentity,
             "66".repeat(16), "77".repeat(16), phoneControlReadPayload(0, 20), "88".repeat(16), 0, true)
@@ -29,7 +44,7 @@ class PhoneControlPeriodTest {
     @Test
     fun onlyConfirmedInteractionCanRefreshIdleAndNeverTheAbsoluteLimit() {
         val key = phoneControlWorkingKey()
-        val grant = PhoneControlGrant("11".repeat(16), 1, "22".repeat(32), "33".repeat(32), "44".repeat(32))
+        val grant = PhoneControlGrant("11".repeat(16), 1, "22".repeat(32), "33".repeat(32), "44".repeat(32), TEST_PHONE_READ_KEY_HASH)
         val period = PhoneControlPeriod(grant, "55".repeat(16), key.private, 0)
         repeat(13) { index -> assertTrue(period.confirmInteraction(index * 299_999L)) }
         assertTrue(period.isActive(3_599_999))

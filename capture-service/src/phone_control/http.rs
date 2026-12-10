@@ -147,6 +147,7 @@ struct Submit {
     enrollment_id: String,
     matching_code: String,
     enrolled_key: String,
+    read_key: String,
 }
 
 #[derive(Deserialize)]
@@ -363,6 +364,35 @@ async fn finish_selection(
     .unwrap_or(Err(Refusal::Unavailable))
 }
 
+fn begin_unlock(state: &HttpState, device: String, body: &[u8]) -> Result<Started, Refusal> {
+    let request: UnlockRequest = decode(body, "unlock")?;
+    let (role, _) = state.authority.validate_unlock(&device, &request.proof)?;
+    let unlock = || {
+        state
+            .authority
+            .unlock(&device, &request.proof, Instant::now(), now_ms())
+    };
+    let lease = if role == super::KeyRole::Read {
+        // Read renewal must neither fence acting work nor depend on a write gate.
+        unlock()?
+    } else {
+        state.controllers.replace_period_if(
+            || {
+                state
+                    .authority
+                    .validate_unlock(&device, &request.proof)
+                    .map(|(_, replace)| replace)
+            },
+            unlock,
+        )?
+    };
+    Ok(Started::Unlock {
+        device,
+        proof: Box::new(request.proof),
+        lease,
+    })
+}
+
 fn begin_http(
     state: &HttpState,
     credential: &str,
@@ -375,20 +405,7 @@ fn begin_http(
         .map_err(|_| Refusal::Unavailable)?
         .ok_or(Refusal::Unauthenticated)?;
     if path == "/v1/phone-control/unlock" {
-        let request: UnlockRequest = decode(body, "unlock")?;
-        let lease = state.controllers.replace_period_if(
-            || state.authority.validate_unlock(&device, &request.proof),
-            || {
-                state
-                    .authority
-                    .unlock(&device, &request.proof, Instant::now(), now_ms())
-            },
-        )?;
-        return Ok(Started::Unlock {
-            device,
-            proof: Box::new(request.proof),
-            lease,
-        });
+        return begin_unlock(state, device, body);
     }
     if path == "/v1/phone-control/request" {
         let signed: SignedRequest = decode(body, "request")?;
@@ -850,6 +867,7 @@ fn process(authority: &Authority, device: &str, path: &str, body: &[u8]) -> Resu
                 &request.enrollment_id,
                 &request.matching_code,
                 &request.enrolled_key,
+                &request.read_key,
                 Instant::now(),
             )?;
             Ok(json!({"v":1, "type":"enrollment_pending", "enrollment_id":request.enrollment_id}))
@@ -863,10 +881,13 @@ fn process(authority: &Authority, device: &str, path: &str, body: &[u8]) -> Resu
                 ),
                 EnrollmentStatus::Granted(grant) => {
                     let key = fixed::<65>(&grant.enrolled_key).map_err(|_| Refusal::Unavailable)?;
+                    let read_key =
+                        fixed::<65>(&grant.read_key).map_err(|_| Refusal::Unavailable)?;
                     Ok(
                         json!({"v":1,"type":"enrollment_granted", "enrollment_id":grant.enrollment_id,
                         "grant_id":grant.grant_id, "grant_revision":grant.grant_revision,
-                        "enrolled_key_hash":lower_hex(&Sha256::digest(key)), "receiver_identity":grant.receiver_identity}),
+                        "enrolled_key_hash":lower_hex(&Sha256::digest(key)),
+                        "read_key_hash":lower_hex(&Sha256::digest(read_key)), "receiver_identity":grant.receiver_identity}),
                     )
                 }
             }
@@ -1005,8 +1026,13 @@ mod tests {
     }
 
     pub(super) fn signed_unlock(fixture: &Value, challenge: &Value) -> Value {
+        signed_unlock_for_key(fixture, challenge, false)
+    }
+
+    fn signed_unlock_for_key(fixture: &Value, challenge: &Value, read: bool) -> Value {
         let field = |name: &str| challenge[name].as_str().unwrap();
-        let enrolled_hash = fixture["proof"]["enrolled_key_hash"].as_str().unwrap();
+        let proof = if read { "read_proof" } else { "proof" };
+        let enrolled_hash = fixture[proof]["enrolled_key_hash"].as_str().unwrap();
         let working_key = fixture["keys"]["working"]["sec1"].as_str().unwrap();
         let revision = challenge["grant_revision"].as_u64().unwrap();
         let mut bytes = prefix(1);
@@ -1019,7 +1045,11 @@ mod tests {
         bytes.extend(fixed::<65>(working_key).unwrap());
         let key = EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &unhex(fixture["keys"]["enrolled"]["pkcs8"].as_str().unwrap()),
+            &unhex(
+                fixture["keys"][if read { "read" } else { "enrolled" }]["pkcs8"]
+                    .as_str()
+                    .unwrap(),
+            ),
         )
         .unwrap();
         let signature = key.sign(&SystemRandom::new(), &bytes).unwrap();
@@ -1674,6 +1704,7 @@ mod tests {
             .start(&phone.device_id, now, crate::time::now_ms())
             .unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         service
             .authority
             .submit(
@@ -1681,12 +1712,21 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
         service
             .authority
-            .approve(&phone.device_id, &offer.enrollment_id, key, scope, &[], now)
+            .approve(
+                &phone.device_id,
+                &offer.enrollment_id,
+                key,
+                read_key,
+                scope,
+                &[],
+                now,
+            )
             .unwrap()
     }
 
@@ -1695,6 +1735,16 @@ mod tests {
         phone: &crate::DeviceCredential,
         fixture: &Value,
         grant: &StoredGrant,
+    ) -> String {
+        history_period_for_key(app, phone, fixture, grant, false).await
+    }
+
+    async fn history_period_for_key(
+        app: &axum::Router,
+        phone: &crate::DeviceCredential,
+        fixture: &Value,
+        grant: &StoredGrant,
+        read: bool,
     ) -> String {
         let body = json!({"v":1,"type":"challenge","grant_id":grant.grant_id,"grant_revision":grant.grant_revision});
         let (_, challenge) = post(
@@ -1708,10 +1758,34 @@ mod tests {
             app.clone(),
             "/v1/phone-control/unlock",
             &phone.credential,
-            &signed_unlock(fixture, &challenge).to_string(),
+            &signed_unlock_for_key(fixture, &challenge, read).to_string(),
         )
         .await;
+        if read {
+            assert_eq!(unlocked["send_supported"], false);
+        }
         unlocked["period_id"].as_str().unwrap().to_owned()
+    }
+
+    pub(super) async fn read_grant(
+        service: &Service,
+        app: &axum::Router,
+        phone: &crate::DeviceCredential,
+        fixture: &Value,
+        project: &std::path::Path,
+    ) -> (StoredGrant, String) {
+        let grant = approve_scoped_grant(
+            service,
+            phone,
+            fixture,
+            Scope {
+                projects: vec![project.to_str().unwrap().into()],
+                agents: vec!["codex".into()],
+                groups: vec!["read".into()],
+            },
+        );
+        let period = history_period_for_key(app, phone, fixture, &grant, true).await;
+        (grant, period)
     }
 
     pub(super) async fn post(
@@ -2061,6 +2135,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercise the full two-key enrollment, challenge, proof and replay sequence."
+    )]
     async fn paired_phone_enrolls_only_after_operator_approval_and_unlock_proof_is_single_use() {
         let root = tempfile::tempdir().unwrap();
         let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
@@ -2094,8 +2172,19 @@ mod tests {
         ))
         .unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let submit = json!({"v":1,"type":"enrollment_submit","enrollment_id":offer.enrollment_id,
-            "matching_code":offer.matching_code,"enrolled_key":key});
+            "matching_code":offer.matching_code,"enrolled_key":key,"read_key":read_key});
+        let mut one_key = submit.clone();
+        one_key.as_object_mut().unwrap().remove("read_key");
+        let (_, refused) = post(
+            app.clone(),
+            "/v1/phone-control/enrollment/submit",
+            &phone.credential,
+            &one_key.to_string(),
+        )
+        .await;
+        assert_eq!(refused["code"], "malformed");
         let (_, pending) = post(
             app.clone(),
             "/v1/phone-control/enrollment/submit",
@@ -2112,6 +2201,7 @@ mod tests {
                 &phone.device_id,
                 &offer.enrollment_id,
                 key,
+                read_key,
                 Scope {
                     projects: vec![root.path().to_str().unwrap().to_owned()],
                     agents: vec!["codex".into()],
@@ -2131,6 +2221,14 @@ mod tests {
         .await;
         assert_eq!(granted["type"], "enrollment_granted");
         assert_eq!(granted["grant_id"], grant.grant_id);
+        assert_eq!(
+            granted["enrolled_key_hash"],
+            fixture["proof"]["enrolled_key_hash"]
+        );
+        assert_eq!(
+            granted["read_key_hash"],
+            fixture["read_proof"]["enrolled_key_hash"]
+        );
         let request = json!({"v":1,"type":"challenge","grant_id":grant.grant_id,"grant_revision":grant.grant_revision});
         let (_, challenge) = post(
             app.clone(),
@@ -2140,7 +2238,7 @@ mod tests {
         )
         .await;
         assert_eq!(challenge["type"], "challenge");
-        let proof = signed_unlock(&fixture, &challenge);
+        let proof = signed_unlock_for_key(&fixture, &challenge, true);
         let (_, unlocked) = post(
             app.clone(),
             "/v1/phone-control/unlock",
@@ -2211,6 +2309,7 @@ mod tests {
                 .start(&phone.device_id, now, crate::time::now_ms())
                 .unwrap();
             let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+            let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
             service
                 .authority
                 .submit(
@@ -2218,6 +2317,7 @@ mod tests {
                     &offer.enrollment_id,
                     &offer.matching_code,
                     key,
+                    read_key,
                     now,
                 )
                 .unwrap();
@@ -2227,6 +2327,7 @@ mod tests {
                     &phone.device_id,
                     &offer.enrollment_id,
                     key,
+                    read_key,
                     Scope {
                         projects: vec![root.path().to_str().unwrap().into()],
                         agents: vec!["codex".into()],
@@ -2284,6 +2385,9 @@ mod tests {
             );
             let first_period = unlocked["period_id"].as_str().unwrap();
             assert!(service.controllers.contains(controller));
+            let read_period = history_period_for_key(&app, &phone, &fixture, &grant, true).await;
+            assert_ne!(first_period, read_period);
+            // Reopening read authority does not replace the existing Act period.
             let request = signed_read(&fixture, &grant, first_period, controller, &subject, 101);
             let pending = tokio::spawn({
                 let app = app.clone();
@@ -2325,6 +2429,16 @@ mod tests {
             )
             .await;
             assert_eq!(denied["code"], "unauthenticated");
+            let discovery =
+                signed_discovery(&fixture, &grant, &read_period, &"00".repeat(16), 48, 199);
+            let (_, list) = post(
+                app.clone(),
+                "/v1/phone-control/request",
+                &phone.credential,
+                &discovery.to_string(),
+            )
+            .await;
+            assert_eq!(list["type"], "controller_list");
             let discovery =
                 signed_discovery(&fixture, &grant, &second_period, &"00".repeat(16), 48, 103);
             let (_, list) = post(

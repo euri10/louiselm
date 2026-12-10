@@ -17,7 +17,8 @@ internal sealed class PhoneControlReply {
     data class Failure(val outcome: PhoneControlOutcome) : PhoneControlReply()
     data class Offer(val enrollmentId: String, val matchingCode: String, val receiverIdentity: String, val expiresAtMs: Long) : PhoneControlReply()
     data class Pending(val enrollmentId: String) : PhoneControlReply()
-    data class Granted(val enrollmentId: String, val grantId: String, val revision: Long, val keyHash: String, val receiverIdentity: String) : PhoneControlReply()
+    data class Granted(val enrollmentId: String, val grantId: String, val revision: Long, val keyHash: String,
+        val receiverIdentity: String, val readKeyHash: String) : PhoneControlReply()
     data class Challenge(val grantId: String, val revision: Long, val receiverIdentity: String, val challengeId: String, val challenge: String, val expiresAtMs: Long) : PhoneControlReply()
     data class Unlocked(val grantId: String, val revision: Long, val periodId: String, val idleExpiresAtMs: Long,
         val absoluteExpiresAtMs: Long, val sendSupported: Boolean? = null) : PhoneControlReply()
@@ -409,11 +410,14 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 PhoneControlReply.Pending(hex("enrollment_id", 16))
             }
             "enrollment_granted" -> {
-                keys("enrollment_id", "grant_id", "grant_revision", "enrolled_key_hash", "receiver_identity")
+                keys("enrollment_id", "grant_id", "grant_revision", "enrolled_key_hash", "receiver_identity", "read_key_hash")
                 val revision = number("grant_revision")
                 require(revision > 0)
+                val keyHash = hex("enrolled_key_hash", 32)
+                val readKeyHash = hex("read_key_hash", 32)
+                require(keyHash != readKeyHash)
                 PhoneControlReply.Granted(hex("enrollment_id", 16), hex("grant_id", 16), revision,
-                    hex("enrolled_key_hash", 32), hex("receiver_identity", 32))
+                    keyHash, hex("receiver_identity", 32), readKeyHash)
             }
             "challenge" -> {
                 keys("grant_id", "grant_revision", "receiver_identity", "challenge_id", "challenge", "expires_at_ms")

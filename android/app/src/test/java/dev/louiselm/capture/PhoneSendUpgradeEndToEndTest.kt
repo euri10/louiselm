@@ -60,7 +60,7 @@ class PhoneSendUpgradeEndToEndTest {
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         val grant = PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")),
             requireNotNull(System.getenv("LOUISELM_E2E_GRANT_REVISION")).toLong(), config.receiverIdentitySha256,
-            phoneControlPairingBinding(config), keyHash)
+            phoneControlPairingBinding(config), keyHash, TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(app).saveGrant(grant)
         val oldController = requireNotNull(System.getenv("LOUISELM_E2E_OLD_CONTROLLER"))
         val oldSubject = requireNotNull(System.getenv("LOUISELM_E2E_OLD_SUBJECT"))

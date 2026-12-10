@@ -47,7 +47,7 @@ fn frame() -> (Value, String) {
     (
         json!({"v":1,"type":"send_prompt","controller_id":request["controller_id"],
         "grant":{"grant_id":proof["grant_id"],"grant_revision":proof["grant_revision"],
-            "enrolled_key":original["keys"]["enrolled"]["sec1"],"projects":["/work"],
+            "enrolled_key":original["keys"]["enrolled"]["sec1"],"read_key":original["keys"]["read"]["sec1"],"projects":["/work"],
             "agents":["codex"],"groups":["operate_sessions"]},
         "period":{"period_id":request["period_id"],"challenge_id":proof["challenge_id"],
             "idle_expires_at_ms":2000,"absolute_expires_at_ms":3000},"proof":proof,"request":request}),

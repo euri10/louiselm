@@ -379,7 +379,8 @@ pub(super) async fn review(root: &Path) {
     ))
     .unwrap();
     let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
-    let submitted = post(&client, &credential, "enrollment/submit", &json!({"v":1,"type":"enrollment_submit","enrollment_id":enrollment,"matching_code":started["matching_code"],"enrolled_key":key})).await;
+    let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
+    let submitted = post(&client, &credential, "enrollment/submit", &json!({"v":1,"type":"enrollment_submit","enrollment_id":enrollment,"matching_code":started["matching_code"],"enrolled_key":key,"read_key":read_key})).await;
     assert_eq!(submitted["type"], "enrollment_pending");
     let source = PhoneSourceStore::open(phone_root(root).join("run-sources"))
         .unwrap()
@@ -415,6 +416,8 @@ pub(super) async fn review(root: &Path) {
             enrollment,
             "--enrolled-key",
             key,
+            "--read-key",
+            read_key,
             "--project",
             saved_project.to_str().unwrap(),
             "--project",

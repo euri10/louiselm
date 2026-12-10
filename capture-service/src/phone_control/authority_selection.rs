@@ -147,6 +147,7 @@ impl Authority {
             if grant.grant_id != permit.grant_id
                 || grant.grant_revision != request.grant_revision
                 || grant.enrolled_key != frame.grant.enrolled_key
+                || grant.read_key != frame.grant.read_key
                 || grant.receiver_identity != self.receiver_identity
             {
                 return Err(Refusal::Revoked);

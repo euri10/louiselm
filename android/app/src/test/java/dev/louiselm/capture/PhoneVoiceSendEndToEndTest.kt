@@ -92,7 +92,7 @@ class PhoneVoiceSendEndToEndTest {
         val keyHash = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         PhoneControlStore(app).saveGrant(PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
-            config.receiverIdentitySha256, phoneControlPairingBinding(config), keyHash))
+            config.receiverIdentitySha256, phoneControlPairingBinding(config), keyHash, TEST_PHONE_READ_KEY_HASH))
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
         var pendingKeyCreated = false
         val ordinary = CaptureStore(app)

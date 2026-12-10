@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::{Service, authority::StoredGrant, fixed, prefix};
-use super::tests::{history_grant, post, unhex};
+use super::tests::{history_grant, post, read_grant, unhex};
 use crate::{
     AttentionDraft, AttentionKind, AttentionStore, AttentionSubjectKind, PairingRegistry,
     hex::lower_hex,
@@ -335,15 +335,7 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         "../../../android/app/src/test/resources/phone-control-v1.json"
     ))
     .unwrap();
-    let (grant, period) = history_grant(
-        &service,
-        &app,
-        &phone,
-        &fixture,
-        &approved_root,
-        vec!["read".into(), "operate_sessions".into()],
-    )
-    .await;
+    let (grant, period) = read_grant(&service, &app, &phone, &fixture, &approved_root).await;
     service
         .authority
         .register_project(project.to_str().unwrap(), &grant.project_root_ids)
@@ -442,23 +434,23 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         .pairing
         .issue("https://192.168.1.2:7391", &receiver, 1_000, 10_000)
         .unwrap();
-    let read_only_phone = service
+    let operate_only_phone = service
         .pairing
-        .consume(&second_offer.token, "read-only", 1_001)
+        .consume(&second_offer.token, "operate-only", 1_001)
         .unwrap();
-    let (read_only_grant, read_only_period) = history_grant(
+    let (operate_only_grant, operate_only_period) = history_grant(
         &service,
         &app,
-        &read_only_phone,
+        &operate_only_phone,
         &fixture,
         &approved_root,
-        vec!["read".into()],
+        vec!["operate_sessions".into()],
     )
     .await;
     let denied = signed_dismiss(
         &fixture,
-        &read_only_grant,
-        &read_only_period,
+        &operate_only_grant,
+        &operate_only_period,
         initial.generation,
         102,
         None,
@@ -466,11 +458,11 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
     let (_, refusal) = post(
         app.clone(),
         "/v1/phone-control/request",
-        &read_only_phone.credential,
+        &operate_only_phone.credential,
         &denied.to_string(),
     )
     .await;
-    assert_ne!(refusal["type"], "attention_dismissed");
+    assert_eq!(refusal["code"], "out_of_scope");
     assert_eq!(store.snapshot().unwrap().items.len(), 5);
 
     let single = signed_dismiss(

@@ -39,14 +39,14 @@ class PhoneSendAvailabilityTest {
         assertTrue(!snapshot.exists() || snapshot.delete())
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
         val key = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(key.public)
             override fun publicKey() = phoneControlPublicKey(key.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(key.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256,
-            phoneControlPairingBinding(config), phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlPairingBinding(config), phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), key.private, 0)
         var keyReads = 0
@@ -77,14 +77,14 @@ class PhoneSendAvailabilityTest {
         assertTrue(!snapshot.exists() || snapshot.delete())
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256,
-            phoneControlPairingBinding(config), phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlPairingBinding(config), phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         var actionCalls = 0
         var advertiseSupport = true

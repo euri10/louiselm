@@ -65,6 +65,25 @@ class PhoneControlVectorsTest {
         }
     }
 
+    @Test
+    fun readProofUsesTheSameSignedTranscriptAndOnlyTheReadKey() {
+        val stream = requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
+        val fixture = JSONObject(stream.bufferedReader().use { it.readText() })
+        val message = fixture.getJSONObject("read_proof")
+        val proof = PhoneControlProof(message.getString("grant_id"), message.getLong("grant_revision"),
+            message.getString("enrolled_key_hash"), message.getString("receiver_identity"),
+            message.getString("challenge_id"), message.getString("challenge"), message.getString("working_key"))
+        val read = fixture.getJSONObject("keys").getJSONObject("read")
+        val act = fixture.getJSONObject("keys").getJSONObject("enrolled")
+        val signature = hex(message.getString("signature_der"))
+        assertArrayEquals(bytes(message, "enrolled_key_hash", 32),
+            MessageDigest.getInstance("SHA-256").digest(bytes(read, "sec1", 65)))
+        assertArrayEquals(hex(message.getString("transcript")), proof.transcript())
+        assertTrue(verify(read, proof.transcript(), signature))
+        assertFalse(verify(act, proof.transcript(), signature))
+        assertEquals(message.getString("enrolled_key_hash"), proof.json(signature).getString("enrolled_key_hash"))
+    }
+
     // This models fixture expectations only; it is not the production authority check.
     private fun outcome(fixture: JSONObject, case: JSONObject): String {
         val kind = case.getString("kind")

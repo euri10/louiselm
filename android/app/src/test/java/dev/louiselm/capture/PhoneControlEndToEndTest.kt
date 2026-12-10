@@ -57,6 +57,16 @@ class EndToEndKeysFixture {
         .bufferedReader().use { it.readText() }).getJSONObject("keys").getJSONObject("enrolled")
     @Implementation
     fun publicKey(): ByteArray = phoneControlHex(fixture().getString("sec1"))
+
+    @Implementation
+    fun readPublicKey(): ByteArray = phoneControlHex(phoneControlFixtureKey("read").getString("sec1"))
+
+    @Implementation
+    fun readSigningOperation(): Signature {
+        val privateKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(phoneControlHex(phoneControlFixtureKey("read").getString("pkcs8"))))
+        return Signature.getInstance("SHA256withECDSA").apply { initSign(privateKey) }
+    }
+
     @Implementation
     fun signingOperation(): Signature {
         val privateKey = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(phoneControlHex(fixture().getString("pkcs8"))))
@@ -97,7 +107,7 @@ class PhoneControlEndToEndTest {
         val key = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         PhoneControlStore(app).saveGrant(PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
-            config.receiverIdentitySha256, phoneControlPairingBinding(config), key))
+            config.receiverIdentitySha256, phoneControlPairingBinding(config), key, TEST_PHONE_READ_KEY_HASH))
         val main = Robolectric.buildActivity(MainActivity::class.java)
         val mainActivity = main.get()
         ReflectionHelpers.getField<ExecutorService>(mainActivity, "networkExecutor").shutdown()

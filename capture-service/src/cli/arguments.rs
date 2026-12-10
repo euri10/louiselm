@@ -307,7 +307,7 @@ pub(super) enum PhoneControl {
         #[arg(long)]
         enrollment_id: String,
     },
-    /// Approve the exact submitted key and local workspace scope.
+    /// Approve both exact submitted keys and local workspace scope.
     Approve {
         #[arg(long)]
         device_id: String,
@@ -315,6 +315,9 @@ pub(super) enum PhoneControl {
         enrollment_id: String,
         #[arg(long)]
         enrolled_key: String,
+        /// Unlocked-device read key from the same pending enrollment.
+        #[arg(long)]
+        read_key: String,
         #[arg(long = "project")]
         projects: Vec<String>,
         /// Reuse the exact root identities in the same order as --project.

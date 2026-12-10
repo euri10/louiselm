@@ -55,7 +55,7 @@ class PhoneQueueEndToEndTest {
         val keyHash = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         PhoneControlStore(app).saveGrant(PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
-            pairing.receiverIdentitySha256, phoneControlPairingBinding(pairing), keyHash))
+            pairing.receiverIdentitySha256, phoneControlPairingBinding(pairing), keyHash, TEST_PHONE_READ_KEY_HASH))
         val target = PhoneControlTarget(requireNotNull(System.getenv("LOUISELM_E2E_CONTROLLER")), requireNotNull(subject))
         val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
         var initialized = false

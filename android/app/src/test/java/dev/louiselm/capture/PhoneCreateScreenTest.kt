@@ -45,7 +45,7 @@ class PhoneCreateScreenTest {
         try {
             val controller = "11".repeat(16)
             val project = PhoneSelectionProject("22".repeat(16), "/approved/project")
-            val grant = PhoneControlGrant("33".repeat(16), 1, "44".repeat(32), "55".repeat(32), "66".repeat(32))
+            val grant = PhoneControlGrant("33".repeat(16), 1, "44".repeat(32), "55".repeat(32), "66".repeat(32), TEST_PHONE_READ_KEY_HASH)
             val period = PhoneControlPeriod(grant, "77".repeat(16), phoneControlWorkingKey().private,
                 SystemClock.elapsedRealtime(), sendSupported = true)
             val hash = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(phoneControlCreatePayload(project.id, "mock")))

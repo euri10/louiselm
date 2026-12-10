@@ -52,7 +52,7 @@ class PhoneSendAvailabilityEndToEndTest {
         val keyHash = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         val grant = PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
-            config.receiverIdentitySha256, phoneControlPairingBinding(config), keyHash)
+            config.receiverIdentitySha256, phoneControlPairingBinding(config), keyHash, TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(app).saveGrant(grant)
         val controller = requireNotNull(System.getenv("LOUISELM_E2E_CONTROLLER"))
         val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))

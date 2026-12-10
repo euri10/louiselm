@@ -118,25 +118,36 @@ protocol. For the computer settings and enrollment groups that enable Send,
 see [Send from a personal desktop](../capture-service/README.md#send-from-a-personal-desktop).
 Start enrollment on the computer, open
 **Phone control**, and choose **Enable phone control**. Compare the eight-digit
-code on both devices and approve the phone and its scope on the computer.
+code on both devices and approve both submitted public keys and the phone's
+scope on the computer. Existing one-key phone-control enrollments are refused:
+re-enroll the phone (capture pairing and recordings do not need to be replaced).
 This approval covers current and future Sessions in the selected projects
 and Agents, including after you restart Neovim.
 **Check approval** completes enrollment;
 capture pairing alone does not grant workspace access.
 
-**Unlock workspace** asks Android once for a strong biometric or device credential
-to authenticate a fresh signing operation. Phone drafts, selected context,
-offline copies and locally saved voice metadata open automatically while the
-phone is unlocked. They grant no online action authority and never request a
-separate LouiseLM authentication.
-The workspace's temporary working key remains only in the app process and is
-discarded on screen lock, expiry, or screen destruction; switching briefly to
-another app retains it.
-The computer also enforces five minutes of interaction inactivity and a one-hour
-absolute limit. Disabling workspace access on the computer leaves capture pairing
-and recordings intact. Forgetting the phone also revokes pairing. To read a
-Session, enable `phone_control.enabled` in the owning Neovim and unlock the
-workspace. **Phone control** lists live Sessions in the approved project and
+With a two-key enrollment and the phone unlocked, **Phone control** opens
+read authority automatically, without a LouiseLM authentication prompt. The
+separate Android Keystore read key requires an unlocked device. It can read
+authorized Session content (including conversation, queue and action evidence),
+request voice transcriptions (including retry and cancel), and dismiss verified
+stopped-Session Attention items. It can never Send, answer, stop, change a
+queue or settings, create a Session, control a Run or apply a saved result.
+
+For acting operations, **Unlock actions** asks Android for a strong biometric
+or device credential to open the Act period. The permanent act key remains
+authentication-per-operation; individual signed requests use the temporary
+working key. Phone drafts, selected context, offline copies and locally saved
+voice metadata open automatically while the phone is unlocked. They grant no
+online action authority and never request a separate LouiseLM authentication.
+The current screen discards temporary read and act keys on screen lock, expiry
+or destruction; brief app switching retains them. The computer enforces
+five minutes of interaction inactivity and a one-hour absolute limit; read
+renewal cannot extend or replace the Act period. **Refresh** can re-open
+read authority silently. Disabling workspace access on the computer leaves
+capture pairing and recordings intact. Forgetting the phone also revokes pairing.
+To read a Session, enable `phone_control.enabled` in the owning Neovim.
+**Phone control** lists live Sessions in the approved project and
 Agent scope, even without Attention. The Session list appears first; **More tools**
 contains workspace tools such as Runs, drafts, and offline copies. **Refresh**
 and **Lock workspace** remain at the top. Each row shows the Session name,
@@ -174,7 +185,7 @@ The phone retains the original Answer identity and checks it with fresh Read
 authority if the reply is interrupted. An unknown outcome is not resent; another
 attempt requires proof of no effect and a fence, followed by a fresh review.
 Owner acceptance confirms its local response, not delivery to the Agent.
-Background refresh does not extend the working period.
+Background refresh does not extend either authority period.
 **Session choices** shows the current enrolled projects and configured Agents
 for a selected Neovim, including when no Sessions are running. Choose a project
 and Agent to review the pair; this screen does not create a Session. Read content
@@ -257,9 +268,9 @@ Open an authorized Session on the unlocked phone to record a voice instruction.
 The screen discloses the phone → paired computer → OpenAI transcription
 route. **Stop voice recording** saves the original locally and requests
 transcription through the paired computer when the configured capability and
-current workspace authority permit it. Operate Sessions authorizes submission,
-cancellation and explicit retries; Read content separately authorizes results.
-Unavailable and offline requests remain pending until a valid unlock. No recording,
+current read authority permit it. Read content authorizes submission,
+cancellation, explicit retries and results without an Act period.
+Unavailable and offline requests remain pending until read authority is available. No recording,
 playback, reconnect, or transcription request sends a Session prompt.
 
 Locking the phone or leaving the Activity stops an active recording. On the
@@ -288,7 +299,7 @@ still present, empty and untouched. Otherwise choose a currently authorized
 Session and explicitly **Insert transcript** or **Replace draft with
 transcript**. Review and edit the device-local draft before any Send; the
 archived audio and original transcript remain unchanged. History requires an
-online receiver and is unavailable when the read grant or working period ends.
+online receiver and is unavailable when read authority ends.
 Failed transcription jobs expose an explicit Retry in that protected history;
 each retry starts a bounded cycle. Finish recording before discarding its draft.
 Discarding a pending draft requests cancellation,
@@ -396,8 +407,8 @@ stored only in app-private preferences.
 For a Session turn with confirmed stopped evidence, **Dismiss stopped** clears
 that card. **Dismiss all stopped** clears eligible stopped turns in the phone's
 approved project and Agent scope. Unknown Sessions and other Attention kinds
-are left alone. Both actions require an unlocked phone-control working period,
-Read content and Operate Sessions. A stale snapshot is refused; refresh first.
+are left alone. Both actions require signed Read content authority and do not
+require an Act period. A stale snapshot is refused; refresh first.
 Stopped evidence requires the editor to observe its unmanaged Session process
 exit. Supervised Sessions and exits without that evidence remain unknown.
 
@@ -495,8 +506,8 @@ in `louiselm-qbr.9.9`.
   check that both are readable without another prompt and Send cannot dispatch.
   Record the exact APK/build and observations; the full phone-lock acceptance
   remains the separate physical Pixel round.
-- Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the workspace
-  with two Sessions available. Confirm the Sessions are easy to find before
+- Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the phone and
+  open **Phone control** with two Sessions available. Confirm the Sessions are easy to find before
   **Session choices**, **Refresh** and **Lock workspace** are easy to reach,
   and **More tools** opens the other workspace tools. Confirm the rows are short,
   then open each Session and check its full IDs. Record the installed APK/build

@@ -837,7 +837,7 @@ async fn unlock_preflight_checks_proof_before_deciding_to_cut_a_period() {
     let first = get_proof(&challenge);
     assert_eq!(
         service.authority.validate_unlock(&phone.device_id, &first),
-        Ok(false)
+        Ok((super::super::KeyRole::Act, false))
     );
     service
         .authority
@@ -858,7 +858,7 @@ async fn unlock_preflight_checks_proof_before_deciding_to_cut_a_period() {
     let next = get_proof(&challenge);
     assert_eq!(
         service.authority.validate_unlock(&phone.device_id, &next),
-        Ok(true)
+        Ok((super::super::KeyRole::Act, true))
     );
     let mut forged = next;
     forged.challenge = "00".repeat(32);

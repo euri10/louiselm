@@ -3,8 +3,8 @@
 use std::{path::Path, time::Instant};
 
 use super::{
-    Authority, History, Proof, ReadPermit, Refusal, Request, elapsed_now, key, refusal,
-    require_paired, validate_proof_shape, verify_proof,
+    Authority, History, KeyRole, Proof, ReadPermit, Refusal, Request, elapsed_now, refusal,
+    require_paired, validate_proof_shape,
 };
 use crate::{PairingRegistry, phone_control::ActionIdentity};
 
@@ -64,7 +64,7 @@ impl Authority {
         &self,
         device: &str,
         proof: &Proof,
-    ) -> Result<bool, Refusal> {
+    ) -> Result<(KeyRole, bool), Refusal> {
         let now = Instant::now();
         validate_proof_shape(proof).map_err(refusal)?;
         let state = self.lock()?;
@@ -89,13 +89,15 @@ impl Authority {
         {
             return Err(Refusal::Unauthenticated);
         }
-        let enrolled = key(&grant.enrolled_key).map_err(|_| Refusal::Unavailable)?;
-        verify_proof(proof, &enrolled).map_err(refusal)?;
+        let role = grant.verify_proof(proof)?;
         if elapsed_now(now, now)? >= pending.deadline {
             return Err(Refusal::Expired);
         }
         // Even an expired period may have a gate winner still completing.
-        Ok(state.periods.contains_key(device))
+        Ok((
+            role,
+            role == KeyRole::Act && state.periods.contains_key(device),
+        ))
     }
 
     pub(in crate::phone_control) fn send_capable(
@@ -126,16 +128,13 @@ impl Authority {
                 .groups
                 .iter()
                 .any(|group| group == "operate_sessions");
-            let lease = state.periods.get_mut(device).ok_or(Refusal::Revoked)?;
-            if lease.public.period_id != period_id {
-                return Err(Refusal::Revoked);
-            }
+            let lease = state.lease_mut(device, period_id).ok_or(Refusal::Revoked)?;
             let checked = elapsed_now(now, now)?;
             if checked >= lease.idle_deadline || checked >= lease.absolute_deadline {
                 return Err(Refusal::Expired);
             }
             lease.sleep.check(&self.sleep_now()?)?;
-            Ok(allowed)
+            Ok(allowed && lease.role == KeyRole::Act)
         });
         result.map_err(|_| Refusal::Unavailable)?
     }
@@ -191,10 +190,9 @@ impl Authority {
             }) {
                 return Err(Refusal::OutOfScope);
             }
-            let lease = state.periods.get_mut(device).ok_or(Refusal::Revoked)?;
-            if lease.public.period_id != request.period_id {
-                return Err(Refusal::Revoked);
-            }
+            let lease = state
+                .lease_mut(device, &request.period_id)
+                .ok_or(Refusal::Revoked)?;
             let checked = elapsed_now(now, now)?;
             if checked >= lease.idle_deadline || checked >= lease.absolute_deadline {
                 return Err(Refusal::Expired);

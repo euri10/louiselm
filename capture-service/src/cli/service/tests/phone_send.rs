@@ -133,6 +133,7 @@ impl Desktop {
         ))
         .unwrap();
         let enrolled_key = keys["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = keys["keys"]["read"]["sec1"].as_str().unwrap();
         let post = |path: &str, message: &Value| -> Value {
             https
                 .post(format!("{url}/v1/phone-control/enrollment/{path}"))
@@ -148,7 +149,7 @@ impl Desktop {
         let submitted = post(
             "submit",
             &json!({"v":1,"type":"enrollment_submit","enrollment_id":enrollment,
-            "matching_code":started["matching_code"], "enrolled_key":enrolled_key}),
+            "matching_code":started["matching_code"], "enrolled_key":enrolled_key,"read_key":read_key}),
         );
         assert_eq!(submitted["type"], "enrollment_pending");
         let approved = self.admin(&[
@@ -159,6 +160,8 @@ impl Desktop {
             enrollment,
             "--enrolled-key",
             enrolled_key,
+            "--read-key",
+            read_key,
             "--project",
             self.project.to_str().unwrap(),
             "--agent",

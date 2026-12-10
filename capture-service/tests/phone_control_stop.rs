@@ -71,7 +71,7 @@ fn frame(action: u8, payload: &str) -> (Value, String) {
     let signature = key.sign(&SystemRandom::new(), &transcript).unwrap();
     (
         json!({"v":1,"type":match action { 9 => "stop_turn", 10 => "stop_and_send", 11 => "dispatch_replacement", _ => unreachable!() },"controller_id":controller,
-        "grant":{"grant_id":proof["grant_id"],"grant_revision":7,"enrolled_key":fixture["keys"]["enrolled"]["sec1"],"projects":["/work"],"agents":["codex"],"groups":["operate_sessions"]},
+        "grant":{"grant_id":proof["grant_id"],"grant_revision":7,"enrolled_key":fixture["keys"]["enrolled"]["sec1"],"read_key":fixture["keys"]["read"]["sec1"],"projects":["/work"],"agents":["codex"],"groups":["operate_sessions"]},
         "period":{"period_id":request["period_id"],"challenge_id":proof["challenge_id"],"idle_expires_at_ms":2000,"absolute_expires_at_ms":3000},"proof":proof,
         "request":{"grant_id":request["grant_id"],"grant_revision":7,"period_id":request["period_id"],"receiver_identity":receiver,"controller_id":controller,"subject_id":subject,"action":action,"payload":payload,"payload_hash":digest,"operation_id":request["operation_id"],"expected_revision":1,"interaction":u8::from(action != 11),"signature":hex(signature.as_ref())}}),
         receiver,

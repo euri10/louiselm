@@ -26,14 +26,14 @@ class PhoneControlSendClientTest {
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
         val working = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0, sendSupported = true)
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -83,14 +83,14 @@ class PhoneControlSendClientTest {
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
         val working = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0, sendSupported = true)
         val secret = SecretKeySpec(ByteArray(32) { 7 }, "AES")
@@ -120,6 +120,13 @@ class PhoneControlSendClientTest {
             })
             parsePhoneControlReply("""{"v":1,"type":"error","code":"unsupported"}""".toByteArray(Charsets.UTF_8))
         }
+        val read = PhoneControlPeriod(grant, "11".repeat(16), phoneControlWorkingKey().private, 0,
+            sendSupported = false, readOnly = true)
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.OUT_OF_SCOPE),
+            client.sendPrompt(read, target, 7, "reviewed text", store, 100) { true })
+        assertEquals(0, calls)
+        assertTrue(!snapshot.exists())
+        assertTrue(!initialized)
         val attempt = client.sendPrompt(period, target, 7, "reviewed text", store, 100) { true }
         assertTrue(attempt is PhoneControlResult.Value)
         val sent = (attempt as PhoneControlResult.Value).value
@@ -140,14 +147,14 @@ class PhoneControlSendClientTest {
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val key = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(key.public)
             override fun publicKey() = phoneControlPublicKey(key.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(key.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), key.private, 0, sendSupported = true)
         val store = PendingPhoneActionStore(context, { SecretKeySpec(ByteArray(32), "AES") },
@@ -167,14 +174,14 @@ class PhoneControlSendClientTest {
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val key = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(key.public)
             override fun publicKey() = phoneControlPublicKey(key.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(key.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), key.private, 0, sendSupported = true)
         val secret = SecretKeySpec(ByteArray(32), "AES")

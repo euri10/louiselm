@@ -38,10 +38,10 @@ use subtle::ConstantTimeEq;
 use super::source::{PhoneSourceError, PhoneSourceStore, SourceProof};
 use super::source_checkout::CheckoutProof;
 use super::{
-    ActionEvidence, ActionEvidenceStore, Frame, GrantRecord, HistoryQuery, MAX_FRAME, MAX_INTEGER,
-    PeriodRecord, PhoneControlError, Proof, Request, fixed, key, validate_history_request_shape,
-    validate_list, validate_proof_shape, validate_request_shape, verify_phone_control_frame,
-    verify_proof,
+    ActionEvidence, ActionEvidenceStore, Frame, GrantRecord, HistoryQuery, KeyRole, MAX_FRAME,
+    MAX_INTEGER, PeriodRecord, PhoneControlError, Proof, Request, enrolled_keys, fixed, key,
+    read_action, validate_history_request_shape, validate_list, validate_proof_shape,
+    validate_request_shape, verify_enrolled_proof, verify_phone_control_frame,
 };
 use crate::{
     PairingRegistry, PhoneProjectError, PhoneProjectPage, PhoneProjectRootPage, PhoneProjectStore,
@@ -103,6 +103,9 @@ pub(super) struct StoredGrant {
     pub(super) grant_id: String,
     pub(super) grant_revision: u64,
     pub(super) enrolled_key: String,
+    // Absence identifies a retired one-key grant, never a usable enrollment.
+    #[serde(default)]
+    pub(super) read_key: String,
     pub(super) receiver_identity: String,
     pub(super) scope: Scope,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -126,6 +129,24 @@ pub(super) struct StoredGrant {
 }
 
 impl StoredGrant {
+    fn verify_proof(&self, proof: &Proof) -> Result<KeyRole, Refusal> {
+        verify_enrolled_proof(proof, &self.enrolled_key, &self.read_key).map_err(refusal)
+    }
+
+    fn require_action_group(&self, action: u64) -> Result<(), Refusal> {
+        let group = if read_action(action) {
+            "read"
+        } else {
+            "operate_sessions"
+        };
+        if !self.scope.groups.iter().any(|value| value == group)
+            || (action == 13 && !self.scope.groups.iter().any(|value| value == "read"))
+        {
+            return Err(Refusal::OutOfScope);
+        }
+        Ok(())
+    }
+
     fn require_approved_scope(&self) -> Result<(), Refusal> {
         if self.scope_approved {
             Ok(())
@@ -157,6 +178,7 @@ pub(super) struct GrantInspection {
     pub(super) grant_id: String,
     pub(super) grant_revision: u64,
     pub(super) enrolled_key: String,
+    pub(super) read_key: String,
     pub(super) receiver_identity: String,
     pub(super) scope: Scope,
     pub(super) scope_digest: String,
@@ -213,6 +235,10 @@ fn read_stored_state(path: &Path) -> Result<StoredState, Refusal> {
         {
             return Err(Refusal::Unavailable);
         }
+        if grant.read_key.is_empty() {
+            continue;
+        }
+        enrolled_keys(&grant.enrolled_key, &grant.read_key).map_err(|_| Refusal::Unavailable)?;
         if let Some(seal) = &grant.grant_scope_sha256 {
             if grant_scope_hash(grant).map_err(|_| Refusal::Unavailable)? != *seal {
                 return Err(Refusal::Unavailable);
@@ -227,6 +253,9 @@ fn read_stored_state(path: &Path) -> Result<StoredState, Refusal> {
         grant.project_scope_valid = project_scope_valid(grant);
         grant.legacy_confirmations_valid = legacy_confirmations_valid(grant);
     }
+    // Keep revision counters, but never load one-key grants into live authority.
+    // A fresh, explicit enrollment replaces them; no old grant or seal is upgraded.
+    stored.grants.retain(|_, grant| !grant.read_key.is_empty());
     Ok(stored)
 }
 
@@ -243,6 +272,7 @@ fn verify_enrolled_send(path: &Path, frame: &Frame, receiver: &str) -> Result<()
         || grant.receiver_identity != receiver
         || grant.grant_revision != frame.grant.grant_revision
         || grant.enrolled_key != frame.grant.enrolled_key
+        || grant.read_key != frame.grant.read_key
         || grant.scope.projects != frame.grant.projects
         || grant.scope.agents != frame.grant.agents
         || grant.scope.groups != frame.grant.groups
@@ -303,12 +333,14 @@ struct PendingEnrollment {
     deadline: Instant,
     failures: u8,
     enrolled_key: Option<String>,
+    read_key: Option<String>,
 }
 
 pub(super) enum EnrollmentStatus {
     Pending {
         offer: EnrollmentOffer,
         enrolled_key: Option<String>,
+        read_key: Option<String>,
     },
     Granted(Box<StoredGrant>),
 }
@@ -341,6 +373,7 @@ struct WorkingLease {
     idle_deadline: Instant,
     absolute_deadline: Instant,
     sleep: sleep_clock::Lease,
+    role: KeyRole,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -374,8 +407,27 @@ struct State {
     enrollments: BTreeMap<String, PendingEnrollment>,
     challenges: BTreeMap<String, PendingChallenge>,
     periods: BTreeMap<String, WorkingLease>,
+    read_periods: BTreeMap<String, WorkingLease>,
     operations: BTreeSet<String>,
     pending_reads: BTreeSet<String>,
+}
+
+impl State {
+    fn lease_mut(&mut self, device: &str, period_id: &str) -> Option<&mut WorkingLease> {
+        self.periods
+            .get_mut(device)
+            .filter(|lease| lease.public.period_id == period_id)
+            .or_else(|| {
+                self.read_periods
+                    .get_mut(device)
+                    .filter(|lease| lease.public.period_id == period_id)
+            })
+    }
+
+    fn remove_periods(&mut self, device: &str) {
+        self.periods.remove(device);
+        self.read_periods.remove(device);
+    }
 }
 
 pub(super) struct Authority {
@@ -492,6 +544,7 @@ impl Authority {
             grant_id: grant.grant_id.clone(),
             grant_revision: grant.grant_revision,
             enrolled_key: grant.enrolled_key.clone(),
+            read_key: grant.read_key.clone(),
             receiver_identity: grant.receiver_identity.clone(),
             scope: grant.scope.clone(),
             scope_digest: grant_scope_hash(grant).map_err(|_| Refusal::Unavailable)?,
@@ -556,7 +609,7 @@ impl Authority {
         self.persist_or_seal(&mut state, &grants, &revisions)?;
         state.grants = grants;
         state.challenges.remove(device);
-        state.periods.remove(device);
+        state.remove_periods(device);
         Ok((approved_scope, project_confirmations_valid))
     }
 
@@ -656,6 +709,7 @@ impl Authority {
             state.enrollments.clear();
             state.challenges.clear();
             state.periods.clear();
+            state.read_periods.clear();
             state.pending_reads.clear();
             return Err(Refusal::Unavailable);
         }
@@ -731,6 +785,7 @@ impl Authority {
                 deadline,
                 failures: 0,
                 enrolled_key: None,
+                read_key: None,
             },
         );
         Ok(offer)
@@ -742,6 +797,7 @@ impl Authority {
         enrollment_id: &str,
         code: &str,
         enrolled_key: &str,
+        read_key: &str,
         now: Instant,
     ) -> Result<(), Refusal> {
         let started = Instant::now();
@@ -756,7 +812,7 @@ impl Authority {
         }
         let malformed = code.len() != 8
             || !code.bytes().all(|byte| byte.is_ascii_digit())
-            || key(enrolled_key).is_err();
+            || enrolled_keys(enrolled_key, read_key).is_err();
         let matches = !malformed
             && offer.offer.enrollment_id == enrollment_id
             && bool::from(offer.offer.matching_code.as_bytes().ct_eq(code.as_bytes()));
@@ -772,14 +828,20 @@ impl Authority {
             });
         }
         offer.enrolled_key = Some(enrolled_key.to_owned());
+        offer.read_key = Some(read_key.to_owned());
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Explicit approval binds both submitted keys and the exact local scope."
+    )]
     pub(super) fn approve(
         &self,
         device: &str,
         enrollment_id: &str,
         enrolled_key: &str,
+        read_key: &str,
         mut scope: Scope,
         selected_roots: &[String],
         now: Instant,
@@ -811,6 +873,7 @@ impl Authority {
         }
         if offer.offer.enrollment_id != enrollment_id
             || offer.enrolled_key.as_deref() != Some(enrolled_key)
+            || offer.read_key.as_deref() != Some(read_key)
         {
             return Err(Refusal::Unauthenticated);
         }
@@ -852,6 +915,7 @@ impl Authority {
             grant_id: random_hex(16)?,
             grant_revision: revision,
             enrolled_key: enrolled_key.to_owned(),
+            read_key: read_key.to_owned(),
             receiver_identity: self.receiver_identity.clone(),
             scope,
             project_root_ids,
@@ -877,7 +941,7 @@ impl Authority {
         state.revisions = revisions;
         state.enrollments.remove(device);
         state.challenges.remove(device);
-        state.periods.remove(device);
+        state.remove_periods(device);
         Ok(grant)
     }
 
@@ -952,8 +1016,10 @@ impl Authority {
         {
             return Err(Refusal::Unauthenticated);
         }
-        let enrolled = key(&grant.enrolled_key).map_err(|_| Refusal::Unavailable)?;
-        verify_proof(proof, &enrolled).map_err(refusal)?;
+        let role = grant.verify_proof(proof)?;
+        if role == KeyRole::Read && !grant.scope.groups.iter().any(|group| group == "read") {
+            return Err(Refusal::OutOfScope);
+        }
         if elapsed_now(now, started)? >= pending.deadline {
             state.challenges.remove(device);
             return Err(Refusal::Expired);
@@ -970,7 +1036,12 @@ impl Authority {
         let mut sleep = sleep_clock::Lease::new(&sleep_started)?;
         sleep.check(&self.sleep_now()?)?;
         state.challenges.remove(device);
-        state.periods.insert(
+        let periods = if role == KeyRole::Read {
+            &mut state.read_periods
+        } else {
+            &mut state.periods
+        };
+        periods.insert(
             device.to_owned(),
             WorkingLease {
                 public: public.clone(),
@@ -978,6 +1049,7 @@ impl Authority {
                 idle_deadline,
                 absolute_deadline,
                 sleep,
+                role,
             },
         );
         Ok(public)
@@ -1039,12 +1111,8 @@ impl Authority {
             return Err(Refusal::Revoked);
         }
         let lease = state
-            .periods
-            .get_mut(device)
+            .lease_mut(device, &request.period_id)
             .ok_or(Refusal::Unauthenticated)?;
-        if lease.public.period_id != request.period_id {
-            return Err(Refusal::Unauthenticated);
-        }
         let checked_now = elapsed_now(now, started)?;
         if checked_now >= lease.idle_deadline || checked_now >= lease.absolute_deadline {
             return Err(Refusal::Expired);
@@ -1092,6 +1160,7 @@ impl Authority {
                 grant_id: grant.grant_id.clone(),
                 grant_revision: grant.grant_revision,
                 enrolled_key: grant.enrolled_key.clone(),
+                read_key: grant.read_key.clone(),
                 projects: grant.scope.projects.clone(),
                 agents: grant.scope.agents.clone(),
                 groups: grant.scope.groups.clone(),
@@ -1116,17 +1185,7 @@ impl Authority {
             return Err(Refusal::Expired);
         }
         lease.sleep.check(&self.sleep_now()?)?;
-        let group = if matches!(request.action, 3..=11 | 13 | 51 | 83..=86) {
-            "operate_sessions"
-        } else {
-            "read"
-        };
-        if !grant.scope.groups.iter().any(|value| value == group)
-            || (matches!(request.action, 13 | 86)
-                && !grant.scope.groups.iter().any(|value| value == "read"))
-        {
-            return Err(Refusal::OutOfScope);
-        }
+        grant.require_action_group(request.action)?;
         if !state.operations.insert(request.operation_id.clone()) {
             return Err(Refusal::Unauthenticated);
         }
@@ -1206,12 +1265,8 @@ impl Authority {
             return Err(Refusal::Revoked);
         }
         let lease = state
-            .periods
-            .get_mut(&permit.device)
+            .lease_mut(&permit.device, &permit.period_id)
             .ok_or(Refusal::Revoked)?;
-        if lease.public.period_id != permit.period_id {
-            return Err(Refusal::Revoked);
-        }
         let checked_now = elapsed_now(now, started)?;
         if checked_now >= lease.idle_deadline || checked_now >= lease.absolute_deadline {
             return Err(Refusal::Expired);
@@ -1263,12 +1318,8 @@ impl Authority {
             return Err(Refusal::Revoked);
         }
         let lease = state
-            .periods
-            .get_mut(&permit.device)
+            .lease_mut(&permit.device, &permit.period_id)
             .ok_or(Refusal::Revoked)?;
-        if lease.public.period_id != permit.period_id {
-            return Err(Refusal::Revoked);
-        }
         let checked_now = elapsed_now(now, started)?;
         if checked_now >= lease.idle_deadline || checked_now >= lease.absolute_deadline {
             return Err(Refusal::Expired);
@@ -1295,12 +1346,8 @@ impl Authority {
             return Err(Refusal::Revoked);
         }
         let lease = state
-            .periods
-            .get_mut(device)
+            .lease_mut(device, &request.period_id)
             .ok_or(Refusal::Unauthenticated)?;
-        if lease.public.period_id != request.period_id {
-            return Err(Refusal::Unauthenticated);
-        }
         let checked_now = elapsed_now(now, started)?;
         if checked_now >= lease.idle_deadline || checked_now >= lease.absolute_deadline {
             return Err(Refusal::Expired);
@@ -1314,6 +1361,7 @@ impl Authority {
                 grant_id: grant.grant_id.clone(),
                 grant_revision: grant.grant_revision,
                 enrolled_key: grant.enrolled_key.clone(),
+                read_key: grant.read_key.clone(),
                 projects: grant.scope.projects.clone(),
                 agents: grant.scope.agents.clone(),
                 groups: grant.scope.groups.clone(),
@@ -1376,7 +1424,9 @@ impl Authority {
                 History::Page { records, next }
             }
         };
-        let lease = state.periods.get_mut(device).ok_or(Refusal::Revoked)?;
+        let lease = state
+            .lease_mut(device, &request.period_id)
+            .ok_or(Refusal::Revoked)?;
         let checked_now = elapsed_now(now, started)?;
         if checked_now >= lease.idle_deadline || checked_now >= lease.absolute_deadline {
             return Err(Refusal::Expired);
@@ -1397,7 +1447,7 @@ impl Authority {
         state.grants = grants;
         state.enrollments.remove(device);
         state.challenges.remove(device);
-        state.periods.remove(device);
+        state.remove_periods(device);
         Ok(())
     }
 
@@ -1431,6 +1481,7 @@ impl Authority {
                 return Ok(EnrollmentStatus::Pending {
                     offer: offer.offer.clone(),
                     enrolled_key: offer.enrolled_key.clone(),
+                    read_key: offer.read_key.clone(),
                 });
             }
         }
@@ -1465,7 +1516,7 @@ impl Authority {
         }
         state.enrollments.remove(device);
         state.challenges.remove(device);
-        state.periods.remove(device);
+        state.remove_periods(device);
         pairing.revoke(device).map_err(|_| Refusal::Unavailable)?;
         persistence
     }
@@ -1480,6 +1531,7 @@ fn elapsed_now(observed: Instant, started: Instant) -> Result<Instant, Refusal> 
 pub(super) fn refusal(error: PhoneControlError) -> Refusal {
     match error {
         PhoneControlError::Unauthenticated => Refusal::Unauthenticated,
+        PhoneControlError::OutOfScope => Refusal::OutOfScope,
         PhoneControlError::Malformed => Refusal::Malformed,
         PhoneControlError::Unsupported => Refusal::Unsupported,
         PhoneControlError::Unavailable => Refusal::Unavailable,
@@ -1568,6 +1620,7 @@ fn grant_scope_hash(grant: &StoredGrant) -> Result<String, serde_json::Error> {
         &grant.grant_id,
         grant.grant_revision,
         &grant.enrolled_key,
+        &grant.read_key,
         &grant.receiver_identity,
         &grant.scope,
     ))?;
@@ -1765,8 +1818,14 @@ mod tests {
     }
 
     fn signed_proof(grant: &StoredGrant, challenge: &IssuedChallenge) -> Proof {
+        signed_proof_for_key(grant, challenge, false)
+    }
+
+    fn signed_proof_for_key(grant: &StoredGrant, challenge: &IssuedChallenge, read: bool) -> Proof {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let enrolled_hash = fixture["proof"]["enrolled_key_hash"].as_str().unwrap();
+        let enrolled_hash = fixture[if read { "read_proof" } else { "proof" }]["enrolled_key_hash"]
+            .as_str()
+            .unwrap();
         let working_key = fixture["keys"]["working"]["sec1"].as_str().unwrap();
         let mut transcript = prefix(1);
         transcript.extend(fixed::<16>(&grant.grant_id).unwrap());
@@ -1778,7 +1837,11 @@ mod tests {
         transcript.extend(fixed::<65>(working_key).unwrap());
         let key = EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &unhex(fixture["keys"]["enrolled"]["pkcs8"].as_str().unwrap()),
+            &unhex(
+                fixture["keys"][if read { "read" } else { "enrolled" }]["pkcs8"]
+                    .as_str()
+                    .unwrap(),
+            ),
         )
         .unwrap();
         let signature = key.sign(&SystemRandom::new(), &transcript).unwrap();
@@ -1902,8 +1965,18 @@ mod tests {
     }
 
     fn approved(authority: &Authority, project: &Path, now: Instant) -> StoredGrant {
+        approved_with_groups(authority, project, now, vec!["read".into()])
+    }
+
+    fn approved_with_groups(
+        authority: &Authority,
+        project: &Path,
+        now: Instant,
+        groups: Vec<String>,
+    ) -> StoredGrant {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let offer = authority.start("phone", now, 1_000).unwrap();
         authority
             .submit(
@@ -1911,6 +1984,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -1919,10 +1993,11 @@ mod tests {
                 "phone",
                 &offer.enrollment_id,
                 key,
+                read_key,
                 Scope {
                     projects: vec![project.to_str().unwrap().to_owned()],
                     agents: vec!["codex".into()],
-                    groups: vec!["read".into()],
+                    groups,
                 },
                 &[],
                 now,
@@ -1942,13 +2017,15 @@ mod tests {
 
     fn signed_session_write(grant: &StoredGrant, lease: &Lease, action: u8) -> Request {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let mut request = signed_request(grant, lease, 1, 921);
+        let mut request = signed_request(grant, lease, 1, 921 + u128::from(action));
         request.action = u64::from(action);
         request.interaction = u64::from(action != 11);
         request.payload = match action {
             3 => "0168656c6c6f".into(),
-            9 => format!("01{}", "44".repeat(16)),
-            10 => format!("01{}68656c6c6f", "44".repeat(16)),
+            5 | 9 => format!("01{}", "44".repeat(16)),
+            6 => format!("01{}0001", "44".repeat(16)),
+            7 | 10 => format!("01{}68656c6c6f", "44".repeat(16)),
+            8 => "01".into(),
             11 => format!(
                 "01{}{}{}",
                 "44".repeat(16),
@@ -1956,10 +2033,11 @@ mod tests {
                 "66".repeat(16)
             ),
             13 => "010102".into(),
+            51 => format!("01{}636f646578", "44".repeat(16)),
             _ => "01000000000000000c02".into(),
         };
         request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
-        request.expected_revision = 1;
+        request.expected_revision = u64::from(action != 51);
         let mut bytes = prefix(2);
         bytes.extend(fixed::<16>(&request.grant_id).unwrap());
         bytes.extend(request.grant_revision.to_be_bytes());
@@ -2037,32 +2115,7 @@ mod tests {
         let receiver = "01".repeat(32);
         let authority = Authority::open(&path, &receiver).unwrap();
         let now = Instant::now();
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
-        let offer = authority.start("phone", now, 1_000).unwrap();
-        authority
-            .submit(
-                "phone",
-                &offer.enrollment_id,
-                &offer.matching_code,
-                key,
-                now,
-            )
-            .unwrap();
-        let grant = authority
-            .approve(
-                "phone",
-                &offer.enrollment_id,
-                key,
-                Scope {
-                    projects: vec![root.path().to_str().unwrap().into()],
-                    agents: vec!["codex".into()],
-                    groups: write_groups(action),
-                },
-                &[],
-                now,
-            )
-            .unwrap();
+        let grant = approved_with_groups(&authority, root.path(), now, write_groups(action));
         let challenge = authority
             .challenge("phone", &grant.grant_id, grant.grant_revision, now, 1_000)
             .unwrap();
@@ -2085,6 +2138,7 @@ mod tests {
                 grant_id: grant.grant_id.clone(),
                 grant_revision: grant.grant_revision,
                 enrolled_key: grant.enrolled_key.clone(),
+                read_key: grant.read_key.clone(),
                 projects: grant.scope.projects.clone(),
                 agents: grant.scope.agents.clone(),
                 groups: grant.scope.groups.clone(),
@@ -2114,6 +2168,17 @@ mod tests {
             Err(PhoneControlError::Unauthenticated)
         );
         frame.grant.agents.pop();
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        frame.grant.read_key = fixture["keys"]["wrong"]["sec1"].as_str().unwrap().into();
+        assert_eq!(
+            verify_phone_control_frame(&encode(&frame), &receiver),
+            Ok(())
+        );
+        assert_eq!(
+            super::verify_native_frame(&encode(&frame), &receiver, &path),
+            Err(PhoneControlError::Unauthenticated)
+        );
+        frame.grant.read_key.clone_from(&grant.read_key);
 
         replace_enrolled_key(&mut frame);
         assert_eq!(
@@ -2159,6 +2224,7 @@ mod tests {
         let first = approved(&authority, temporary.path(), now);
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let offer = authority.start("second", now, 1_000).unwrap();
         authority
             .submit(
@@ -2166,6 +2232,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -2183,6 +2250,7 @@ mod tests {
                 "second",
                 &offer.enrollment_id,
                 key,
+                read_key,
                 wrong_scope,
                 &first.project_root_ids,
                 now
@@ -2194,6 +2262,7 @@ mod tests {
                 "second",
                 &offer.enrollment_id,
                 key,
+                read_key,
                 scope,
                 &first.project_root_ids,
                 now,
@@ -2263,6 +2332,7 @@ mod tests {
         let authority = Authority::open(&path, &receiver).unwrap();
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let offer = authority.start(&phone.device_id, now, 1_000).unwrap();
         authority
             .submit(
@@ -2270,6 +2340,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -2283,6 +2354,7 @@ mod tests {
                 &phone.device_id,
                 &offer.enrollment_id,
                 key,
+                read_key,
                 selected_scope.clone(),
                 &[],
                 now,
@@ -2503,6 +2575,7 @@ mod tests {
         let authority = Authority::open(&path, &receiver).unwrap();
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let offer = authority.start(&phone.device_id, now, 1_000).unwrap();
         authority
             .submit(
@@ -2510,6 +2583,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -2518,6 +2592,7 @@ mod tests {
                 &phone.device_id,
                 &offer.enrollment_id,
                 key,
+                read_key,
                 Scope {
                     projects: vec![approved_root.to_str().unwrap().into()],
                     agents: vec!["codex".into()],
@@ -2550,6 +2625,7 @@ mod tests {
                 &second_enrollment.enrollment_id,
                 &second_enrollment.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -2558,6 +2634,7 @@ mod tests {
                 &second_phone.device_id,
                 &second_enrollment.enrollment_id,
                 key,
+                read_key,
                 grant.scope.clone(),
                 &grant.project_root_ids,
                 now,
@@ -2838,11 +2915,143 @@ mod tests {
     }
 
     #[test]
+    fn read_key_cannot_act_even_with_all_groups_and_cannot_extend_the_act_period() {
+        let root = tempfile::tempdir().unwrap();
+        let (authority, ticks) = clocked_authority(root.path());
+        let now = Instant::now();
+        let grant = approved_with_groups(
+            &authority,
+            root.path(),
+            now,
+            vec![
+                "read".into(),
+                "operate_sessions".into(),
+                "control_runs".into(),
+                "saved_results".into(),
+            ],
+        );
+        let act = unlocked(&authority, &grant, now);
+        let later = now + Duration::from_secs(10);
+        ticks.store(11_000, Ordering::SeqCst);
+        let challenge = authority
+            .challenge(
+                "phone",
+                &grant.grant_id,
+                grant.grant_revision,
+                later,
+                11_000,
+            )
+            .unwrap();
+        let proof = signed_proof_for_key(&grant, &challenge, true);
+        assert_eq!(
+            authority.validate_unlock("phone", &proof),
+            Ok((super::KeyRole::Read, false))
+        );
+        let read = authority.unlock("phone", &proof, later, 11_000).unwrap();
+
+        for action in (3..=11).chain([13, 51]) {
+            assert_eq!(
+                authority
+                    .begin_read("phone", &signed_session_write(&grant, &read, action), later)
+                    .err(),
+                Some(Refusal::OutOfScope),
+                "read key action {action}"
+            );
+            let permit = authority
+                .begin_read("phone", &signed_session_write(&grant, &act, action), later)
+                .unwrap();
+            // The refusal did not consume the operation, and the Act period was not replaced.
+            assert_eq!(
+                authority.finish_read(&permit, false, later, 11_000),
+                Err(Refusal::Unavailable)
+            );
+        }
+        let permit = authority
+            .begin_read("phone", &signed_request(&grant, &read, 1, 1_500), later)
+            .unwrap();
+        authority.finish_read(&permit, true, later, 11_000).unwrap();
+        assert_eq!(
+            authority
+                .begin_read("phone", &signed_request(&grant, &read, 1, 1_500), later)
+                .err(),
+            Some(Refusal::Unauthenticated)
+        );
+
+        ticks.store(40_000, Ordering::SeqCst);
+        let expired = now + Duration::from_secs(300);
+        assert_eq!(
+            authority
+                .begin_read("phone", &signed_session_write(&grant, &act, 3), expired)
+                .err(),
+            Some(Refusal::Expired)
+        );
+        let still_readable = authority
+            .begin_read("phone", &signed_request(&grant, &read, 0, 1_501), expired)
+            .unwrap();
+        authority
+            .finish_read(&still_readable, true, expired, 301_000)
+            .unwrap();
+        authority.disable("phone").unwrap();
+        assert_eq!(
+            authority
+                .begin_read("phone", &signed_request(&grant, &read, 0, 1_502), expired)
+                .err(),
+            Some(Refusal::Revoked)
+        );
+    }
+
+    #[test]
+    fn old_one_key_grant_is_refused_and_can_only_be_replaced_by_fresh_enrollment() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("grants");
+        let receiver = "01".repeat(32);
+        let now = Instant::now();
+        let authority = Authority::open(&path, &receiver).unwrap();
+        let old = approved(&authority, root.path(), now);
+        drop(authority);
+        let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let saved = stored["grants"]["phone"].as_object_mut().unwrap();
+        saved.remove("read_key");
+        // The seal of a previously approved one-key grant was computed without a read key.
+        let old_seal = lower_hex(&Sha256::digest(
+            serde_json::to_vec(&(
+                &old.device_id,
+                &old.enrollment_id,
+                &old.grant_id,
+                old.grant_revision,
+                &old.enrolled_key,
+                &old.receiver_identity,
+                &old.scope,
+            ))
+            .unwrap(),
+        ));
+        saved.insert("grant_scope_sha256".into(), old_seal.into());
+        let original = serde_json::to_vec(&stored).unwrap();
+        std::fs::write(&path, &original).unwrap();
+
+        let reopened = Authority::open(&path, &receiver).unwrap();
+        assert_eq!(
+            reopened.challenge("phone", &old.grant_id, old.grant_revision, now, 1_000),
+            Err(Refusal::Revoked)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let new = approved(&reopened, root.path(), now);
+        assert_ne!(new.grant_id, old.grant_id);
+        assert_eq!(new.grant_revision, old.grant_revision + 1);
+        assert_eq!(
+            reopened.challenge("phone", &old.grant_id, old.grant_revision, now, 1_000),
+            Err(Refusal::Revoked)
+        );
+        assert_ne!(new.enrolled_key, new.read_key);
+    }
+
+    #[test]
     fn enrollment_requires_current_offer_and_explicit_approval() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("grants.json");
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let now = Instant::now();
         let authority = Authority::open(&path, &"01".repeat(32)).unwrap();
         assert_eq!(
@@ -2857,6 +3066,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now
             ),
             Err(Refusal::Unauthenticated)
@@ -2867,6 +3077,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -2880,7 +3091,15 @@ mod tests {
             groups: vec!["read".into()],
         };
         let grant = authority
-            .approve("phone", &offer.enrollment_id, key, scope, &[], now)
+            .approve(
+                "phone",
+                &offer.enrollment_id,
+                key,
+                read_key,
+                scope,
+                &[],
+                now,
+            )
             .unwrap();
         assert_ne!(grant.grant_revision, 0);
         assert!(
@@ -2908,13 +3127,21 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let now = Instant::now();
         let authority =
             Authority::open(&temporary.path().join("grants"), &"01".repeat(32)).unwrap();
         let old = authority.start("phone", now, 1_000).unwrap();
         let current = authority.start("phone", now, 1_000).unwrap();
         assert_eq!(
-            authority.submit("phone", &old.enrollment_id, &old.matching_code, key, now),
+            authority.submit(
+                "phone",
+                &old.enrollment_id,
+                &old.matching_code,
+                key,
+                read_key,
+                now
+            ),
             Err(Refusal::Unauthenticated)
         );
         let incorrect = if current.matching_code == "00000000" {
@@ -2924,7 +3151,14 @@ mod tests {
         };
         for _ in 0..4 {
             assert_eq!(
-                authority.submit("phone", &current.enrollment_id, incorrect, key, now),
+                authority.submit(
+                    "phone",
+                    &current.enrollment_id,
+                    incorrect,
+                    key,
+                    read_key,
+                    now
+                ),
                 Err(Refusal::Unauthenticated)
             );
         }
@@ -2934,6 +3168,7 @@ mod tests {
                 &current.enrollment_id,
                 &current.matching_code,
                 key,
+                read_key,
                 now
             ),
             Err(Refusal::Unauthenticated)
@@ -2945,6 +3180,7 @@ mod tests {
                 &later.enrollment_id,
                 &later.matching_code,
                 key,
+                read_key,
                 now + Duration::from_secs(120)
             ),
             Err(Refusal::Expired)
@@ -2957,6 +3193,9 @@ mod tests {
         let now = Instant::now();
         let authority =
             Authority::open(&temporary.path().join("grants"), &"01".repeat(32)).unwrap();
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let offer = authority.start("phone", now, 1_000).unwrap();
         assert_eq!(
             authority.submit(
@@ -2964,14 +3203,31 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 "not-a-key",
+                read_key,
                 now
             ),
             Err(Refusal::Malformed)
         );
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
         assert_eq!(
-            authority.submit("phone", &offer.enrollment_id, "not-a-code", key, now),
+            authority.submit(
+                "phone",
+                &offer.enrollment_id,
+                "not-a-code",
+                key,
+                read_key,
+                now
+            ),
+            Err(Refusal::Malformed)
+        );
+        assert_eq!(
+            authority.submit(
+                "phone",
+                &offer.enrollment_id,
+                &offer.matching_code,
+                key,
+                key,
+                now
+            ),
             Err(Refusal::Malformed)
         );
     }
@@ -3415,6 +3671,7 @@ mod tests {
             Authority::open(&temporary.path().join("grants"), &"01".repeat(32)).unwrap();
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let offer = authority.start("phone", now, 1_000).unwrap();
         authority
             .submit(
@@ -3422,6 +3679,7 @@ mod tests {
                 &offer.enrollment_id,
                 &offer.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -3430,6 +3688,7 @@ mod tests {
                 "phone",
                 &offer.enrollment_id,
                 key,
+                read_key,
                 Scope {
                     projects: vec![temporary.path().to_str().unwrap().into()],
                     agents: vec!["codex".into()],

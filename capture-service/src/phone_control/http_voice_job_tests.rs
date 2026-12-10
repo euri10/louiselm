@@ -15,7 +15,7 @@ use aws_lc_rs::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::tests::{history_grant, post, unhex};
+use super::tests::{history_grant, post, read_grant, unhex};
 use crate::{
     CaptureDraft, CaptureSource, PairingRegistry, Transcriber, TranscriptRequest,
     TranscriptionError, VoiceArchive, VoiceAssociation, VoiceStatus, VoiceTranscriptionWorker,
@@ -117,9 +117,9 @@ async fn admission_refuses_disabled_wrong_group_and_stale_controller() {
     };
     use tower::ServiceExt;
     for (enabled, group, expected) in [
-        (false, "operate_sessions", "unsupported"),
-        (true, "read", "out_of_scope"),
-        (true, "operate_sessions", "stale_subject"),
+        (false, "read", "unsupported"),
+        (true, "operate_sessions", "out_of_scope"),
+        (true, "read", "stale_subject"),
     ] {
         let root = tempfile::tempdir().unwrap();
         let receiver = "01".repeat(32);
@@ -285,15 +285,7 @@ async fn admitted_audio_uses_the_owner_scope_and_revocation_fences_publication()
             "../../../android/app/src/test/resources/phone-control-v1.json"
         ))
         .unwrap();
-        let (grant, period) = history_grant(
-            &service,
-            &app,
-            &phone,
-            &fixture,
-            root.path(),
-            vec!["operate_sessions".into()],
-        )
-        .await;
+        let (grant, period) = read_grant(&service, &app, &phone, &fixture, root.path()).await;
         let id = uuid::Uuid::new_v4().to_string();
         let association = VoiceAssociation {
             receiver: receiver.clone(),
@@ -602,7 +594,7 @@ async fn pinned_android_recording_reaches_authorized_receiver_and_editable_draft
     clippy::too_many_lines,
     reason = "One fixture proves retry gating, the failure and its durable duplicate."
 )]
-async fn retry_requires_enabled_transcription_and_operate_authority() {
+async fn retry_requires_enabled_transcription_and_read_authority() {
     for enabled in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let receiver = "01".repeat(32);
@@ -620,15 +612,7 @@ async fn retry_requires_enabled_transcription_and_operate_authority() {
             "../../../android/app/src/test/resources/phone-control-v1.json"
         ))
         .unwrap();
-        let (grant, period) = history_grant(
-            &service,
-            &app,
-            &phone,
-            &fixture,
-            root.path(),
-            vec!["operate_sessions".into(), "read".into()],
-        )
-        .await;
+        let (grant, period) = read_grant(&service, &app, &phone, &fixture, root.path()).await;
         let archive = VoiceArchive::new(root.path().join("voice")).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let association = VoiceAssociation {
@@ -722,10 +706,10 @@ async fn retry_requires_enabled_transcription_and_operate_authority() {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "The same grant proves read-only denial, replay, wrong subject and revocation."
+    reason = "The same grant proves wrong-group denial, replay, wrong subject and revocation."
 )]
-async fn only_current_operate_authority_can_cancel_an_exact_voice_job() {
-    for operate in [false, true] {
+async fn only_current_read_authority_can_cancel_an_exact_voice_job() {
+    for read in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let receiver = "01".repeat(32);
         let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
@@ -745,15 +729,19 @@ async fn only_current_operate_authority_can_cancel_an_exact_voice_job() {
             "../../../android/app/src/test/resources/phone-control-v1.json"
         ))
         .unwrap();
-        let (grant, period) = history_grant(
-            &service,
-            &app,
-            &phone,
-            &fixture,
-            root.path(),
-            vec![if operate { "operate_sessions" } else { "read" }.into()],
-        )
-        .await;
+        let (grant, period) = if read {
+            read_grant(&service, &app, &phone, &fixture, root.path()).await
+        } else {
+            history_grant(
+                &service,
+                &app,
+                &phone,
+                &fixture,
+                root.path(),
+                vec!["operate_sessions".into()],
+            )
+            .await
+        };
         let archive = VoiceArchive::new(root.path().join("voice")).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let association = VoiceAssociation {
@@ -782,7 +770,7 @@ async fn only_current_operate_authority_can_cancel_an_exact_voice_job() {
                 Cursor::new(b"dummy audio"),
             )
             .unwrap();
-        if operate {
+        if read {
             let mut wrong = association.clone();
             wrong.subject = "23".repeat(16);
             let request = signed_job(&fixture, &grant, &period, &wrong, 84, &id, 1);
@@ -858,7 +846,7 @@ async fn only_current_operate_authority_can_cancel_an_exact_voice_job() {
             &request.to_string(),
         )
         .await;
-        if operate {
+        if read {
             assert_eq!(reply["type"], "voice_job");
             assert_eq!(reply["state"], "cancelled");
             assert_eq!(archive.job(&id).unwrap().status, VoiceStatus::Cancelled);

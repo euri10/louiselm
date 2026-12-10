@@ -21,14 +21,14 @@ class PhoneControlDiscoveryClientTest {
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
         val enrolled = phoneControlWorkingKey()
         val working = phoneControlWorkingKey()
-        val keys = object : PhoneControlKeyAccess {
+        val keys = object : TestPhoneControlKeyAccess() {
             override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
             override fun publicKey() = phoneControlPublicKey(enrolled.public)
             override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
         }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
-            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
         val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0)
         val controller = "33".repeat(16)

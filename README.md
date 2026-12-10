@@ -258,8 +258,10 @@ Session creation/loading options when an operation needs no supplied servers.
   reconnects and reads fresh Run state; Neovim need not be restarted.
 - **Capture speech.** Optional desktop commands record durable local audio and
   manage transcription. The source-built Android companion records offline,
-  uploads later to a paired private receiver, and shows a read-only Attention
-  inbox.
+  uploads later to a paired private receiver, and shows Attention. With a
+  two-key phone-control enrollment, an unlocked phone reads authorized Sessions
+  without a LouiseLM prompt; acting requires a separate fingerprint-opened
+  Act period. Existing one-key grants require re-enrollment.
 - **Build on the headless API.** The same Agent configuration, Session
   lifecycle, permission policies, and typed events are available without the
   chat buffer.
@@ -335,8 +337,8 @@ instruction was interrupted by editor exit, inspect it in `:LouiselmQueue` and
 choose **Settled, drop it** or **Resend once**. The choice is recorded; another
 restart never repeats the resend. A new authorized phone Send can proceed while
 this decision is pending. The computer
-stores the full queued instruction and its selected context privately. During an
-active working period, a paired phone with Read content access to the Session can
+stores the full queued instruction and its selected context privately. Under
+read authority, a paired phone with Read content access to the Session can
 see the queue order, status and submitted text. Long entries appear shortened.
 An unsent desktop draft stays in the composer. Headless `session:prompt` remains
 immediate and returns a busy error while the Session is occupied.

@@ -12,6 +12,7 @@ internal data class PhoneControlPending(
     val receiverIdentity: String,
     val pairingBinding: String,
     val keyHash: String,
+    val readKeyHash: String,
 )
 
 internal data class PhoneControlGrant(
@@ -20,6 +21,7 @@ internal data class PhoneControlGrant(
     val receiverIdentity: String,
     val pairingBinding: String,
     val keyHash: String,
+    val readKeyHash: String,
 )
 
 internal fun phoneControlPairingBinding(config: PairingConfig): String = phoneControlHex(
@@ -34,15 +36,20 @@ internal class PhoneControlStore(context: Context) {
     fun pending(): PhoneControlPending? {
         val json = preferences.getString("pending", null) ?: return null
         val value = JSONObject(json)
-        require(value.keys().asSequence().toSet() == setOf("id", "code", "receiver", "pairing", "key"))
+        // A one-key enrollment cannot be completed under the new contract.
+        val fields = value.keys().asSequence().toSet()
+        if (fields == setOf("id", "code", "receiver", "pairing", "key")) return null
+        require(fields == setOf("id", "code", "receiver", "pairing", "key", "read_key"))
         return PhoneControlPending(
             value.text("id"), value.text("code"), value.text("receiver"),
-            value.text("pairing"), value.text("key"),
+            value.text("pairing"), value.text("key"), value.text("read_key"),
         ).also {
             phoneControlHex(it.enrollmentId, 16)
             phoneControlHex(it.receiverIdentity, 32)
             phoneControlHex(it.pairingBinding, 32)
             phoneControlHex(it.keyHash, 32)
+            phoneControlHex(it.readKeyHash, 32)
+            require(it.readKeyHash != it.keyHash)
             require(it.matchingCode.length == 8 && it.matchingCode.all { digit -> digit in '0'..'9' })
         }
     }
@@ -50,7 +57,10 @@ internal class PhoneControlStore(context: Context) {
     fun grant(): PhoneControlGrant? {
         val json = preferences.getString("grant", null) ?: return null
         val value = JSONObject(json)
-        require(value.keys().asSequence().toSet() == setOf("id", "revision", "receiver", "pairing", "key"))
+        val fields = value.keys().asSequence().toSet()
+        // Leave the old record untouched until explicit re-enrollment.
+        if (fields == setOf("id", "revision", "receiver", "pairing", "key")) return null
+        require(fields == setOf("id", "revision", "receiver", "pairing", "key", "read_key"))
         val revision = when (val number = value.get("revision")) {
             is Int -> number.toLong()
             is Long -> number
@@ -58,12 +68,14 @@ internal class PhoneControlStore(context: Context) {
         }
         return PhoneControlGrant(
             value.text("id"), revision, value.text("receiver"),
-            value.text("pairing"), value.text("key"),
+            value.text("pairing"), value.text("key"), value.text("read_key"),
         ).also {
             phoneControlHex(it.grantId, 16)
             phoneControlHex(it.receiverIdentity, 32)
             phoneControlHex(it.pairingBinding, 32)
             phoneControlHex(it.keyHash, 32)
+            phoneControlHex(it.readKeyHash, 32)
+            require(it.readKeyHash != it.keyHash)
             require(it.revision in 1..9_007_199_254_740_991L)
         }
     }
@@ -72,6 +84,7 @@ internal class PhoneControlStore(context: Context) {
     fun savePending(pending: PhoneControlPending) {
         val json = JSONObject().put("id", pending.enrollmentId).put("code", pending.matchingCode)
             .put("receiver", pending.receiverIdentity).put("pairing", pending.pairingBinding).put("key", pending.keyHash)
+            .put("read_key", pending.readKeyHash)
         if (!preferences.edit().putString("pending", json.toString()).commit()) throw IOException("enrollment state could not be stored")
     }
 
@@ -79,6 +92,7 @@ internal class PhoneControlStore(context: Context) {
     fun saveGrant(grant: PhoneControlGrant) {
         val json = JSONObject().put("id", grant.grantId).put("revision", grant.revision)
             .put("receiver", grant.receiverIdentity).put("pairing", grant.pairingBinding).put("key", grant.keyHash)
+            .put("read_key", grant.readKeyHash)
         if (!preferences.edit().putString("grant", json.toString()).remove("pending").commit()) {
             throw IOException("grant could not be stored")
         }

@@ -25,6 +25,7 @@ fn command(root: &Path) -> Command {
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .env("XDG_STATE_HOME", root)
         .env("LOUISELM_CAPTURE_CONFIG_DIR", root)
         .env("LOUISELM_CAPTURE_DATA_DIR", root)
         .env("LOUISELM_CAPTURE_STATE_DIR", root);
@@ -185,6 +186,7 @@ fn approved_phone_and_native_journal_survive_restart_but_missing_evidence_does_n
     ))
     .unwrap();
     let key = keys["keys"]["enrolled"]["sec1"].as_str().unwrap();
+    let read_key = keys["keys"]["read"]["sec1"].as_str().unwrap();
     let cert =
         reqwest::Certificate::from_pem(&fs::read(identity.certificate_path()).unwrap()).unwrap();
     let client = reqwest::blocking::Client::builder()
@@ -193,7 +195,7 @@ fn approved_phone_and_native_journal_survive_restart_but_missing_evidence_does_n
         .unwrap();
     let submitted: Value = client.post("https://localhost:7391/v1/phone-control/enrollment/submit")
         .bearer_auth(&phone.credential)
-        .json(&json!({"v":1,"type":"enrollment_submit","enrollment_id":enrollment_id,"matching_code":code,"enrolled_key":key}))
+        .json(&json!({"v":1,"type":"enrollment_submit","enrollment_id":enrollment_id,"matching_code":code,"enrolled_key":key,"read_key":read_key}))
         .send().unwrap().json().unwrap();
     assert_eq!(submitted["type"], "enrollment_pending");
     let project = fs::canonicalize(root.path()).unwrap();
@@ -208,6 +210,8 @@ fn approved_phone_and_native_journal_survive_restart_but_missing_evidence_does_n
             enrollment_id,
             "--enrolled-key",
             key,
+            "--read-key",
+            read_key,
             "--project",
             project.to_str().unwrap(),
             "--agent",

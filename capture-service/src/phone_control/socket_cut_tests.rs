@@ -256,6 +256,7 @@ async fn queued_grant_gate_is_cut_before_disable_and_forget() {
         ))
         .unwrap();
         let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
         let now = Instant::now();
         let enrollment = authority.start(&phone.device_id, now, 1_000).unwrap();
         authority
@@ -264,6 +265,7 @@ async fn queued_grant_gate_is_cut_before_disable_and_forget() {
                 &enrollment.enrollment_id,
                 &enrollment.matching_code,
                 key,
+                read_key,
                 now,
             )
             .unwrap();
@@ -272,6 +274,7 @@ async fn queued_grant_gate_is_cut_before_disable_and_forget() {
                 &phone.device_id,
                 &enrollment.enrollment_id,
                 key,
+                read_key,
                 Scope {
                     projects: vec![root.path().to_str().unwrap().into()],
                     agents: vec!["codex".into()],

@@ -267,6 +267,9 @@ pub enum PhoneControlError {
     /// The signed data, key, or receiver binding did not authenticate.
     #[error("unauthenticated")]
     Unauthenticated,
+    /// The enrolled key cannot authorize this operation.
+    #[error("out_of_scope")]
+    OutOfScope,
     /// The frame or a cryptographic encoding is malformed.
     #[error("malformed")]
     Malformed,
@@ -307,6 +310,7 @@ struct GrantRecord {
     grant_id: String,
     grant_revision: u64,
     enrolled_key: String,
+    read_key: String,
     projects: Vec<String>,
     agents: Vec<String>,
     groups: Vec<String>,
@@ -352,17 +356,17 @@ struct Request {
     signature: String,
 }
 
-/// Verify both signatures and their bindings in one controller read frame.
+/// Verify both signatures, their bindings and the enrolled key's ceiling in a controller frame.
 ///
 /// `receiver_identity` must be the locally obtained SHA-256 identity of the
-/// receiver, never an identity supplied by the phone or frame. This verifies
-/// authentication only: the caller must independently check live grant and
-/// period state, replay, subject, scope, and admission before any delivery.
+/// receiver, never an identity supplied by the phone or frame. The read key
+/// cannot authorize an acting request. The caller must independently check live
+/// grant and period state, replay, subject, scope, and admission before delivery.
 /// The function performs no I/O and does not consume a challenge or operation.
 ///
 /// # Errors
 ///
-/// Returns a closed refusal for malformed, unsupported, or unauthenticated input.
+/// Returns a closed refusal for malformed, unsupported, unauthenticated, or out-of-scope input.
 pub fn verify_phone_control_frame(
     input: &[u8],
     receiver_identity: &str,
@@ -537,7 +541,6 @@ impl Frame {
             return Err(Unsupported);
         }
         let grant_id = fixed::<16>(&grant.grant_id)?;
-        let enrolled_key = key(&grant.enrolled_key)?;
         let expected_receiver = fixed::<32>(receiver_identity)?;
         let proof_receiver = fixed::<32>(&proof.receiver_identity)?;
         let request_receiver = fixed::<32>(&request.receiver_identity)?;
@@ -563,7 +566,7 @@ impl Frame {
         {
             return Err(Unauthenticated);
         }
-        verify_proof(proof, &enrolled_key)?;
+        let role = verify_enrolled_proof(proof, &grant.enrolled_key, &grant.read_key)?;
 
         let mut request_bytes = prefix(2);
         request_bytes.extend(grant_id);
@@ -577,7 +580,11 @@ impl Frame {
         request_bytes.extend(operation_id);
         request_bytes.extend(request.expected_revision.to_be_bytes());
         request_bytes.push(u8::try_from(request.interaction).map_err(|_| Malformed)?);
-        check_signature(&working_key, &request_bytes, &request_signature)
+        check_signature(&working_key, &request_bytes, &request_signature)?;
+        if role == KeyRole::Read && !read_action(request.action) {
+            return Err(PhoneControlError::OutOfScope);
+        }
+        Ok(())
     }
 }
 
@@ -1208,6 +1215,42 @@ fn validate_common_request_shape(request: &Request) -> Result<(), PhoneControlEr
     fixed::<16>(&request.operation_id)?;
     signature(&request.signature)?;
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeyRole {
+    Act,
+    Read,
+}
+
+fn read_action(action: u64) -> bool {
+    // Closed allowlist: a future acting operation must never inherit read authority.
+    matches!(action, 1 | 2 | 12 | 48..=50 | 52..=57 | 80..=88)
+}
+
+fn enrolled_keys(act: &str, read: &str) -> Result<([u8; 65], [u8; 65]), PhoneControlError> {
+    let act = key(act)?;
+    let read = key(read)?;
+    if act == read {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok((act, read))
+}
+
+fn verify_enrolled_proof(
+    proof: &Proof,
+    act: &str,
+    read: &str,
+) -> Result<KeyRole, PhoneControlError> {
+    let (act, read) = enrolled_keys(act, read)?;
+    let hash = fixed::<32>(&proof.enrolled_key_hash)?;
+    let (role, key) = if hash.as_slice() == Sha256::digest(read).as_slice() {
+        (KeyRole::Read, read)
+    } else {
+        (KeyRole::Act, act)
+    };
+    verify_proof(proof, &key)?;
+    Ok(role)
 }
 
 fn verify_proof(proof: &Proof, enrolled_key: &[u8; 65]) -> Result<(), PhoneControlError> {

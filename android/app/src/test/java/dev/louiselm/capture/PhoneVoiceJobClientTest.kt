@@ -14,7 +14,7 @@ import org.json.JSONObject
 class PhoneVoiceJobClientTest {
     @Test fun signsTheRetainedDestinationAndRejectsLateOrUnrelatedResponses() {
         val config = PairingConfig("https://127.0.0.1:1", "aa".repeat(32), "device", "fixture")
-        val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config), "44".repeat(32))
+        val grant = PhoneControlGrant("11".repeat(16), 1, config.receiverIdentitySha256, phoneControlPairingBinding(config), "44".repeat(32), TEST_PHONE_READ_KEY_HASH)
         val key = phoneControlWorkingKey()
         val period = PhoneControlPeriod(grant, "22".repeat(16), key.private, 0)
         val source = PhoneOfflineSource(grant.receiverIdentity, PhoneControlTarget("33".repeat(16), "55".repeat(16)), "session", "codex", "/project")

@@ -66,6 +66,7 @@ async fn desktop_recovers_only_an_explicit_project_from_damaged_confirmations() 
     ))
     .unwrap();
     let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+    let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
     let now = Instant::now();
     let offer = authority.start(&phone.device_id, now, 1_000).unwrap();
     authority
@@ -74,6 +75,7 @@ async fn desktop_recovers_only_an_explicit_project_from_damaged_confirmations() 
             &offer.enrollment_id,
             &offer.matching_code,
             key,
+            read_key,
             now,
         )
         .unwrap();
@@ -83,7 +85,15 @@ async fn desktop_recovers_only_an_explicit_project_from_damaged_confirmations() 
         groups: vec!["read".into()],
     };
     let grant = authority
-        .approve(&phone.device_id, &offer.enrollment_id, key, scope, &[], now)
+        .approve(
+            &phone.device_id,
+            &offer.enrollment_id,
+            key,
+            read_key,
+            scope,
+            &[],
+            now,
+        )
         .unwrap();
     let offer = pairing
         .issue("https://localhost:7391", &identity, 1_000, 10_000)
@@ -100,13 +110,21 @@ async fn desktop_recovers_only_an_explicit_project_from_damaged_confirmations() 
     for device in [&other.device_id, &retired.device_id, &untouched.device_id] {
         let offer = authority.start(device, now, 1_000).unwrap();
         authority
-            .submit(device, &offer.enrollment_id, &offer.matching_code, key, now)
+            .submit(
+                device,
+                &offer.enrollment_id,
+                &offer.matching_code,
+                key,
+                read_key,
+                now,
+            )
             .unwrap();
         authority
             .approve(
                 device,
                 &offer.enrollment_id,
                 key,
+                read_key,
                 grant.scope.clone(),
                 &grant.project_root_ids,
                 now,
@@ -378,6 +396,7 @@ fn forget_revokes_pairing_when_grant_persistence_is_uncertain() {
     ))
     .unwrap();
     let key = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+    let read_key = fixture["keys"]["read"]["sec1"].as_str().unwrap();
     let now = Instant::now();
     let offer = service
         .authority
@@ -390,6 +409,7 @@ fn forget_revokes_pairing_when_grant_persistence_is_uncertain() {
             &offer.enrollment_id,
             &offer.matching_code,
             key,
+            read_key,
             now,
         )
         .unwrap();
@@ -399,6 +419,7 @@ fn forget_revokes_pairing_when_grant_persistence_is_uncertain() {
             &phone.device_id,
             &offer.enrollment_id,
             key,
+            read_key,
             Scope {
                 projects: vec![root.path().to_str().unwrap().into()],
                 agents: vec!["codex".into()],

@@ -38,7 +38,7 @@ impl Authority {
             let grant = state.grants.get(&permit.device).cloned().ok_or(Refusal::Revoked)?;
             grant.require_approved_scope()?;
             if grant.grant_id != permit.grant_id || grant.grant_revision != request.grant_revision ||
-                grant.enrolled_key != frame.grant.enrolled_key || grant.receiver_identity != self.receiver_identity {
+                grant.enrolled_key != frame.grant.enrolled_key || grant.read_key != frame.grant.read_key || grant.receiver_identity != self.receiver_identity {
                 return Err(Refusal::Revoked);
             }
             if !grant.scope.groups.iter().any(|group| group == "read") { return Err(Refusal::OutOfScope); }
