@@ -126,7 +126,8 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
                 localLoadAttempted = true
                 offline.schedulePinRefresh()
                 activity.render(message, preserveStatus = message == null)
-                if (result.drafts != null) {
+                val restoredLocal = activity.restoreLocalPosition()
+                if (result.drafts != null && !restoredLocal) {
                     if (offline.showingOffline && offline.selectedOffline != null && offline.visibleOfflinePage != null) {
                         offline.displayOfflinePage(requireNotNull(offline.selectedOffline), requireNotNull(offline.visibleOfflinePage))
                     }
@@ -136,7 +137,7 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
                     }
                     if (authority.period?.isActive(SystemClock.elapsedRealtime()) == true) reconciliation.scheduleReconciliation(0)
                     voice.resumeVoiceJobs()
-                } else if (needDrafts && activity.draftKeyStore.hasProvenDraftKeyLoss()) confirmLostDraftKey()
+                } else if (result.drafts == null && needDrafts && activity.draftKeyStore.hasProvenDraftKeyLoss()) confirmLostDraftKey()
             }
         }
     }

@@ -467,22 +467,61 @@ class PhoneOfflineScreenTest {
     }
 
     @Test
-    fun lockFencesLateSaveAndRetainsTheLastSavedDraft() {
+    fun screenOffSealsQueuedAndNewerDraftEditsAndReopensTheSameCopy() {
         openCopy()
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
         input.setText("saved before lock")
         drain()
-        input.setText("late unsaved edit")
-        val queued = ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicReference<PhoneDraft?>>(activity.composer, "pendingDraftSave")
-        assertNotNull(queued.get())
+        input.setText("queued edit")
+        button(R.string.phone_draft_add_context).performClick()
+        input.setText("latest typed edit")
+        val local = requireNotNull(activity.composer.draftKey)
+        val keyguard = shadowOf(activity.getSystemService(KeyguardManager::class.java))
+        keyguard.setIsDeviceLocked(true)
         activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
         shadowOf(Looper.getMainLooper()).idle()
-        assertNull(queued.get())
+        assertEquals("", input.text.toString())
+        assertFalse(contains("protected offline text"))
+        assertNull(activity.composer.draftKey)
+        assertNull(activity.offline.offlineKey)
+        assertNull(activity.offline.visibleOfflinePage)
+        assertNull(local.key())
         drain()
-        assertFalse(contains("late unsaved edit"))
+        assertFalse(contains("latest typed edit"))
         val saved = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
             .list(SecretKeySpec(OfflineScreenFixture.material, "AES")).drafts.single()
-        assertEquals("saved before lock", saved.text)
+        assertEquals("latest typed edit", saved.text)
+        assertEquals(1, saved.context.size)
+
+        controller.pause()
+        keyguard.setIsDeviceLocked(false)
+        controller.resume()
+        drain()
+        assertTrue(contains("protected offline text"))
+        assertEquals("latest typed edit", input.text.toString())
+        assertTrue(input.isShown && input.isEnabled)
+    }
+
+    @Test
+    fun userPresentRestoresDetachedDraftAfterScreenOffWhileStillResumed() {
+        openCopy()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        input.setText("detached draft")
+        drain()
+        button(R.string.phone_draft_list).performClick()
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.text.toString().contains("saved session") }.performClick()
+        input.setText("latest detached draft")
+        // The screen-off event itself is a fence even if the device-state query lags it.
+        activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
+        drain()
+        assertEquals("", input.text.toString())
+        assertFalse(contains("latest detached draft"))
+        activity.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT).setPackage(activity.packageName))
+        drain()
+        assertEquals("latest detached draft", input.text.toString())
+        assertTrue(input.isShown && input.isEnabled)
+        assertTrue(contains(activity.getString(R.string.phone_draft_detached)))
     }
 
     @Test
@@ -551,10 +590,14 @@ class PhoneOfflineScreenTest {
         val pending = ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicReference<PhoneDraft?>>(activity.composer, "pendingDraftSave")
         executor.runQueued()
         assertNotNull(pending.get())
+        val record = File(activity.filesDir, "phone-drafts-v1").listFiles().orEmpty().single { it.name.endsWith(".draft") }
+        val exactRevision = record.readBytes().toList()
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
         shadowOf(Looper.getMainLooper()).idle()
         assertNull(pending.get())
         assertEquals("", input.text.toString())
+        drain()
+        assertEquals(exactRevision, record.readBytes().toList())
     }
 
 }

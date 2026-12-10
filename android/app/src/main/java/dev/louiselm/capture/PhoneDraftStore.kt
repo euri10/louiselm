@@ -25,8 +25,15 @@ internal data class PhoneDraftListing(val drafts: List<PhoneDraft>, val damaged:
 internal enum class PhoneDraftSave { SAVED, BYTE_LIMIT, COUNT_LIMIT, DAMAGED, CANCELLED, INVALID, CONFLICT }
 internal enum class PhoneDraftSettlement { CONSUMED, MISSING, DIFFERENT, CANCELLED }
 
-/** Separate encrypted phone work. Call on a background thread with the device-unlocked draft key. */
+/** No draft text or decrypting key crosses the screen-lock write boundary. */
+internal data class PhoneSealedDraft(val id: String, val keyId: String, val ciphertext: ByteArray)
+
+/** Separate encrypted phone work. Call filesystem operations on a background thread. */
 internal class PhoneDraftStore(private val root: File) {
+    // Only accessed inside locked(). A lock-time write may replace bytes we have already
+    // authenticated, never an unreadable or externally changed record.
+    private val authenticatedRevisions = mutableMapOf<String, Pair<String, String>>()
+
     fun id(source: PhoneOfflineSource): String {
         validateSource(source)
         val identity = "draft:${source.receiver}:${source.target.controllerId}:${source.target.subjectId}"
@@ -84,9 +91,7 @@ internal class PhoneDraftStore(private val root: File) {
     private fun save(draft: PhoneDraft, key: SecretKey, onlyIfAbsentOrSame: Boolean, expectedRevision: String?, mayCommit: () -> Boolean): PhoneDraftSave {
         val id = id(draft.source)
         if (!validText(draft.text)) return PhoneDraftSave.INVALID
-        if (draft.text.toByteArray(Charsets.UTF_8).size > MAX_DRAFT_BYTES || draft.context.size > MAX_SELECTIONS) return PhoneDraftSave.BYTE_LIMIT
-        val encoded = encode(draft) ?: return PhoneDraftSave.BYTE_LIMIT
-        if (encoded.size > MAX_DRAFT_BYTES - OVERHEAD) return PhoneDraftSave.BYTE_LIMIT
+        val encoded = encodeWithinLimit(draft) ?: return PhoneDraftSave.BYTE_LIMIT
         val encrypted = encrypt(encoded, id, key)
         return locked {
             if (!mayCommit()) return@locked PhoneDraftSave.CANCELLED
@@ -103,26 +108,60 @@ internal class PhoneDraftStore(private val root: File) {
                     return@locked PhoneDraftSave.CONFLICT
                 }
                 if (onlyIfAbsentOrSame) return@locked if (old == draft) PhoneDraftSave.SAVED else PhoneDraftSave.CONFLICT
-            } else {
-                if (expectedRevision != null) return@locked PhoneDraftSave.CONFLICT
-                if (files.size >= MAX_DRAFTS) return@locked PhoneDraftSave.COUNT_LIMIT
-            }
-            val used = files.sumOf { it.length() }
-            if (used - (existing?.length() ?: 0L) + encrypted.size > MAX_TOTAL_BYTES) return@locked PhoneDraftSave.BYTE_LIMIT
-            val temporary = File.createTempFile(".draft-", ".tmp", root)
-            try {
-                FileOutputStream(temporary).use { it.write(encrypted); it.fd.sync() }
-                if (!mayCommit()) return@locked PhoneDraftSave.CANCELLED
-                Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                PhoneDraftSave.SAVED
-            } finally {
-                // Temporary files contain only authenticated ciphertext.
-                if (temporary.exists()) temporary.delete()
-            }
+            } else if (expectedRevision != null) return@locked PhoneDraftSave.CONFLICT
+            publish(PhoneSealedDraft(id, keyId(key), encrypted), files, existing, mayCommit)
+        }
+    }
+
+    /** Seal an already-authored composer snapshot without touching disk. */
+    fun sealComposerDraft(draft: PhoneDraft, key: SecretKey): PhoneSealedDraft? {
+        if (!validText(draft.text)) return null
+        val id = id(draft.source)
+        val encoded = encodeWithinLimit(draft) ?: return null
+        return try {
+            PhoneSealedDraft(id, keyId(key), encrypt(encoded, id, key))
+        } finally {
+            encoded.fill(0)
+        }
+    }
+
+    /** Finish a sealed screen-lock save on the executor, without reopening a local key. */
+    fun saveSealed(draft: PhoneSealedDraft): PhoneDraftSave = locked {
+        phoneControlHex(draft.id, 32)
+        phoneControlHex(draft.keyId, 32)
+        if (draft.ciphertext.size !in OVERHEAD..MAX_DRAFT_BYTES) return@locked PhoneDraftSave.INVALID
+        val files = records()
+        if (!keyMatches(draft.keyId, files.isEmpty())) return@locked PhoneDraftSave.DAMAGED
+        val existing = files.firstOrNull { it.name == "${draft.id}.draft" }
+        val known = authenticatedRevisions[draft.id]
+        if (existing == null) {
+            if (known != null) return@locked PhoneDraftSave.CONFLICT
+        } else if (known != (draft.keyId to ciphertextRevision(readCiphertext(existing)))) {
+            return@locked PhoneDraftSave.DAMAGED
+        }
+        publish(draft, files, existing) { true }
+    }
+
+    private fun publish(draft: PhoneSealedDraft, files: List<File>, existing: File?, mayCommit: () -> Boolean): PhoneDraftSave {
+        if (existing == null && files.size >= MAX_DRAFTS) return PhoneDraftSave.COUNT_LIMIT
+        val used = files.sumOf { it.length() }
+        if (used - (existing?.length() ?: 0L) + draft.ciphertext.size > MAX_TOTAL_BYTES) return PhoneDraftSave.BYTE_LIMIT
+        val temporary = File.createTempFile(".draft-", ".tmp", root)
+        try {
+            FileOutputStream(temporary).use { it.write(draft.ciphertext); it.fd.sync() }
+            if (!mayCommit()) return PhoneDraftSave.CANCELLED
+            Files.move(temporary.toPath(), File(root, "${draft.id}.draft").toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            authenticatedRevisions[draft.id] = draft.keyId to ciphertextRevision(draft.ciphertext)
+            return PhoneDraftSave.SAVED
+        } finally {
+            // Temporary files contain only authenticated ciphertext.
+            if (temporary.exists()) temporary.delete()
         }
     }
 
     fun list(key: SecretKey): PhoneDraftListing = locked {
+        authenticatedRevisions.clear()
         val drafts = mutableListOf<PhoneDraft>()
         val damaged = mutableListOf<String>()
         val files = records()
@@ -145,6 +184,7 @@ internal class PhoneDraftStore(private val root: File) {
         read(file, key)
         if (!mayCommit()) return@locked false
         if (!file.delete()) throw IOException("draft could not be discarded")
+        authenticatedRevisions.remove(file.name.removeSuffix(".draft"))
         true
     }
 
@@ -170,6 +210,7 @@ internal class PhoneDraftStore(private val root: File) {
         }
         if (!mayCommit()) return@locked PhoneDraftSettlement.CANCELLED
         if (!file.delete()) throw IOException("draft could not be consumed")
+        authenticatedRevisions.remove(submitted.id)
         // The pending identity may be retired only after this deletion survives a crash.
         syncPendingDirectory(root)
         PhoneDraftSettlement.CONSUMED
@@ -184,6 +225,7 @@ internal class PhoneDraftStore(private val root: File) {
 
     /** Caller has proved key loss and obtained explicit confirmation. Fence old data keys before deletion. */
     fun resetLost() = locked {
+        authenticatedRevisions.clear()
         writeKeyMarker("retired")
         for (file in records()) {
             if (Files.isSymbolicLink(file.toPath()) || !file.isFile || !file.delete()) throw IOException("draft deletion failed")
@@ -191,15 +233,17 @@ internal class PhoneDraftStore(private val root: File) {
         syncPendingDirectory(root)
     }
 
-    private fun keyMatches(key: SecretKey, allowInitial: Boolean): Boolean {
+    private fun keyMatches(key: SecretKey, allowInitial: Boolean): Boolean = keyMatches(keyId(key), allowInitial)
+
+    private fun keyMatches(keyId: String, allowInitial: Boolean): Boolean {
         val marker = File(root, ".key-id")
         if (Files.isSymbolicLink(marker.toPath())) throw IOException("invalid draft key marker")
         if (!marker.exists()) {
             if (!allowInitial) return false
-            writeKeyMarker(keyId(key))
+            writeKeyMarker(keyId)
         }
         if (marker.length() !in 1..64) throw IOException("invalid draft key marker")
-        return marker.readText(Charsets.US_ASCII) == keyId(key)
+        return marker.readText(Charsets.US_ASCII) == keyId
     }
 
     private fun keyId(key: SecretKey): String {
@@ -228,8 +272,12 @@ internal class PhoneDraftStore(private val root: File) {
         cipher.updateAAD(id.toByteArray(Charsets.US_ASCII))
         val draft = decode(cipher.doFinal(encrypted, NONCE_BYTES, encrypted.size - NONCE_BYTES))
         if (id(draft.source) != id) throw IOException("draft identity changed")
+        authenticatedRevisions[id] = keyId(key) to ciphertextRevision(encrypted)
         return draft
     }
+
+    private fun ciphertextRevision(bytes: ByteArray): String =
+        phoneControlHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     private fun readCiphertext(file: File): ByteArray {
         val size = file.length()
@@ -265,6 +313,11 @@ internal class PhoneDraftStore(private val root: File) {
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce))
         cipher.updateAAD(id.toByteArray(Charsets.US_ASCII))
         return nonce + cipher.doFinal(bytes)
+    }
+
+    private fun encodeWithinLimit(draft: PhoneDraft): ByteArray? {
+        if (draft.text.toByteArray(Charsets.UTF_8).size > MAX_DRAFT_BYTES || draft.context.size > MAX_SELECTIONS) return null
+        return encode(draft)?.takeIf { it.size <= MAX_DRAFT_BYTES - OVERHEAD }
     }
 
     private fun encode(draft: PhoneDraft): ByteArray? {

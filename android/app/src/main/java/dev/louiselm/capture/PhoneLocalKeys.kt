@@ -40,6 +40,26 @@ internal class PhoneLocalKey(context: Context, material: ByteArray) {
         material?.let { SecretKeySpec(it, "AES") }
     } else null
 
+    /**
+     * Finish sealing typed work at the lock boundary using only the already-open material.
+     * This does no I/O, returns only ciphertext, cannot reopen the key, and always closes it.
+     * It also works if Android has already reported the device locked at broadcast delivery.
+     */
+    @Synchronized
+    fun sealDraftsAndClose(store: PhoneDraftStore, drafts: List<PhoneDraft>): List<PhoneSealedDraft?> {
+        try {
+            val key = material?.let { SecretKeySpec(it, "AES") } ?: return List(drafts.size) { null }
+            return drafts.map { draft ->
+                when (val sealed = offlineResult { PhoneControlResult.Value(store.sealComposerDraft(draft, key)) }) {
+                    is PhoneControlResult.Value -> sealed.value
+                    is PhoneControlResult.Failure -> null
+                }
+            }
+        } finally {
+            close()
+        }
+    }
+
     @Synchronized
     fun close() {
         material?.fill(0)

@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.isVisible
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -51,6 +52,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private var draftsDamaged = false
     var showingDrafts = false
     private var selectedDraft: PhoneOfflineSource? = null
+    private data class LockedDraft(val identity: Pair<String, PhoneControlTarget>?)
+    private var lockedDraft: LockedDraft? = null
+    val awaitingUnlock: Boolean get() = lockedDraft != null
     var destinationDraft: PhoneOfflineSource? = null
     private val drafts = mutableMapOf<Pair<String, PhoneControlTarget>, String>()
     private var draftTarget: PhoneControlTarget? = null
@@ -68,6 +72,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private val draftMutation = AtomicLong()
     private var savingDraft = false
     private var pendingDraftSave: AtomicReference<PhoneDraft?>? = null
+    private var pendingDraftPublished: AtomicBoolean? = null
+    @Volatile private var screenOffSaveFailed = false
     private var discardingDraft: Pair<String, PhoneControlTarget>? = null
     private var draftSaveNotice: Int? = null
     private var sendNotice: Int? = null
@@ -269,7 +275,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftContextView.visibility = if (showComposer) View.VISIBLE else View.GONE
         draftDiscardButton.visibility = if (showComposer && draftReceiver != null && draftTarget != null && (draftReceiver to draftTarget) in drafts) View.VISIBLE else View.GONE
         draftDiscardButton.isEnabled = !activity.busy && !voice.recording && !voice.voicePreparing && !voice.voiceSaving
-        draftDestinationButton.visibility = if (showComposer && showingDrafts && selectedDraft != null && unlocked) View.VISIBLE else View.GONE
+        draftDestinationButton.visibility = if (showComposer && showingDrafts && selectedDraft != null && (unlocked || activity.canOpenSessions())) View.VISIBLE else View.GONE
         draftDestinationButton.isEnabled = !activity.busy && saved && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null
         renderDraftContext()
         val related = relatedPendingActions()
@@ -336,6 +342,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftsDamaged = data.listing.damaged.isNotEmpty()
         draftTarget = null
         draftReceiver = null
+        if (screenOffSaveFailed) {
+            draftSaveNotice = R.string.phone_draft_save_failed
+            screenOffSaveFailed = false
+        }
     }
 
     private fun queueDraftSave(key: Pair<String, PhoneControlTarget>) {
@@ -352,8 +362,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val item = dirtyDrafts.entries.first()
         val key = item.key
         val request = AtomicReference<PhoneDraft?>(item.value)
+        val published = AtomicBoolean()
         dirtyDrafts.remove(key)
         pendingDraftSave = request
+        pendingDraftPublished = published
         savingDraft = true
         val token = draftGeneration.get()
         activity.networkExecutor.execute {
@@ -364,13 +376,14 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     draftGeneration.get() == token && current.isAvailable()
                 })
             }
+            published.set(result is PhoneControlResult.Value && result.value == PhoneDraftSave.SAVED)
             activity.runOnUiThread {
                 if (draftGeneration.get() != token || draftKey !== current || activity.isDestroyed || activity.isFinishing) {
                     request.set(null)
                     return@runOnUiThread
                 }
                 if (!activity.deviceUsable()) {
-                    activity.lockWorkspace()
+                    activity.suspendScreen()
                     return@runOnUiThread
                 }
                 if (!current.isAvailable()) {
@@ -379,6 +392,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 }
                 val completed = request.getAndSet(null) ?: return@runOnUiThread
                 pendingDraftSave = null
+                pendingDraftPublished = null
                 savingDraft = false
                 draftSaveNotice = if (result is PhoneControlResult.Value && result.value == PhoneDraftSave.SAVED) {
                     savedDrafts[key] = completed
@@ -406,6 +420,67 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 if (activity.foreground) activity.render()
             }
         }
+    }
+
+    /**
+     * Seal the latest edit for each dirty composer before clearing its views and local key.
+     * The shared executor publishes only ciphertext, in front of any subsequent unlock/load.
+     */
+    fun saveBeforeScreenOff() {
+        val current = draftKey ?: return
+        draftGeneration.incrementAndGet()
+        draftMutation.incrementAndGet()
+        val inFlight = pendingDraftSave?.get()
+        val inFlightKey = inFlight?.source?.let { it.receiver to it.target }
+        val published = pendingDraftPublished
+        val unsaved = linkedMapOf<Pair<String, PhoneControlTarget>, PhoneDraft>()
+        if (inFlight != null && inFlightKey != null) unsaved[inFlightKey] = inFlight
+        for ((key, text) in drafts) {
+            val source = draftSources[key] ?: continue
+            val snapshot = PhoneDraft(source, text, draftContexts[key].orEmpty())
+            if (snapshot != savedDrafts[key]) unsaved[key] = snapshot
+        }
+        unsaved.putAll(dirtyDrafts)
+        discardingDraft?.let(unsaved::remove)
+        val onlyInFlight = inFlightKey != null && inFlightKey !in dirtyDrafts && unsaved[inFlightKey] == inFlight
+        val snapshots = unsaved.values.toList()
+        val writes = current.sealDraftsAndClose(activity.draftStore, snapshots)
+        // Never capture snapshots or the key in the executor: all of the queued data is sealed.
+        val skipIndex = if (onlyInFlight) unsaved.keys.indexOf(inFlightKey) else -1
+        if (writes.isEmpty()) return
+        activity.networkExecutor.execute {
+            for ((index, write) in writes.withIndex()) {
+                if (index == skipIndex && published?.get() == true) continue
+                val result = if (write == null) null else offlineResult {
+                    PhoneControlResult.Value(activity.draftStore.saveSealed(write))
+                }
+                if (result !is PhoneControlResult.Value || result.value != PhoneDraftSave.SAVED) screenOffSaveFailed = true
+            }
+        }
+    }
+
+    fun rememberForUnlock() {
+        if (showingDrafts && lockedDraft == null) {
+            lockedDraft = LockedDraft(selectedDraft?.let { it.receiver to it.target })
+        }
+    }
+
+    fun forgetUnlockPosition() {
+        lockedDraft = null
+    }
+
+    fun restoreAfterUnlock() {
+        val position = lockedDraft ?: return
+        if (!activity.foreground || !activity.deviceUsable() || !draftsReady) return
+        forgetUnlockPosition()
+        showDrafts()
+        val source = position.identity?.let(draftSources::get)
+        if (source != null) {
+            selectedDraft = source
+            activity.conversation.removeAllViews()
+            activity.render()
+        }
+        activity.restoreScrollAfterLayout()
     }
 
     private fun showDrafts() {
@@ -570,6 +645,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         savingDraft = false
         pendingDraftSave?.set(null)
         pendingDraftSave = null
+        pendingDraftPublished = null
         discardingDraft = null
         dirtyDrafts.clear()
         drafts.clear()

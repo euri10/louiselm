@@ -73,6 +73,28 @@ class PhoneDraftStoreTest {
         assertTrue(oldFile.exists())
         assertEquals(listOf(another), store.list(key).drafts)
     }
+
+    @Test fun sealedScreenOffWritesCannotOverwriteUnverifiedOrRetiredCiphertext() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val original = PhoneDraft(source, "saved", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
+        val newer = original.copy(text = "typed just before locking")
+        val sealed = requireNotNull(store.sealComposerDraft(newer, key))
+        assertFalse(sealed.ciphertext.toString(Charsets.ISO_8859_1).contains(newer.text))
+        val other = PhoneDraftStore(root)
+        val changed = original.copy(text = "newer durable edit")
+        assertEquals(PhoneDraftSave.SAVED, other.save(changed, key) { true })
+        assertEquals(PhoneDraftSave.DAMAGED, store.saveSealed(sealed))
+        assertEquals(listOf(changed), other.list(key).drafts)
+        // A fresh authenticated listing permits replacing that exact record.
+        assertEquals(listOf(changed), store.list(key).drafts)
+        assertEquals(PhoneDraftSave.SAVED, store.saveSealed(sealed))
+        assertEquals(listOf(newer), other.list(key).drafts)
+        other.resetLost()
+        assertEquals(PhoneDraftSave.DAMAGED, store.saveSealed(sealed))
+        assertTrue(other.list(key).drafts.isEmpty())
+    }
     @Test fun exactDraftAndTotalByteLimitsKeepAllSavedRecords() {
         val root = temporary.newFolder()
         val store = PhoneDraftStore(root)

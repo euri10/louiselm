@@ -6,6 +6,7 @@ import android.widget.Button
 import android.widget.TextView
 
 private data class PhoneTargetRead(val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?)
+private data class PhoneLockedHistory(val oldest: Long?)
 
 private const val HISTORY_WINDOW = 500
 private const val REFRESH_INTERVAL_MS = 5_000L
@@ -35,6 +36,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     var newerOmitted = false
     var historyChanged = false
     var browsePage: PhoneBrowsePage? = null
+    private var lockedHistory: PhoneLockedHistory? = null
+    val restoringHistory: Boolean get() = lockedHistory != null
     private val refreshPoll = Runnable {
         if (activity.foreground && sessionSelection.showingSelection && authority.period != null) {
             if (activity.busy) scheduleRefresh()
@@ -54,12 +57,24 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         clearOpenedPages()
     }
 
+    fun rememberHistoryForUnlock() {
+        if (lockedHistory != null || target == null || offline.showingOffline || composer.showingDrafts ||
+            actionHistory.showingActionHistory || runReview.showingRuns || runReview.showingPrepared ||
+            voice.showingVoice || sessionSelection.showingSelection) return
+        lockedHistory = PhoneLockedHistory(sessionPage?.entries?.firstOrNull()?.seq)
+    }
+
+    fun forgetHistoryPosition() {
+        lockedHistory = null
+    }
+
     fun clearPageHistory() {
         sessionPage = null
         clearOpenedPages()
     }
 
     fun clearBrowseForReview() {
+        forgetHistoryPosition()
         target = null
         selectedSource = null
         openedPages = emptyList()
@@ -68,6 +83,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun selectTarget(selected: PhoneControlTarget, source: PhoneOfflineSource?) {
+        forgetHistoryPosition()
         target = selected
         selectedSource = source
         openedPages = emptyList()
@@ -78,6 +94,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun selectCreatedTarget(selected: PhoneControlTarget, source: PhoneOfflineSource) {
+        forgetHistoryPosition()
         target = selected
         selectedSource = source
         sessionPage = null
@@ -134,6 +151,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun showSessions(forDraft: PhoneOfflineSource? = null) {
+        forgetHistoryPosition()
         composer.destinationDraft = forDraft
         sessionSelection.clearSelection()
         voice.stopVoicePlayback()
@@ -155,7 +173,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         newerOmitted = false
         historyChanged = false
         activity.conversation.removeAllViews()
-        readSessions()
+        if (authority.period == null) authority.openReadIfNeeded() else readSessions()
     }
 
     fun readSessions(cursor: PhoneBrowseCursor? = null, interaction: Boolean = true) {
@@ -219,7 +237,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
     }
 
-    fun readTarget(older: Boolean = false, interaction: Boolean = true) {
+    fun readTarget(older: Boolean = false, interaction: Boolean = !restoringHistory) {
         val current = authority.period ?: return
         val requested = target ?: return
         val linked = runReview.linkedRunSession
@@ -237,6 +255,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val openedAt = sessionOpenedAtMs
         val priorPages = openedPages
         val previous = sessionPage
+        val restoring = lockedHistory
         val before = if (older) previous?.nextBefore ?: 0 else 0
         val rebuild = !older && !interaction && !historyChanged
         val hadGap = historyChanged
@@ -262,10 +281,14 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             when (val first = read(before, if (older) previous?.revision ?: 0 else 0, 50, interaction)) {
                 is PhoneControlResult.Failure -> first
                 is PhoneControlResult.Value -> {
-                    val refresh = if (rebuild) reconcilePhoneSessionPages(first.value, previous, HISTORY_WINDOW,
-                        { cursor, revision, limit -> read(cursor, revision, limit, false) },
-                        { read(0, 0, 50, false) })
-                    else PhoneControlResult.Value(PhoneSessionRefresh(first.value, !interaction && hadGap))
+                    val olderRead = { cursor: Long, revision: Long, limit: Int -> read(cursor, revision, limit, false) }
+                    val freshRead = { read(0, 0, 50, false) }
+                    val refresh = when {
+                        restoring != null && !older && !interaction ->
+                            rebuildPhoneSessionRange(first.value, restoring.oldest, HISTORY_WINDOW, olderRead, freshRead)
+                        rebuild -> reconcilePhoneSessionPages(first.value, previous, HISTORY_WINDOW, olderRead, freshRead)
+                        else -> PhoneControlResult.Value(PhoneSessionRefresh(first.value, !interaction && hadGap))
+                    }
                     when (refresh) {
                         is PhoneControlResult.Failure -> refresh
                         is PhoneControlResult.Value -> {
@@ -372,6 +395,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             activity.render(result.saveMessage)
             activity.conversation.visibility = View.VISIBLE
             if (!unchanged) displayPage(requireNotNull(sessionPage))
+            if (restoring != null && lockedHistory === restoring) {
+                lockedHistory = null
+                activity.restoreScrollAfterLayout()
+            }
             stopControls.maybeDispatchReplacement(page)
             scheduleRefresh()
         }
@@ -399,7 +426,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     fun scheduleRefresh() {
         activity.handler.removeCallbacks(refreshPoll)
-        if (activity.foreground && authority.period?.isActive(SystemClock.elapsedRealtime()) == true && (target != null || sessionSelection.showingSelection)) {
+        if (activity.foreground && activity.deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true && (target != null || sessionSelection.showingSelection)) {
             activity.handler.postDelayed(refreshPoll, REFRESH_INTERVAL_MS)
         }
     }

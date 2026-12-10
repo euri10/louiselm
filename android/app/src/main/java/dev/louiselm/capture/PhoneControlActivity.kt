@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnNextLayout
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -72,6 +73,11 @@ class PhoneControlActivity : Activity() {
     private lateinit var moreSessionsButton: Button
     private lateinit var olderButton: Button
     internal lateinit var conversation: LinearLayout
+    private lateinit var scroll: ScrollView
+    @Volatile private var screenSuspended = false
+    private class ScrollPosition(val offset: Int)
+    private var lockedScroll: ScrollPosition? = null
+    private var pausedScroll: Int? = null
     private var pendingNetworkAction: (() -> Unit)? = null
     internal var busy = false
     @Volatile internal var foreground = false
@@ -79,9 +85,15 @@ class PhoneControlActivity : Activity() {
     internal var sendReview: AlertDialog? = null
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF || intent?.action == PHONE_OFFLINE_REVOKED) {
-                lockWorkspace(reopenLocal = intent.action == PHONE_OFFLINE_REVOKED)
-                if (intent.action == PHONE_OFFLINE_REVOKED) render(R.string.phone_revoked)
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> suspendScreen()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    if (foreground && screenSuspended && phoneLocalDeviceUsable(this@PhoneControlActivity)) resumeScreen()
+                }
+                PHONE_OFFLINE_REVOKED -> {
+                    lockWorkspace()
+                    render(R.string.phone_revoked)
+                }
             }
         }
     }
@@ -116,6 +128,7 @@ class PhoneControlActivity : Activity() {
         draftKeyStore = PhoneLocalKeyStore(applicationContext, draftRoot, "phone-draft-key-v1", draft = true)
         voiceStore = PhoneVoiceStore(applicationContext)
         val page = contentView()
+        scroll = page
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(page) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -123,7 +136,11 @@ class PhoneControlActivity : Activity() {
             insets
         }
         setContentView(page)
-        val lockEvents = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(PHONE_OFFLINE_REVOKED) }
+        val lockEvents = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(PHONE_OFFLINE_REVOKED)
+        }
         ContextCompat.registerReceiver(this, screenOff, lockEvents, ContextCompat.RECEIVER_NOT_EXPORTED)
         authority.initializeStatus()
     }
@@ -131,11 +148,45 @@ class PhoneControlActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
-        if (!deviceUsable()) {
-            lockWorkspace()
+        if (!phoneLocalDeviceUsable(this)) {
+            suspendScreen()
             return
         }
+        if (screenSuspended) {
+            resumeScreen()
+            return
+        }
+        resumeWorkspace()
+    }
+
+    private fun resumeScreen() {
+        screenSuspended = false
+        pausedScroll = null
         if (!localData.localLoadAttempted) localData.openLocalData()
+        if (offline.awaitingUnlock || composer.awaitingUnlock) {
+            restoreLocalPosition()
+            return
+        }
+        // Status initialization itself might have been fenced by screen-off.
+        authority.initializeStatus()
+    }
+
+    internal fun restoreLocalPosition(): Boolean {
+        if (offline.awaitingUnlock) {
+            offline.restoreAfterUnlock()
+            return true
+        }
+        if (composer.awaitingUnlock) {
+            composer.restoreAfterUnlock()
+            return true
+        }
+        return false
+    }
+
+    private fun resumeWorkspace() {
+        pausedScroll = null
+        if (!localData.localLoadAttempted) localData.openLocalData()
+        if (restoreLocalPosition()) return
         offline.schedulePinRefresh()
         if (voice.showingVoice) {
             if (voice.showingVoiceArchive && authority.period?.isActive(SystemClock.elapsedRealtime()) == true && composer.draftKey?.isAvailable() == true) voiceArchive.showVoiceArchive()
@@ -189,6 +240,7 @@ class PhoneControlActivity : Activity() {
     }
 
     override fun onPause() {
+        if (!screenSuspended) pausedScroll = scroll.scrollY
         attention.removeAttentionDrawListener()
         dismissReview()
         voice.stopVoicePlayback()
@@ -347,9 +399,9 @@ class PhoneControlActivity : Activity() {
     }
 
     internal fun render(message: Int? = null, preserveStatus: Boolean = false) {
-        composer.selectDraft()
+        if (deviceUsable()) composer.selectDraft()
         authority.renderAuthorityStatus(message, preserveStatus)
-        val unlocked = authority.period?.isActive(SystemClock.elapsedRealtime()) == true
+        val unlocked = deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true
         val offlineAvailable = offline.offlineKey?.isAvailable() == true
         val draftAvailable = composer.draftKey?.isAvailable() == true && composer.draftsReady
         localData.renderRetry(offlineAvailable, draftAvailable)
@@ -368,7 +420,8 @@ class PhoneControlActivity : Activity() {
         voice.renderVoiceControls(unlocked, draftAvailable, showComposer)
         offline.renderOfflineControls(unlocked, offlineAvailable)
         authority.renderLockControl(unlocked)
-        sessionsButton.visibility = if (unlocked && (sessionScreen.target != null || sessionSelection.showingSelection ||
+        val returnFromLocal = canOpenSessions() && (offline.showingOffline || composer.showingDrafts)
+        sessionsButton.visibility = if (returnFromLocal || unlocked && (sessionScreen.target != null || sessionSelection.showingSelection ||
                 actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts ||
                 runReview.showingPrepared || runReview.showingRuns)) View.VISIBLE else View.GONE
         sessionsButton.isEnabled = !busy
@@ -389,7 +442,9 @@ class PhoneControlActivity : Activity() {
 
     internal fun active(token: Long): Boolean = generation.get() == token && !isDestroyed && !isFinishing && deviceUsable()
 
-    internal fun deviceUsable(): Boolean = phoneLocalDeviceUsable(this)
+    internal fun deviceUsable(): Boolean = !screenSuspended && phoneLocalDeviceUsable(this)
+
+    internal fun canOpenSessions(): Boolean = deviceUsable() && authority.currentStatus is PhoneControlStatus.Granted
 
     internal fun withNetwork(action: () -> Unit) {
         if (hasReceiverNetworkAccess(this)) {
@@ -479,7 +534,32 @@ class PhoneControlActivity : Activity() {
         })
     }
 
-    internal fun lockWorkspace(reopenLocal: Boolean = true) {
+    /** Clear presentation immediately, independently of when Android reports the keyguard locked. */
+    internal fun suspendScreen() {
+        if (screenSuspended) return
+        screenSuspended = true
+        generation.incrementAndGet()
+        sessionScreen.rememberHistoryForUnlock()
+        offline.rememberForUnlock()
+        composer.rememberForUnlock()
+        if (lockedScroll == null && (sessionScreen.restoringHistory || offline.awaitingUnlock || composer.awaitingUnlock)) {
+            lockedScroll = ScrollPosition(pausedScroll ?: scroll.scrollY)
+        }
+        composer.saveBeforeScreenOff()
+        lockWorkspace(reopenLocal = false, screenOff = true)
+    }
+
+    internal fun restoreScrollAfterLayout() {
+        val position = lockedScroll ?: return
+        scroll.doOnNextLayout {
+            if (!isDestroyed && foreground && deviceUsable() && lockedScroll === position) {
+                scroll.scrollTo(0, position.offset)
+                lockedScroll = null
+            }
+        }
+    }
+
+    internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false) {
         attention.clearRecordedPage()
         generation.incrementAndGet()
         stopControls.clearReplacement()
@@ -488,16 +568,23 @@ class PhoneControlActivity : Activity() {
         authority.clearAuthority()
         offline.closeOfflineKey()
         composer.clearDrafts()
-        runReview.clearRunSession()
+        if (!screenOff) {
+            lockedScroll = null
+            sessionScreen.forgetHistoryPosition()
+            composer.forgetUnlockPosition()
+            offline.forgetUnlockPosition()
+            runReview.clearRunSession()
+        }
         offline.showingOffline = false
         offline.clearOfflinePage()
         sessionScreen.clearOpenedSource()
         actionHistory.closeHistory()
-        runReview.clearRunsForLock()
+        if (screenOff && runReview.linkedRunSession != null) runReview.clearRuns()
+        else runReview.clearRunsForLock()
         runReview.clearPrepared()
         reconciliation.resetReconciliation()
         sessionScreen.sessionPage = null
-        answers.clearQuestionAndPlanCards()
+        answers.clearCards()
         stopControls.clearStopCard()
         answers.clearNotice()
         settingControls.clearSettingCards()
@@ -506,7 +593,7 @@ class PhoneControlActivity : Activity() {
         sessionScreen.browsePage = null
         sessionSelection.clearSelection()
         conversation.removeAllViews()
-        conversation.visibility = if (foreground) View.VISIBLE else View.GONE
+        conversation.visibility = if (foreground && deviceUsable()) View.VISIBLE else View.GONE
         handler.removeCallbacksAndMessages(null)
         busy = false
         render(R.string.phone_locked)

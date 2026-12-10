@@ -42,6 +42,9 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     var selectedOffline: PhoneOfflineCopy? = null
         private set
     private var offlinePageIndex = 0
+    private data class LockedCopy(val identity: Pair<String, PhoneControlTarget>?, val index: Int)
+    private var lockedCopy: LockedCopy? = null
+    val awaitingUnlock: Boolean get() = lockedCopy != null
     private var pinRefreshIndex = 0
     private val pinRefresh = Runnable { refreshPinnedCopy() }
 
@@ -61,6 +64,21 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     fun clearOfflinePage() {
         selectedOffline = null
         visibleOfflinePage = null
+    }
+
+    fun rememberForUnlock() {
+        if (!showingOffline || lockedCopy != null) return
+        lockedCopy = LockedCopy(selectedOffline?.source?.let { it.receiver to it.target }, offlinePageIndex)
+    }
+
+    fun forgetUnlockPosition() {
+        lockedCopy = null
+    }
+
+    fun restoreAfterUnlock() {
+        val position = lockedCopy ?: return
+        if (!activity.foreground || !activity.deviceUsable() || activity.busy || offlineKey?.isAvailable() != true) return
+        showOfflineCopies(position)
     }
 
     fun addOfflineTool(addTool: (Button, () -> Unit) -> Unit) {
@@ -120,7 +138,8 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         offlineBudgetButton.isEnabled = !activity.busy
     }
 
-    private fun showOfflineCopies() {
+    private fun showOfflineCopies(restore: LockedCopy? = null) {
+        if (restore == null) forgetUnlockPosition()
         sessionSelection.clearSelection()
         val current = offlineKey ?: return
         voice.stopVoicePlayback()
@@ -143,6 +162,15 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground || offlineKey !== current || !current.isAvailable()) return@task
             val (maintenance, listing) = result
+            if (restore != null && lockedCopy === restore) {
+                val copy = listing.copies.firstOrNull { it.source.receiver to it.source.target == restore.identity }
+                if (copy != null) {
+                    selectedOffline = copy
+                    openOfflinePage(restore.index.coerceIn(0, copy.pages - 1), false, restore)
+                    return@task
+                }
+                forgetUnlockPosition()
+            }
             activity.render(if (listing.damaged.isNotEmpty()) R.string.phone_offline_failed else offlineSaveMessage(maintenance))
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
@@ -167,6 +195,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                 })
             }
             activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_unsupported) })
+            if (restore != null) activity.restoreScrollAfterLayout()
         }
     }
 
@@ -189,7 +218,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             }.show()
     }
 
-    private fun openOfflinePage(index: Int, markOpened: Boolean) {
+    private fun openOfflinePage(index: Int, markOpened: Boolean, restore: LockedCopy? = null) {
         val current = offlineKey ?: return
         val copy = selectedOffline ?: return
         if (index !in 0 until copy.pages) return
@@ -209,6 +238,10 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             visibleOfflinePage = page
             activity.render()
             displayOfflinePage(copy, page)
+            if (restore != null && lockedCopy === restore) {
+                forgetUnlockPosition()
+                activity.restoreScrollAfterLayout()
+            }
         }
     }
 

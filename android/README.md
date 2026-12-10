@@ -231,8 +231,10 @@ sends it or bypasses the pending-action check.
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. The composer is visible when a Session is selected; its
 independent local key needs only an unlocked device, including in airplane mode.
-Edits save in the background: wait for saving
-to finish before leaving or locking. A failed save keeps the last saved version
+Edits save in the background. Screen-off encrypts any outstanding composer
+edits before clearing the editor; their ciphertext is saved before the next
+local-data load. Wait for saving to finish before leaving the app.
+A failed save keeps the last saved version
 and reports that the current edit was not saved. A completed native Send removes
 only the exact saved version submitted; later edits remain. Unknown outcomes
 retain the draft and its pending identity. If local cleanup fails, the phone
@@ -353,7 +355,10 @@ Copies use a device-only download key, separate from pairing, phone-control and
 draft keys. Its Keystore wrapping key requires an unlocked device without a
 separate user-authentication requirement. Local access has no idle/absolute
 timer and decrypted presentation is cleared on screen lock or Activity
-destruction. Brief app switching hides protected content; screenshots and
+destruction. Screen-off also drops the local and read keys. Unlocking the phone
+silently reloads the selected Session, offline copy or detached draft and
+restores its scroll position, including loaded conversation history when still
+available. Brief app switching hides protected content; screenshots and
 recording are blocked where the system supports it. Text explicitly copied out
 cannot be recalled. The upgrade discards old-format downloaded copies, including
 pins, and saves them again from current authorized reads.

@@ -21,6 +21,18 @@ internal fun reconcilePhoneSessionPages(
         if (previous.status != newest.status || previous.settings != newest.settings || previous.currentPermission != newest.currentPermission || previous.currentInteractions != newest.currentInteractions || previous.queue != newest.queue || previous.stopTurnId != newest.stopTurnId) return PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
         return PhoneControlResult.Value(PhoneSessionRefresh(newest, false))
     }
+    return rebuildPhoneSessionRange(newest, oldest, window, readOlder, readFresh)
+}
+
+/** Re-read a previous visible range using only its oldest sequence, never a retained page. */
+internal fun rebuildPhoneSessionRange(
+    newest: PhoneControlReply.SessionPage,
+    oldest: Long?,
+    window: Int,
+    readOlder: (Long, Long, Int) -> PhoneControlResult<PhoneControlReply.SessionPage>,
+    readFresh: () -> PhoneControlResult<PhoneControlReply.SessionPage>,
+): PhoneControlResult<PhoneSessionRefresh> {
+    if (oldest == null) return PhoneControlResult.Value(PhoneSessionRefresh(newest, false))
     var entries = newest.entries
     var cursor = newest.nextBefore
     var complete = newest.complete
