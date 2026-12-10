@@ -51,7 +51,7 @@ private class VoiceJobBackground : AbstractExecutorService() {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneVoiceJobEndToEndTest {
@@ -90,8 +90,6 @@ class PhoneVoiceJobEndToEndTest {
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
             views().filterIsInstance<Button>().single { it.isShown && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
             drain()
-            button(activity.getString(R.string.phone_tools_more)).performClick()
-            button(activity.getString(R.string.phone_draft_unlock)).performClick()
             drain()
             button("Record voice instruction").performClick()
             drain()

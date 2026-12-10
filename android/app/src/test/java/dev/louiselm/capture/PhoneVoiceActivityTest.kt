@@ -19,11 +19,11 @@ import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
-import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -177,27 +177,6 @@ class VoiceScreenAuthenticator {
     }
 }
 
-@Implements(PhoneOfflineUnlockStore::class, isInAndroidSdk = false)
-class VoiceScreenUnlock {
-    @Implementation(methodName = "prepare") internal fun prepare(): PreparedPhoneOfflineUnlock {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(VoiceScreenFixture.material, "AES"))
-        return PreparedPhoneOfflineUnlock(cipher, true, ByteArray(32))
-    }
-    @Implementation(methodName = "finish") internal fun finish(prepared: PreparedPhoneOfflineUnlock, cipher: Cipher, startedAtMs: Long): PhoneOfflinePeriod {
-        check(prepared.operation === cipher)
-        return PhoneOfflinePeriod(VoiceScreenFixture.material, startedAtMs)
-    }
-}
-
-@Implements(PhoneOfflineAuthenticator::class, isInAndroidSdk = false)
-class VoiceScreenOfflineAuthenticator {
-    @Implementation fun start(cipher: Cipher, success: (Cipher?) -> Unit, error: (Boolean) -> Unit): CancellationSignal {
-        success(cipher)
-        return CancellationSignal()
-    }
-}
-
 private class VoiceBackground : AbstractExecutorService() {
     private val queue = ConcurrentLinkedQueue<Runnable>()
     private var stopped = false
@@ -220,7 +199,7 @@ private class VoiceBackground : AbstractExecutorService() {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [VoiceScreenClient::class, VoiceScreenPairing::class, VoiceScreenAuthenticator::class,
-    VoiceScreenUnlock::class, VoiceScreenOfflineAuthenticator::class, VoiceScreenJobClient::class], instrumentedPackages = ["dev.louiselm.capture"])
+    PhoneScreenLocalKeyFixture::class, VoiceScreenJobClient::class], instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneVoiceActivityTest {
     private lateinit var screen: ActivityController<PhoneControlActivity>
@@ -245,8 +224,6 @@ class PhoneVoiceActivityTest {
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
         create()
         button("Unlock workspace").performClick()
-        drain()
-        button("Unlock phone drafts").performClick()
         drain()
     }
 
@@ -409,27 +386,24 @@ class PhoneVoiceActivityTest {
         drain()
         button("Unlock workspace").performClick()
         drain()
-        button("Unlock phone drafts").performClick()
-        drain()
         assertEquals(PhoneVoiceIntent.ACCEPTED, recordings().single { it.id == id }.intent)
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
-    @Test fun lockBeforeStopRequiresAnExplicitChoiceAfterOfflineUnlockAndRestart() {
+    @Test fun lockBeforeStopRequiresAnExplicitChoiceAfterPhoneUnlockAndRestart() {
         val id = beginWithDummyAudio()
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
         screen.pause().stop()
         drain()
-        assertEquals(PhoneVoiceIntent.UNDECIDED, recordings().single().intent)
+        assertThrows(java.security.GeneralSecurityException::class.java) { recordings() }
         assertTrue(views().filterIsInstance<TextView>().none { it.isShown && it.text.toString().contains(id) })
         screen.destroy()
         drain()
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         create()
-        button("Unlock phone drafts").performClick()
-        drain()
         button("Session voice recordings").performClick()
         drain()
+        assertEquals(PhoneVoiceIntent.UNDECIDED, recordings().single().intent)
         assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains(id) && it.text.toString().contains("choose") })
         assertEquals(VoiceScreenFixture.target, recordings().single().source.target)
         button("Request transcription when available").performClick()
@@ -445,6 +419,8 @@ class PhoneVoiceActivityTest {
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
         screen.pause().stop()
         drain()
+        assertThrows(java.security.GeneralSecurityException::class.java) { recordings() }
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         val record = recordings().single()
         assertEquals(id, record.id)
         assertEquals(PhoneVoiceIntent.REQUESTED, record.intent)
@@ -459,8 +435,6 @@ class PhoneVoiceActivityTest {
         drain()
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         screen.restart().start().resume()
-        drain()
-        button("Unlock phone drafts").performClick()
         drain()
         button("Session voice recordings").performClick()
         drain()
@@ -495,8 +469,6 @@ class PhoneVoiceActivityTest {
         create(replacement)
         button("Unlock workspace").performClick()
         drain()
-        button("Unlock phone drafts").performClick()
-        drain()
         val record = recordings().single { it.id == id }
         assertEquals(VoiceScreenFixture.target, record.source.target)
         assertEquals(PhoneVoiceIntent.REQUESTED, record.intent)
@@ -526,8 +498,6 @@ class PhoneVoiceActivityTest {
         drain()
         views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
         drain()
-        button("Unlock phone drafts").performClick()
-        drain()
         val id = beginWithDummyAudio()
         button("Stop voice recording").performClick()
         drain()
@@ -549,8 +519,6 @@ class PhoneVoiceActivityTest {
         screen.restart().start().resume()
         drain()
         button("Unlock workspace").performClick()
-        drain()
-        button("Unlock phone drafts").performClick()
         drain()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(0))
@@ -628,8 +596,6 @@ class PhoneVoiceActivityTest {
         }
         create()
         button("Unlock workspace").performClick()
-        drain()
-        button("Unlock phone drafts").performClick()
         drain()
         button("Record voice instruction").performClick()
         drain()

@@ -53,7 +53,7 @@ private class ArchiveBackground : AbstractExecutorService() {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneVoiceArchiveEndToEndTest {
@@ -90,8 +90,6 @@ class PhoneVoiceArchiveEndToEndTest {
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
             views().filterIsInstance<Button>().single { it.isShown && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
             drain()
-            button(activity.getString(R.string.phone_tools_more)).performClick()
-            button(activity.getString(R.string.phone_draft_unlock)).performClick()
             drain()
             val input = views().filterIsInstance<EditText>().single()
             input.setText("temporary")

@@ -31,8 +31,19 @@ internal data class PhoneOfflineCopy(
 internal data class PhoneOfflineListing(val copies: List<PhoneOfflineCopy>, val damaged: List<String>)
 internal enum class PhoneOfflineSave { SAVED, BYTE_LIMIT, SESSION_LIMIT, DAMAGED, CANCELLED, KEEP_EXISTING, REVOKED }
 
-/** Encrypted app-private downloads. Call on a background thread with a locally unlocked download key. */
+/** Encrypted app-private downloads. Call on a background thread with the device-unlocked download key. */
 internal class PhoneOfflineStore(private val root: File) {
+    /** M2 discards only old downloaded content, not observed receiver/source fences. */
+    fun dropLegacyCopies() = locked {
+        val directories = root.listFiles() ?: throw IOException("downloads unavailable")
+        for (directory in directories.filter { it.name.matches(DIRECTORY_NAME) }) {
+            if (Files.isSymbolicLink(directory.toPath()) || !directory.isDirectory) throw IOException("invalid download path")
+            val files = directory.listFiles() ?: throw IOException("downloads unavailable")
+            files.filter { it.name.matches(METADATA_NAME) || it.name.matches(DATA_NAME) }.forEach(::deleteFile)
+            syncPendingDirectory(directory)
+        }
+    }
+
     /** Pages arrive newest first; a failed read, write, or quota check leaves the old copy intact. */
     fun save(
         source: PhoneOfflineSource, pages: Sequence<PhoneControlReply.SessionPage>, pin: Boolean,

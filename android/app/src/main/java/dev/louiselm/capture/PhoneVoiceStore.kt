@@ -55,12 +55,17 @@ internal class PhoneVoiceLease(private val released: () -> Unit) : Closeable {
     }
 }
 
-/** App-private Session recordings. Call off the main thread after local unlock. */
+/** App-private Session recordings. Access metadata off the main thread while the device is unlocked. */
 internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boolean) -> SecretKey = ::phoneVoiceMetadataKey) {
     private val root = File(context.applicationContext.filesDir, "phone-voice-v1")
     private val app = context.applicationContext as CaptureApplication
     private val captures by lazy { CaptureStore(app, voice = true) }
     private val drafts = PhoneDraftStore(File(context.applicationContext.filesDir, "phone-drafts-v1"))
+
+    private fun unlockedMetadataKey(create: Boolean): SecretKey {
+        if (!phoneLocalDeviceUsable(app)) throw GeneralSecurityException("device is locked")
+        return metadataKey(create)
+    }
 
     fun begin(source: PhoneOfflineSource, draftId: String, revision: String): PendingPhoneVoice {
         require(drafts.id(source) == draftId && revision.matches(HEX_256))
@@ -72,7 +77,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             val record = PhoneVoiceRecord(recording.id, source, draftId, revision, PhoneVoiceIntent.UNDECIDED, null)
             return locked {
                 val existing = root.listFiles()?.any { it.name.endsWith(".voice") } ?: throw IOException("voice directory unavailable")
-                val key = metadataKey(!existing)
+                val key = unlockedMetadataKey(!existing)
                 val initial = encrypt(record, key)
                 val requested = encrypt(record.copy(intent = PhoneVoiceIntent.REQUESTED), key)
                 write(recording.id, initial)
@@ -123,7 +128,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             val page = remaining.take(PAGE_SIZE)
             val next = if (remaining.size > PAGE_SIZE) page.last().name.removeSuffix(".voice") else null
             if (page.isEmpty()) return@locked PhoneVoiceListing(emptyList(), damaged, next)
-            val key = metadataKey(false)
+            val key = unlockedMetadataKey(false)
             val decoded = mutableListOf<PhoneVoiceRecord>()
             for (entry in page) {
                 val id = entry.name.removeSuffix(".voice")
@@ -153,7 +158,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
         return lease.use {
             if (captures.find(id) == null) return@use false
             locked {
-                val key = metadataKey(false)
+                val key = unlockedMetadataKey(false)
                 val record = decode(id, readBytes(id), key)
                 if ((record.intent != PhoneVoiceIntent.UNDECIDED && !(record.intent == PhoneVoiceIntent.KEPT && transcribe)) || !mayCommit()) {
                     return@locked false
@@ -202,7 +207,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
         val files = root.listFiles() ?: throw IOException("voice directory unavailable")
         val entries = files.filter { it.name.endsWith(".voice") && validId(it.name.removeSuffix(".voice")) }
         if (entries.isEmpty()) return@locked true
-        val key = metadataKey(false)
+        val key = unlockedMetadataKey(false)
         val draftId = drafts.id(source)
         for (entry in entries) {
             val id = entry.name.removeSuffix(".voice")
@@ -218,7 +223,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
 
     private fun change(id: String, mayCommit: () -> Boolean, transform: (PhoneVoiceRecord) -> PhoneVoiceRecord?): Boolean = locked {
         if (!mayCommit()) return@locked false
-        val key = metadataKey(false)
+        val key = unlockedMetadataKey(false)
         val record = decode(id, readBytes(id), key)
         val changed = transform(record) ?: return@locked false
         val encrypted = encrypt(changed, key)
@@ -358,7 +363,8 @@ internal fun phoneVoiceMetadataKeySpec(): KeyGenParameterSpec {
     val builder = KeyGenParameterSpec.Builder(VOICE_METADATA_KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256)
     // Android 12–14 can delete these keys when the screen lock is removed.
-    // Presentation still requires the separate locally authenticated period on every version.
+    // Keep existing recording associations readable on older releases. The store also
+    // requires the device to be unlocked before obtaining this key on every version.
     // https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUnlockedDeviceRequired(boolean)
     if (Build.VERSION.SDK_INT >= 35) builder.setUnlockedDeviceRequired(true)
     return builder.build()

@@ -35,8 +35,7 @@ import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class,
-    PhoneScreenOfflineAuthenticatorFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneQueueEndToEndTest {
     private fun views(view: View): Sequence<View> = sequence {
@@ -312,8 +311,6 @@ class PhoneQueueEndToEndTest {
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.isShown && it.contentDescription?.toString().orEmpty().contains(stopTarget.subjectId) }.performClick()
             settle()
-            buttons(R.string.phone_tools_more).single().performClick()
-            buttons(R.string.phone_draft_unlock).single().performClick()
             settle()
             views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }.setText("private replacement instruction")
             settle()

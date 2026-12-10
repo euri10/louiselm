@@ -75,7 +75,7 @@ class EndToEndAuthenticatorFixture {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class, EndToEndAuthenticatorFixture::class,
-    PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneControlEndToEndTest {
@@ -131,10 +131,6 @@ class PhoneControlEndToEndTest {
             }
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })
-            views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.isShown && it.text.toString() == phoneActivity.getString(R.string.phone_tools_more) }.performClick()
-            views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == phoneActivity.getString(R.string.phone_offline_unlock) }.performClick()
             repeat(8) { drain(phoneExecutor) }
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == phoneActivity.getString(R.string.phone_sessions) }.performClick()

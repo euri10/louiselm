@@ -25,7 +25,7 @@ internal data class PhoneDraftListing(val drafts: List<PhoneDraft>, val damaged:
 internal enum class PhoneDraftSave { SAVED, BYTE_LIMIT, COUNT_LIMIT, DAMAGED, CANCELLED, INVALID, CONFLICT }
 internal enum class PhoneDraftSettlement { CONSUMED, MISSING, DIFFERENT, CANCELLED }
 
-/** Separate encrypted phone work. Call on a background thread with the locally unlocked draft key. */
+/** Separate encrypted phone work. Call on a background thread with the device-unlocked draft key. */
 internal class PhoneDraftStore(private val root: File) {
     fun id(source: PhoneOfflineSource): String {
         validateSource(source)
@@ -179,14 +179,16 @@ internal class PhoneDraftStore(private val root: File) {
     fun installKey(key: SecretKey) = locked {
         if (records().isNotEmpty()) throw IOException("drafts still exist")
         writeKeyMarker(keyId(key))
+        syncPendingDirectory(root)
     }
 
-    /** Caller has proved key loss and obtained explicit confirmation. Fence old periods before deletion. */
+    /** Caller has proved key loss and obtained explicit confirmation. Fence old data keys before deletion. */
     fun resetLost() = locked {
         writeKeyMarker("retired")
         for (file in records()) {
             if (Files.isSymbolicLink(file.toPath()) || !file.isFile || !file.delete()) throw IOException("draft deletion failed")
         }
+        syncPendingDirectory(root)
     }
 
     private fun keyMatches(key: SecretKey, allowInitial: Boolean): Boolean {

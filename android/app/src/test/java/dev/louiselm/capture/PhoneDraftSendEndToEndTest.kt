@@ -38,7 +38,7 @@ import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneDraftSendEndToEndTest {
@@ -137,8 +137,6 @@ class PhoneDraftSendEndToEndTest {
             button(R.string.phone_unlock).performClick()
             drain()
             openSession()
-            button(R.string.phone_tools_more).performClick()
-            button(R.string.phone_draft_unlock).performClick()
             drain()
             input().setText("Reviewed phone instruction")
             val additions = controls().filterIsInstance<Button>().filter { it.text == activity.getString(R.string.phone_draft_add_context) }.toList()
@@ -219,8 +217,6 @@ class PhoneDraftSendEndToEndTest {
             assertEquals("reopening must not send", 2, posts)
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_unlock) }.performClick()
             drain2()
-            controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_tools_more) }.performClick()
-            controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_draft_unlock) }.performClick()
             drain2()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_tools_more) }.performClick()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_draft_list) }.performClick()
@@ -270,8 +266,6 @@ class PhoneDraftSendEndToEndTest {
             drain3()
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_unlock) }.performClick()
             drain3()
-            controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_tools_more) }.performClick()
-            controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_draft_unlock) }.performClick()
             drain3()
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_tools_more) }.performClick()
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_draft_list) }.performClick()

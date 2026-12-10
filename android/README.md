@@ -125,10 +125,10 @@ and Agents, including after you restart Neovim.
 capture pairing alone does not grant workspace access.
 
 **Unlock workspace** asks Android once for a strong biometric or device credential
-to authenticate a fresh signing operation. The online workspace opens without
-automatically unlocking phone drafts or offline copies; use their separate unlock
-buttons under **More tools** when needed. Each local unlock asks Android to
-authenticate its own key.
+to authenticate a fresh signing operation. Phone drafts, selected context,
+offline copies and locally saved voice metadata open automatically while the
+phone is unlocked. They grant no online action authority and never request a
+separate LouiseLM authentication.
 The workspace's temporary working key remains only in the app process and is
 discarded on screen lock, expiry, or screen destruction; switching briefly to
 another app retains it.
@@ -218,8 +218,9 @@ It is lost on workspace lock, app process death, or Activity destruction
 outside a configuration change; it is not a saved phone draft. Recovery never
 sends it or bypasses the pending-action check.
 The composer keeps a separate phone draft for each receiver and exact
-controller/Session. **Unlock phone drafts** opens its independent local key; it
-does not grant online authority. Edits save in the background: wait for saving
+controller/Session. The composer is visible when a Session is selected; its
+independent local key needs only an unlocked device, including in airplane mode.
+Edits save in the background: wait for saving
 to finish before leaving or locking. A failed save keeps the last saved version
 and reports that the current edit was not saved. A completed native Send removes
 only the exact saved version submitted; later edits remain. Unknown outcomes
@@ -238,16 +239,21 @@ context, the phone displays the complete text and selected excerpts as they will
 be sent, including their source labels. The complete Send is limited to 4095
 UTF-8 bytes. Reopening or changing computers never resends an uncertain action.
 
-Drafts use a device-only key separate from downloads, pairing and online keys.
-The local unlock has the same inactivity, maximum duration and screen-lock rules
-as offline copies below. A temporary key error leaves drafts in place for retry.
-If the device proves the draft key permanently lost, the app explains that the
-work cannot be recovered and asks before deleting the affected drafts and
-resetting the key. Original recordings and pending action identities are separate.
+Drafts use a device-only wrapping key separate from downloads, pairing and online
+keys. There is no separate authentication prompt, idle deadline or absolute
+deadline for local data. A temporary key error leaves drafts in place; use
+**Retry loading saved data**. A selected Session still shows its composer, but
+editing is disabled if its saved data cannot be opened safely.
+
+This is a clean break for both dev.louiselm.capture and dev.louiselm.capture.qa:
+drafts encrypted with the former per-operation key are unreadable, just like
+drafts whose current key is permanently lost. The app asks before deleting the
+affected draft records and resetting their key. Cancel keeps them untouched.
+Original recordings, voice associations and pending action identities are separate.
 
 ### Session voice recordings
 
-Open an authorized Session and unlock phone drafts to record a voice instruction.
+Open an authorized Session on the unlocked phone to record a voice instruction.
 The screen discloses the phone → paired computer → OpenAI transcription
 route. **Stop voice recording** saves the original locally and requests
 transcription through the paired computer when the configured capability and
@@ -256,8 +262,8 @@ cancellation and explicit retries; Read content separately authorizes results.
 Unavailable and offline requests remain pending until a valid unlock. No recording,
 playback, reconnect, or transcription request sends a Session prompt.
 
-Locking the phone or leaving the Activity stops an active recording. After local
-unlock, **Session voice recordings** shows its original Session association and
+Locking the phone or leaving the Activity stops an active recording. On the
+unlocked phone, **Session voice recordings** shows its original Session association and
 asks whether to request transcription or keep it without requesting transcription.
 Keeping an original does not prevent explicitly requesting transcription later.
 The list works offline after restart and can play a saved original; playback stops
@@ -269,9 +275,12 @@ Session voice originals use the existing capture storage format in a separate
 local collection, outside ordinary thought uploads and draft/cache quotas. Their
 associated source and draft revision are encrypted with an independent device-only
 key, so resetting a lost draft key does not delete the recording association.
-The local draft unlock controls presentation; it grants no workspace authority.
+Local metadata access requires an unlocked device, independently of the draft
+key. Android 15 and later enforce unlocked-device use in Keystore for voice
+metadata; on earlier Android releases the existing voice key is retained and the
+store checks the device lock, avoiding loss of recording associations.
 
-While workspace and phone drafts are unlocked, **Desktop voice history** reads
+With current workspace read access, **Desktop voice history** reads
 already archived recordings within the current Read content grant. It labels
 the original controller, Session, project and Agent, even if that Session has
 ended. A result fills its original draft only if the exact recorded revision is
@@ -318,34 +327,41 @@ are observations at the last refresh. Inspect uncertain work on the desktop.
 
 ### Saved offline copies
 
-Use **Unlock offline copies** to save subsequently opened Session pages
-automatically. Cancelling that prompt leaves online reading available.
+Opened Session pages save automatically while the phone is unlocked; no
+separate cache authentication is needed.
 **Keep offline** downloads the available older pages for the selected Session;
 progress and any missing, redacted, shortened or incomplete material are shown.
 Desktop archive history is not yet available. Saved-result previews are also
 not yet available for offline download.
 
-Use **Unlock offline copies** and **Offline copies** to read without a computer
-or network connection. Each copy shows its original computer, controller and
+Use **Offline copies** on the unlocked phone to read without a computer or
+network connection. Each copy shows its original computer, controller and
 Session, its last successful refresh and a stale-state warning. A saved copy is
 not authority to operate a live Session, including after a Neovim restart.
 Copies use a device-only download key, separate from pairing, phone-control and
-draft keys. Local unlock requires a strong biometric or device credential, locks
-after five minutes without interaction or one hour at most, and clears when the
-screen locks or the app process ends. Brief app switching retains the remaining
-time but hides protected content; screenshots and recording are blocked where
-the system supports it. Text explicitly copied out cannot be recalled.
+draft keys. Its Keystore wrapping key requires an unlocked device without a
+separate user-authentication requirement. Local access has no idle/absolute
+timer and decrypted presentation is cleared on screen lock or Activity
+destruction. Brief app switching hides protected content; screenshots and
+recording are blocked where the system supports it. Text explicitly copied out
+cannot be recalled. The upgrade discards old-format downloaded copies, including
+pins, and saves them again from current authorized reads.
+
+On Android 12–14, unlocked-device Keystore keys can be lost when a secure screen
+lock is removed and can temporarily be unavailable after some biometric unlocks.
+Use your device credential to unlock normally if access fails; LouiseLM retains
+drafts until confirmed key-loss deletion.
 
 The default download limit is 512 MiB, adjustable from **Offline copies**, and
 the limit is 200 Sessions including kept copies. Unpinned copies expire 30 days
 after opening and are evicted least-recently-opened first as space is needed.
 Kept copies do not expire or get evicted routinely; unpin or remove them, or
 raise the byte limit, when needed. While the app is foregrounded and connected
-with both unlocks and current authorization active, it refreshes kept copies
-without resetting their open age or either unlock timer. A failed or oversized
+with the phone unlocked and current read authorization active, it refreshes kept
+copies without resetting their open age or renewing online authority. A failed or oversized
 refresh keeps the previous copy and
 marks it out of date. An unreadable copy can be removed after confirmation;
-retry a temporary unlock failure first.
+retry a temporary key-access failure first.
 
 An observed authenticated workspace revocation or a different paired computer
 removes the affected downloaded copies, including pins. A network failure alone
@@ -470,13 +486,15 @@ in `louiselm-qbr.9.9`.
 
 ## Physical acceptance checklist
 
-- Workspace unlock (`louiselm-qbr.12.60`): update the existing paired QA app
-  without clearing data, then start it cold with local stores locked. Tap
-  **Unlock workspace**, authenticate successfully once, and confirm the Session
-  list and available online controls are ready with no second system prompt.
-  Open **More tools** and confirm the separate local unlock buttons remain available;
-  authenticate them only when checking their existing saved data. Do not send
-  an instruction.
+- Phone-lock local data (steps 1, 7 and 8 of `louiselm-qbr.12.65.6`): update the
+  existing QA app without clearing data. Confirm the old-draft warning on first
+  launch and that cancellation deletes nothing. Confirm the deletion only for
+  disposable old drafts; original audio and pending-action evidence must remain.
+  Select a Session and check the composer, saved draft and voice controls without
+  a separate local prompt. Save a draft and copy, reopen in airplane mode and
+  check that both are readable without another prompt and Send cannot dispatch.
+  Record the exact APK/build and observations; the full phone-lock acceptance
+  remains the separate physical Pixel round.
 - Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the workspace
   with two Sessions available. Confirm the Sessions are easy to find before
   **Session choices**, **Refresh** and **Lock workspace** are easy to reach,

@@ -27,7 +27,7 @@ import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class, EndToEndAuthenticatorFixture::class,
-    PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhonePermissionEndToEndTest {
@@ -64,8 +64,6 @@ class PhonePermissionEndToEndTest {
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
             repeat(3) { drain() }
-            button(activity.getString(R.string.phone_tools_more)).performClick()
-            button(activity.getString(R.string.phone_draft_unlock)).performClick()
             repeat(8) { drain() }
             assertTrue(visible("Current permission request: Edit mock file"))
             assertTrue(visible("Offered choice: Allow once"))
@@ -87,8 +85,6 @@ class PhonePermissionEndToEndTest {
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
             repeat(3) { drain() }
-            button(activity.getString(R.string.phone_tools_more)).performClick()
-            button(activity.getString(R.string.phone_draft_unlock)).performClick()
             repeat(8) { drain() }
             assertTrue(visible("Offered choice: Allow once"))
             Socket("127.0.0.1", requireNotNull(System.getenv("LOUISELM_E2E_PERMISSION_PORT")).toInt()).use { socket ->

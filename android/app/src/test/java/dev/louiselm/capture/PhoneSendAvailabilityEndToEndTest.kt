@@ -32,7 +32,7 @@ import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneSendAvailabilityEndToEndTest {
@@ -85,7 +85,7 @@ class PhoneSendAvailabilityEndToEndTest {
                     .single { it.text.toString() == activity.getString(R.string.phone_unlock) }
                 if (offlineDraft) {
                     views(activity.window.decorView).filterIsInstance<Button>()
-                        .single { it.text.toString() == activity.getString(R.string.phone_draft_unlock) }.performClick()
+                        .single { it.text.toString() == activity.getString(R.string.phone_draft_list) }.performClick()
                     repeat(10) { drain() }
                     assertTrue(onlineUnlock.isShown)
                     views(activity.window.decorView).filterIsInstance<Button>()
@@ -96,10 +96,6 @@ class PhoneSendAvailabilityEndToEndTest {
                     repeat(10) { drain() }
                     assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
                         .any { it.text.toString().contains("fixture request") })
-                    views(activity.window.decorView).filterIsInstance<Button>()
-                        .single { it.isShown && it.text.toString() == activity.getString(R.string.phone_tools_more) }.performClick()
-                    views(activity.window.decorView).filterIsInstance<Button>()
-                        .single { it.text.toString() == activity.getString(R.string.phone_draft_unlock) }.performClick()
                     repeat(10) { drain() }
                 }
                 check(activity, executor)

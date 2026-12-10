@@ -2,6 +2,7 @@ package dev.louiselm.capture
 
 import android.app.KeyguardManager
 import android.content.Intent
+import android.hardware.biometrics.BiometricPrompt
 import android.content.DialogInterface
 import android.os.CancellationSignal
 import android.os.Looper
@@ -15,9 +16,9 @@ import android.widget.TextView
 import java.io.File
 import java.time.Duration
 import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.Executor
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
-import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -44,9 +45,9 @@ private object OfflineScreenFixture {
     val receiver = "aa".repeat(32)
     val target = PhoneControlTarget("11".repeat(16), "22".repeat(16))
     val material = ByteArray(32) { 7 }
-    var authenticate: (() -> Unit)? = null
+    val wrapper = SecretKeySpec(ByteArray(32) { 8 }, "AES")
     var pairingUnavailable = false
-    var permanentLoss = false
+    var temporaryDraftFailure = false
     var resets = 0
 }
 
@@ -65,35 +66,17 @@ class OfflineScreenPairingFixture {
     }
 }
 
-@Implements(PhoneOfflineUnlockStore::class, isInAndroidSdk = false)
-class OfflineScreenUnlockFixture {
-    @Implementation(methodName = "prepare")
-    internal fun prepare(): PreparedPhoneOfflineUnlock {
-        if (OfflineScreenFixture.permanentLoss) throw android.security.keystore.KeyPermanentlyInvalidatedException()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(OfflineScreenFixture.material, "AES"))
-        return PreparedPhoneOfflineUnlock(cipher, true, ByteArray(32))
+@Implements(BiometricPrompt::class)
+class NoOfflineBiometricPrompt {
+    @Implementation
+    fun authenticate(crypto: BiometricPrompt.CryptoObject, cancellation: CancellationSignal,
+        executor: Executor, callback: BiometricPrompt.AuthenticationCallback) {
+        throw AssertionError("Local data must never request a biometric prompt")
     }
 
-    @Implementation(methodName = "hasProvenDraftKeyLoss")
-    internal fun hasProvenDraftKeyLoss(): Boolean = OfflineScreenFixture.permanentLoss
-
-    @Implementation(methodName = "resetLostDraftKey")
-    internal fun resetLostDraftKey() { OfflineScreenFixture.resets++; OfflineScreenFixture.permanentLoss = false }
-
-    @Implementation(methodName = "finish")
-    internal fun finish(prepared: PreparedPhoneOfflineUnlock, cipher: Cipher, startedAtMs: Long): PhoneOfflinePeriod {
-        check(prepared.operation === cipher)
-        return PhoneOfflinePeriod(OfflineScreenFixture.material, startedAtMs)
-    }
-}
-
-@Implements(PhoneOfflineAuthenticator::class, isInAndroidSdk = false)
-class OfflineScreenAuthenticatorFixture {
-    @Implementation(methodName = "start")
-    internal fun start(cipher: Cipher, success: (Cipher?) -> Unit, error: (Boolean) -> Unit): CancellationSignal {
-        OfflineScreenFixture.authenticate = { success(cipher) }
-        return CancellationSignal()
+    @Implementation
+    fun authenticate(cancellation: CancellationSignal, executor: Executor, callback: BiometricPrompt.AuthenticationCallback) {
+        throw AssertionError("Local data must never request a biometric prompt")
     }
 }
 
@@ -118,7 +101,7 @@ private class OfflineBackground : AbstractExecutorService() {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [OfflineScreenClientFixture::class, OfflineScreenPairingFixture::class,
-    OfflineScreenUnlockFixture::class, OfflineScreenAuthenticatorFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
+    NoOfflineBiometricPrompt::class], instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneOfflineScreenTest {
     private lateinit var controller: ActivityController<PhoneControlActivity>
@@ -128,12 +111,15 @@ class PhoneOfflineScreenTest {
     @Before
     fun setup() {
         OfflineScreenFixture.pairingUnavailable = false
-        OfflineScreenFixture.permanentLoss = false
+        OfflineScreenFixture.temporaryDraftFailure = false
         OfflineScreenFixture.resets = 0
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions("${app.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        val material = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        seedWrappedLocalKey(app, "phone-offline-key-v1", false, material, OfflineScreenFixture.wrapper, legacy = false)
+        seedWrappedLocalKey(app, "phone-draft-key-v1", true, material, OfflineScreenFixture.wrapper, legacy = false)
         val source = PhoneOfflineSource(OfflineScreenFixture.receiver, OfflineScreenFixture.target, "saved session", "agent", "project")
         val page = PhoneControlReply.SessionPage(source.target.controllerId, source.target.subjectId, "33".repeat(16), 1, "ready",
             listOf(PhoneControlEntry.Message(1, "assistant", "protected offline text", false)), 0, true,
@@ -144,14 +130,24 @@ class PhoneOfflineScreenTest {
         create()
     }
 
-    private fun create() {
+    private fun create(drainInitial: Boolean = true) {
         controller = Robolectric.buildActivity(PhoneControlActivity::class.java)
         activity = controller.get()
         ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(activity, "networkExecutor").shutdown()
         executor = OfflineBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
-        controller.setup()
-        drain()
+        controller.create()
+        ReflectionHelpers.setField(activity, "offlineKeyStore", PhoneLocalKeyStore(activity, File(activity.filesDir, "phone-offline-v1")) {
+            OfflineScreenFixture.wrapper
+        })
+        ReflectionHelpers.setField(activity, "draftKeyStore", PhoneLocalKeyStore(activity, File(activity.filesDir, "phone-drafts-v1"),
+            "phone-draft-key-v1", draft = true, removeWrappingKey = { OfflineScreenFixture.resets++ }) {
+            if (OfflineScreenFixture.temporaryDraftFailure) throw java.security.GeneralSecurityException("temporary fixture failure")
+            OfflineScreenFixture.wrapper
+        })
+        ReflectionHelpers.setField(activity, "voiceStore", PhoneVoiceStore(activity) { OfflineScreenFixture.wrapper })
+        controller.start().resume().visible()
+        if (drainInitial) drain()
     }
 
     @After
@@ -170,13 +166,38 @@ class PhoneOfflineScreenTest {
         .single { it.text.toString() == activity.getString(id) }
     private fun contains(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains(text) }
 
-    private fun unlockAndOpen() {
-        button(R.string.phone_offline_unlock).performClick()
-        drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
+    private fun openCopy() {
+        button(R.string.phone_offline_copies).performClick()
         drain()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("saved session") }.performClick()
         drain()
+    }
+
+    @Test
+    fun unlockedPhoneOpensOfflineDraftAndCopyWithoutLocalPromptInAirplaneMode() {
+        val app = RuntimeEnvironment.getApplication()
+        val source = PhoneOfflineSource(OfflineScreenFixture.receiver, OfflineScreenFixture.target,
+            "saved session", "agent", "project")
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        assertEquals(PhoneDraftSave.SAVED, PhoneDraftStore(File(app.filesDir, "phone-drafts-v1"))
+            .save(PhoneDraft(source, "saved offline draft", emptyList()), key) { true })
+        android.provider.Settings.Global.putInt(app.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 1)
+        controller.close()
+        drain()
+        create()
+
+        assertTrue(button(R.string.phone_offline_copies).isShown)
+        button(R.string.phone_offline_copies).performClick()
+        drain()
+        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("saved session") }.performClick()
+        drain()
+        assertTrue(contains("protected offline text"))
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        assertTrue(input.isShown)
+        assertEquals("saved offline draft", input.text.toString())
+        assertTrue(input.isEnabled)
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().startsWith("Unlock ") && it.isShown })
     }
 
     @Test
@@ -188,7 +209,7 @@ class PhoneOfflineScreenTest {
             currentPermission = PhoneCurrentPermission("Private request", listOf("Allow once"), false))
         PhoneOfflineStore(File(app.filesDir, "phone-offline-v1")).save(source, sequenceOf(page), true,
             System.currentTimeMillis(), System.currentTimeMillis(), 1_000_000, SecretKeySpec(OfflineScreenFixture.material, "AES")) { true }
-        unlockAndOpen()
+        openCopy()
         assertTrue(contains("Session state when saved: Waiting for permission"))
         assertFalse(contains("Current permission request"))
         assertFalse(contains("Private request"))
@@ -204,7 +225,7 @@ class PhoneOfflineScreenTest {
             queue = PhoneSessionQueue(1, true, false, listOf(PhoneQueueEntry("11".repeat(16), "private live queue", false)), null, null))
         PhoneOfflineStore(File(app.filesDir, "phone-offline-v1")).save(source, sequenceOf(page), true,
             System.currentTimeMillis(), System.currentTimeMillis(), 1_000_000, SecretKeySpec(OfflineScreenFixture.material, "AES")) { true }
-        unlockAndOpen()
+        openCopy()
         assertTrue(contains(activity.getString(R.string.phone_offline_stale)))
         assertFalse(contains("Session queue"))
         assertFalse(contains("private live queue"))
@@ -213,14 +234,7 @@ class PhoneOfflineScreenTest {
     @Test
     fun opensAndLocksAStaleCopyWithoutNetworkAndProtectsThePreview() {
         assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-        button(R.string.phone_offline_unlock).performClick()
-        drain()
-        assertNotNull(views(activity.window.decorView).filterIsInstance<TextView>().joinToString { it.text.toString() },
-            OfflineScreenFixture.authenticate)
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("saved session") }.performClick()
-        drain()
+        openCopy()
         assertTrue(contains("protected offline text"))
         assertTrue(contains(activity.getString(R.string.phone_offline_stale)))
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
@@ -238,56 +252,45 @@ class PhoneOfflineScreenTest {
     }
 
     @Test
-    fun processRecreationStartsLockedAndLateAuthenticationCannotRestoreAView() {
-        button(R.string.phone_offline_unlock).performClick()
-        drain()
-        val late = requireNotNull(OfflineScreenFixture.authenticate)
+    fun aLateLocalLoadCannotPopulateDestroyedViewsAndRecreationNeedsNoPrompt() {
         controller.close()
-        late()
         drain()
-        create()
+        create(drainInitial = false)
+        executor.runQueued() // Both local keys have been opened, but the UI callback is queued.
+        controller.close()
+        drain()
         assertFalse(contains("protected offline text"))
-        assertTrue(button(R.string.phone_offline_unlock).isShown)
+        create()
+        openCopy()
+        assertTrue(contains("protected offline text"))
     }
 
     @Test
-    fun backgroundDoesNotExtendTheLocalDeadline() {
-        unlockAndOpen()
+    fun unlockedDeviceHasNoLocalIdleOrAbsoluteDeadline() {
+        openCopy()
         controller.pause()
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(5))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
         controller.resume()
         drain()
-        assertFalse(contains("protected offline text"))
-        assertTrue(button(R.string.phone_offline_unlock).isShown)
-    }
-
-    @Test
-    fun actualInteractionCannotExtendOfflineUnlockPastOneHour() {
-        unlockAndOpen()
-        repeat(14) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(4))
-            activity.onUserInteraction()
-        }
         assertTrue(contains("protected offline text"))
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(4))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofHours(1))
         drain()
-        assertFalse(contains("protected offline text"))
-        assertTrue(button(R.string.phone_offline_unlock).isShown)
+        assertTrue(contains("protected offline text"))
     }
 
     @Test
     fun observedRevocationClearsTheOpenOfflineView() {
-        unlockAndOpen()
+        openCopy()
         activity.sendBroadcast(Intent(PHONE_OFFLINE_REVOKED).setPackage(activity.packageName))
         drain()
         assertFalse(contains("protected offline text"))
-        assertTrue(button(R.string.phone_offline_unlock).isShown)
+        assertTrue(button(R.string.phone_offline_copies).isShown)
     }
 
     @Test
     fun offlineReadingDoesNotRequireTheCapturePairingKey() {
         OfflineScreenFixture.pairingUnavailable = true
-        unlockAndOpen()
+        openCopy()
         assertTrue(contains("protected offline text"))
     }
 
@@ -304,7 +307,7 @@ class PhoneOfflineScreenTest {
         store.setPinned(source, false, key)
         assertEquals(PhoneOfflineSave.SAVED, store.save(source, sequenceOf(page), true, System.currentTimeMillis(),
             System.currentTimeMillis(), 1_000_000, key) { true })
-        unlockAndOpen()
+        openCopy()
         for (label in listOf(R.string.phone_incomplete, R.string.phone_archive_unavailable, R.string.phone_replay_unverified,
             R.string.phone_redacted, R.string.phone_missing, R.string.phone_truncated)) {
             assertTrue(contains(activity.getString(label)))
@@ -320,9 +323,7 @@ class PhoneOfflineScreenTest {
         val bytes = metadata.readBytes()
         bytes[0] = (bytes[0].toInt() xor 1).toByte()
         metadata.writeBytes(bytes)
-        button(R.string.phone_offline_unlock).performClick()
-        drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
+        button(R.string.phone_offline_copies).performClick()
         drain()
         val remove = views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.toString().startsWith("Remove unreadable copy") }
@@ -341,11 +342,7 @@ class PhoneOfflineScreenTest {
         val audio = byteArrayOf(1, 2, 3, 4)
         pending.file.writeBytes(audio)
         val recording = captures.complete(pending, 1_000, null)
-        unlockAndOpen()
-        button(R.string.phone_draft_unlock).performClick()
-        drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
+        openCopy()
         button(R.string.phone_draft_add_context).performClick()
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
         input.setText("offline private instruction")
@@ -362,10 +359,7 @@ class PhoneOfflineScreenTest {
         drain()
         create()
         assertFalse(contains("offline private instruction"))
-        button(R.string.phone_draft_unlock).performClick()
-        drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
+        button(R.string.phone_draft_list).performClick()
         views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.toString().contains("saved session") }.performClick()
         drain()
@@ -384,29 +378,97 @@ class PhoneOfflineScreenTest {
     }
 
     @Test
-    fun permanentlyLostDraftKeyRequiresExplicitConfirmation() {
-        OfflineScreenFixture.permanentLoss = true
-        button(R.string.phone_draft_unlock).performClick()
+    fun legacyDraftsRequireConfirmationAndResetOnlyDrafts() {
+        val captures = CaptureStore(activity)
+        val capture = captures.begin()
+        val audio = byteArrayOf(1, 2, 3, 4)
+        capture.file.writeBytes(audio)
+        val recording = captures.complete(capture, 1_000, null)
+        val source = PhoneOfflineSource(OfflineScreenFixture.receiver, OfflineScreenFixture.target, "old draft", "agent", "project")
+        val secret = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val store = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val work = PhoneDraft(source, "legacy protected work", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, store.save(work, secret) { true })
+        val draftFile = File(activity.filesDir, "phone-drafts-v1/${store.id(source)}.draft")
+        val oldBytes = draftFile.readBytes().toList()
+        var pendingKeyInstalled = false
+        val pendingActions = PendingPhoneActionStore(activity, {
+            if (it) pendingKeyInstalled = true
+            if (pendingKeyInstalled) SecretKeySpec(ByteArray(32) { 6 }, "AES") else null
+        })
+        val operation = PhoneControlRequest("11".repeat(16), 1, "77".repeat(16), source.receiver,
+            source.target.controllerId, source.target.subjectId, phoneControlSendPayload(work.text), "98".repeat(16), 1, true, 3)
+        assertEquals(PendingReservation.NEW, pendingActions.reserve(operation,
+            PhoneSubmittedDraft(store.id(source), requireNotNull(store.revision(work, secret)))))
+        val pending = pendingActions.pending()
+        val originalEvidence = File(activity.noBackupFilesDir, "phone-action-pending-v1").readBytes().toList()
+        val voice = PhoneVoiceStore(activity) { OfflineScreenFixture.wrapper }
+        val voicePending = voice.begin(source, store.id(source), requireNotNull(store.revision(work, secret)))
+        voicePending.recording.file.writeBytes(audio)
+        val voiceOriginal = voice.finish(voicePending, 1_000, false)
+        controller.close()
         drain()
+        seedWrappedLocalKey(activity, "phone-draft-key-v1", true, secret, OfflineScreenFixture.wrapper, legacy = true)
+        create()
+
         val warning = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(warning.isShowing)
+        assertEquals(oldBytes, draftFile.readBytes().toList())
         warning.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        assertEquals(oldBytes, draftFile.readBytes().toList())
         assertEquals(0, OfflineScreenFixture.resets)
-        button(R.string.phone_draft_unlock).performClick()
+        button(R.string.phone_voice_list).performClick()
+        drain()
+        assertTrue(contains(voiceOriginal.id))
+        assertTrue(button(R.string.phone_voice_play).isShown)
+
+        button(R.string.phone_local_data_retry).performClick()
         drain()
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         drain()
         assertEquals(1, OfflineScreenFixture.resets)
+        assertFalse(draftFile.exists())
         assertTrue(contains(activity.getString(R.string.phone_draft_key_reset)))
+        assertEquals(originalEvidence, File(activity.noBackupFilesDir, "phone-action-pending-v1").readBytes().toList())
+        assertEquals(pending, pendingActions.pending())
+        assertTrue(recording.audio.readBytes().contentEquals(audio))
+        assertTrue(voiceOriginal.audio.readBytes().contentEquals(audio))
+        assertEquals(source, voice.list().records.single().source)
+        openCopy()
+        assertTrue(contains("protected offline text"))
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        assertTrue(input.isEnabled)
+        assertEquals("", input.text.toString())
+    }
+
+    @Test
+    fun temporaryDraftFailureLeavesCopyReadableAndComposerVisibleButCannotOverwriteDraft() {
+        val source = PhoneOfflineSource(OfflineScreenFixture.receiver, OfflineScreenFixture.target, "saved session", "agent", "project")
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val store = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val draft = PhoneDraft(source, "kept after temporary failure", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, store.save(draft, key) { true })
+        controller.close()
+        drain()
+        OfflineScreenFixture.temporaryDraftFailure = true
+        create()
+        openCopy()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        assertTrue(input.isShown)
+        assertFalse(input.isEnabled)
+        assertTrue(contains(activity.getString(R.string.phone_draft_unavailable)))
+        assertEquals(draft, store.list(key).drafts.single())
+        OfflineScreenFixture.temporaryDraftFailure = false
+        button(R.string.phone_local_data_retry).performClick()
+        drain()
+        assertTrue(input.isShown && input.isEnabled)
+        assertEquals(draft.text, input.text.toString())
+        assertTrue(contains(activity.getString(R.string.phone_offline_stale)))
     }
 
     @Test
     fun lockFencesLateSaveAndRetainsTheLastSavedDraft() {
-        unlockAndOpen()
-        button(R.string.phone_draft_unlock).performClick()
-        drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
+        openCopy()
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
         input.setText("saved before lock")
         drain()
@@ -424,24 +486,17 @@ class PhoneOfflineScreenTest {
     }
 
     @Test
-    fun draftUnlockExpiresWithoutInteractionAcrossABriefAppSwitch() {
-        unlockAndOpen()
-        button(R.string.phone_draft_unlock).performClick()
-        drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
+    fun draftStaysEditableAcrossAppSwitchAndAfterTheOldDeadline() {
+        openCopy()
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
-        input.setText("deadline protected draft")
+        input.setText("device protected draft")
         drain()
         controller.pause()
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(4))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
         controller.resume()
         drain()
-        assertEquals("deadline protected draft", input.text.toString())
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(1))
-        drain()
-        assertEquals("", input.text.toString())
-        assertTrue(button(R.string.phone_draft_unlock).isShown)
+        assertEquals("device protected draft", input.text.toString())
+        assertTrue(input.isShown && input.isEnabled)
     }
 
     @Test
@@ -453,10 +508,10 @@ class PhoneOfflineScreenTest {
             SecretKeySpec(OfflineScreenFixture.material, "AES")) { true })
         val record = File(root, "${store.id(source)}.draft")
         record.writeBytes(byteArrayOf(1, 2, 3))
-        button(R.string.phone_draft_unlock).performClick()
+        controller.close()
         drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
+        create()
+        button(R.string.phone_draft_list).performClick()
         assertTrue(contains(activity.getString(R.string.phone_draft_damaged)))
         assertTrue(record.exists())
     }
@@ -473,10 +528,10 @@ class PhoneOfflineScreenTest {
         val store = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
         val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
         assertEquals(PhoneDraftSave.SAVED, store.save(PhoneDraft(source, "review", selections), key) { true })
-        button(R.string.phone_draft_unlock).performClick()
+        controller.close()
         drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
+        create()
+        button(R.string.phone_draft_list).performClick()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("context source") }.performClick()
         assertTrue(contains("excerpt 1"))
         assertFalse(contains("excerpt 9"))
@@ -490,11 +545,7 @@ class PhoneOfflineScreenTest {
 
     @Test
     fun phoneLockClearsACompletedSaveBeforeItsUiCallbackRuns() {
-        unlockAndOpen()
-        button(R.string.phone_draft_unlock).performClick()
-        drain()
-        requireNotNull(OfflineScreenFixture.authenticate).invoke()
-        drain()
+        openCopy()
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
         input.setText("completed before phone lock")
         val pending = ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicReference<PhoneDraft?>>(activity, "pendingDraftSave")

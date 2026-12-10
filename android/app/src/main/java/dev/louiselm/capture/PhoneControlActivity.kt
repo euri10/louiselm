@@ -3,7 +3,6 @@ package dev.louiselm.capture
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -15,7 +14,6 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputFilter
@@ -57,9 +55,14 @@ import org.json.JSONObject
 private data class PendingPreparation(val token: Long, val value: PreparedPhoneControlUnlock)
 private data class PendingPeriod(val token: Long, val value: PhoneControlPeriod)
 private data class AttentionDismiss(val generation: Long, val operationId: String?)
-private data class PendingOfflinePreparation(val token: Long, val value: PreparedPhoneOfflineUnlock)
-private data class PendingOfflinePeriod(val token: Long, val value: PhoneOfflinePeriod)
-private data class PendingVoicePermission(val source: PhoneOfflineSource, val online: PhoneControlPeriod, val local: PhoneOfflinePeriod)
+private data class LocalDraftData(val key: PhoneLocalKey, val listing: PhoneDraftListing)
+private data class PendingLocalData(val token: Long, val offline: PhoneLocalKey?, val drafts: LocalDraftData?) {
+    fun discard() {
+        offline?.close()
+        drafts?.key?.close()
+    }
+}
+private data class PendingVoicePermission(val source: PhoneOfflineSource, val online: PhoneControlPeriod, val local: PhoneLocalKey)
 private data class VoicePreparation(val pending: PendingPhoneVoice?, val save: PhoneDraftSave?)
 private data class PhoneTargetRead(val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?)
 private data class PhoneReconciliation(
@@ -113,8 +116,8 @@ class PhoneControlActivity : Activity() {
     private val generation = AtomicLong()
     private val pendingPreparation = AtomicReference<PendingPreparation?>()
     private val pendingPeriod = AtomicReference<PendingPeriod?>()
-    private val pendingOfflinePreparation = AtomicReference<PendingOfflinePreparation?>()
-    private val pendingOfflinePeriod = AtomicReference<PendingOfflinePeriod?>()
+    private val localGeneration = AtomicLong()
+    private val pendingLocalData = AtomicReference<PendingLocalData?>()
     private val pendingVoicePreparation = AtomicReference<PendingPhoneVoice?>()
     private val pendingVoicePlayer = AtomicReference<MediaPlayer?>()
     private val handler = Handler(Looper.getMainLooper())
@@ -122,9 +125,9 @@ class PhoneControlActivity : Activity() {
     private lateinit var voiceJobs: PhoneVoiceJobClient
     private lateinit var pendingActionsStore: PendingPhoneActionStore
     private lateinit var offlineStore: PhoneOfflineStore
-    private lateinit var offlineUnlockStore: PhoneOfflineUnlockStore
+    private lateinit var offlineKeyStore: PhoneLocalKeyStore
     private lateinit var draftStore: PhoneDraftStore
-    private lateinit var draftUnlockStore: PhoneOfflineUnlockStore
+    private lateinit var draftKeyStore: PhoneLocalKeyStore
     private lateinit var voiceStore: PhoneVoiceStore
     private var voiceJobsRunning = false
     private var voiceJobsAgain = false
@@ -148,8 +151,7 @@ class PhoneControlActivity : Activity() {
     private lateinit var olderButton: Button
     private lateinit var actionHistoryButton: Button
     private lateinit var moreActionHistoryButton: Button
-    private lateinit var offlineUnlockButton: Button
-    private lateinit var draftUnlockButton: Button
+    private lateinit var localRetryButton: Button
     private lateinit var draftListButton: Button
     private lateinit var draftDiscardButton: Button
     private lateinit var draftDestinationButton: Button
@@ -200,15 +202,17 @@ class PhoneControlActivity : Activity() {
     private var attentionResultId: String? = null
     private var currentStatus: PhoneControlStatus = PhoneControlStatus.Disabled
     private var period: PhoneControlPeriod? = null
-    private var offlinePeriod: PhoneOfflinePeriod? = null
-    private var draftPeriod: PhoneOfflinePeriod? = null
+    private var offlineKey: PhoneLocalKey? = null
+    private var draftKey: PhoneLocalKey? = null
     private var draftsReady = false
     private var draftsDamaged = false
     private var showingDrafts = false
     private var selectedDraft: PhoneOfflineSource? = null
     private var destinationDraft: PhoneOfflineSource? = null
     private var visibleOfflinePage: PhoneControlReply.SessionPage? = null
-    private var preparedOfflineUnlock: PreparedPhoneOfflineUnlock? = null
+    private var loadingLocalData = false
+    private var localLoadAttempted = false
+    private var lostDraftDialog: AlertDialog? = null
     private var showingOffline = false
     private var selectedOffline: PhoneOfflineCopy? = null
     private var offlinePageIndex = 0
@@ -287,8 +291,6 @@ class PhoneControlActivity : Activity() {
     private var sendReview: AlertDialog? = null
     private var pinRefreshIndex = 0
     private val expiryCheck = Runnable { scheduleExpiry() }
-    private val offlineExpiryCheck = Runnable { scheduleOfflineExpiry() }
-    private val draftExpiryCheck = Runnable { scheduleDraftExpiry() }
     private val pinRefresh = Runnable { refreshPinnedCopy() }
     private val reconcilePoll = Runnable { reconcilePendingActions() }
     private val refreshPoll = Runnable {
@@ -303,7 +305,7 @@ class PhoneControlActivity : Activity() {
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF || intent?.action == PHONE_OFFLINE_REVOKED) {
-                lockWorkspace()
+                lockWorkspace(reopenLocal = intent.action == PHONE_OFFLINE_REVOKED)
                 if (intent.action == PHONE_OFFLINE_REVOKED) render(R.string.phone_revoked)
             }
         }
@@ -373,10 +375,10 @@ class PhoneControlActivity : Activity() {
         pendingActionsStore = PendingPhoneActionStore(applicationContext)
         val downloadRoot = File(filesDir, "phone-offline-v1")
         offlineStore = PhoneOfflineStore(downloadRoot)
-        offlineUnlockStore = PhoneOfflineUnlockStore(applicationContext, downloadRoot)
+        offlineKeyStore = PhoneLocalKeyStore(applicationContext, downloadRoot)
         val draftRoot = File(filesDir, "phone-drafts-v1")
         draftStore = PhoneDraftStore(draftRoot)
-        draftUnlockStore = PhoneOfflineUnlockStore(applicationContext, draftRoot, "phone-draft-key-v1", draft = true)
+        draftKeyStore = PhoneLocalKeyStore(applicationContext, draftRoot, "phone-draft-key-v1", draft = true)
         voiceStore = PhoneVoiceStore(applicationContext)
         val page = contentView()
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -403,26 +405,25 @@ class PhoneControlActivity : Activity() {
             lockWorkspace()
             return
         }
+        if (!localLoadAttempted) openLocalData()
         schedulePinRefresh()
-        if (showingVoice && draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true) {
-            if (showingVoiceArchive && period?.isActive(SystemClock.elapsedRealtime()) == true) showVoiceArchive()
+        if (showingVoice) {
+            if (showingVoiceArchive && period?.isActive(SystemClock.elapsedRealtime()) == true && draftKey?.isAvailable() == true) showVoiceArchive()
             else showVoiceRecordings()
             return
         }
-        if (showingDrafts && draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true) {
+        if (showingDrafts && draftKey?.isAvailable() == true) {
             conversation.visibility = View.VISIBLE
             render()
             return
         }
         if (showingOffline) {
-            if (offlinePeriod?.isActive(SystemClock.elapsedRealtime()) == true) {
+            if (offlineKey?.isAvailable() == true) {
                 conversation.visibility = View.VISIBLE
-                scheduleOfflineExpiry()
                 scheduleReconciliation(0)
                 render()
                 return
             }
-            lockOffline()
         }
         val current = period ?: run {
             conversation.visibility = View.VISIBLE
@@ -489,6 +490,7 @@ class PhoneControlActivity : Activity() {
         sendReview = null
         stopVoicePlayback()
         foreground = false
+        lostDraftDialog?.dismiss()
         queueEditDialog?.dismiss()
         queueEditDialog = null
         reconciliationLoaded = false
@@ -526,13 +528,6 @@ class PhoneControlActivity : Activity() {
         super.onStop()
     }
 
-    override fun onUserInteraction() {
-        super.onUserInteraction()
-        val now = SystemClock.elapsedRealtime()
-        offlinePeriod?.let { if (it.confirmInteraction(now)) scheduleOfflineExpiry() else lockOffline() }
-        draftPeriod?.let { if (it.confirmInteraction(now)) scheduleDraftExpiry() else lockDrafts() }
-    }
-
     override fun onDestroy() {
         removeAttentionDrawListener()
         attentionRecordedPage = null
@@ -542,18 +537,14 @@ class PhoneControlActivity : Activity() {
         pendingNetworkAction = null
         pendingPreparation.getAndSet(null)?.value?.discard()
         pendingPeriod.getAndSet(null)?.value?.lock()
-        pendingOfflinePreparation.getAndSet(null)?.value?.discard()
-        pendingOfflinePeriod.getAndSet(null)?.value?.lock()
         preparedUnlock?.discard()
         preparedUnlock = null
-        preparedOfflineUnlock?.discard()
-        preparedOfflineUnlock = null
         cancellation?.cancel()
         cancellation = null
         period?.lock()
         period = null
-        offlinePeriod?.lock()
-        offlinePeriod = null
+        offlineKey?.close()
+        offlineKey = null
         selectedOffline = null
         visibleOfflinePage = null
         selectedPrepared = null
@@ -596,6 +587,11 @@ class PhoneControlActivity : Activity() {
         add(introView)
         statusView = TextView(this).apply { textSize = 18f; setPadding(0, padding / 2, 0, padding / 2) }
         add(statusView)
+        localRetryButton = Button(this).apply {
+            setText(R.string.phone_local_data_retry)
+            setOnClickListener { openLocalData() }
+        }
+        add(localRetryButton)
         enableButton = Button(this).apply {
             text = getString(R.string.phone_enable)
             setOnClickListener { withNetwork { beginEnrollment() } }
@@ -659,14 +655,6 @@ class PhoneControlActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ))
         }
-        offlineUnlockButton = Button(this).apply {
-            text = getString(R.string.phone_offline_unlock)
-        }
-        addTool(offlineUnlockButton) { unlockOffline { unlocked -> if (unlocked) showOfflineCopies() } }
-        draftUnlockButton = Button(this).apply {
-            text = getString(R.string.phone_draft_unlock)
-        }
-        addTool(draftUnlockButton) { unlockOffline(forDraft = true) { unlocked -> if (unlocked) loadDrafts() } }
         draftListButton = Button(this).apply { text = getString(R.string.phone_draft_list) }
         addTool(draftListButton) { clearSelection(); showDrafts() }
         voiceListButton = Button(this).apply { text = getString(R.string.phone_voice_list) }
@@ -817,37 +805,23 @@ class PhoneControlActivity : Activity() {
         return ScrollView(this).apply { addView(column) }
     }
 
-    private fun loadDrafts() {
-        val current = draftPeriod ?: return
-        task({ mayContinue -> offlineResult {
-            val key = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-            if (!mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-            PhoneControlResult.Value(draftStore.list(key))
-        } }, { if (foreground) render(R.string.phone_draft_save_failed) }) { listing, _ ->
-            busy = false
-            if (!foreground || draftPeriod !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
-            drafts.clear()
-            draftSources.clear()
-            draftContexts.clear()
-            savedDrafts.clear()
-            for (draft in listing.drafts) {
-                val key = draft.source.receiver to draft.source.target
-                drafts[key] = draft.text
-                draftSources[key] = draft.source
-                draftContexts[key] = draft.context
-                savedDrafts[key] = draft
-            }
-            draftsReady = true
-            draftsDamaged = listing.damaged.isNotEmpty()
-            draftTarget = null
-            draftReceiver = null
-            render(if (listing.damaged.isNotEmpty()) R.string.phone_draft_damaged else null)
-            if (showingOffline && visibleOfflinePage != null) displayPage(requireNotNull(visibleOfflinePage))
-            else if (target == null || period == null) showDrafts()
-            else sessionPage?.let { displayPage(it) }
-            if (period?.isActive(SystemClock.elapsedRealtime()) == true) scheduleReconciliation(0)
-            resumeVoiceJobs()
+    private fun installDrafts(data: LocalDraftData) {
+        draftKey = data.key
+        drafts.clear()
+        draftSources.clear()
+        draftContexts.clear()
+        savedDrafts.clear()
+        for (draft in data.listing.drafts) {
+            val key = draft.source.receiver to draft.source.target
+            drafts[key] = draft.text
+            draftSources[key] = draft.source
+            draftContexts[key] = draft.context
+            savedDrafts[key] = draft
         }
+        draftsReady = true
+        draftsDamaged = data.listing.damaged.isNotEmpty()
+        draftTarget = null
+        draftReceiver = null
     }
 
     private fun queueDraftSave(key: Pair<String, PhoneControlTarget>) {
@@ -860,7 +834,7 @@ class PhoneControlActivity : Activity() {
 
     private fun saveNextDraft() {
         if (savingDraft || dirtyDrafts.isEmpty()) return
-        val current = draftPeriod ?: return
+        val current = draftKey ?: return
         val item = dirtyDrafts.entries.first()
         val key = item.key
         val request = AtomicReference<PhoneDraft?>(item.value)
@@ -871,13 +845,13 @@ class PhoneControlActivity : Activity() {
         networkExecutor.execute {
             val snapshot = request.get() ?: return@execute
             val result = offlineResult {
-                val secret = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                val secret = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                 PhoneControlResult.Value(draftStore.save(snapshot, secret) {
-                    draftGeneration.get() == token && current.isActive(SystemClock.elapsedRealtime())
+                    draftGeneration.get() == token && current.isAvailable()
                 })
             }
             runOnUiThread {
-                if (draftGeneration.get() != token || draftPeriod !== current || isDestroyed || isFinishing) {
+                if (draftGeneration.get() != token || draftKey !== current || isDestroyed || isFinishing) {
                     request.set(null)
                     return@runOnUiThread
                 }
@@ -885,8 +859,8 @@ class PhoneControlActivity : Activity() {
                     lockWorkspace()
                     return@runOnUiThread
                 }
-                if (!current.isActive(SystemClock.elapsedRealtime())) {
-                    lockDrafts()
+                if (!current.isAvailable()) {
+                    lockWorkspace()
                     return@runOnUiThread
                 }
                 val completed = request.getAndSet(null) ?: return@runOnUiThread
@@ -1032,7 +1006,7 @@ class PhoneControlActivity : Activity() {
     private fun confirmDiscardDraft() {
         if (voiceRecorder != null || voicePreparing || voiceSaving) return
         val source = draftSource ?: return
-        val current = draftPeriod ?: return
+        val current = draftKey ?: return
         val key = source.receiver to source.target
         AlertDialog.Builder(this).setTitle(R.string.phone_draft_discard_title).setMessage(R.string.phone_draft_discard_warning)
             .setNegativeButton(android.R.string.cancel, null)
@@ -1041,10 +1015,10 @@ class PhoneControlActivity : Activity() {
                 dirtyDrafts.remove(key)
                 discardingDraft = key
                 task({ mayContinue -> offlineResult {
-                    val secret = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                    if (!voiceStore.requestCancellationForDraft(source) { mayContinue() && current.isActive(SystemClock.elapsedRealtime()) })
+                    val secret = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                    if (!voiceStore.requestCancellationForDraft(source) { mayContinue() && current.isAvailable() })
                         return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                    draftStore.discard(source, secret) { mayContinue() && current.isActive(SystemClock.elapsedRealtime()) }
+                    draftStore.discard(source, secret) { mayContinue() && current.isAvailable() }
                     PhoneControlResult.Value(Unit)
                 } }, {
                     discardingDraft = null
@@ -1052,7 +1026,7 @@ class PhoneControlActivity : Activity() {
                 }) { _, _ ->
                     busy = false
                     discardingDraft = null
-                    if (draftPeriod !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
+                    if (draftKey !== current || !current.isAvailable()) return@task
                     drafts.remove(key)
                     draftSources.remove(key)
                     draftContexts.remove(key)
@@ -1068,7 +1042,7 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun voiceEligible(): Boolean = foreground && period?.isActive(SystemClock.elapsedRealtime()) == true &&
-        draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true && draftsReady && !showingVoice && !showingDrafts &&
+        draftKey?.isAvailable() == true && draftsReady && !showingVoice && !showingDrafts &&
         !showingOffline && !showingActionHistory && !showingPrepared && !showingRuns && linkedRunSession == null &&
         target != null && sessionPage != null && draftSource?.target == target && draftSource?.receiver == period?.grant?.receiverIdentity
 
@@ -1076,7 +1050,7 @@ class PhoneControlActivity : Activity() {
         if (!voiceEligible() || busy || voicePreparing || voiceSaving || savingDraft || dirtyDrafts.isNotEmpty() ||
             draftSaveNotice != null || discardingDraft != null) return
         val source = draftSource ?: return
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         val online = period ?: return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             voicePermission = PendingVoicePermission(source, online, local)
@@ -1091,8 +1065,8 @@ class PhoneControlActivity : Activity() {
         val preparationEpoch = ++voicePreparationEpoch
         voiceStatus.setText(R.string.phone_voice_preparing)
         task({ mayContinue -> offlineResult {
-            val secret = local.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-            val permitted = { foreground && mayContinue() && local.isActive(SystemClock.elapsedRealtime()) && online.isActive(SystemClock.elapsedRealtime()) }
+            val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val permitted = { foreground && mayContinue() && local.isAvailable() && online.isActive(SystemClock.elapsedRealtime()) }
             if (!permitted()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             if (needsSave) {
                 val saved = draftStore.save(snapshot, secret, onlyIfAbsentOrSame = true, mayCommit = permitted)
@@ -1138,7 +1112,7 @@ class PhoneControlActivity : Activity() {
                 return@task
             }
             if (!pendingVoicePreparation.compareAndSet(pending, null)) return@task
-            if (!voiceEligible() || draftPeriod !== local || period !== online || draftSource != source) {
+            if (!voiceEligible() || draftKey !== local || period !== online || draftSource != source) {
                 networkExecutor.execute { voiceStore.abort(pending) }
                 render()
                 return@task
@@ -1193,7 +1167,7 @@ class PhoneControlActivity : Activity() {
         recorder.release()
         voiceSaving = true
         val statusToken = generation.get()
-        val statusPeriod = draftPeriod
+        val statusKey = draftKey
         if (foreground) voiceStatus.setText(R.string.phone_voice_saving)
         render()
         networkExecutor.execute {
@@ -1202,7 +1176,7 @@ class PhoneControlActivity : Activity() {
             }
             runOnUiThread {
                 voiceSaving = false
-                if (!foreground || !active(statusToken) || draftPeriod !== statusPeriod) return@runOnUiThread
+                if (!foreground || !active(statusToken) || draftKey !== statusKey) return@runOnUiThread
                 voiceStatus.setText(when {
                     result !is PhoneControlResult.Value -> R.string.phone_voice_save_failed
                     result.value.bytes > 20L * 1024 * 1024 -> R.string.phone_voice_too_large
@@ -1210,20 +1184,20 @@ class PhoneControlActivity : Activity() {
                     else -> R.string.phone_voice_saved
                 })
                 render()
-                if (showingVoice && draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true) showVoiceRecordings()
+                if (showingVoice) showVoiceRecordings()
                 if (requested) resumeVoiceJobs()
             }
         }
     }
 
-    /** Resume only durable job intents, under the current workspace and local-draft periods. */
+    /** Resume only durable job intents, under current workspace authority and device-local draft access. */
     private fun resumeVoiceJobs() {
         handler.removeCallbacks(voiceRetry)
         if (voiceJobsRunning) { voiceJobsAgain = true; return }
         if (!foreground) return
         val online = period ?: return
-        val local = draftPeriod ?: return
-        if (!online.isActive(SystemClock.elapsedRealtime()) || !local.isActive(SystemClock.elapsedRealtime())) return
+        val local = draftKey ?: return
+        if (!online.isActive(SystemClock.elapsedRealtime()) || !local.isAvailable()) return
         if (!hasReceiverNetworkAccess(this)) {
             handler.postDelayed(voiceRetry, 10_000)
             return
@@ -1235,9 +1209,9 @@ class PhoneControlActivity : Activity() {
         val draftEpoch = draftGeneration.get()
         val canReview = draftsReady && !savingDraft && dirtyDrafts.isEmpty() && discardingDraft == null
         val draftSnapshot = savedDrafts.toMap()
-        val permitted = { foreground && active(token) && period === online && draftPeriod === local &&
+        val permitted = { foreground && active(token) && period === online && draftKey === local &&
             draftMutation.get() == mutation && pairing.binding() == binding && hasReceiverNetworkAccess(this) &&
-            online.isActive(SystemClock.elapsedRealtime()) && local.isActive(SystemClock.elapsedRealtime()) }
+            online.isActive(SystemClock.elapsedRealtime()) && local.isAvailable() }
         voiceJobsRunning = true
         networkExecutor.execute {
             val result = offlineResult {
@@ -1266,7 +1240,7 @@ class PhoneControlActivity : Activity() {
                                     val previous = draftSnapshot[record.source.receiver to record.source.target]
                                     val text = transcript.text
                                     if (text != null && previous?.source == record.source && previous.text.isEmpty()) {
-                                        val secret = local.key(SystemClock.elapsedRealtime())
+                                        val secret = local.key()
                                             ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                                         val saved = draftStore.fillVoiceTranscript(record.source, record.draftRevision, text, secret) {
                                             permitted() && draftGeneration.get() == draftEpoch
@@ -1312,7 +1286,7 @@ class PhoneControlActivity : Activity() {
             }
             runOnUiThread {
                 voiceJobsRunning = false
-                if (!foreground || period !== online || draftPeriod !== local) return@runOnUiThread
+                if (!foreground || period !== online || draftKey !== local) return@runOnUiThread
                 if (result is PhoneControlResult.Failure && active(token) && result.outcome in setOf(
                         PhoneControlOutcome.REVOKED, PhoneControlOutcome.EXPIRED, PhoneControlOutcome.UNAUTHENTICATED)) {
                     showFailure(result.outcome)
@@ -1341,7 +1315,7 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun showVoiceRecordings(after: String? = null) {
-        val local = draftPeriod ?: return
+        if (!foreground || !deviceUsable()) return
         stopVoicePlayback()
         showingVoice = true
         showingVoiceArchive = false
@@ -1350,7 +1324,6 @@ class PhoneControlActivity : Activity() {
         showingOffline = false
         handler.removeCallbacks(refreshPoll)
         task({ mayContinue -> offlineResult {
-            if (local.key(SystemClock.elapsedRealtime()) == null) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             if (!foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             PhoneControlResult.Value(voiceStore.list(after))
         } }, {
@@ -1358,7 +1331,7 @@ class PhoneControlActivity : Activity() {
             if (foreground) render(R.string.phone_voice_load_failed)
         }) { listing, _ ->
             busy = false
-            if (!foreground || draftPeriod !== local || !local.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!foreground || !showingVoice || showingVoiceArchive) return@task
             render()
             conversation.removeAllViews()
             conversation.visibility = View.VISIBLE
@@ -1384,16 +1357,16 @@ class PhoneControlActivity : Activity() {
                 })
                 if (recording.audio != null) conversation.addView(Button(this).apply {
                     setText(R.string.phone_voice_play)
-                    setOnClickListener { playVoice(recording.id, local) }
+                    setOnClickListener { playVoice(recording.id) }
                 })
                 if (recording.audio != null && recording.intent in setOf(PhoneVoiceIntent.UNDECIDED, PhoneVoiceIntent.KEPT)) {
                     conversation.addView(Button(this).apply {
                         setText(R.string.phone_voice_request)
-                        setOnClickListener { chooseVoice(recording.id, local, true) }
+                        setOnClickListener { chooseVoice(recording.id, true) }
                     })
                     if (recording.intent == PhoneVoiceIntent.UNDECIDED) conversation.addView(Button(this).apply {
                         setText(R.string.phone_voice_keep)
-                        setOnClickListener { chooseVoice(recording.id, local, false) }
+                        setOnClickListener { chooseVoice(recording.id, false) }
                     })
                 }
             }
@@ -1410,7 +1383,7 @@ class PhoneControlActivity : Activity() {
 
     private fun showVoiceArchive(after: String? = null) {
         val online = period ?: return
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: return
         stopVoicePlayback()
@@ -1425,11 +1398,11 @@ class PhoneControlActivity : Activity() {
         handler.removeCallbacks(refreshPoll)
         task({ maySend -> client.voiceHistory(online, SystemClock.elapsedRealtime(), after) {
             foreground && maySend() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                local.isActive(SystemClock.elapsedRealtime())
+                local.isAvailable()
         } }, { outcome -> if (foreground) showFailure(outcome) }) { page, _ ->
             busy = false
-            if (!foreground || period !== online || draftPeriod !== local || !online.confirmInteraction(SystemClock.elapsedRealtime()) ||
-                !local.isActive(SystemClock.elapsedRealtime()) || pairing.binding() != binding || !showingVoice || !showingVoiceArchive) return@task
+            if (!foreground || period !== online || draftKey !== local || !online.confirmInteraction(SystemClock.elapsedRealtime()) ||
+                !local.isAvailable() || pairing.binding() != binding || !showingVoice || !showingVoiceArchive) return@task
             scheduleExpiry()
             render()
             conversation.removeAllViews()
@@ -1468,10 +1441,10 @@ class PhoneControlActivity : Activity() {
 
     private fun retryArchivedVoice(row: PhoneVoiceRow) {
         val online = period ?: return
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         task({ mayContinue -> offlineResult {
             val permitted = { foreground && mayContinue() && online.isActive(SystemClock.elapsedRealtime()) &&
-                local.isActive(SystemClock.elapsedRealtime()) }
+                local.isAvailable() }
             if (!permitted()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             var cursor: String? = null
             var match: PhoneVoiceRecord? = null
@@ -1492,7 +1465,7 @@ class PhoneControlActivity : Activity() {
             PhoneControlResult.Value(Unit)
         } }, { outcome -> if (foreground) showFailure(outcome) }) { _, _ ->
             busy = false
-            if (foreground && period === online && draftPeriod === local) {
+            if (foreground && period === online && draftKey === local) {
                 showVoiceArchive()
                 resumeVoiceJobs()
             }
@@ -1501,16 +1474,16 @@ class PhoneControlActivity : Activity() {
 
     private fun reviewArchivedVoice(row: PhoneVoiceRow) {
         val online = period ?: return
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: return
         task({ maySend -> client.voiceResult(online, row, SystemClock.elapsedRealtime()) {
             foreground && maySend() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                local.isActive(SystemClock.elapsedRealtime())
+                local.isAvailable()
         } }, { outcome -> if (foreground) showFailure(outcome) }) { result, _ ->
             busy = false
-            if (!foreground || period !== online || draftPeriod !== local || !showingVoice || !showingVoiceArchive ||
-                !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isActive(SystemClock.elapsedRealtime()) ||
+            if (!foreground || period !== online || draftKey !== local || !showingVoice || !showingVoiceArchive ||
+                !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isAvailable() ||
                 pairing.binding() != binding) return@task
             voiceReview = result
             voicePage = result.firstPage
@@ -1535,10 +1508,10 @@ class PhoneControlActivity : Activity() {
             val generationAtStart = draftGeneration.get()
             voiceApplying = true
             task({ mayCommit -> offlineResult {
-                val secret = local.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                 PhoneControlResult.Value(draftStore.fillVoiceTranscript(source, result.revision, text, secret) {
                     foreground && showingVoice && showingVoiceArchive && mayCommit() && draftMutation.get() == mutation && draftGeneration.get() == generationAtStart &&
-                        pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) && local.isActive(SystemClock.elapsedRealtime())
+                        pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) && local.isAvailable()
                 })
             } }, { outcome ->
                 voiceApplying = false
@@ -1546,8 +1519,8 @@ class PhoneControlActivity : Activity() {
             }, { voiceApplying = false }) { outcome, _ ->
                 voiceApplying = false
                 busy = false
-                if (!foreground || !showingVoice || !showingVoiceArchive || voiceReview !== result || period !== online || draftPeriod !== local ||
-                    !online.isActive(SystemClock.elapsedRealtime()) || !local.isActive(SystemClock.elapsedRealtime())) return@task
+                if (!foreground || !showingVoice || !showingVoiceArchive || voiceReview !== result || period !== online || draftKey !== local ||
+                    !online.isActive(SystemClock.elapsedRealtime()) || !local.isAvailable()) return@task
                 if (outcome == PhoneDraftSave.SAVED && draftMutation.get() == mutation) {
                     val filled = saved.copy(text = text)
                     drafts[key] = filled.text
@@ -1571,7 +1544,7 @@ class PhoneControlActivity : Activity() {
         val result = voiceReview ?: return
         val page = voicePage ?: return
         if (!foreground || !showingVoice || !showingVoiceArchive || period?.isActive(SystemClock.elapsedRealtime()) != true ||
-            draftPeriod?.isActive(SystemClock.elapsedRealtime()) != true) return
+            draftKey?.isAvailable() != true) return
         render()
         conversation.removeAllViews()
         conversation.visibility = View.VISIBLE
@@ -1626,20 +1599,20 @@ class PhoneControlActivity : Activity() {
 
     private fun readVoiceReviewPage(offset: Int) {
         val online = period ?: return
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         val result = voiceReview ?: return
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: return
         task({ maySend -> client.voiceResultPage(online, result, offset, SystemClock.elapsedRealtime()) {
             foreground && maySend() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                local.isActive(SystemClock.elapsedRealtime())
+                local.isAvailable()
         } }, { outcome ->
             if (outcome == PhoneControlOutcome.OUT_OF_SCOPE) clearVoiceReview()
             if (foreground) showFailure(outcome)
         }) { page, _ ->
             busy = false
-            if (!foreground || !showingVoice || !showingVoiceArchive || voiceReview !== result || period !== online || draftPeriod !== local ||
-                !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isActive(SystemClock.elapsedRealtime()) ||
+            if (!foreground || !showingVoice || !showingVoiceArchive || voiceReview !== result || period !== online || draftKey !== local ||
+                !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isAvailable() ||
                 pairing.binding() != binding) return@task
             voicePage = page
             scheduleExpiry()
@@ -1649,17 +1622,17 @@ class PhoneControlActivity : Activity() {
 
     private fun chooseVoiceDestination(cursor: PhoneBrowseCursor? = null) {
         val online = period ?: return
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         val result = voiceReview ?: return
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: return
         task({ maySend -> PhoneControlBrowser(client).page(online, cursor, true) {
             foreground && maySend() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                local.isActive(SystemClock.elapsedRealtime())
+                local.isAvailable()
         } }, { outcome -> if (foreground) showFailure(outcome) }) { page, _ ->
             busy = false
-            if (!foreground || !showingVoice || !showingVoiceArchive || period !== online || draftPeriod !== local || voiceReview !== result ||
-                !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isActive(SystemClock.elapsedRealtime()) ||
+            if (!foreground || !showingVoice || !showingVoiceArchive || period !== online || draftKey !== local || voiceReview !== result ||
+                !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isAvailable() ||
                 pairing.binding() != binding) return@task
             render()
             conversation.removeAllViews()
@@ -1682,7 +1655,7 @@ class PhoneControlActivity : Activity() {
 
     private fun applyVoiceReview(replace: Boolean) {
         val online = period ?: return
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         val result = voiceReview ?: return
         val destination = voiceDestination ?: return
         val pairing = PairingStore(applicationContext)
@@ -1708,20 +1681,20 @@ class PhoneControlActivity : Activity() {
         voiceApplying = true
         task({ maySend ->
             val permitted = { foreground && showingVoice && showingVoiceArchive && maySend() && pairing.binding() == binding &&
-                online.isActive(SystemClock.elapsedRealtime()) && local.isActive(SystemClock.elapsedRealtime()) &&
+                online.isActive(SystemClock.elapsedRealtime()) && local.isAvailable() &&
                 draftMutation.get() == mutation && draftGeneration.get() == generationAtStart }
             when (val read = client.readSession(online, destination.target, SystemClock.elapsedRealtime(), maySend = permitted)) {
                 is PhoneControlResult.Failure -> read
                 is PhoneControlResult.Value -> offlineResult {
-                    val secret = local.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                    val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                     PhoneControlResult.Value(draftStore.editVoiceTranscript(source, previous, text, secret, permitted))
                 }
             }
         }, { outcome -> voiceApplying = false; if (foreground) showFailure(outcome) }, { voiceApplying = false }) { saved, _ ->
             voiceApplying = false
             busy = false
-            if (!foreground || !showingVoice || !showingVoiceArchive || voiceReview !== result || period !== online || draftPeriod !== local ||
-                !online.isActive(SystemClock.elapsedRealtime()) || !local.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!foreground || !showingVoice || !showingVoiceArchive || voiceReview !== result || period !== online || draftKey !== local ||
+                !online.isActive(SystemClock.elapsedRealtime()) || !local.isAvailable()) return@task
             if (saved == PhoneDraftSave.SAVED && draftMutation.get() == mutation) {
                 val draft = PhoneDraft(source, text, previous?.context.orEmpty())
                 drafts[key] = text
@@ -1735,11 +1708,10 @@ class PhoneControlActivity : Activity() {
         }
     }
 
-    private fun chooseVoice(id: String, local: PhoneOfflinePeriod, transcribe: Boolean) {
+    private fun chooseVoice(id: String, transcribe: Boolean) {
         task({ mayContinue -> offlineResult {
-            if (local.key(SystemClock.elapsedRealtime()) == null) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             val changed = voiceStore.choose(id, transcribe) {
-                foreground && mayContinue() && local.isActive(SystemClock.elapsedRealtime())
+                foreground && mayContinue()
             }
             if (changed) PhoneControlResult.Value(Unit) else PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         } }, {
@@ -1747,17 +1719,17 @@ class PhoneControlActivity : Activity() {
             if (foreground) render(R.string.phone_voice_save_failed)
         }) { _, _ ->
             busy = false
-            if (foreground && draftPeriod === local && local.isActive(SystemClock.elapsedRealtime())) showVoiceRecordings()
+            if (foreground && deviceUsable()) showVoiceRecordings()
             if (transcribe) resumeVoiceJobs()
         }
     }
 
-    private fun playVoice(id: String, local: PhoneOfflinePeriod) {
+    private fun playVoice(id: String) {
         stopVoicePlayback()
         val playbackEpoch = voicePlaybackEpoch
         voicePlaybackPreparing = true
         task({ mayContinue -> offlineResult {
-            if (!foreground || !mayContinue() || !local.isActive(SystemClock.elapsedRealtime())) {
+            if (!foreground || !mayContinue()) {
                 return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             }
             val original = voiceStore.original(id) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
@@ -1772,7 +1744,7 @@ class PhoneControlActivity : Activity() {
                 player.release()
                 throw error
             }
-            val permitted = { foreground && mayContinue() && local.isActive(SystemClock.elapsedRealtime()) }
+            val permitted = { foreground && mayContinue() }
             if (!permitted() || !pendingVoicePlayer.compareAndSet(null, player)) {
                 player.release()
                 return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
@@ -1794,7 +1766,7 @@ class PhoneControlActivity : Activity() {
             voicePlaybackPreparing = false
             busy = false
             val player = pendingVoicePlayer.getAndSet(null) ?: return@task
-            if (!foreground || draftPeriod !== local || !local.isActive(SystemClock.elapsedRealtime()) || !showingVoice) {
+            if (!foreground || !showingVoice) {
                 player.release()
                 return@task
             }
@@ -1839,10 +1811,11 @@ class PhoneControlActivity : Activity() {
         if (voiceRecorder != null) stopVoice(false)
         cancelVoicePreparation()
         voicePermission = null
+        cancelLocalDataLoad()
         draftGeneration.incrementAndGet()
         draftMutation.incrementAndGet()
-        draftPeriod?.lock()
-        draftPeriod = null
+        draftKey?.close()
+        draftKey = null
         draftsReady = false
         draftsDamaged = false
         savingDraft = false
@@ -1867,36 +1840,24 @@ class PhoneControlActivity : Activity() {
         clearVoiceReview()
         voiceApplying = false
         draftSaveNotice = null
-        handler.removeCallbacks(draftExpiryCheck)
         changingDraft = true
         sendInput.text.clear()
         changingDraft = false
         draftContextView.removeAllViews()
     }
 
-    private fun lockDrafts() {
-        clearDrafts()
-        if (showingOffline && visibleOfflinePage != null) displayPage(requireNotNull(visibleOfflinePage))
-        else conversation.removeAllViews()
-        render(R.string.phone_locked)
-    }
-
-    private fun scheduleDraftExpiry() {
-        handler.removeCallbacks(draftExpiryCheck)
-        val remaining = draftPeriod?.remainingMs(SystemClock.elapsedRealtime()) ?: return
-        if (remaining == 0L) lockDrafts() else handler.postDelayed(draftExpiryCheck, remaining)
-    }
-
     private fun selectDraft() {
         val current = period
         val source = when {
-            !draftsReady || draftPeriod?.isActive(SystemClock.elapsedRealtime()) != true -> null
             showingVoice -> null
             showingDrafts -> selectedDraft
             showingOffline -> selectedOffline?.source
-            current != null && target != null && linkedRunSession == null && !showingActionHistory && !showingPrepared && !showingRuns ->
-                destinationDraft ?: selectedSource?.takeIf { it.target == target && it.receiver == current.grant.receiverIdentity }
-                    ?: PhoneOfflineSource(current.grant.receiverIdentity, requireNotNull(target), getString(R.string.phone_open_session), "", "")
+            target != null && linkedRunSession == null && !showingActionHistory && !showingPrepared && !showingRuns ->
+                destinationDraft ?: (selectedSource ?: draftSource)?.takeIf {
+                    it.target == target && (current == null || it.receiver == current.grant.receiverIdentity)
+                } ?: current?.let {
+                    PhoneOfflineSource(it.grant.receiverIdentity, requireNotNull(target), getString(R.string.phone_open_session), "", "")
+                }
             else -> null
         }
         val selected = source?.target
@@ -1923,27 +1884,29 @@ class PhoneControlActivity : Activity() {
         workspaceToolsButton.stateDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
     }
 
-    private fun render(message: Int? = null) {
+    private fun render(message: Int? = null, preserveStatus: Boolean = false) {
         selectDraft()
-        statusView.text = when {
+        if (!preserveStatus) statusView.text = when {
             message != null -> getString(message)
             busy -> getString(R.string.phone_busy)
             period?.isActive(SystemClock.elapsedRealtime()) == true -> getString(R.string.phone_unlocked)
             currentStatus is PhoneControlStatus.Pending -> getString(R.string.phone_pending, (currentStatus as PhoneControlStatus.Pending).value.matchingCode)
-            offlinePeriod?.isActive(SystemClock.elapsedRealtime()) == true -> getString(R.string.phone_offline_unlocked)
             currentStatus is PhoneControlStatus.Granted -> getString(R.string.phone_locked)
             else -> getString(R.string.phone_disabled)
         }
         val unlocked = period?.isActive(SystemClock.elapsedRealtime()) == true
-        val offlineUnlocked = offlinePeriod?.isActive(SystemClock.elapsedRealtime()) == true
-        val draftUnlocked = draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true && draftsReady
+        val offlineAvailable = offlineKey?.isAvailable() == true
+        val draftAvailable = draftKey?.isAvailable() == true && draftsReady
+        localRetryButton.visibility = if (foreground && deviceUsable() && localLoadAttempted &&
+            (!offlineAvailable || !draftAvailable)) View.VISIBLE else View.GONE
+        localRetryButton.isEnabled = !busy && !loadingLocalData
         queueEditButton.visibility = if (foreground && unlocked && !queueEdit?.text.isNullOrEmpty()) View.VISIBLE else View.GONE
         introView.visibility = if (unlocked) View.GONE else View.VISIBLE
         renderWorkspaceTools(unlocked)
-        val showComposer = foreground && !showingSelection && draftUnlocked && draftSource != null
+        val showComposer = foreground && deviceUsable() && !showingSelection && draftSource != null
         sendInput.visibility = if (showComposer) View.VISIBLE else View.GONE
         val currentDraftKey = if (draftReceiver != null && draftTarget != null) requireNotNull(draftReceiver) to requireNotNull(draftTarget) else null
-        sendInput.isEnabled = !voicePreparing && !voiceApplying && (currentDraftKey == null || currentDraftKey != discardingDraft)
+        sendInput.isEnabled = draftAvailable && !voicePreparing && !voiceApplying && (currentDraftKey == null || currentDraftKey != discardingDraft)
         val saved = currentDraftKey != null && draftSource != null && savedDrafts[currentDraftKey] ==
             PhoneDraft(requireNotNull(draftSource), drafts[currentDraftKey].orEmpty(), draftContexts[currentDraftKey].orEmpty())
         sendButton.visibility = if (showComposer) View.VISIBLE else View.GONE
@@ -1961,9 +1924,11 @@ class PhoneControlActivity : Activity() {
         val reviewNeeded = related.any { actionEvidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reviewedFences }
         val acceptedDraft = related.any { actionEvidence[it.operationId]?.state in acceptedStates &&
             actionEvidence[it.operationId]?.state != PhoneActionState.QUEUED && it.payloadHash == sendDigest() }
-        val wrongTarget = draftTarget != null &&
-            destinationDraft != draftSource && (draftTarget != target || draftReceiver != period?.grant?.receiverIdentity)
+        val onlineReceiver = period?.grant?.receiverIdentity
+        val wrongTarget = draftTarget != null && destinationDraft != draftSource &&
+            (draftTarget != target || (onlineReceiver != null && draftReceiver != onlineReceiver))
         sendStatus.text = getString(when {
+            !draftAvailable -> if (loadingLocalData) R.string.phone_draft_loading else R.string.phone_draft_unavailable
             sendNotice == R.string.phone_draft_limit -> R.string.phone_draft_limit
             draftSaveNotice != null -> requireNotNull(draftSaveNotice)
             currentDraftKey != null && currentDraftKey in drafts && !saved -> R.string.phone_draft_save_failed
@@ -1984,7 +1949,7 @@ class PhoneControlActivity : Activity() {
             sendNotice in setOf(R.string.phone_send_pending, R.string.phone_send_unknown, R.string.phone_send_unsupported) -> R.string.phone_send_ready
             else -> sendNotice ?: if (saved) R.string.phone_draft_saved else R.string.phone_send_ready
         })
-        sendButton.isEnabled = saved && unlocked && draftUnlocked && !showingDrafts && !busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
+        sendButton.isEnabled = saved && unlocked && draftAvailable && !showingDrafts && !busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
             reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
             !settingBlocked() &&
             linkedRunSession == null && sendInput.text.isNotEmpty() &&
@@ -2016,40 +1981,37 @@ class PhoneControlActivity : Activity() {
         enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
         unlockButton.visibility = if (currentStatus is PhoneControlStatus.Granted && !unlocked) View.VISIBLE else View.GONE
-        offlineUnlockButton.visibility = if (!offlineUnlocked) View.VISIBLE else View.GONE
-        offlineUnlockButton.isEnabled = !busy
-        draftUnlockButton.visibility = if (!draftUnlocked) View.VISIBLE else View.GONE
-        draftUnlockButton.isEnabled = !busy
-        draftListButton.visibility = if (draftUnlocked) View.VISIBLE else View.GONE
+        draftListButton.visibility = if (draftAvailable) View.VISIBLE else View.GONE
         draftListButton.isEnabled = !busy
-        voiceListButton.visibility = if (foreground && draftUnlocked) View.VISIBLE else View.GONE
+        voiceListButton.visibility = if (foreground && deviceUsable()) View.VISIBLE else View.GONE
         voiceListButton.isEnabled = !busy && voiceRecorder == null && !voiceSaving && !voicePreparing
-        voiceArchiveButton.visibility = if (foreground && draftUnlocked && unlocked) View.VISIBLE else View.GONE
+        voiceArchiveButton.visibility = if (foreground && draftAvailable && unlocked) View.VISIBLE else View.GONE
         voiceArchiveButton.isEnabled = !busy && voiceRecorder == null && !voiceSaving && !voicePreparing
         voicePlaybackStop.visibility = if (foreground && showingVoice && voicePlayer != null) View.VISIBLE else View.GONE
         val eligibleVoice = voiceEligible()
-        voiceDisclosure.visibility = if (foreground && (eligibleVoice || voiceRecorder != null)) View.VISIBLE else View.GONE
-        voiceStatus.visibility = if (foreground && (eligibleVoice || voiceRecorder != null)) View.VISIBLE else View.GONE
-        voiceButton.visibility = if (foreground && (eligibleVoice || voiceRecorder != null)) View.VISIBLE else View.GONE
+        val showVoiceControls = foreground && (showComposer || voiceRecorder != null)
+        voiceDisclosure.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
+        voiceStatus.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
+        voiceButton.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
         voiceButton.text = getString(if (voiceRecorder != null) R.string.phone_voice_stop else R.string.phone_voice_start)
         voiceButton.isEnabled = voiceRecorder != null || (eligibleVoice && !busy && !voicePreparing && !voiceSaving &&
             !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null && discardingDraft == null)
-        offlineCopiesButton.visibility = if (offlineUnlocked) View.VISIBLE else View.GONE
+        offlineCopiesButton.visibility = if (offlineAvailable) View.VISIBLE else View.GONE
         offlineCopiesButton.isEnabled = !busy
-        offlineKeepButton.visibility = if (unlocked && offlineUnlocked && linkedRunSession == null && target != null && !showingOffline && !showingActionHistory) View.VISIBLE else View.GONE
+        offlineKeepButton.visibility = if (unlocked && offlineAvailable && linkedRunSession == null && target != null && !showingOffline && !showingActionHistory) View.VISIBLE else View.GONE
         offlineKeepButton.isEnabled = !busy
-        offlineOlderButton.visibility = if (offlineUnlocked && showingOffline && selectedOffline != null &&
+        offlineOlderButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null &&
             offlinePageIndex + 1 < (selectedOffline?.pages ?: 0)) View.VISIBLE else View.GONE
         offlineOlderButton.isEnabled = !busy
-        offlineNewerButton.visibility = if (offlineUnlocked && showingOffline && selectedOffline != null && offlinePageIndex > 0) View.VISIBLE else View.GONE
+        offlineNewerButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null && offlinePageIndex > 0) View.VISIBLE else View.GONE
         offlineNewerButton.isEnabled = !busy
-        offlineUnpinButton.visibility = if (offlineUnlocked && showingOffline && selectedOffline?.pinned == true) View.VISIBLE else View.GONE
+        offlineUnpinButton.visibility = if (offlineAvailable && showingOffline && selectedOffline?.pinned == true) View.VISIBLE else View.GONE
         offlineUnpinButton.isEnabled = !busy
-        offlineRemoveButton.visibility = if (offlineUnlocked && showingOffline && selectedOffline != null) View.VISIBLE else View.GONE
+        offlineRemoveButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null) View.VISIBLE else View.GONE
         offlineRemoveButton.isEnabled = !busy
-        offlineBudgetButton.visibility = if (offlineUnlocked && showingOffline) View.VISIBLE else View.GONE
+        offlineBudgetButton.visibility = if (offlineAvailable && showingOffline) View.VISIBLE else View.GONE
         offlineBudgetButton.isEnabled = !busy
-        lockButton.visibility = if (unlocked || offlineUnlocked || draftUnlocked) View.VISIBLE else View.GONE
+        lockButton.visibility = if (unlocked) View.VISIBLE else View.GONE
         sessionsButton.visibility = if (unlocked && (target != null || showingSelection || showingActionHistory || showingOffline || showingDrafts || showingPrepared || showingRuns)) View.VISIBLE else View.GONE
         sessionsButton.isEnabled = !busy
         runsButton.visibility = if (unlocked && !showingOffline) View.VISIBLE else View.GONE
@@ -2075,132 +2037,97 @@ class PhoneControlActivity : Activity() {
         unlockButton.isEnabled = !busy
     }
 
-    private fun unlockOffline(forDraft: Boolean = false, after: (Boolean) -> Unit) {
-        val store = if (forDraft) draftUnlockStore else offlineUnlockStore
-        val token = generation.incrementAndGet()
-        busy = true
-        render()
+    /** A local load never invalidates a concurrent online read or action. */
+    private fun openLocalData(message: Int? = null) {
+        if (!foreground || !deviceUsable() || loadingLocalData) return
+        val needOffline = offlineKey == null
+        val needDrafts = !draftsReady
+        if (!needOffline && !needDrafts) return
+        val token = localGeneration.incrementAndGet()
+        loadingLocalData = true
+        render(preserveStatus = true)
+        val valid = { localGeneration.get() == token && !isDestroyed && !isFinishing && deviceUsable() }
         networkExecutor.execute {
-            val result = offlineResult { PhoneControlResult.Value(store.prepare()) }
-            if (result is PhoneControlResult.Value) {
-                val pending = PendingOfflinePreparation(token, result.value)
-                if (!active(token) || !pendingOfflinePreparation.compareAndSet(null, pending)) result.value.discard()
-                else if (!active(token) && pendingOfflinePreparation.compareAndSet(pending, null)) result.value.discard()
-            }
-            runOnUiThread {
-                val pending = pendingOfflinePreparation.get()
-                val prepared = if (pending?.token == token && pendingOfflinePreparation.compareAndSet(pending, null)) pending.value else null
-                if (!active(token)) {
-                    prepared?.discard()
-                    return@runOnUiThread
-                }
-                if (result is PhoneControlResult.Failure || prepared == null) {
-                    busy = false
-                    render(R.string.phone_offline_failed)
-                    if (foreground && forDraft && store.hasProvenDraftKeyLoss()) confirmLostDraftKey()
-                    if (foreground) after(false)
-                    return@runOnUiThread
-                }
-                preparedOfflineUnlock = prepared
+            val offline = if (needOffline && valid()) offlineResult {
+                PhoneControlResult.Value(offlineKeyStore.open())
+            } else null
+            val loaded = if (needDrafts && valid()) offlineResult {
+                val key = draftKeyStore.open()
+                var data: LocalDraftData? = null
                 try {
-                    cancellation = PhoneOfflineAuthenticator(this).start(prepared.operation, { cipher ->
-                        if (!active(token)) return@start
-                        cancellation = null
-                        if (cipher == null || cipher !== prepared.operation) {
-                            prepared.discard()
-                            preparedOfflineUnlock = null
-                            busy = false
-                            render(R.string.phone_offline_failed)
-                            if (foreground) after(false)
-                        } else finishOfflineUnlock(prepared, cipher, token, after, forDraft)
-                    }, {
-                        if (!active(token)) return@start
-                        cancellation = null
-                        prepared.discard()
-                        preparedOfflineUnlock = null
-                        busy = false
-                        render(R.string.phone_offline_not_saved)
-                        if (foreground) after(false)
-                    })
-                } catch (_: IllegalArgumentException) {
-                    prepared.discard()
-                    preparedOfflineUnlock = null
-                    busy = false
-                    render(R.string.phone_offline_failed)
-                    if (foreground) after(false)
-                } catch (_: SecurityException) {
-                    prepared.discard()
-                    preparedOfflineUnlock = null
-                    busy = false
-                    render(R.string.phone_offline_failed)
-                    if (foreground) after(false)
+                    val secret = key.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    data = LocalDraftData(key, draftStore.list(secret))
+                    PhoneControlResult.Value(data)
+                } finally {
+                    if (data == null) key.close()
                 }
+            } else null
+            val pending = PendingLocalData(token, (offline as? PhoneControlResult.Value)?.value,
+                (loaded as? PhoneControlResult.Value)?.value)
+            if (!valid() || !pendingLocalData.compareAndSet(null, pending)) pending.discard()
+            else if (!valid() && pendingLocalData.compareAndSet(pending, null)) pending.discard()
+            runOnUiThread {
+                val result = pendingLocalData.get()?.takeIf {
+                    it.token == token && pendingLocalData.compareAndSet(it, null)
+                }
+                if (localGeneration.get() != token) {
+                    result?.discard()
+                    return@runOnUiThread
+                }
+                loadingLocalData = false
+                if (!foreground || !valid() || result == null) {
+                    result?.discard()
+                    return@runOnUiThread
+                }
+                result.offline?.let { offlineKey = it }
+                result.drafts?.let(::installDrafts)
+                localLoadAttempted = true
+                schedulePinRefresh()
+                render(message, preserveStatus = message == null)
+                if (result.drafts != null) {
+                    if (showingOffline && selectedOffline != null && visibleOfflinePage != null) {
+                        displayOfflinePage(requireNotNull(selectedOffline), requireNotNull(visibleOfflinePage))
+                    }
+                    else if (!showingDrafts && !showingVoice && !showingSelection && !showingRuns &&
+                        !showingActionHistory && !showingPrepared && sessionPage != null) displayPage(requireNotNull(sessionPage))
+                    if (period?.isActive(SystemClock.elapsedRealtime()) == true) scheduleReconciliation(0)
+                    resumeVoiceJobs()
+                } else if (needDrafts && draftKeyStore.hasProvenDraftKeyLoss()) confirmLostDraftKey()
             }
         }
     }
 
-    private fun finishOfflineUnlock(prepared: PreparedPhoneOfflineUnlock, cipher: javax.crypto.Cipher, token: Long, after: (Boolean) -> Unit, forDraft: Boolean) {
-        val store = if (forDraft) draftUnlockStore else offlineUnlockStore
-        networkExecutor.execute {
-            val result = offlineResult {
-                if (!active(token)) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                else PhoneControlResult.Value(store.finish(prepared, cipher, SystemClock.elapsedRealtime()))
-            }
-            if (result is PhoneControlResult.Value) {
-                val pending = PendingOfflinePeriod(token, result.value)
-                if (!active(token) || !pendingOfflinePeriod.compareAndSet(null, pending)) result.value.lock()
-                else if (!active(token) && pendingOfflinePeriod.compareAndSet(pending, null)) result.value.lock()
-            }
-            runOnUiThread {
-                val pending = pendingOfflinePeriod.get()
-                val unlocked = if (pending?.token == token && pendingOfflinePeriod.compareAndSet(pending, null)) pending.value else null
-                if (!active(token)) {
-                    unlocked?.lock()
-                    return@runOnUiThread
-                }
-                preparedOfflineUnlock = null
-                busy = false
-                if (result is PhoneControlResult.Failure || unlocked == null) {
-                    render(R.string.phone_offline_failed)
-                    if (foreground && forDraft && store.hasProvenDraftKeyLoss()) confirmLostDraftKey()
-                    if (foreground) after(false)
-                    return@runOnUiThread
-                }
-                if (forDraft) {
-                    draftPeriod?.lock()
-                    draftPeriod = unlocked
-                    scheduleDraftExpiry()
-                } else {
-                    offlinePeriod?.lock()
-                    offlinePeriod = unlocked
-                    scheduleOfflineExpiry()
-                    schedulePinRefresh()
-                }
-                render()
-                if (foreground) after(true)
-                if (forDraft) resumeVoiceJobs()
-            }
-        }
+    private fun cancelLocalDataLoad() {
+        localGeneration.incrementAndGet()
+        pendingLocalData.getAndSet(null)?.discard()
+        loadingLocalData = false
+        localLoadAttempted = false
+        lostDraftDialog?.dismiss()
+        lostDraftDialog = null
     }
 
     private fun confirmLostDraftKey() {
-        AlertDialog.Builder(this).setTitle(R.string.phone_draft_key_lost_title).setMessage(R.string.phone_draft_key_lost_message)
+        if (lostDraftDialog?.isShowing == true) return
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.phone_draft_key_lost_title).setMessage(R.string.phone_draft_key_lost_message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.phone_draft_key_delete) { _, _ ->
                 task({ mayContinue -> offlineResult {
                     if (!mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                    draftUnlockStore.resetLostDraftKey()
+                    draftKeyStore.resetLostDraftKey()
                     PhoneControlResult.Value(Unit)
                 } }, { if (foreground) render(R.string.phone_draft_save_failed) }) { _, _ ->
                     busy = false
-                    if (foreground) render(R.string.phone_draft_key_reset)
+                    if (foreground) openLocalData(R.string.phone_draft_key_reset)
                 }
-            }.show()
+            }.create()
+        lostDraftDialog = dialog
+        dialog.setOnDismissListener { if (lostDraftDialog === dialog) lostDraftDialog = null }
+        dialog.show()
     }
 
     private fun showOfflineCopies() {
         clearSelection()
-        val current = offlinePeriod ?: return
+        val current = offlineKey ?: return
         stopVoicePlayback()
         showingVoice = false
         clearRunSession()
@@ -2214,14 +2141,14 @@ class PhoneControlActivity : Activity() {
         selectedOffline = null
         handler.removeCallbacks(refreshPoll)
         task({ mayContinue -> offlineResult {
-            val key = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val key = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             if (!foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             val maintenance = offlineStore.maintainAll(offlineBudget(), System.currentTimeMillis(), key)
             val listing = offlineStore.listAll(key)
             PhoneControlResult.Value(maintenance to listing)
         } }, { if (foreground) render(R.string.phone_offline_failed) }) { result, _ ->
             busy = false
-            if (!foreground || offlinePeriod !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!foreground || offlineKey !== current || !current.isAvailable()) return@task
             val (maintenance, listing) = result
             render(if (listing.damaged.isNotEmpty()) R.string.phone_offline_failed else offlineSaveMessage(maintenance))
             conversation.removeAllViews()
@@ -2255,63 +2182,67 @@ class PhoneControlActivity : Activity() {
             .setMessage(R.string.phone_offline_remove_damaged_warning)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.phone_offline_remove) { _, _ ->
-                val current = offlinePeriod ?: return@setPositiveButton
+                val current = offlineKey ?: return@setPositiveButton
                 task({ mayContinue -> offlineResult {
-                    val key = current.key(SystemClock.elapsedRealtime())
+                    val key = current.key()
                         ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                     if (!foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                     offlineStore.removeDamaged(id, key)
                     PhoneControlResult.Value(Unit)
                 } }, { if (foreground) render(R.string.phone_offline_failed) }) { _, _ ->
                     busy = false
-                    if (foreground && offlinePeriod === current) showOfflineCopies()
+                    if (foreground && offlineKey === current) showOfflineCopies()
                 }
             }.show()
     }
 
     private fun openOfflinePage(index: Int, markOpened: Boolean) {
-        val current = offlinePeriod ?: return
+        val current = offlineKey ?: return
         val copy = selectedOffline ?: return
         if (index !in 0 until copy.pages) return
         task({ mayContinue -> offlineResult {
-            val key = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val key = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             if (!foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             val page = offlineStore.readPage(copy.source, index, key)
-            if (!foreground || !mayContinue() || !current.isActive(SystemClock.elapsedRealtime())) {
+            if (!foreground || !mayContinue() || !current.isAvailable()) {
                 return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             }
             if (markOpened) offlineStore.markOpened(copy.source, System.currentTimeMillis(), key)
             PhoneControlResult.Value(page)
         } }, { if (foreground) render(R.string.phone_offline_failed) }) { page, _ ->
             busy = false
-            if (!foreground || offlinePeriod !== current || !current.isActive(SystemClock.elapsedRealtime())) return@task
+            if (!foreground || offlineKey !== current || !current.isAvailable()) return@task
             offlinePageIndex = index
             visibleOfflinePage = page
             render()
-            displayPage(page)
-            conversation.addView(TextView(this).apply { text = getString(R.string.phone_offline_stale) }, 0)
-            conversation.addView(TextView(this).apply {
-                text = getString(R.string.phone_offline_source, copy.source.name, copy.source.agent, copy.source.project,
-                    copy.source.receiver, copy.source.target.controllerId, copy.source.target.subjectId,
-                    DateFormat.getDateTimeInstance().format(Date(copy.refreshedAtMs)))
-            }, 1)
-            if (copy.incomplete || copy.refreshFailed) conversation.addView(TextView(this).apply { text = getString(R.string.phone_offline_incomplete) }, 2)
-            conversation.addView(TextView(this).apply { text = getString(R.string.phone_offline_copy_notice) })
-            conversation.visibility = View.VISIBLE
+            displayOfflinePage(copy, page)
         }
     }
 
+    private fun displayOfflinePage(copy: PhoneOfflineCopy, page: PhoneControlReply.SessionPage) {
+        displayPage(page)
+        conversation.addView(TextView(this).apply { text = getString(R.string.phone_offline_stale) }, 0)
+        conversation.addView(TextView(this).apply {
+            text = getString(R.string.phone_offline_source, copy.source.name, copy.source.agent, copy.source.project,
+                copy.source.receiver, copy.source.target.controllerId, copy.source.target.subjectId,
+                DateFormat.getDateTimeInstance().format(Date(copy.refreshedAtMs)))
+        }, 1)
+        if (copy.incomplete || copy.refreshFailed) conversation.addView(TextView(this).apply { text = getString(R.string.phone_offline_incomplete) }, 2)
+        conversation.addView(TextView(this).apply { text = getString(R.string.phone_offline_copy_notice) })
+        conversation.visibility = View.VISIBLE
+    }
+
     private fun updateOfflineCopy(remove: Boolean) {
-        val current = offlinePeriod ?: return
+        val current = offlineKey ?: return
         val copy = selectedOffline ?: return
         task({ mayContinue -> offlineResult {
-            val key = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val key = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             if (!foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             if (remove) offlineStore.remove(copy.source) else offlineStore.setPinned(copy.source, false, key)
             PhoneControlResult.Value(Unit)
         } }, { if (foreground) render(R.string.phone_offline_failed) }) { _, _ ->
             busy = false
-            if (foreground && offlinePeriod === current) showOfflineCopies()
+            if (foreground && offlineKey === current) showOfflineCopies()
         }
     }
 
@@ -2339,9 +2270,9 @@ class PhoneControlActivity : Activity() {
 
     @android.annotation.SuppressLint("UseKtx") // A confirmed limit must be durably stored before it is reported.
     private fun saveOfflineBudget(budget: Long) {
-        val current = offlinePeriod ?: return
+        val current = offlineKey ?: return
         task({ mayContinue -> offlineResult {
-            val key = current.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val key = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             if (!foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             val result = offlineStore.maintainAll(budget, System.currentTimeMillis(), key)
             if (result == PhoneOfflineSave.SAVED &&
@@ -2367,19 +2298,19 @@ class PhoneControlActivity : Activity() {
     private fun keepOffline() {
         if (linkedRunSession != null) return
         val online = period ?: return
-        val local = offlinePeriod ?: return
+        val local = offlineKey ?: return
         val requested = target ?: return
         val source = selectedSource?.takeIf { it.target == requested && it.receiver == online.grant.receiverIdentity }
             ?: PhoneOfflineSource(online.grant.receiverIdentity, requested, getString(R.string.phone_open_session), "", "")
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: return
         task({ mayContinue -> offlineResult {
-            val key = local.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             downloadPhoneOffline(offlineStore, source, key, offlineBudget(), System.currentTimeMillis(), true,
                 { foreground && mayContinue() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                    local.isActive(SystemClock.elapsedRealtime()) },
+                    local.isAvailable() },
                 { count -> runOnUiThread {
-                    if (foreground && mayContinue() && local.isActive(SystemClock.elapsedRealtime())) {
+                    if (foreground && mayContinue() && local.isAvailable()) {
                         statusView.text = resources.getQuantityString(R.plurals.phone_offline_progress, count, count)
                     }
                 } },
@@ -2387,12 +2318,12 @@ class PhoneControlActivity : Activity() {
                 client.readSession(online, requested, SystemClock.elapsedRealtime(), before = cursor, limit = 50,
                     expectedRevision = revision, interaction = interaction) {
                     foreground && mayContinue() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                        local.isActive(SystemClock.elapsedRealtime())
+                        local.isAvailable()
                 }
             }
         } }, { outcome -> if (foreground) showFailure(outcome) }) { result, _ ->
             busy = false
-            if (!foreground || offlinePeriod !== local || period !== online) return@task
+            if (!foreground || offlineKey !== local || period !== online) return@task
             val message = when {
                 result.save != PhoneOfflineSave.SAVED -> offlineSaveMessage(result.save)
                 result.interruption != null -> R.string.phone_offline_partial
@@ -2443,6 +2374,7 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun prepareUnlock() {
+        openLocalData()
         task({ maySend -> client.prepareUnlock(maySend) }) { prepared, token ->
             try {
                 cancellation = PhoneControlAuthenticator(this).start(prepared.signing, { signature ->
@@ -2513,10 +2445,10 @@ class PhoneControlActivity : Activity() {
                         else if (dismissal != null) withNetwork { dismissAttention(dismissal) }
                         else {
                             scheduleReconciliation(0)
-                            resumeVoiceJobs()
                             if (showingRuns && selectedRunId != null) withNetwork { readSelectedRun() }
                             else if (target != null) withNetwork { readTarget() }
                             else if (!attentionNavigation) withNetwork { readSessions() }
+                            resumeVoiceJobs()
                         }
                     }
                     is PhoneControlResult.Failure -> showFailure(result.outcome)
@@ -3361,19 +3293,19 @@ class PhoneControlActivity : Activity() {
     }
 
     private fun submitDraft(current: PhoneControlPeriod, requested: PhoneControlTarget, revision: Long, snapshot: PhoneDraft, text: String) {
-        val local = draftPeriod ?: return
+        val local = draftKey ?: return
         val source = snapshot.source
         val pairing = PairingStore(applicationContext)
         val binding = pairing.binding() ?: return
         reconciliationLoaded = false
         task({ maySend ->
             offlineResult {
-                val secret = local.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                 val draftRevision = draftStore.revision(snapshot, secret) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                 val submitted = PhoneSubmittedDraft(draftStore.id(source), draftRevision)
                 client.sendPrompt(current, requested, revision, text, pendingActionsStore, SystemClock.elapsedRealtime(), submitted) {
                     foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
-                        local.isActive(SystemClock.elapsedRealtime())
+                        local.isAvailable()
                 }
             }
         }, { outcome ->
@@ -3452,7 +3384,7 @@ class PhoneControlActivity : Activity() {
         val waitingSetting = if (selectedTarget != null && viewingSetting(selectedTarget)) {
             relatedSettings().firstOrNull { prior[it.operationId]?.state == PhoneActionState.ACCEPTED }?.operationId
         } else null
-        val local = draftPeriod
+        val local = draftKey
         val draftToken = draftGeneration.get()
         val mutation = draftMutation.get()
         val inspectDrafts = local != null && draftsReady && !draftsDamaged && !savingDraft && draftSaveNotice == null &&
@@ -3516,9 +3448,9 @@ class PhoneControlActivity : Activity() {
                     val key = eligible[submitted.id]
                     if (key == null && submitted.id in presentDraftIds) continue
                     val result = offlineResult {
-                        val secret = local.key(SystemClock.elapsedRealtime()) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                        val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                         PhoneControlResult.Value(draftStore.settle(submitted, secret) {
-                            mayContinue() && local.isActive(SystemClock.elapsedRealtime()) && draftGeneration.get() == draftToken &&
+                            mayContinue() && local.isAvailable() && draftGeneration.get() == draftToken &&
                                 draftMutation.get() == mutation
                         })
                     }
@@ -3633,7 +3565,7 @@ class PhoneControlActivity : Activity() {
                     prior[it.operationId]?.state != PhoneActionState.COMPLETED &&
                         actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED
                 }
-                if (draftGeneration.get() == draftToken && draftMutation.get() == mutation && draftPeriod === local) {
+                if (draftGeneration.get() == draftToken && draftMutation.get() == mutation && draftKey === local) {
                     for ((id, succeeded) in result.cleanup) {
                         if (succeeded) failedDraftCleanup.remove(id) else failedDraftCleanup.add(id)
                     }
@@ -4335,7 +4267,7 @@ class PhoneControlActivity : Activity() {
             showFailure(PhoneControlOutcome.STALE_SUBJECT)
             return
         }
-        val local = if (linked == null) offlinePeriod else null
+        val local = if (linked == null) offlineKey else null
         val storedSource = selectedSource?.takeIf { it.target == requested && it.receiver == current.grant.receiverIdentity }
             ?: PhoneOfflineSource(current.grant.receiverIdentity, requested, getString(R.string.phone_open_session), "", "")
         if (interaction && !older) sessionOpenedAtMs = System.currentTimeMillis()
@@ -4382,7 +4314,7 @@ class PhoneControlActivity : Activity() {
                                 else if (local == null || openedAt == null) message = R.string.phone_offline_not_saved
                                 else {
                                     val save = offlineResult {
-                                        val key = local.key(SystemClock.elapsedRealtime())
+                                        val key = local.key()
                                             ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                                         if (!foreground || !maySend() || fence !is PhoneControlResult.Value ||
                                             !offlineStore.allowSource(storedSource, fence.value)) {
@@ -4391,7 +4323,7 @@ class PhoneControlActivity : Activity() {
                                         PhoneControlResult.Value(offlineStore.save(storedSource, pages.asSequence(), false, openedAt,
                                             System.currentTimeMillis(), offlineBudget(), key) {
                                             foreground && maySend() && pairing.binding() == binding &&
-                                                current.isActive(SystemClock.elapsedRealtime()) && local.isActive(SystemClock.elapsedRealtime())
+                                                current.isActive(SystemClock.elapsedRealtime()) && local.isAvailable()
                                         })
                                     }
                                     message = when (save) {
@@ -4709,7 +4641,7 @@ class PhoneControlActivity : Activity() {
             }
             if (entry.truncated) line(getString(R.string.phone_truncated))
             val source = if (showingOffline) selectedOffline?.source else selectedSource ?: draftSource
-            if (source != null && draftSource != null && draftsReady && draftPeriod?.isActive(SystemClock.elapsedRealtime()) == true) {
+            if (source != null && draftSource != null && draftsReady && draftKey?.isAvailable() == true) {
                 conversation.addView(Button(this).apply {
                     text = getString(R.string.phone_draft_add_context)
                     setOnClickListener { addDraftContext(source, page, entry) }
@@ -4895,8 +4827,7 @@ class PhoneControlActivity : Activity() {
         return getString(state)
     }
 
-    private fun deviceUsable(): Boolean = getSystemService(PowerManager::class.java).isInteractive &&
-        !getSystemService(KeyguardManager::class.java).isDeviceLocked
+    private fun deviceUsable(): Boolean = phoneLocalDeviceUsable(this)
 
     private fun showFailure(outcome: PhoneControlOutcome) {
         selectionProject = null
@@ -4935,6 +4866,7 @@ class PhoneControlActivity : Activity() {
             period = null
             resetReconciliation()
             currentStatus = PhoneControlStatus.Disabled
+            openLocalData()
         }
         render(when (outcome) {
             PhoneControlOutcome.EXPIRED -> R.string.phone_expired
@@ -4948,7 +4880,7 @@ class PhoneControlActivity : Activity() {
         })
     }
 
-    private fun lockWorkspace() {
+    private fun lockWorkspace(reopenLocal: Boolean = true) {
         removeAttentionDrawListener()
         attentionRecordedPage = null
         attentionRecordedAnchor = null
@@ -4963,18 +4895,14 @@ class PhoneControlActivity : Activity() {
         pendingNetworkAction = null
         pendingPreparation.getAndSet(null)?.value?.discard()
         pendingPeriod.getAndSet(null)?.value?.lock()
-        pendingOfflinePreparation.getAndSet(null)?.value?.discard()
-        pendingOfflinePeriod.getAndSet(null)?.value?.lock()
         preparedUnlock?.discard()
         preparedUnlock = null
-        preparedOfflineUnlock?.discard()
-        preparedOfflineUnlock = null
         cancellation?.cancel()
         cancellation = null
         period?.lock()
         period = null
-        offlinePeriod?.lock()
-        offlinePeriod = null
+        offlineKey?.close()
+        offlineKey = null
         clearDrafts()
         clearRunSession()
         showingOffline = false
@@ -5004,6 +4932,7 @@ class PhoneControlActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         busy = false
         render(R.string.phone_locked)
+        if (reopenLocal) openLocalData()
     }
 
     private fun takePreparation(token: Long): PreparedPhoneControlUnlock? {
@@ -5044,31 +4973,6 @@ class PhoneControlActivity : Activity() {
         handler.postDelayed(expiryCheck, remaining)
     }
 
-    private fun scheduleOfflineExpiry() {
-        handler.removeCallbacks(offlineExpiryCheck)
-        val remaining = offlinePeriod?.remainingMs(SystemClock.elapsedRealtime()) ?: return
-        if (remaining == 0L) {
-            lockOffline()
-            return
-        }
-        handler.postDelayed(offlineExpiryCheck, remaining)
-    }
-
-    private fun lockOffline() {
-        generation.incrementAndGet()
-        offlinePeriod?.lock()
-        offlinePeriod = null
-        selectedOffline = null
-        visibleOfflinePage = null
-        if (showingOffline) {
-            showingOffline = false
-            conversation.removeAllViews()
-        }
-        handler.removeCallbacks(offlineExpiryCheck)
-        busy = false
-        render(R.string.phone_locked)
-    }
-
     private fun scheduleRefresh() {
         handler.removeCallbacks(refreshPoll)
         if (foreground && period?.isActive(SystemClock.elapsedRealtime()) == true && (target != null || showingSelection)) {
@@ -5079,15 +4983,15 @@ class PhoneControlActivity : Activity() {
     private fun schedulePinRefresh() {
         handler.removeCallbacks(pinRefresh)
         val now = SystemClock.elapsedRealtime()
-        if (foreground && period?.isActive(now) == true && offlinePeriod?.isActive(now) == true) {
+        if (foreground && period?.isActive(now) == true && offlineKey?.isAvailable() == true) {
             handler.postDelayed(pinRefresh, PIN_REFRESH_INTERVAL_MS)
         }
     }
 
-    /** Refresh one pin per tick without renewing either authority or its actual-open timestamp. */
+    /** Refresh one pin per tick without renewing online authority or its actual-open timestamp. */
     private fun refreshPinnedCopy() {
         val online = period ?: return
-        val local = offlinePeriod ?: return
+        val local = offlineKey ?: return
         if (!foreground || busy || !hasReceiverNetworkAccess(this)) {
             schedulePinRefresh()
             return
@@ -5099,11 +5003,11 @@ class PhoneControlActivity : Activity() {
         pinRefreshIndex = (pinRefreshIndex + 1) % PHONE_OFFLINE_SESSION_LIMIT
         networkExecutor.execute {
             val result = offlineResult {
-                val key = local.key(SystemClock.elapsedRealtime())
+                val key = local.key()
                     ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                 val mayContinue = {
                     foreground && active(token) && pairing.binding() == binding &&
-                        online.isActive(SystemClock.elapsedRealtime()) && local.isActive(SystemClock.elapsedRealtime())
+                        online.isActive(SystemClock.elapsedRealtime()) && local.isAvailable()
                 }
                 if (!mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                 val pins = offlineStore.list(online.grant.receiverIdentity, key).copies.filter { it.pinned }
@@ -5117,7 +5021,7 @@ class PhoneControlActivity : Activity() {
                 PhoneControlResult.Value(copy.source to refresh)
             }
             runOnUiThread {
-                if (foreground && period === online && offlinePeriod === local && !isDestroyed && !isFinishing) {
+                if (foreground && period === online && offlineKey === local && !isDestroyed && !isFinishing) {
                     if (active(token)) {
                         val refreshed = (result as? PhoneControlResult.Value)?.value?.second
                         val failed = result is PhoneControlResult.Failure || refreshed is PhoneControlResult.Failure ||
@@ -5146,7 +5050,7 @@ class PhoneControlActivity : Activity() {
             val pending = voicePermission
             voicePermission = null
             if (isDestroyed || isFinishing || !deviceUsable()) return
-            if (pending == null || pending.source != draftSource || pending.online !== period || pending.local !== draftPeriod) return
+            if (pending == null || pending.source != draftSource || pending.online !== period || pending.local !== draftKey) return
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) requestVoiceRecording()
             else if (foreground) voiceStatus.setText(R.string.phone_voice_permission_denied)
             return

@@ -35,7 +35,7 @@ import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneSendEndToEndTest {
@@ -228,8 +228,6 @@ class PhoneSendEndToEndTest {
                     assertTrue("reconnected phone must read original evidence", reconciled)
                     rows(selectedName).single().performClick()
                     drain()
-                    button(R.string.phone_tools_more).performClick()
-                    button(R.string.phone_draft_unlock).performClick()
                     drain()
                     controls().filterIsInstance<EditText>().single().setText(text)
                     drain()
@@ -261,8 +259,6 @@ class PhoneSendEndToEndTest {
                 chosenRow = selected.contentDescription?.toString().orEmpty()
                 selected.performClick()
                 drain()
-                button(R.string.phone_tools_more).performClick()
-                button(R.string.phone_draft_unlock).performClick()
                 drain()
                 val input = controls().filterIsInstance<EditText>().single()
                 input.setText(text)
@@ -320,8 +316,6 @@ class PhoneSendEndToEndTest {
                     assertEquals("locked workspace must not read action history", readsBefore, historyReads)
                     assertTrue(button(R.string.phone_unlock).performClick())
                     drain()
-                    button(R.string.phone_tools_more).performClick()
-                    button(R.string.phone_draft_unlock).performClick()
                     drain()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
                     drain()
@@ -339,9 +333,6 @@ class PhoneSendEndToEndTest {
                     assertEquals("expired working period must not read action history", readsBefore, historyReads)
                     assertTrue(button(R.string.phone_unlock).performClick())
                     drain()
-                    button(R.string.phone_tools_more).performClick()
-                    controls().filterIsInstance<Button>()
-                        .singleOrNull { it.text == activity.getString(R.string.phone_draft_unlock) }?.performClick()
                     drain()
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
                     drain()

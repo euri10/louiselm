@@ -60,7 +60,7 @@ private class VoiceSendBackground : AbstractExecutorService() {
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneVoiceSendEndToEndTest {
@@ -142,8 +142,6 @@ class PhoneVoiceSendEndToEndTest {
                 ?: error("Missing target $subject; buttons=${controls().filterIsInstance<Button>().map { it.text }.toList()}")
             row.performClick()
             drain()
-            button(R.string.phone_tools_more).performClick()
-            button(R.string.phone_draft_unlock).performClick()
             drain()
             button(R.string.phone_voice_start).performClick()
             drain()
@@ -198,8 +196,6 @@ class PhoneVoiceSendEndToEndTest {
             drainNext()
             nextButton(R.string.phone_unlock).performClick()
             drainNext()
-            nextButton(R.string.phone_tools_more).performClick()
-            nextButton(R.string.phone_draft_unlock).performClick()
             drainNext()
             checkpoint("reunlock")
             val currentTarget = JSONObject(Files.readString(directory.resolve("target.json")))

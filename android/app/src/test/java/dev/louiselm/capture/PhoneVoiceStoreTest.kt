@@ -53,6 +53,7 @@ class PhoneVoiceStoreTest {
     fun metadataKeyAvoidsOlderAndroidLockScreenDeletion() {
         val spec = phoneVoiceMetadataKeySpec()
         assertEquals(Build.VERSION.SDK_INT >= 35, spec.isUnlockedDeviceRequired)
+        assertFalse(spec.isUserAuthenticationRequired)
         assertEquals(256, spec.keySize)
     }
 

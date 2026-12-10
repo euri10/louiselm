@@ -4,7 +4,6 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -29,7 +28,7 @@ import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], shadows = [EndToEndPairingFixture::class, EndToEndKeysFixture::class,
-    EndToEndAuthenticatorFixture::class, PhoneScreenOfflineUnlockFixture::class, PhoneScreenOfflineAuthenticatorFixture::class],
+    EndToEndAuthenticatorFixture::class, PhoneScreenLocalKeyFixture::class],
     instrumentedPackages = ["dev.louiselm.capture"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneRunLiveEndToEndTest {
@@ -63,7 +62,6 @@ class PhoneRunLiveEndToEndTest {
             drain()
             button(activity.getString(R.string.phone_unlock)).performClick()
             repeat(8) { drain() }
-            ReflectionHelpers.setField(activity, "offlinePeriod", PhoneOfflinePeriod(ByteArray(32) { 7 }, SystemClock.elapsedRealtime()))
             button(activity.getString(R.string.phone_tools_more)).performClick()
             button(activity.getString(R.string.phone_runs)).performClick()
             repeat(3) { drain() }
@@ -114,7 +112,6 @@ class PhoneRunLiveEndToEndTest {
         try {
             screen.setup()
             drain()
-            ReflectionHelpers.setField(activity, "offlinePeriod", PhoneOfflinePeriod(ByteArray(32) { 7 }, SystemClock.elapsedRealtime()))
             button(activity.getString(R.string.phone_unlock)).performClick()
             repeat(8) { drain() }
             var text = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
