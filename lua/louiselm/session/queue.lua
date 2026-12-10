@@ -549,10 +549,13 @@ function Queue:reconcile(snapshot, callback)
           state.stop.status = outcome == "cancelled" and "acknowledged"
             or (outcome == "not_sent" and "not_sent" or (outcome == "failed" and "failed" or "completed"))
         end
-        state.paused, state.uncertain = true, review
+        -- Only saved work needs review; a settled, empty queue resumes
+        -- draining so the next Send is not held behind Continue (louiselm-pdwh1).
+        state.paused = review or #state.entries > 0 or state.active ~= nil or state.replacement ~= nil
+        state.uncertain = review
         state.recovery_review = review or nil
         state.reason = review and "interrupted instruction requires a drop or resend decision"
-          or "restored queue requires review and Continue"
+          or (state.paused and "restored queue requires review and Continue" or nil)
         state.revision = state.revision + 1
         self.store:save(self.id, self.state.revision, {
           queue_id = self.id,
@@ -566,7 +569,7 @@ function Queue:reconcile(snapshot, callback)
           if save_error == nil and not self.stopped then
             self.state = state
             self.recovered = false
-            self.pause_requested = true
+            self.pause_requested = state.paused
             publish(self)
           elseif save_error ~= nil then
             self.state.reason = "former queue ownership could not be fenced"

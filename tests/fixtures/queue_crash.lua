@@ -18,12 +18,19 @@ local api = assert(require("louiselm.session").new({
       "-c",
       "lua require('louiselm.dev.mock_agent').run()",
     },
-    env = { LOUISELM_MOCK_MODE = replacement_phase ~= nil and replacement_phase ~= "" and "hold" or "permission" },
+    env = {
+      LOUISELM_MOCK_MODE = replacement_phase == "drained" and "echo"
+        or (replacement_phase ~= nil and replacement_phase ~= "" and "hold" or "permission"),
+    },
   },
 }, nil, { usage_directory = directory }))
 local session = assert(api:create_session("mock", { cwd = root }, function(value, err)
   assert(value, err)
-  if replacement_phase == "disposed_active" then
+  if replacement_phase == "drained" then
+    assert(value:enqueue("finished before exit", function(id, enqueue_error)
+      assert(id, enqueue_error)
+    end))
+  elseif replacement_phase == "disposed_active" then
     assert(value:enqueue("interrupted instruction", function(id, enqueue_error)
       assert(id, enqueue_error)
     end))
@@ -60,6 +67,28 @@ local function publish_ready()
 end
 session:on(function(event)
   if
+    replacement_phase == "drained"
+    and event.type == "queue_changed"
+    and event.data.revision > 0
+    and event.data.active == nil
+    and #event.data.entries == 0
+    and not event.data.pending
+    and not saved
+  then
+    -- The editor drained its queue, then quits with the Session still open,
+    -- as VimLeavePre's abandon_all does (ui/chat/command.lua).
+    saved = true
+    nvim.schedule(function()
+      assert(session:abandon())
+      api:flush_recording(function(recording_error)
+        assert(recording_error == nil)
+        nvim.fn.writefile({ session:inspect().acp_session_id }, directory .. "/ready")
+        nvim.schedule(function()
+          nvim.cmd("qa!")
+        end)
+      end)
+    end)
+  elseif
     replacement_phase == "disposed_active"
     and event.type == "queue_changed"
     and event.data.active_status == "dispatched"

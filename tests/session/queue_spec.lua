@@ -1338,6 +1338,20 @@ T["a fenced former owner and settled turn permit explicit continuation after res
   end)
 end
 
+-- louiselm-pdwh1: an emptied queue saved by editor exit must not
+-- hold the first Send after resume behind a Continue with nothing to review.
+T["an empty saved queue does not hold the first Send after resume"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false, true, "drained")
+  local _, restored = fixture(directory, acp_id, "echo")
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality({ queue.paused, queue.uncertain, #queue.entries }, { false, false, 0 })
+  assert(admit(restored, "after resume"))
+  wait_for(function()
+    return restored:inspect().current_turn == 1
+  end)
+end
+
 T["VimLeavePre retains the saved queue for paused restart recovery"] = function()
   local directory = nvim.fn.tempname()
   local acp_id = crash_editor(directory, true, true)
