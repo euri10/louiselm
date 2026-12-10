@@ -131,7 +131,7 @@ Repeat each option as needed; an omitted list is empty. The required
 `--confirm-complete-scope` affirms that all three lists are deliberate. The
 response shows the canonical approved scope and whether prior individual
 project confirmations remain valid. This preserves the phone's existing grant
-and pairing, ends both read and act periods, and needs no new pairing. If the
+and pairing, ends both read and Act periods, and needs no new pairing. If the
 inspection changes before approval, inspect and review again.
 
 If the grant store is unreadable, structurally invalid, or has an invalid base
@@ -223,7 +223,7 @@ card neither resolves Attention nor admits a Session action.
 Phone action evidence is retained without automatic expiry in the private
 capture state directory, without prompts or result copies. A currently
 authorized Read grant can inspect scoped history while Neovim is offline;
-history checks do not renew the working period. Missing or damaged evidence is
+history checks do not renew either period. Missing or damaged evidence is
 unavailable, not proof that an action was never sent.
 
 To remove the archived details of an ordinary phone Send that completed or was

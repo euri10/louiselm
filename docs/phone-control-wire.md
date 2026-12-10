@@ -230,8 +230,9 @@ Run execution authority. Root and project IDs are private `hex16` identities.
   returned scope is what was approved. Existing verified project confirmations
   remain separately bound to the new scope. Invalid confirmations stay
   unavailable and are reported as such. This operation does not re-pair or
-  change the grant ID/revision; it invalidates pending challenges and working
-  periods. Already-approved or non-legacy grants reject this operation.
+  change the grant ID/revision; it invalidates pending challenges and both
+  read and Act periods. Already-approved or non-legacy grants reject this
+  operation.
   On an uncertain reply, inspect the grant before trying again.
 - `{v:1,type:"confirm_legacy_project",capability:string,device_id:string,grant_id:hex16,grant_revision:integer,scope_digest:hex32,project_id:hex16}`
   returns `{v:1,type:"legacy_project_confirmed",device_id:string,project_id:hex16}`.
@@ -426,8 +427,8 @@ transition semantics.
 Phone-authored waiting entries retain their original grant identity with the
 computer-side queue. Before dispatch, the native owner obtains a one-use gate
 from the receiver's owner-only administration socket. The receiver checks that
-the same enrollment and scope still exist; it does not require or renew a
-phone working period. Disable or Forget cuts the gate, and unavailable or
+the same enrollment and scope still exist; it does not require or renew a read
+or Act period. Disable or Forget cuts the gate, and unavailable or
 invalid authority leaves the entry paused for review. The gate is consumed at
 the native ACP transport boundary; neither client silently skips that entry.
 
@@ -447,8 +448,8 @@ evidence records acknowledgement of cancellation for that exact target;
 normal completion, an unsent request, and unknown outcomes do not. After the target's actual
 cancellation acknowledgement, action `11`, `dispatch_replacement`, carries
 `01 | turn_id[16] | entry_id[16] | original_operation_id[16]` with
-`interaction=0`, so the automatic second step cannot renew the working period.
-The owner matches all three identities and the original grant, working period,
+`interaction=0`, so the automatic second step cannot renew the Act period.
+The owner matches all three identities and the original grant, Act period,
 receiver, controller and Session; a fresh one-use gate is consumed at the
 replacement's transport boundary. A lost reply is reconciled, never replayed.
 The second action reports dispatched only after the replacement reaches that
@@ -533,7 +534,7 @@ sorted by identity and `next_after` is the last returned identity only if a
 further authorized project exists. The Agent list is bounded by the 50-entry
 grant. `operate_sessions` reports whether the current grant includes
 `operate_sessions`; it conveys no construction authority. Pairing, grant,
-working period and exact controller are rechecked before delivery. This read
+read or Act period and exact controller are rechecked before delivery. This read
 does not start an Agent, create a Session or send an instruction.
 
 For these discovery actions, `interaction` may be one only for an explicit
@@ -585,7 +586,7 @@ draft revision, not permission to write or send. Neither read starts a job or
 submits a Session prompt.
 
 Actions `83`–`85` are capture-owned voice jobs and require `read`,
-the current pairing, signed working period, approved project/Agent scope, and
+the current pairing, a signed read or Act period, approved project/Agent scope, and
 the exact original controller and subject. They never admit a Session prompt.
 An action reply is `{v:1,type:"voice_job",operation_id:hex16,id:uuid,state:string}`;
 viewing archived content or job history still separately requires `read`.
@@ -601,7 +602,7 @@ agent_length:u16 | agent`, using UTF-8 bytes and big-endian lengths. The owner
 provides and rechecks the canonical project and configured Agent; signed source
 bytes cannot grant scope. The receiver streams at most 20 MiB, verifies the
 signed length and digest, and publishes a job only while the current grant,
-working period, pairing and scope still permit admission. Repeating a UUID and
+read or Act period, pairing and scope still permit admission. Repeating a UUID and
 identical association reuses the original job; changing either is refused.
 
 Action `84` cancels the exact retained UUID using payload `uuid[16]`. Action
@@ -643,7 +644,7 @@ disabled scope has an empty Agent list and both flags false. `Skills` is
 `denied` or `brokered`. There are three to five reviewed Beads and the complete
 private selection is bounded to 65,536 bytes. Prompts are exact and can contain
 sensitive text or paths; local cache, journal, checkout and selection-file paths
-are not included. The owner rechecks pairing, the current working period and
+are not included. The owner rechecks pairing, the current read or Act period and
 Read grant, original-project and every contributing Agent scope, exact retained
 source/checkout identities, unused Run UUID, and published revision while
 serializing against unpublication and admission. Missing integration is
@@ -746,14 +747,14 @@ The exact native result owner verifies the Run/result and current revision and
 checks its pinned destination's canonical path and device/inode. Delivery also
 requires the retained original-project/source/checkout chain, the same retained
 checkout identity, the complete current contributing-Agent scope, and current
-pairing, Read grant and working period. No live controller or unexpired Run is
+pairing, Read grant and read or Act period. No live controller or unexpired Run is
 required. Missing integration is `unsupported`; missing, changed or corrupt
 evidence is explicit. Reads never change Attention or grant saved-result action
 authority. Content is protected, bounded and inert, never push or log content.
 
 Actions `86`–`88` operate on a current Attention generation. All require a
 fresh signed operation, `interaction=1`, zero controller and subject IDs,
-current pairing, grant and working period. The expected revision is the
+current pairing, grant and read or Act period. The expected revision is the
 displayed snapshot generation; any generation change refuses the effect.
 
 Action `86`, `dismiss_stopped_attention`, requires `read`. Its payload is `01 | source_operation_id[16]` for one
@@ -787,7 +788,7 @@ one of `00 | operation_id[16]` (one record), `01 | limit:u8` (first page), or
 record, the signed controller and subject IDs identify the original
 incarnations, even after their owner disconnects. For pages both IDs are 16 zero
 bytes. `expected_revision` and `interaction` must both be zero. The request has
-its own fresh operation ID. It never forwards to Neovim or renews the working
+its own fresh operation ID. It is never forwarded to Neovim and renews neither
 period. Capture-service checks the current pairing, grant, lease, signature,
 replay guard and each retained operation's locally established project and
 Agent scope before delivery. A replacement phone with a matching current read
@@ -1028,8 +1029,8 @@ Unacknowledged requests restore as `unknown` after restart. Neither Stop nor
 its acknowledgement claims to undo prior changes.
 No prompt blocks, contexts, routing data,
 drafts, callbacks, or failure strings are sent. Saved pages discard the queue;
-an offline page cannot claim a current queue. Reading does not change queue or
-working-period state.
+an offline page cannot claim a current queue. Reading does not change the queue;
+read-key requests cannot renew the Act period.
 An unknown cursor returns `stale_subject`. To keep a multi-page read on one
 snapshot, use the first page's nonzero revision in subsequent requests.
 `complete=false` means projected content for this page or its current state is
@@ -1077,8 +1078,8 @@ there is no remote error text or additional field. The closed code set is:
 | Code | Meaning |
 | --- | --- |
 | `unauthenticated` | Missing/invalid bearer, signature or key, altered digest, consumed challenge or replayed operation. |
-| `expired` | Challenge or working period timed out. |
-| `revoked` | Pairing, grant or working authority was explicitly revoked. |
+| `expired` | Challenge, read period or Act period timed out. |
+| `revoked` | Pairing, grant, read authority or Act authority was explicitly revoked. |
 | `out_of_scope` | Current grant lacks the project, Agent or required group. |
 | `stale_subject` | Controller/Session incarnation or expected revision no longer matches. |
 | `unavailable` | Required owner, live state, storage or local channel cannot be established. |
@@ -1134,7 +1135,7 @@ operation_id:hex16}` without prompting. Under the same barrier used by cutoff,
 the receiver checks current pairing, grant, storage and lease and registers one
 fresh operation-bound gate on that original socket. It sends
 `{v:2,type:"action_commit",controller_id:hex16,operation_id:hex16,gate_id:hex16,remaining_ms:integer}`.
-The bound is at most five seconds and never extends either working-period
+The bound is at most five seconds and never extends either Act period
 deadline. The owner starts a sleep-aware clock before the fresh receiver round
 trip and, immediately before its native Session transition, consumes the gate
 by writing `{v:2,type:"gate_use",controller_id:hex16,operation_id:hex16,gate_id:hex16}`
@@ -1178,7 +1179,7 @@ The closed input is `{v:2,type:"begin",generation:hex16,identity:ActionIdentity}
 `{v:2,type:"fence",generation:hex16,identity:ActionIdentity,at_ms:integer}`, or
 `{v:1,type:"report",identity:ActionIdentity,outcome:OwnerOutcome,at_ms:integer}`.
 Version-1 begin and fence do not reserve evidence. Before using version 2, the
-native owner must bind its exact controller, working period and subject
+native owner must bind its exact controller, Act period and subject
 incarnations to the generation; a generation supplied by capture or the phone
 is not that binding. The helper reads the receiver identity locally and checks
 the generation against both the receiver-bound barrier and the owner-store guard

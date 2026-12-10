@@ -4207,7 +4207,7 @@ class PhoneControlActivityTest {
         repeat(2) { drain() } // Revalidate pairing, then refresh protected content on return.
         assertTrue(activity.authority.actPeriod != null)
         screenOff()
-        assertTrue(hasText(R.string.phone_locked))
+        assertEquals("Reading paused.", activity.statusView.text.toString())
         controller.close()
         shadowOf(RuntimeEnvironment.getApplication().getSystemService(PowerManager::class.java)).turnScreenOn(true)
         create()

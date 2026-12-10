@@ -64,6 +64,29 @@ fn nested_help_succeeds_without_creating_storage() {
 }
 
 #[test]
+fn phone_enrollment_help_names_both_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let state = root.path().join("state");
+    let inspect = command(&data, &state)
+        .args(["phone-control", "--help"])
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    assert!(String::from_utf8_lossy(&inspect.stdout).contains("submitted phone keys"));
+    let approve = command(&data, &state)
+        .args(["phone-control", "approve", "--help"])
+        .output()
+        .unwrap();
+    assert!(approve.status.success());
+    let help = String::from_utf8_lossy(&approve.stdout);
+    assert!(help.contains("Act key from the same pending enrollment"));
+    assert!(help.contains("Unlocked-device read key from the same pending enrollment"));
+    assert!(!data.exists());
+    assert!(!state.exists());
+}
+
+#[test]
 fn transcription_help_documents_the_default_and_override() {
     for args in [
         vec!["--help"],

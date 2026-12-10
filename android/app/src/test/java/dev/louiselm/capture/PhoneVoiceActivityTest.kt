@@ -784,7 +784,9 @@ class PhoneVoiceActivityTest {
         drain()
         assertEquals("newer private edit", store.list(key).drafts.single().text)
         assertTrue(recordings().isEmpty())
-        assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("changed elsewhere") })
+        assertTrue(views().filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == "This draft changed elsewhere. Lock your phone, then unlock it to reload the draft."
+        })
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
@@ -818,7 +820,9 @@ class PhoneVoiceActivityTest {
         assertEquals("newer version", store.list(key).drafts.single().text)
         assertEquals("visible version", input.text.toString())
         assertTrue(recordings().isEmpty())
-        assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("changed elsewhere") })
+        assertTrue(views().filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == "This draft changed elsewhere. Lock your phone, then unlock it to reload the draft."
+        })
         assertEquals(0, VoiceScreenFixture.sends)
     }
 

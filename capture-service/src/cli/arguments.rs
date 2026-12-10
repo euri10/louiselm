@@ -295,7 +295,7 @@ pub(super) enum PhoneControl {
         #[arg(long)]
         device_id: String,
     },
-    /// Inspect the current matching code and submitted phone key.
+    /// Inspect the current matching code and submitted phone keys.
     Inspect {
         #[arg(long)]
         device_id: String,
@@ -313,6 +313,7 @@ pub(super) enum PhoneControl {
         device_id: String,
         #[arg(long)]
         enrollment_id: String,
+        /// Act key from the same pending enrollment.
         #[arg(long)]
         enrolled_key: String,
         /// Unlocked-device read key from the same pending enrollment.

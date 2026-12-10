@@ -12,7 +12,7 @@
     <string name="phone_intro">Start enrollment on your computer, then compare the matching code and approve both phone keys there. Older phone-control enrollments need re-enrollment. Capture pairing alone does not enable control.</string>
     <string name="phone_disabled">Phone control is not enabled. Re-enroll if you used an earlier version.</string>
     <string name="phone_pending">Matching code: %1$s\nCompare it on your computer and approve this phone there, then check approval.</string>
-    <string name="phone_locked">Workspace locked.</string>
+    <string name="phone_locked">Reading paused.</string>
     <string name="phone_read_unlocked">Fingerprint needed to act.</string>
     <string name="phone_enable">Enable phone control</string>
     <string name="phone_check">Check approval</string>
@@ -31,7 +31,7 @@
     <string name="phone_auth_cancelled">Authentication cancelled. Action not sent.</string>
     <string name="phone_auth_timed_out">Authentication timed out. Action not sent.</string>
     <string name="phone_auth_denied">Authentication was unavailable or denied. Action not sent.</string>
-    <string name="phone_expired">Read access expired. Refresh to read again.</string>
+    <string name="phone_expired">Read access expired.</string>
     <string name="phone_revoked">Phone control was revoked. Enable it again with approval on the computer.</string>
     <string name="phone_out_of_scope">This phone is not permitted to use the requested workspace.</string>
     <string name="phone_unavailable">Phone control is unavailable. Check pairing and the receiver. Old one-key grants need re-enrollment on the computer.</string>
@@ -345,11 +345,11 @@
     <string name="phone_voice_stop">Stop voice recording</string>
     <string name="phone_voice_preparing">Preparing a protected recording…</string>
     <string name="phone_voice_prepare_failed">Recording could not start. Check microphone permission and available draft storage, then retry.</string>
-    <string name="phone_voice_draft_changed">This draft changed elsewhere. Lock and unlock phone drafts to reload it before recording.</string>
+    <string name="phone_voice_draft_changed">This draft changed elsewhere. Lock your phone, then unlock it to reload the draft.</string>
     <string name="phone_voice_recording">Recording for this Session…</string>
     <string name="phone_voice_saving">Saving the original recording…</string>
     <string name="phone_voice_saved">Original saved locally. Session voice transcription is not available yet; no job was submitted.</string>
-    <string name="phone_voice_saved_interrupted">Original saved locally. Unlock and choose whether to request transcription.</string>
+    <string name="phone_voice_saved_interrupted">Original saved locally. Choose whether to request transcription when the phone is unlocked.</string>
     <string name="phone_voice_save_failed">The original or its transcription choice could not be finalized. Retained audio needs recovery; no job was submitted.</string>
     <string name="phone_voice_load_failed">Voice recordings could not be opened. Retained originals were not deleted.</string>
     <string name="phone_voice_empty">No Session voice recordings.</string>

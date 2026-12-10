@@ -1,7 +1,7 @@
 # LouiseLM Android capture
 
-The Android app is a small offline-first recorder with a separate phone-control
-enrollment and unlock screen. One tap starts speech capture; stopping atomically
+The Android app is a small offline-first recorder with separate phone-control
+enrollment. One tap starts speech capture; stopping atomically
 publishes immutable audio and metadata in app-private storage. Pairing and upload
 can happen later.
 
@@ -145,9 +145,10 @@ Individual acting requests use the working key without another prompt.
 Phone drafts, selected context, offline copies and voice metadata need only
 the unlocked phone. They provide no online acting authority. Screen-off
 discards read authority and decrypted content but not an established Act
-period. Its key is process-only and expires five minutes after the last
-admitted acting interaction or one hour after opening, whichever comes first;
-read renewal and background polling cannot extend it. **Lock actions**
+period. Its key is process-only. The period ends five minutes after the last
+admitted real interaction signed with the Act key, one hour after opening or
+at app process restart. Read-key traffic and background polling cannot extend
+it. **Lock actions**
 discards the Act key immediately and requests the exact period end on the
 computer without locking reads or drafts. If ending cannot be confirmed
 (for example offline), the computer's original deadlines still bind; work
@@ -199,7 +200,7 @@ Background refresh does not extend either authority period.
 for a selected Neovim, including when no Sessions are running. Choose a project
 and Agent to review the pair; this screen does not create a Session. Read content
 is required to view choices, and creation also requires Operate Sessions. Removed
-projects, unavailable controllers and locked workspaces clear the displayed
+projects, unavailable controllers and loss of read authority clear the displayed
 choices. Project identities and scope are approved on the computer.
 Opening a card does not clear or answer Attention. Old cards may no longer
 point to a live Session; refresh the inbox instead of assuming the condition
@@ -211,7 +212,7 @@ The Session screen offers an explicit **Send** for a reviewed text instruction
 when the displayed Session is ready and the receiver supports Send. A refusal
 is displayed and the text remains on screen. After Act authentication succeeds, the phone stores a private,
 payload-free operation identity before sending and checks retained owner evidence
-while the workspace is open and unlocked. A lost response is not confirmation,
+while the app is open with read access. A lost response is not confirmation,
 and reopening never resends. Another attempt requires owner evidence that the
 original had no effect and was fenced, followed by a Session refresh and review.
 The phone can retire local pending identities after a confirmed outcome and
@@ -222,11 +223,12 @@ permanent replay guards are retained separately.
 **Stop and send** reserves the reviewed instruction and stops the exact turn;
 waiting instructions stay paused. The replacement is dispatched only after
 cancellation is acknowledged and a separate authorization succeeds. If the
-first reply is lost while the same workspace period and Session remain open,
+first reply is lost while the same Act period and Session remain open,
 the phone checks the original action and matching reservation before proceeding;
-it does not resend the first action. A brief app switch can retain that period;
-the checks resume when the Activity returns. A workspace lock, Activity
-destruction, or changed Session identity prevents automatic continuation.
+it does not resend the first action. The checks can resume after a brief app
+switch. Screen-off clears the pending continuation, not the Act period. Ending
+the Act period, Activity destruction or a changed Session identity also
+prevents automatic continuation.
 Refresh Sessions and inspect action history and the reserved replacement before
 deciding what to do.
 Cancellation acknowledgement alone does not confirm replacement delivery.

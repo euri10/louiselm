@@ -222,7 +222,7 @@ class PhoneAnswerEndToEndTest {
             assertTrue(answer.isEnabled)
             if (case == "expired") {
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
-                assertTrue(visible(activity.getString(R.string.phone_expired)))
+                assertTrue(visible("Read access expired."))
                 assertFalse(answer.isEnabled)
                 assertEquals(0, answersPosted)
                 return
