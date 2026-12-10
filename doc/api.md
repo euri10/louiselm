@@ -275,8 +275,9 @@ string|table
 - `codex_turn_failed: boolean?` -- Active prompt received systemError before its terminal response.
 - `custom_name: string?` -- Explicit name supplied during this live Session, taking precedence over a pending restore.
 - `definition: louiselm.agent.Definition` -- Agent process definition.
-- `disposal_callbacks: fun(disposed: boolean, error_message?: string)[]?` -- In-flight Disposal observers.
-- `dispose: fun(self: louiselm.session.Session, reason?: string, callback?: fun(disposed: boolean, error_message?: string)):boolean, string?`
+- `disposal_callbacks: fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean, string?)[]?` -- In-flight Disposal observers.
+- `disposal_local_failure: string?` -- A prior local shutdown failure cannot be hidden by a retry.
+- `dispose: fun(self: louiselm.session.Session, reason?: string, callback?: fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean, string?)):boolean, string?`
 - `emitter: louiselm.session.EventEmitter` -- Event subscribers.
 - `enqueue: fun(self: louiselm.session.Session, prompt: string|table, callback: fun(id?: string, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?`
 - `history: louiselm.session.History` -- Bounded projection of this Session's owned conversation.
@@ -334,6 +335,18 @@ string|table
 - `turn_config_options: louiselm.session.ConfigOption[]?` -- Advertisement used for the last dispatched turn.
 - `turn_done_turn: integer?` -- Turn for which the completion event was emitted.
 - `usage_history: fun(self: louiselm.session.Session, callback: fun(records?: louiselm.session.ReplayUsage[], error?: louiselm.session.RecordingError))`
+
+### louiselm.session.UnfencedRelease
+
+```lua
+fun():boolean, string?
+```
+
+### louiselm.session.DisposalCallback
+
+```lua
+fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean, string?)
+```
 
 ### louiselm.session.Admission
 

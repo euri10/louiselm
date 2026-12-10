@@ -2441,4 +2441,209 @@ T["a live owner cannot be displaced and a reused local ID cannot adopt its queue
   MiniTest.expect.equality(new_session:queue_inspect().entries, {})
 end
 
+local function unreconciled_views()
+  local api, original = fixture()
+  local permission
+  original:on(function(event)
+    if event.type == "permission_requested" then
+      permission = event
+    end
+  end)
+  assert(original:prompt("active owner"))
+  wait_for(function()
+    return permission ~= nil
+  end)
+  local entry = assert(admit(original, "waiting"))
+  assert(change(function(callback)
+    return original:queue_cancel(entry, original:queue_inspect().revision, callback)
+  end))
+  local before = original:queue_inspect()
+  local resumed = assert(api:load_session("mock", original:inspect().acp_session_id, { cwd = nvim.fn.getcwd() }))
+  wait_for(function()
+    return resumed:inspect().status == "ready"
+  end)
+  MiniTest.expect.equality(resumed:queue_inspect().uncertain, true)
+  return api, original, resumed, before
+end
+
+for _, already_failed in ipairs({ false, true }) do
+  T["an unreconciled chat view can close without fencing its live owner" .. (already_failed and " after a failed close" or "")] = function()
+    local api, original, resumed, before = unreconciled_views()
+    if already_failed then
+      local done, disposed
+      assert(resumed:dispose(nil, function(ok)
+        done, disposed = true, ok
+      end))
+      wait_for(function()
+        return done
+      end)
+      MiniTest.expect.equality(disposed, false)
+    end
+    local chat = assert(Chat.new(api))
+    MiniTest.finally(function()
+      chat:dispose()
+    end)
+    assert(chat:attach(resumed))
+    local attention_cleared = false
+    local attention = {
+      session_disposed = function()
+        attention_cleared = true
+      end,
+      session_failed = function() end,
+      dispose = function() end,
+    }
+    ---@cast attention louiselm.ui.Attention
+    chat.attention = attention
+    local id = resumed:inspect().id
+    assert(chat:close_session())
+    MiniTest.expect.equality(
+      nvim.wait(1500, function()
+        return chat:buffer(id) == nil
+      end, 10),
+      true
+    )
+    MiniTest.expect.equality(api:get_session(id), nil)
+    MiniTest.expect.equality(attention_cleared, false)
+    MiniTest.expect.equality(resumed:inspect().status, "error")
+    local retried, disposed_again
+    assert(resumed:dispose(nil, function(ok)
+      retried, disposed_again = true, ok
+    end))
+    wait_for(function()
+      return retried
+    end)
+    MiniTest.expect.equality(disposed_again, false)
+    local after = original:queue_inspect()
+    MiniTest.expect.equality(
+      { after.revision, after.entries, after.disposed },
+      { before.revision, before.entries, nil }
+    )
+    MiniTest.expect.equality(original:inspect().status, "waiting_permission")
+    local loaded, records, failure
+    original.owner.queue_store:load("mock", original:inspect().acp_session_id, nvim.fn.getcwd(), function(value, err)
+      loaded, records, failure = true, value, err
+    end)
+    wait_for(function()
+      return loaded
+    end)
+    assert(records, failure)
+    MiniTest.expect.equality(#records, 1)
+    MiniTest.expect.equality({ records[1].state.revision, records[1].state.entries, records[1].state.disposed }, {
+      before.revision,
+      before.entries,
+      nil,
+    })
+  end
+end
+
+T["each view of an unfenced local Session can close without touching the live owner"] = function()
+  local api, original, resumed, before = unreconciled_views()
+  local first, second = assert(Chat.new(api)), assert(Chat.new(api))
+  MiniTest.finally(function()
+    first:dispose()
+    second:dispose()
+  end)
+  assert(first:attach(resumed))
+  assert(second:attach(resumed))
+  local id = resumed:inspect().id
+  for _, chat in ipairs({ first, second }) do
+    assert(chat:close_session())
+    MiniTest.expect.equality(
+      nvim.wait(1500, function()
+        return chat:buffer(id) == nil
+      end, 10),
+      true
+    )
+  end
+  MiniTest.expect.equality(api:get_session(id), nil)
+  MiniTest.expect.equality(original:queue_inspect().revision, before.revision)
+  MiniTest.expect.equality(original:inspect().status, "waiting_permission")
+end
+
+T["concurrent Disposal observers can release the same unfenced Session safely"] = function()
+  local api, original, resumed, before = unreconciled_views()
+  local id = resumed:inspect().id
+  local results = {}
+  for _ = 1, 2 do
+    assert(resumed:dispose(nil, function(disposed, _, release_unfenced)
+      assert(release_unfenced ~= nil)
+      local released, err = release_unfenced()
+      results[#results + 1] = { disposed = disposed, released = released, error = err }
+    end))
+  end
+  wait_for(function()
+    return #results == 2
+  end)
+  MiniTest.expect.equality(results, {
+    { disposed = false, released = true },
+    { disposed = false, released = true },
+  })
+  MiniTest.expect.equality(api:get_session(id), nil)
+  MiniTest.expect.equality(original:queue_inspect().revision, before.revision)
+end
+
+T["resuming replaces an error view while retaining its unreconciled saved queue"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = crash_editor(directory, false)
+  local api, stopped = fixture(directory, acp_id)
+  MiniTest.expect.equality(stopped:queue_inspect().uncertain, true)
+  local failed, disposed
+  assert(stopped:dispose(nil, function(ok)
+    failed, disposed = true, ok
+  end))
+  wait_for(function()
+    return failed
+  end)
+  MiniTest.expect.equality(disposed, false)
+  local chat = assert(Chat.new(api))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(stopped))
+  local old_id = stopped:inspect().id
+  chat.views[old_id].renderer:replace_prompt("retained draft")
+  assert(chat:resume_current_session())
+  assert(
+    nvim.wait(10000, function()
+      return chat:buffer(old_id) == nil and chat.current_id ~= nil and chat.current_id ~= old_id
+    end, 10),
+    "resumed Session did not replace the error view"
+  )
+  local replacement = assert(chat.views[chat.current_id])
+  MiniTest.expect.equality(replacement.renderer:prompt_text(), "retained draft")
+  MiniTest.expect.equality(replacement.session:queue_inspect().entries[1].display_text, "saved for review")
+  MiniTest.expect.equality(replacement.session:queue_inspect().uncertain, true)
+  MiniTest.expect.equality(replacement.session:inspect().current_turn, 0)
+end
+
+T["an unconfirmed local shutdown never permits an unfenced release"] = function()
+  local resumed, original_close
+  MiniTest.finally(function()
+    if resumed ~= nil and resumed.client ~= nil then
+      resumed.client.close = original_close
+      resumed.disposal_local_failure = nil
+    end
+  end)
+  local _, _, current = unreconciled_views()
+  resumed = current
+  local client = assert(resumed.client)
+  original_close = client.close
+  client.close = function()
+    return false, "synthetic process-close failure"
+  end
+  for _ = 1, 2 do
+    local done, disposed, failure, release
+    assert(resumed:dispose(nil, function(ok, err, release_unfenced)
+      done, disposed, failure, release = true, ok, err, release_unfenced
+    end))
+    wait_for(function()
+      return done
+    end)
+    MiniTest.expect.equality(disposed, false)
+    assert(failure:find("synthetic process-close failure", 1, true))
+    MiniTest.expect.equality(release, nil)
+    client.close = original_close
+  end
+end
+
 return T

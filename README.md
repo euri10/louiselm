@@ -355,6 +355,9 @@ Close several attached Sessions with `:LouiselmSessionClose session-3 session-4`
 Tab completes local Session IDs. Explicit IDs use one Close/Keep confirmation
 listing the group and flagging active work or queued prompts; Keep is the default.
 Without arguments, the command closes the current Session as before.
+If the saved queue cannot be fenced, the local view can still close after the
+local Session stops; a warning says its saved queue disposal is unconfirmed.
+The fallback does not retry or resend the saved instructions.
 Snacks users can bind Ctrl-d to the marked group through the optional
 `louiselm_session` picker kind; see the recipe in `docs/tutorial.md`.
 Snacks remains optional, and Enter still switches Sessions.

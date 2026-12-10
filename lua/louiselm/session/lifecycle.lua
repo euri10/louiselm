@@ -150,7 +150,8 @@ local nvim = vim
 ---@field chat_views? table<table, louiselm.ui.Chat> Attached desktop view owners.
 ---@field turn_config_id? string Identity of the last dispatched turn.
 ---@field turn_config_options? louiselm.session.ConfigOption[] Advertisement used for the last dispatched turn.
----@field disposal_callbacks? fun(disposed: boolean, error_message?: string)[] In-flight Disposal observers.
+---@field disposal_callbacks? louiselm.session.DisposalCallback[] In-flight Disposal observers.
+---@field disposal_local_failure? string A prior local shutdown failure cannot be hidden by a retry.
 ---@field start fun(self: louiselm.session.Session): boolean, string?
 ---@field on fun(self: louiselm.session.Session, callback: louiselm.session.EventCallback): fun()
 ---@field inspect fun(self: louiselm.session.Session): louiselm.session.State
@@ -176,8 +177,11 @@ local nvim = vim
 ---@field stop_and_send fun(self: louiselm.session.Session, turn_id: string, prompt: louiselm.session.Prompt, callback: fun(id: string?, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]): boolean, string? Reserve one replacement and stop the exact turn.
 ---@field set_config_option fun(self: louiselm.session.Session, id: string, value: string|boolean, callback?: fun(options: louiselm.session.ConfigOption[]?, error?: string)): string|number?, string?
 ---@field set_config_option_phone fun(self: louiselm.session.Session, id: string, value: string|boolean, gate: table?, callback: fun(options: louiselm.session.ConfigOption[]?, error?: string)): string|number?, string?, boolean? Submit a reviewed phone option through its one-use gate.
----@field dispose fun(self: louiselm.session.Session, reason?: string, callback?: fun(disposed: boolean, error_message?: string)): boolean, string?
+---@field dispose fun(self: louiselm.session.Session, reason?: string, callback?: louiselm.session.DisposalCallback): boolean, string?
 ---@field abandon fun(self: louiselm.session.Session): boolean, string? Stop this editor's Session while retaining its saved queue.
+
+---@alias louiselm.session.UnfencedRelease fun(): boolean, string?
+---@alias louiselm.session.DisposalCallback fun(disposed: boolean, error_message?: string, release_unfenced?: louiselm.session.UnfencedRelease)
 
 -- ACP `RequestError.resourceNotFound`: the agent-side session store no longer
 -- has this session id, distinct from any other session/load failure mode.
@@ -3337,9 +3341,11 @@ end
 ---Stop this Session and fence its saved queue before reporting completed Disposal.
 ---Sessions without a saved queue still dispose immediately. When supplied, the
 ---callback runs once on the main loop after completion or a durable-fence error.
+---A failed queue fence may offer an explicit local release that leaves saved
+---queue disposition unconfirmed and never reports successful Disposal.
 ---@param self louiselm.session.Session
 ---@param reason? string Non-empty, single-line explanation retained in the terminal snapshot.
----@param callback? fun(disposed: boolean, error_message?: string)
+---@param callback? louiselm.session.DisposalCallback
 ---@return boolean started_or_disposed
 ---@return string? error_message Invalid input or immediate process close error.
 function Session:dispose(reason, callback)
@@ -3364,11 +3370,11 @@ function Session:dispose(reason, callback)
     return true
   end
   self.disposal_callbacks = callback and { callback } or {}
-  local function notify_callbacks(disposed, err)
+  local function notify_callbacks(disposed, err, release_unfenced)
     local callbacks = self.disposal_callbacks or {}
     self.disposal_callbacks = nil
     for _, notify in ipairs(callbacks) do
-      notify(disposed, err)
+      notify(disposed, err, release_unfenced)
     end
   end
   local queue = self.queue
@@ -3395,17 +3401,42 @@ function Session:dispose(reason, callback)
   if client ~= nil then
     closed, close_error = client:close()
   end
+  if not closed or interaction_error ~= nil then
+    self.disposal_local_failure = self.disposal_local_failure
+      or close_error
+      or interaction_error
+      or "Session process close could not be confirmed"
+  end
   local function finish(fence_error)
     if fence_error ~= nil then
+      local message = fence_error
+      if self.disposal_local_failure ~= nil then
+        message = message .. "; local Session shutdown failed: " .. self.disposal_local_failure
+      end
       set_status(self, "error")
-      emit(self, "error", { message = fence_error, can_continue = false })
-      notify_callbacks(false, fence_error)
+      emit(self, "error", { message = message, can_continue = false })
+      local release_unfenced
+      if self.disposal_local_failure == nil and queue ~= nil then
+        release_unfenced = function()
+          local current = self.owner:get_session(self.state.id)
+          if self.state.status ~= "error" or self.queue ~= queue or (current ~= nil and current ~= self) then
+            return false, "Session changed before its local view was released"
+          end
+          queue:detach()
+          self.emitter:clear()
+          if current == self then
+            self.owner:remove_session(self.state.id)
+          end
+          return true
+        end
+      end
+      notify_callbacks(false, message, release_unfenced)
       return
     end
     set_status(self, "disposed")
     self.emitter:clear()
     self.owner:remove_session(self.state.id)
-    notify_callbacks(closed and interaction_error == nil, close_error or interaction_error)
+    notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
   end
   if needs_fence and queue ~= nil then
     queue:dispose(finish)
@@ -3417,9 +3448,9 @@ function Session:dispose(reason, callback)
   self.emitter:clear()
   self.owner:remove_session(self.state.id)
   nvim.schedule(function()
-    notify_callbacks(closed and interaction_error == nil, close_error or interaction_error)
+    notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
   end)
-  return closed and interaction_error == nil, close_error or interaction_error
+  return self.disposal_local_failure == nil, self.disposal_local_failure
 end
 
 ---Close this editor's Session on exit while leaving its saved queue for review.
@@ -3431,7 +3462,7 @@ function Session:abandon()
     return true
   end
   if self.queue ~= nil then
-    self.queue:abandon()
+    self.queue:detach()
     self.queue = nil
   end
   return self:dispose()

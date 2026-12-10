@@ -52,7 +52,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field pause_requested boolean
 ---@field recovered? boolean A saved queue awaits identity and outcome reconciliation.
 ---@field cancel_reconciliation? fun() Cancel the pending evidence read on Disposal.
----@field abandoned? boolean Editor exit retains the saved queue for review.
+---@field detached? boolean Local work was stopped without fencing the saved queue.
 ---@field current_turn_id? string Active queued admission in this live Session.
 ---@field replacement_target? string Target reserved by a live Stop-and-send operation.
 ---@field replacement_turn_id? string Live replacement admission, if started.
@@ -81,7 +81,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field observe fun(self: louiselm.session.Queue, event: louiselm.session.Event)
 ---@field reconcile fun(self: louiselm.session.Queue, snapshot: table, callback: fun())
 ---@field dispose fun(self: louiselm.session.Queue, callback?: fun(error_message?: string))
----@field abandon fun(self: louiselm.session.Queue)
+---@field detach fun(self: louiselm.session.Queue)
 ---@field entry_for_turn fun(self: louiselm.session.Queue, turn_id: string): louiselm.session.QueueEntry?
 ---@field stop_and_send fun(self: louiselm.session.Queue, target: string, prompt: string|table, metadata: louiselm.routing.SubmissionMetadata?, display_text: string, contexts: table[], callback: fun(id: string?, error_message?: string), cancel: (fun(): boolean, string?), phone_authority?: table): boolean, string?
 ---@field veto_replacement fun(self: louiselm.session.Queue, target: string): boolean
@@ -628,7 +628,7 @@ local function commit(self, state, callback, reports, decision)
   self.store:save(self.id, self.state.revision, snapshot, function(err)
     self.busy = false
     if self.stopped then
-      if self.abandoned then
+      if self.detached then
         return
       end
       if err == nil then
@@ -1785,10 +1785,10 @@ function Queue:dispose(callback)
   persist_disposal(self)
 end
 
----Stop in-memory work on editor exit without fencing saved entries as disposed.
+---Stop in-memory work without fencing saved entries as disposed.
 ---@param self louiselm.session.Queue
-function Queue:abandon()
-  self.abandoned = true
+function Queue:detach()
+  self.detached = true
   self.stopped = true
   if self.cancel_reconciliation ~= nil then
     self.cancel_reconciliation()

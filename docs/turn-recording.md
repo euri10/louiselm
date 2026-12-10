@@ -125,9 +125,14 @@ queue file is `<usage_directory>/queues/queues.sqlite3`. Restoring requires the
 same Agent, ACP Session ID and workspace plus evidence that the former owner and
 recorded turns have settled. Restored work is paused until explicit Continue;
 missing evidence leaves it unavailable for execution. Closing a Session fences
-its queue before confirming Disposal. Exiting the editor retains saved work for
-review. The headless `session:prompt` contract above remains immediate; owners
-that want queued admission use `session:enqueue` and its asynchronous callback.
+its queue before confirming Disposal. If the fence fails after local shutdown,
+the callback reports failure and may offer a `release_unfenced` function to
+release the local Session without claiming the saved queue was disposed. Chat
+uses it to close the local view and warns that queue disposal is unconfirmed;
+the fallback does not modify or retry the saved queue. Exiting the editor
+retains saved work for review. The headless `session:prompt` contract above
+remains immediate; owners that want queued admission use `session:enqueue` and
+its asynchronous callback.
 
 When a fenced former owner left an active turn with a recorded Disposal but no
 peer response, `:LouiselmQueue` offers **Settled, drop it** and **Resend once**.

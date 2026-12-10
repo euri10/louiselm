@@ -101,7 +101,10 @@ Sessions                                                   *louiselm-sessions*
   group once. Tab completes attached IDs. The confirmation lists names and
   flags active work or queued prompts; Keep is the default. Unknown IDs refuse
   the whole group; duplicate IDs close once. Closing stops those Agent
-  processes and discards their chat buffers and drafts.
+  processes and discards their chat buffers and drafts. If the saved queue
+  cannot be fenced, the local view can still close after local shutdown; a
+  warning says queue disposal is unconfirmed. The fallback does not modify or
+  retry the saved queue.
 
   Each Chat Session has an ordered queue of up to 20 waiting instructions.
   Send freezes the visible text and selected context. An unsent draft stays in

@@ -2624,19 +2624,29 @@ end
 ---@param view louiselm.ui.ChatView
 ---@param replacement? string Successfully loaded replacement to focus if this view is current.
 ---@param retain_session? boolean The caller owns Session disposal.
-local function close_view(self, view, replacement, retain_session)
+---@param preserve_attention? boolean A queue fence failed, so do not clear another owner's Attention.
+local function close_view(self, view, replacement, retain_session, preserve_attention)
   local id = view.session:inspect().id
   if not retain_session then
     if view.closing then
       return
     end
     view.closing = true
-    local started, dispose_error = view.session:dispose(nil, function(disposed, err)
+    local started, dispose_error = view.session:dispose(nil, function(disposed, err, release_unfenced)
       view.closing = nil
       if self.disposed or self.views[id] ~= view then
         return
       end
       if not disposed then
+        if release_unfenced ~= nil then
+          local released, release_error = release_unfenced()
+          if released then
+            nvim.notify("louiselm: Session view closed; saved queue disposal is unconfirmed", nvim.log.levels.WARN)
+            close_view(self, view, replacement, true, true)
+            return
+          end
+          err = release_error or err
+        end
         nvim.notify("louiselm: " .. (err or "Session Disposal could not be confirmed"), nvim.log.levels.ERROR)
         return
       end
@@ -2692,7 +2702,7 @@ local function close_view(self, view, replacement, retain_session)
     require("louiselm.ui.session_overview").close(self)
   end
   local state = view.session:inspect()
-  if self.attention ~= nil and state.acp_session_id ~= nil then
+  if not preserve_attention and self.attention ~= nil and state.acp_session_id ~= nil then
     self.attention:session_disposed(state.acp_session_id)
   end
   restore_winbars(self)
@@ -2777,6 +2787,7 @@ function Chat:close_session(session_ids)
       return false, "session IDs must be a non-empty list of strings"
     end
     local selected, seen, labels = {}, {}, {}
+    local uncertain_queue = false
     for _, id in ipairs(session_ids) do
       if type(id) ~= "string" or id == "" or id:find("%c") then
         return false, "session IDs must be a non-empty list of strings"
@@ -2799,12 +2810,17 @@ function Chat:close_session(session_ids)
         if has_queued_work(view.session) then
           label = label .. " [queued instructions]"
         end
+        uncertain_queue = uncertain_queue or view.session:queue_inspect().uncertain
         labels[#labels + 1] = label
       end
     end
     local prompt = string.format("Close %d %s?\n\n", #selected, #selected == 1 and "Session" or "Sessions")
       .. table.concat(labels, "\n")
-      .. "\n\nClosing stops active work and discards drafts and queued prompts."
+      .. (
+        uncertain_queue
+          and "\n\nClosing stops local work and discards drafts. Unreconciled saved queues may remain for review."
+        or "\n\nClosing stops active work and discards drafts and queued prompts."
+      )
     nvim.cmd.stopinsert()
     if nvim.fn.confirm(prompt, "&Close\n&Keep", 2) ~= 1 then
       return true
@@ -2834,8 +2850,13 @@ function Chat:close_session(session_ids)
   local status = view.session:inspect().status
   local has_queued_prompt = has_queued_work(view.session)
   if has_queued_prompt or session_is_active(status) then
-    local prompt = has_queued_prompt and "close active louiselm session and discard queued prompt? "
-      or "close active louiselm session? "
+    local prompt
+    if view.session:queue_inspect().uncertain then
+      prompt = "close local louiselm Session? The unreconciled saved queue may remain for review. "
+    else
+      prompt = has_queued_prompt and "close active louiselm session and discard queued prompt? "
+        or "close active louiselm session? "
+    end
     -- A second ui.select can toggle away the permission picker without opening
     -- a confirmation. Native confirm leaves that decision alone on Keep/Escape.
     nvim.cmd.stopinsert()
