@@ -290,7 +290,7 @@ class PhoneVoiceActivityTest {
         drain()
         assertEquals(PhoneVoiceIntent.ACCEPTED, recordings().single { it.id == id }.intent)
         assertEquals(1, VoiceScreenFixture.voiceSubmissions)
-        button("Discard draft").performClick()
+        button("Clear text").performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         drain()
         assertEquals(PhoneVoiceIntent.CANCELLED, recordings().single { it.id == id }.intent)
@@ -300,10 +300,10 @@ class PhoneVoiceActivityTest {
 
     @Test fun recordingMustFinishBeforeItsDraftCanBeDiscarded() {
         beginWithDummyAudio()
-        assertFalse(button("Discard draft").isEnabled)
+        assertFalse(button("Clear text").isEnabled)
         button("Stop voice recording").performClick()
         drain()
-        assertTrue(button("Discard draft").isEnabled)
+        assertTrue(button("Clear text").isEnabled)
         assertEquals(0, VoiceScreenFixture.sends)
     }
 
@@ -864,7 +864,7 @@ class PhoneVoiceActivityTest {
 
     @Test fun discardedOriginalIsNotRecreatedUntilExplicitReplace() {
         val store = prepareArchivedEmptyDraft()
-        button("Discard draft").performClick()
+        button("Clear text").performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         drain()
         val key = SecretKeySpec(VoiceScreenFixture.material, "AES")

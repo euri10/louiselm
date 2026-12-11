@@ -133,6 +133,8 @@ private object PhoneScreenFixture {
     var evidenceReads = 0
     var evidenceReadOnMain = false
     val evidenceOperationIds = mutableListOf<String>()
+    val evidenceRequests = mutableListOf<Pair<PendingPhoneAction, Boolean>>()
+    val evidenceFailures = mutableMapOf<String, PhoneControlOutcome>()
     val preparedSummary = PhonePreparedSummary("33".repeat(16), "11111111-1111-4111-8111-111111111111", 3)
     val preparedDigest = "sha256:" + "01".repeat(32)
     val preparedDraft = PhonePreparedDraft("codex", listOf(PhonePreparedBead("a", "private prepared instruction"),
@@ -173,7 +175,8 @@ private object PhoneScreenFixture {
         selectionInteractions.clear()
         sendCalls = 0; answerCalls = 0; answered = null; reviewedPlan = null; answerOnMain = false; answerOutcome = PhoneControlOutcome.UNAVAILABLE
         sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
-        evidenceOperationIds.clear(); evidenceStates.clear(); evidenceUpdatedAt.clear(); previouslyDispatched.clear()
+        evidenceOperationIds.clear(); evidenceRequests.clear(); evidenceFailures.clear()
+        evidenceStates.clear(); evidenceUpdatedAt.clear(); previouslyDispatched.clear()
         preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
         runController = PhoneRunController.ABSENT; runLiveFailure = null; runLiveReads.clear(); runSessionReads.clear(); savedReads.clear()
         savedReadOnMain = false; savedFailure = null; savedState = null; attentionDismissals.clear()
@@ -527,6 +530,8 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.evidenceReads++
         PhoneScreenFixture.evidenceReadOnMain = PhoneScreenFixture.evidenceReadOnMain || Looper.myLooper() == Looper.getMainLooper()
         PhoneScreenFixture.evidenceOperationIds.add(pending.operationId)
+        PhoneScreenFixture.evidenceRequests += pending to period.readOnly
+        PhoneScreenFixture.evidenceFailures[pending.operationId]?.let { return PhoneControlResult.Failure(it) }
         val state = PhoneScreenFixture.evidenceStates[pending.operationId] ?: PhoneScreenFixture.evidenceState
             ?: return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         val replacement = when (pending.action) {
@@ -684,6 +689,8 @@ class PhoneControlActivityTest {
         .single { it.text.toString() == activity.getString(id) }
     private fun buttonText(text: String) = views(activity.window.decorView).filterIsInstance<Button>()
         .single { it.text.toString() == text }
+    private fun shownButtonText(text: String) = views(activity.window.decorView).filterIsInstance<Button>()
+        .single { it.isShown && it.text.toString() == text }
     private fun openWorkspaceTool(text: String) {
         val tool = buttonText(text)
         if (!tool.isShown) button(R.string.phone_tools_more).performClick()
@@ -779,6 +786,20 @@ class PhoneControlActivityTest {
             if (initialized) secret else null
         })
     }
+
+    private fun reopenPendingStore(): PendingPhoneActionStore =
+        PendingPhoneActionStore(activity, { SecretKeySpec(ByteArray(32) { 7 }, "AES") })
+
+    private fun restartTextDraftSession(intent: Intent): PendingPhoneActionStore {
+        // Robolectric recreates Activities in one Application. Simulate process
+        // loss at that boundary too: drop the process-owned Act key without
+        // sending End, then reopen the same ciphertext with a new store.
+        (activity.application as CaptureApplication).phoneAct.lock()
+        return openTextDraftSession(intent, reopenPendingStore())
+    }
+
+    private fun pendingCiphertext(): ByteArray =
+        File(activity.noBackupFilesDir, "phone-action-pending-v1").readBytes()
 
     private fun capturedQuestions(): List<PhoneControlEntry.Question> {
         // Grok QA: proxy/sessions/01a15350-f134-71f0-bd33-d506e3bb2f50/log.jsonl:80.
@@ -2743,10 +2764,14 @@ class PhoneControlActivityTest {
         assertTrue(views(card).filterIsInstance<TextView>().any {
             it.text.toString() == "Sent to Agent. Result not known yet."
         })
+        assertTrue(buttonText("Copy to box").isEnabled)
         assertFalse(button(R.string.phone_send).isEnabled)
         val pending = store.pending()
         input.setText("next instruction")
         repeat(5) { drainBackground() }
+        assertTrue(visibleText("Saved on this phone. Not sent."))
+        assertFalse(buttonText("Copy to box").isEnabled)
+        assertFalse(visibleText("Check previous send"))
         assertTrue(button(R.string.phone_send).isEnabled)
         val dialog = openBusySendReview()
         assertTrue(sendChoice(dialog, "Add to queue").isEnabled)
@@ -2764,7 +2789,7 @@ class PhoneControlActivityTest {
         assertEquals("next instruction", draftInput(R.string.phone_send_hint).text.toString())
         submittedCard("reviewed replacement")
         completeHeldReplacement()
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertEquals("next instruction", draftInput(R.string.phone_send_hint).text.toString())
         assertEquals(1, PhoneScreenFixture.replacementCalls)
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
@@ -2774,7 +2799,7 @@ class PhoneControlActivityTest {
 
     private fun submittedCard(text: String): ViewGroup {
         val heading = views(activity.window.decorView).filterIsInstance<TextView>().single { view ->
-            view.isShown && view.text.toString() == "Submitted instruction" &&
+            view.isShown && view.text.toString() == "Previous instruction" &&
                 views(view.parent as ViewGroup).filterIsInstance<TextView>().any { it.text.toString() == text }
         }
         val card = heading.parent as ViewGroup
@@ -3055,24 +3080,27 @@ class PhoneControlActivityTest {
         assertEquals(instruction, PhoneScreenFixture.sentText)
         assertEquals("", input.text.toString())
         submittedCard(instruction)
-        assertTrue(visibleText("Accepted. Waiting to be sent."))
+        assertTrue(visibleText("Accepted. Delivery not confirmed."))
         assertFalse(button(R.string.phone_send).isEnabled)
         input.setText("my next instruction")
         repeat(4) { drainBackground() }
+        assertTrue(visibleText("Saved on this phone. Not sent."))
         assertTrue(button(R.string.phone_send).isEnabled)
         submittedCard(instruction)
         val pending = store.pending()
 
-        openTextDraftSession(intent, store)
+        val reopened = restartTextDraftSession(intent)
         submittedCard(instruction)
         assertEquals("my next instruction", draftInput(R.string.phone_send_hint).text.toString())
+        assertTrue(visibleText("Saved on this phone. Not sent."))
         screenOff()
         assertFalse(visibleText(instruction))
         assertFalse(visibleText("my next instruction"))
         openFixtureAccess(act = false)
         submittedCard(instruction)
         assertEquals("my next instruction", draftInput(R.string.phone_send_hint).text.toString())
-        assertEquals(pending, store.pending())
+        assertEquals(pending, reopened.pending())
+        assertTrue(visibleText("Saved on this phone. Not sent."))
         assertEquals(1, PhoneScreenFixture.sendCalls)
     }
 
@@ -3090,30 +3118,292 @@ class PhoneControlActivityTest {
         submitTextAction { button(R.string.phone_send).performClick() }
         assertEquals("", input.text.toString())
         submittedCard(instruction)
-        assertTrue(visibleText("Send outcome unknown."))
+        assertTrue(visibleText("Not sure if it was sent."))
         val pending = store.pending()
-        buttonText("Put back in box").performClick()
+        val ciphertext = pendingCiphertext()
+        assertBlockedPreviousSend()
+        buttonText("Copy to box").performClick()
         repeat(4) { drainBackground() }
         assertEquals(instruction, input.text.toString())
         submittedCard(instruction)
         assertFalse(button(R.string.phone_send).isEnabled)
+        assertTrue(visibleText("Saved on this phone. Not sent."))
+        assertBlockedPreviousSend()
+        assertTrue(ciphertext.contentEquals(pendingCiphertext()))
         assertEquals(pending, store.pending())
         assertEquals(1, PhoneScreenFixture.sendCalls)
 
-        openTextDraftSession(intent, store)
+        restartTextDraftSession(intent)
         assertEquals(instruction, draftInput(R.string.phone_send_hint).text.toString())
         submittedCard(instruction)
-        buttonText("Discard submitted text").performClick()
+        shownButtonText("Remove saved copy").performClick()
         val discard = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(shadowOf(discard).message.toString().contains("does not cancel"))
+        assertTrue(shadowOf(discard).message.toString().contains("history"))
         assertTrue(requireNotNull(discard.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
         discard.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         repeat(6) { drainBackground() }
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertEquals(instruction, draftInput(R.string.phone_send_hint).text.toString())
         assertFalse(button(R.string.phone_send).isEnabled)
-        assertTrue(hasText(R.string.phone_send_unknown))
+        assertBlockedPreviousSend()
+        assertTrue(ciphertext.contentEquals(pendingCiphertext()))
         assertEquals(pending, store.pending())
         assertEquals(1, PhoneScreenFixture.sendCalls)
+    }
+
+    private fun assertBlockedPreviousSend(nonLive: Boolean = false) {
+        val send = button(R.string.phone_send)
+        val reason = "We don't know what happened to your previous instruction. Clearing its text does not cancel it." +
+            if (nonLive) "\nThis Session is no longer live." else ""
+        val label = shownText(reason)
+        val check = buttonText("Check previous send")
+        val siblings = (send.parent as ViewGroup).let { group ->
+            (0 until group.childCount).map(group::getChildAt).filter { it.isShown }
+        }
+        assertFalse(send.isEnabled)
+        assertFalse(send.createAccessibilityNodeInfo().isEnabled)
+        assertSame(label, siblings[siblings.indexOf(send) - 1])
+        assertTrue(check.isShown && siblings.indexOf(check) < siblings.indexOf(send))
+        assertTrue(check.createAccessibilityNodeInfo().isClickable)
+        assertEquals(reason, label.createAccessibilityNodeInfo().text.toString())
+    }
+
+    // Pixel 2026-12-11 case3-uncertain/putback/discard (.6, guide
+    // codex/01a264a6-f58b-7c61-abf1-dbe2104bc0bb): admitted and dispatched,
+    // then unknown with an error Session. Synthetic identities/text; the
+    // exact history link and stale read are new acceptance scenarios.
+    @Test
+    fun crashedSendRecoveryChecksOriginalUnderReadAuthorityAfterRemovalAndRestart() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("bb".repeat(16), "Crash Session", "mock", "/work", "error", false),
+            PhoneControlSessionSummary("cc".repeat(16), "Independent Session", "mock", "/other", "ready", false),
+        )
+        PhoneScreenFixture.evidenceState = PhoneActionState.DISPATCHED
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        val input = draftInput(R.string.phone_send_hint)
+        val text = "exact crash instruction"
+        input.setText(text)
+        repeat(4) { drainBackground() }
+        submitTextAction { button(R.string.phone_send).performClick() }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        val original = store.pending().single()
+        submittedCard(text)
+        assertTrue(visibleText("Sent to Agent. Result not known yet."))
+        PhoneScreenFixture.previouslyDispatched += original.operationId
+        PhoneScreenFixture.evidenceState = PhoneActionState.UNKNOWN
+        PhoneScreenFixture.sessionStatus = "error"
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(6) { drainBackground() }
+        reconcileTextActions()
+        assertTrue(visibleText("Sent to Agent. Later outcome unknown."))
+        assertBlockedPreviousSend(nonLive = true)
+        val cipher = pendingCiphertext()
+        buttonText("Copy to box").performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(text, input.text.toString())
+        assertBlockedPreviousSend(nonLive = true)
+        shownButtonText("Remove saved copy").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(5) { drainBackground() }
+        assertFalse(visibleText("Previous instruction"))
+        assertEquals(text, input.text.toString())
+        assertBlockedPreviousSend(nonLive = true)
+        buttonText("Clear text").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(5) { drainBackground() }
+        assertEquals("", input.text.toString())
+        assertBlockedPreviousSend(nonLive = true)
+        input.setText("new unsent work")
+        assertBlockedPreviousSend(nonLive = true) // Also while the local save is outstanding.
+        repeat(5) { drainBackground() }
+        assertTrue(visibleText("Saved on this phone. Not sent."))
+        assertBlockedPreviousSend(nonLive = true)
+        assertTrue(cipher.contentEquals(pendingCiphertext()))
+
+        val restarted = restartTextDraftSession(intent)
+        assertNull(activity.authority.actPeriod)
+        assertEquals("new unsent work", draftInput(R.string.phone_send_hint).text.toString())
+        assertFalse(visibleText("Previous instruction"))
+        assertBlockedPreviousSend(nonLive = true)
+        val prompts = PhoneScreenFixture.prompts
+        val read = requireNotNull(activity.authority.period)
+        val deadline = read.remainingMs(SystemClock.elapsedRealtime()) + SystemClock.elapsedRealtime()
+        val checked = PhoneScreenFixture.evidenceRequests.size
+        PhoneScreenFixture.evidenceFailures[original.operationId] = PhoneControlOutcome.STALE_SUBJECT
+        buttonText("Check previous send").performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(listOf(original to true), PhoneScreenFixture.evidenceRequests.drop(checked))
+        assertTrue(visibleText("Previous send"))
+        assertTrue(views(activity.conversation).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString().contains(original.operationId) && it.text.toString().contains("History unavailable")
+        })
+        assertTrue(visibleText("We can't confirm the result. Check on your computer before trying again here."))
+        assertFalse(visibleText(activity.getString(R.string.phone_no_actions)))
+        assertEquals(0, PhoneScreenFixture.actionHistoryReads)
+        PhoneScreenFixture.evidenceFailures.clear()
+        button(R.string.phone_refresh).performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(listOf(original to true, original to true), PhoneScreenFixture.evidenceRequests.drop(checked))
+        assertTrue(views(activity.conversation).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString().contains(original.operationId) && it.text.toString().contains("Sent to Agent. Later outcome unknown.")
+        })
+        assertEquals(deadline, read.remainingMs(SystemClock.elapsedRealtime()) + SystemClock.elapsedRealtime())
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertNull(activity.authority.actPeriod)
+        assertEquals(listOf(original), restarted.pending())
+        assertTrue(cipher.contentEquals(pendingCiphertext()))
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertEquals(0, PhoneScreenFixture.stopCalls)
+
+        button(R.string.phone_sessions).performClick()
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("Crash Session\n") }.performClick()
+        repeat(6) { drainBackground() }
+        assertEquals("new unsent work", draftInput(R.string.phone_send_hint).text.toString())
+        assertBlockedPreviousSend(nonLive = true)
+        button(R.string.phone_sessions).performClick()
+        repeat(5) { drainBackground() }
+        PhoneScreenFixture.sessionStatus = "ready"
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("Independent Session\n") }.performClick()
+        repeat(6) { drainBackground() }
+        draftInput(R.string.phone_send_hint).setText("different work for a different Session")
+        repeat(5) { drainBackground() }
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertFalse(visibleText("Check previous send"))
+        assertEquals(listOf(original), restarted.pending())
+        assertTrue(cipher.contentEquals(pendingCiphertext()))
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun previousSendHistoryIncludesLinkedStopAndDispatchButNotUnrelatedQueueActions() {
+        val store = beginHeldReplacement()
+        acknowledgeHeldReplacement()
+        observeHeldReplacementDispatch()
+        val linked = store.pending()
+        val original = linked.single { it.action == 10 }
+        val dispatch = linked.single { it.action == 11 }
+        val unrelated = "55".repeat(16)
+        store.reserve(PhoneControlRequest(original.grantId, original.grantRevision, original.periodId,
+            original.receiverIdentity, original.controllerId, original.subjectId,
+            phoneControlSendPayload("earlier ordinary queue instruction"), unrelated, 1, true, 3))
+        PhoneScreenFixture.evidenceStates[unrelated] = PhoneActionState.QUEUED
+        PhoneScreenFixture.evidenceStates[dispatch.operationId] = PhoneActionState.UNKNOWN
+        reconcileTextActions()
+        draftInput(R.string.phone_send_hint).setText("next text")
+        repeat(5) { drainBackground() }
+        assertBlockedPreviousSend()
+        val queue = PhoneScreenFixture.sessionQueue
+        val cipher = pendingCiphertext()
+        val before = PhoneScreenFixture.evidenceRequests.size
+        val prompts = PhoneScreenFixture.prompts
+        buttonText("Check previous send").performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(setOf(original to true, dispatch to true), PhoneScreenFixture.evidenceRequests.drop(before).toSet())
+        assertEquals(2, PhoneScreenFixture.evidenceRequests.size - before)
+        val rows = views(activity.conversation).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList()
+        assertTrue(rows.any { it.contains(original.operationId) && it.contains("Cancellation acknowledged") })
+        assertTrue(rows.any { it.contains(dispatch.operationId) && it.contains(original.operationId) })
+        assertFalse(rows.any { it.contains(unrelated) })
+        assertEquals(0, PhoneScreenFixture.actionHistoryReads)
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertTrue(cipher.contentEquals(pendingCiphertext()))
+    }
+
+    @Test
+    fun unknownWithoutSavedCopyStillHasItsExactHistoryLink() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        val store = openTextDraftSession(textDraftIntent())
+        val grant = PhoneScreenFixture.grant
+        val operation = "11".repeat(16)
+        val unrelated = "12".repeat(16)
+        for ((id, target) in listOf(operation to "bb", unrelated to "cc")) {
+            store.reserve(PhoneControlRequest(grant.grantId, grant.revision, "77".repeat(16), grant.receiverIdentity,
+                "aa".repeat(16), target.repeat(16), phoneControlSendPayload("earlier $id"), id, 1, true, 3))
+        }
+        PhoneScreenFixture.evidenceState = PhoneActionState.UNKNOWN
+        reconcileTextActions()
+        draftInput(R.string.phone_send_hint).setText("not the previous text")
+        repeat(5) { drainBackground() }
+        assertFalse(visibleText("Previous instruction"))
+        val check = buttonText("Check previous send")
+        assertTrue(check.isEnabled)
+        assertBlockedPreviousSend()
+        val before = PhoneScreenFixture.evidenceRequests.size
+        val bytes = pendingCiphertext()
+        val exact = store.pending().single { it.operationId == operation }
+        // History can see a new fence before passive reconciliation does. A
+        // read of that fence is not a refresh/review or action authorization.
+        PhoneScreenFixture.evidenceStates[operation] = PhoneActionState.FENCED_NO_EFFECT
+        check.performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(listOf(exact to true), PhoneScreenFixture.evidenceRequests.drop(before))
+        assertTrue(views(activity.conversation).filterIsInstance<TextView>().any {
+            it.isShown && it.text.contains(exact.operationId) && it.text.contains("Not sent. Earlier attempt cannot run.")
+        })
+        assertTrue(activity.reconciliation.reviewed.isEmpty())
+        assertEquals(PhoneActionState.UNKNOWN, activity.reconciliation.evidence[operation]?.state)
+        assertEquals(0, PhoneScreenFixture.actionHistoryReads)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
+        assertFalse(PhoneScreenFixture.evidenceReadOnMain)
+
+        // Do not display a focused history reply queued before screen-off.
+        button(R.string.phone_refresh).performClick()
+        runBackground()
+        screenOff()
+        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.contains(exact.operationId)
+        })
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
+    }
+
+    @Test
+    fun missingActionIdentityCannotBeClearedByRemovingTheOnlySavedCopy() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        val intent = textDraftIntent()
+        val pending = openTextDraftSession(intent)
+        val text = "interrupted local transfer"
+        draftInput(R.string.phone_send_hint).setText(text)
+        repeat(5) { drainBackground() }
+        val store = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        val original = store.list(key).drafts.single()
+        // A prepared snapshot with no checkable operation is itself a guard.
+        requireNotNull(store.retainSubmission(original, text, key) { true })
+        openTextDraftSession(intent, pending)
+        val remove = shownButtonText("Remove saved copy")
+        assertFalse(remove.isEnabled)
+        assertTrue(visibleText("This copy is needed until the previous send can be identified. Check on your computer."))
+        assertBlockedPreviousSend()
+        remove.performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(1, store.list(key).submissions.size)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        shownButtonText("Check previous send").performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(visibleText("The phone cannot identify this previous send."))
+        assertTrue(visibleText("We can't confirm the result. Check on your computer before trying again here."))
+        assertEquals(0, PhoneScreenFixture.actionHistoryReads)
+        assertEquals(0, PhoneScreenFixture.evidenceReads)
     }
 
     @Test
@@ -3140,20 +3430,26 @@ class PhoneControlActivityTest {
         assertEquals(first.id, second.id)
         assertEquals(2, PhoneScreenFixture.sendCalls)
 
-        input.setText("my newer unsent instruction")
+        // The copied text is a newly saved editor version, even though it is
+        // byte-for-byte the same as the first accepted instruction.
+        views(submittedCard("first queued instruction")).filterIsInstance<Button>()
+            .single { it.text.toString() == "Copy to box" }.performClick()
         repeat(5) { drainBackground() }
+        assertEquals("first queued instruction", input.text.toString())
+        assertTrue(visibleText("Saved on this phone. Not sent."))
+        assertEquals(pending, store.pending())
         PhoneScreenFixture.evidenceStates[pending[0].operationId] = PhoneActionState.COMPLETED
         PhoneScreenFixture.evidenceStates[pending[1].operationId] = PhoneActionState.REJECTED
         reconcileTextActions()
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.isShown && it.text.toString() == "first queued instruction"
+            it.isShown && it !is EditText && it.text.toString() == "first queued instruction"
         })
         val card = submittedCard("second queued instruction")
         assertTrue(visibleText("Send rejected."))
-        assertEquals("my newer unsent instruction", input.text.toString())
-        val restore = views(card).filterIsInstance<Button>().single { it.text.toString() == "Put back in box" }
+        assertEquals("first queued instruction", input.text.toString())
+        val restore = views(card).filterIsInstance<Button>().single { it.text.toString() == "Copy to box" }
         assertFalse(restore.isEnabled)
-        assertTrue(visibleText("Clear the box before putting this text back."))
+        assertTrue(visibleText("Clear the next instruction before copying this text."))
         assertFalse(button(R.string.phone_send).isEnabled)
         assertEquals(pending, store.pending())
         assertEquals(2, PhoneScreenFixture.sendCalls)
@@ -3199,11 +3495,13 @@ class PhoneControlActivityTest {
         chooseReplacement()
         repeat(4) { drainBackground() }
         assertTrue(store.pendingForAdmission().isEmpty())
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         requireNotNull(PhoneScreenFixture.error).invoke(true)
         repeat(4) { drainBackground() }
         assertEquals("not submitted without proof", input.text.toString())
-        assertFalse(visibleText("Submitted instruction"))
+        assertTrue(visibleText("Saved on this phone. Not sent."))
+        assertTrue(hasText(R.string.phone_auth_cancelled))
+        assertFalse(visibleText("Previous instruction"))
         assertTrue(store.pendingForAdmission().isEmpty())
         assertEquals(0, PhoneScreenFixture.replacementCalls)
         assertEquals(0, PhoneScreenFixture.replacementDispatches)
@@ -3216,7 +3514,7 @@ class PhoneControlActivityTest {
         acknowledgeHeldReplacement()
         assertEquals("", input.text.toString())
         submittedCard("reviewed replacement")
-        assertTrue(visibleText("Send outcome unknown."))
+        assertTrue(visibleText("Not sure if it was sent."))
         assertFalse(button(R.string.phone_send).isEnabled)
         observeHeldReplacementDispatch()
 
@@ -3292,7 +3590,7 @@ class PhoneControlActivityTest {
         assertEquals("", reopened.text.toString())
         assertTrue(drafts.list(key).drafts.isEmpty())
         assertTrue(drafts.list(key).submissions.isEmpty())
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertTrue(visibleText("Replacement completed."))
         assertEquals(1, PhoneScreenFixture.replacementCalls)
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
@@ -3316,7 +3614,7 @@ class PhoneControlActivityTest {
         submittedCard("reviewed replacement")
         assertEquals(draft, store.pending().single { it.action == 11 }.draft)
         val rejected = store.pending()
-        buttonText("Put back in box").performClick()
+        buttonText("Copy to box").performClick()
         repeat(5) { drainBackground() }
         assertEquals("reviewed replacement", input.text.toString())
         assertFalse(button(R.string.phone_send).isEnabled)
@@ -3333,7 +3631,7 @@ class PhoneControlActivityTest {
         assertEquals("", input.text.toString())
         submittedCard("reviewed replacement")
         val retained = store.pending()
-        buttonText("Put back in box").performClick()
+        buttonText("Copy to box").performClick()
         repeat(5) { drainBackground() }
         assertEquals("reviewed replacement", input.text.toString())
         assertFalse(button(R.string.phone_send).isEnabled)
@@ -3371,7 +3669,7 @@ class PhoneControlActivityTest {
         completeHeldReplacement()
         assertEquals("a new instruction", reopened.text.toString())
         assertTrue(visibleText("Replacement completed."))
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         val drafts = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
         assertEquals("a new instruction", drafts.list(SecretKeySpec(ByteArray(32) { 7 }, "AES")).drafts.single().text)
         assertEquals(1, PhoneScreenFixture.replacementCalls)
@@ -3867,7 +4165,7 @@ class PhoneControlActivityTest {
         assertTrue(store.pendingForAdmission().isEmpty())
         assertEquals(old, PhoneScreenFixture.sessionQueue)
         assertEquals(0, PhoneScreenFixture.sendCalls)
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         val confirmed = openBusySendReview()
         sendChoice(confirmed, "Add to queue").performClick()
         repeat(4) { drainBackground() }
@@ -4034,7 +4332,7 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.replacementCalls)
         assertEquals(0, PhoneScreenFixture.sendCalls)
         assertEquals(0, PhoneScreenFixture.queueCalls)
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         val fresh = openBusySendReview()
         fresh.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
     }
@@ -4121,7 +4419,7 @@ class PhoneControlActivityTest {
         submittedCard("retain this instruction")
         assertTrue(input.visibility == View.VISIBLE)
         assertFalse(button(R.string.phone_send).isEnabled)
-        assertTrue(hasText(R.string.phone_send_unsupported))
+        assertTrue(hasText(R.string.phone_send_unknown))
         button(R.string.phone_send).performClick()
         drain()
         assertEquals(1, PhoneScreenFixture.sendCalls)
@@ -4132,7 +4430,7 @@ class PhoneControlActivityTest {
         assertEquals("", input.text.toString())
         submittedCard("retain this instruction")
         assertTrue(visibleText("Not sent. Earlier attempt cannot run."))
-        buttonText("Put back in box").performClick()
+        buttonText("Copy to box").performClick()
         repeat(4) { drainBackground() }
         assertEquals("retain this instruction", input.text.toString())
         assertFalse(button(R.string.phone_send).isEnabled)
@@ -4142,11 +4440,11 @@ class PhoneControlActivityTest {
         // The fence remains attached to the retained card across review.
         assertEquals(1, store.pending().size)
         submittedCard("retain this instruction")
-        buttonText("Discard submitted text").performClick()
+        shownButtonText("Remove saved copy").performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         repeat(6) { drainBackground() }
         assertTrue(store.pending().isEmpty())
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertEquals("retain this instruction", input.text.toString())
         screenOff()
         assertEquals(View.GONE, input.visibility)
@@ -4386,7 +4684,7 @@ class PhoneControlActivityTest {
         assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any {
             it.isShown && it.text == activity.getString(R.string.phone_draft_remove_context)
         })
-        buttonText("Put back in box").performClick()
+        buttonText("Copy to box").performClick()
         repeat(4) { drainBackground() }
         assertEquals("reviewed instruction", input.text.toString())
         assertTrue(views(activity.window.decorView).filterIsInstance<Button>().any {
@@ -4428,7 +4726,7 @@ class PhoneControlActivityTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
         repeat(4) { drainBackground() }
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-            .any { it.text.toString() == "Sent, but the saved draft could not be cleared. LouiseLM will check again." })
+            .any { it.text.toString() == "Sent, but the saved copy could not be cleared. LouiseLM will check again." })
         assertEquals("", input.text.toString())
         submittedCard("keep while cleanup fails")
         assertEquals(1, actions.pending().size)
@@ -4438,7 +4736,7 @@ class PhoneControlActivityTest {
         repeat(4) { drainBackground() }
         assertEquals("", input.text.toString())
         assertFalse(record.exists())
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertEquals(1, PhoneScreenFixture.sendCalls)
     }
 
@@ -4488,7 +4786,7 @@ class PhoneControlActivityTest {
         val listing = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1")).list(secret)
         assertTrue(listing.drafts.isEmpty())
         assertTrue(listing.submissions.isEmpty())
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertEquals(1, store.pending().size)
         assertTrue(hasText(R.string.phone_action_completed))
         controller.close()
@@ -4709,10 +5007,10 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.evidenceState = PhoneActionState.DETAILS_REMOVED
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
         repeat(5) { drainBackground() }
-        assertTrue(hasText(R.string.phone_action_removed))
+        assertTrue(hasText(R.string.phone_send_history_missing))
         assertEquals("", input.text.toString())
         submittedCard("retain this instruction")
-        assertTrue(visibleText("Send outcome unknown. History missing."))
+        assertTrue(visibleText("History removed. Not sure if it was sent."))
         assertFalse(button(R.string.phone_send).isEnabled)
         assertEquals(1, PhoneScreenFixture.sendCalls)
         assertEquals(1, store.pending().size)
@@ -4765,7 +5063,7 @@ class PhoneControlActivityTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
         repeat(4) { drainBackground() }
         assertTrue(hasText(R.string.phone_action_completed))
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertEquals("newer instruction", input.text.toString())
         controller.close()
         create(intent)
@@ -4774,7 +5072,7 @@ class PhoneControlActivityTest {
         val reopened = views(activity.window.decorView).filterIsInstance<EditText>().single()
         assertEquals("newer instruction", reopened.text.toString())
         assertTrue(hasText(R.string.phone_action_completed))
-        assertFalse(visibleText("Submitted instruction"))
+        assertFalse(visibleText("Previous instruction"))
         assertEquals(1, PhoneScreenFixture.sendCalls)
     }
 

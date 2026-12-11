@@ -257,16 +257,34 @@ Older waiting instructions, including ordinary Sends added during cancellation
 or pause, stay paused until an explicit **Continue queue**.
 
 After either ordinary Send or the interrupting choice is attempted with a reserved action,
-the exact submitted instruction is shown in a read-only **Submitted instruction**
-card in the composer, with its own state (for example, waiting in queue, sent
-to Agent, or unknown). The **Your next instruction** box is empty; typing there
-creates a separate unsent draft. Send is disabled for an empty box.
-New text can be sent when the earlier action evidence and Session allow it;
-the interrupting choice also needs a stoppable turn and no pending replacement.
-For an unknown, rejected, or unsuccessful send, **Put back in box** restores
-the saved text and selected context only into an empty box. It does not send
-anything or clear the card's outcome. **Discard submitted text** removes just
-that saved copy, not the next draft or action evidence.
+the exact reviewed instruction and context appear in a read-only **Previous
+instruction** card. Its status distinguishes accepted (delivery not confirmed),
+waiting in queue, sent to Agent (result not known yet), confirmed completion,
+refusal, and an unknown delivery or later outcome. The **Your next instruction**
+box is empty; typing there creates a separate local edit. **Saved on this phone.
+Not sent.** acknowledges a successful local save. **Clear text** clears only
+that edit and its selected context.
+
+**Copy to box** copies the previous text and context into an empty next box,
+without sending anything or changing the previous outcome. **Remove saved
+copy** removes just that local text; it does not cancel the previous send,
+change action history, remove the next instruction, or make another Send safe.
+If the phone cannot identify the previous send, it keeps that saved copy
+rather than losing its remaining local uncertainty guard.
+
+An unavailable **Send** has the reason immediately above it. A known queued
+or dispatched instruction need not block a new ordinary Send; the interrupting
+choice still needs a stoppable turn and no pending replacement. An unknown
+previous result blocks affected sends, even after copying or removing the
+saved copy, clearing the box or typing new text. A stopped/error Session also
+reports that it is not live. **Check previous send** opens the exact affected
+action history, including the linked stop and next-instruction actions, under
+read access rather than an Act prompt. It never sends, cancels or resolves
+uncertainty by itself. Missing or unavailable history is not proof of no effect.
+If the result remains unknown, check on the computer; do not try the earlier
+action again without authoritative proof of no effect and a durable fence.
+For different work, explicitly choose another live Session and review the
+instruction there, subject to the existing authority and independence guards.
 
 Only exact completion evidence clears a submitted copy automatically. For
 the interrupting choice this must be evidence for the separate replacement action, not
@@ -303,7 +321,7 @@ and reports that the current edit was not saved. Each submitted snapshot is
 stored separately under the same local draft key, alongside any next draft;
 both survive app restart and screen-off. Unknown outcomes retain the submitted
 copy and its pending identity. If local cleanup fails, the phone reports it
-and checks again while authorized. **Discard draft** removes the unsent
+and checks again while authorized. **Clear text** removes the unsent
 instruction only. At most 128 saved records (including submitted copies),
 8 MiB per record and 64 MiB total are retained; sending needs room to retain the
 reviewed text before transmission, and freeing space requires a discard.
@@ -582,21 +600,32 @@ in `louiselm-qbr.9.9`.
   check that both are readable without another prompt and Send cannot dispatch.
   Record the exact APK/build and observations; the full phone-lock acceptance
   remains the separate physical Pixel round.
-- Submitted instruction card (`louiselm-bqree.2`): in the isolated QA app,
+- Previous instruction and Send recovery (`louiselm-bqree.2/.3/.6`): in the isolated QA app,
   send reviewed text, then repeat with **Send** → **Stop current work and do
   this next** and a held replacement.
-  Confirm the exact text is read-only in its card, the next box is empty, and
-  the card does not claim completion. Type a new instruction without sending:
-  confirm it is clearly unsent. Open Send and ask the operator to explain the
+  Confirm the exact text is read-only in **Previous instruction**, the
+  **Your next instruction** box is empty, and the card does not claim
+  completion. Type a new instruction without sending: confirm **Saved on this
+  phone. Not sent.** describes that text. Open Send and ask the operator to explain the
   two choices, including the reason next to the unavailable interruption;
   cancel without acting. Check waiting order and pause with ordinary append,
   a full ordinary list with the reserved interruption, plain Stop, and no
   implicit Continue. Physical understanding is tracked in `louiselm-bqree.9`.
   Check TalkBack order, the waiting queue, screen-off/reopen and app restart.
-  For an uncertain or refused attempt, put the exact text back into an empty
-  box and confirm no action is created. Confirm exact completion or an explicit
-  discard clears only its own card, never a newer draft. Record the APK/build,
-  Session and action identities with the human-observed behavior.
+  Repeat the crash mock: accepted/dispatched, then unknown with the Agent no
+  longer live. **Copy to box** must copy the exact previous text into an empty
+  box and create no action. **Remove saved copy**, then **Clear text** and type
+  a different instruction; confirm Send stays off, both reasons are visible,
+  and the operator understands local removal is not cancellation.
+  **Check previous send** must open the exact action record(s), not general
+  history, without an Act prompt or change to action/queue evidence. If history
+  cannot confirm the result, ask the operator to explain computer recovery or
+  safe selection of a different live Session for new work. Confirm exact
+  completion or explicit local removal clears only its own card, never a
+  newer saved edit. Record the APK/build, Session and action identities,
+  unchanged phone pending evidence and both native seals, and human answers
+  (including TalkBack order/speech) in `louiselm-bqree.9`. Keep .2/.3/.6 open
+  until their exact physical acceptance.
 - Selected Session rotation (`louiselm-bqree.4`): select a live QA Session
   from the list, load older messages and scroll away from the top. With a
   submitted replacement and a separate unsent draft, rotate portrait to
