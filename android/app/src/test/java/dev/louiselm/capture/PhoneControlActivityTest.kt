@@ -1859,7 +1859,9 @@ class PhoneControlActivityTest {
         return views(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>().single()
     }
 
-    private fun durableEditorTexts(): Set<String> {
+    private fun durableEditorTexts(): Set<String> = durableDraftListing().drafts.map { it.text }.toSet()
+
+    private fun durableDraftListing(): PhoneDraftListing {
         lateinit var listing: PhoneDraftListing
         val thread = Thread {
             listing = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
@@ -1868,7 +1870,40 @@ class PhoneControlActivityTest {
         thread.start()
         thread.join()
         assertTrue(listing.damaged.isEmpty())
-        return listing.drafts.map { it.text }.toSet()
+        return listing
+    }
+
+    private fun recoverQueueDialog(): AlertDialog {
+        shownButtonText("Recover queue replacement").performClick()
+        val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertTrue(dialog.isShowing)
+        assertTrue(requireNotNull(dialog.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        return dialog
+    }
+
+    private fun queueDialogInput(dialog: AlertDialog): EditText =
+        views(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>().single()
+
+    private fun queueDialogText(dialog: AlertDialog, text: String): TextView =
+        views(requireNotNull(dialog.window).decorView).filterIsInstance<TextView>()
+            .single { it.isShown && it.text.toString() == text }
+
+    private fun previousQueueChange(dialog: AlertDialog, text: String, status: String): ViewGroup {
+        val heading = queueDialogText(dialog, "Previous change")
+        val card = heading.parent as ViewGroup
+        // Robolectric's AlertDialog decor is unattached. Check the heading property
+        // and order here; the parent Pixel acceptance checks TalkBack speech.
+        assertTrue(heading.isAccessibilityHeading)
+        assertTrue(card.background != null)
+        val body = views(card).filterIsInstance<TextView>().single { it.text.toString() == text }
+        assertFalse(body is EditText)
+        assertTrue(body.isTextSelectable)
+        assertFalse(body.isSaveEnabled)
+        val ordered = views(requireNotNull(dialog.window).decorView).filter { it.isShown }.toList()
+        assertTrue(ordered.indexOf(heading) < ordered.indexOf(queueDialogText(dialog, status)))
+        assertTrue(ordered.indexOf(queueDialogText(dialog, status)) < ordered.indexOf(body))
+        assertTrue(ordered.indexOf(body) < ordered.indexOf(queueDialogInput(dialog)))
+        return card
     }
 
     @Test
@@ -2016,26 +2051,76 @@ class PhoneControlActivityTest {
     fun exactCompletedQueueReplaceConsumesOnlyTheSubmittedEditor() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
-        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
-            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val store = openTextDraftSession(textDraftIntent())
+        val entry = PhoneQueueEntry("ab".repeat(16), "waiting", false)
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false, listOf(entry), null, null)
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
         draftInput(R.string.phone_send_hint).setText("keep composer")
-        replaceEditor().setText("explicit replacement")
+        val text = "explicit replacement"
+        replaceEditor().setText(text)
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        repeat(4) { drainBackground() }
+        val original = durableDraftListing().drafts.single { it.editor != null }
+        val reference = PhoneSubmittedDraft(activity.draftStore.id(original.source, original.editor),
+            durableDraftListing().revisions.getValue(activity.draftStore.id(original.source, original.editor)))
         submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
-        assertEquals(setOf("keep composer", "explicit replacement"), durableEditorTexts())
         val pending = store.pending().single()
         assertEquals(7, pending.action)
-        assertEquals(1, pending.textDrafts.size)
-        assertFalse(pending.toString().contains("explicit replacement"))
+        assertEquals(original.source.target.controllerId, pending.controllerId)
+        assertEquals(original.source.target.subjectId, pending.subjectId)
+        assertEquals(7L, pending.expectedRevision)
+        assertEquals(PhoneScreenFixture.grant.grantId, pending.grantId)
+        assertEquals(requireNotNull(PhoneScreenFixture.lastActPeriod).periodId, pending.periodId)
+        assertEquals(phoneControlHex(MessageDigest.getInstance("SHA-256")
+            .digest(phoneControlQueuePayload(7, entry.id, text = text))), pending.payloadHash)
+        assertEquals(listOf(reference), pending.textDrafts)
+        assertFalse(pending.toString().contains(text))
 
-        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        val accepted = recoverQueueDialog()
+        assertEquals("", queueDialogInput(accepted).text.toString())
+        previousQueueChange(accepted, text, "Accepted. Change not confirmed.")
+        assertEquals(setOf("keep composer"), durableEditorTexts())
+        assertEquals(original, durableDraftListing().submissions.getValue(reference).copy(submitted = null))
+        // A distinct revision is a new edit, even with identical text.
+        queueDialogInput(accepted).setText(text)
+        repeat(4) { drainBackground() }
+        assertFalse(reference.revision == durableDraftListing().revisions[reference.id])
+        val bytes = pendingCiphertext()
+        accepted.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Neither target disappearance nor a lost history read is completion.
+        PhoneScreenFixture.evidenceFailures[pending.operationId] = PhoneControlOutcome.UNAVAILABLE
         PhoneScreenFixture.sessionQueue = PhoneScreenFixture.sessionQueue?.copy(revision = 8, entries = emptyList())
         PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(6) { drainBackground() }
+        reconcileTextActions()
+        assertEquals(setOf("keep composer", text), durableEditorTexts())
+        assertEquals(setOf(reference), durableDraftListing().submissions.keys)
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
+        val detached = recoverQueueDialog()
+        previousQueueChange(detached, text, "Accepted. Change not confirmed.")
+        assertEquals(text, queueDialogInput(detached).text.toString())
+
+        PhoneScreenFixture.evidenceFailures.clear()
+        PhoneScreenFixture.previouslyDispatched += pending.operationId
+        PhoneScreenFixture.evidenceState = PhoneActionState.UNKNOWN
+        reconcileTextActions()
+        previousQueueChange(detached, text, "Change requested. Later outcome unknown.")
+        assertEquals(setOf(reference), durableDraftListing().submissions.keys)
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
         repeat(2) { reconcileTextActions() }
-        assertEquals(setOf("keep composer"), durableEditorTexts())
+        assertTrue(durableDraftListing().submissions.isEmpty())
+        assertEquals(setOf("keep composer", text), durableEditorTexts())
+        assertEquals(text, queueDialogInput(detached).text.toString())
+        assertFalse(views(requireNotNull(detached.window).decorView).filterIsInstance<TextView>()
+            .any { it.isShown && it.text.toString() == "Previous change" })
         assertTrue(store.pendingForAdmission().isEmpty())
         assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
     }
 
     @Test
@@ -2193,6 +2278,7 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         assertEquals("composer remains", composer.text.toString())
         assertTrue(store.pendingForAdmission().isEmpty())
+        assertTrue(durableDraftListing().submissions.isEmpty())
         buttonText("Recover queue replacement").performClick()
         val recovered = ShadowAlertDialog.getLatestAlertDialog()
         assertEquals("replacement to recover", views(requireNotNull(recovered.window).decorView)
@@ -2203,6 +2289,7 @@ class PhoneControlActivityTest {
         screenOff()
         openFixtureAccess(act = false)
         assertEquals(setOf("composer remains", "replacement to recover"), durableEditorTexts())
+        assertTrue(durableDraftListing().submissions.isEmpty())
         buttonText("Recover queue replacement").performClick()
         val afterLock = ShadowAlertDialog.getLatestAlertDialog()
         assertEquals("replacement to recover", views(requireNotNull(afterLock.window).decorView)
@@ -2214,51 +2301,256 @@ class PhoneControlActivityTest {
     fun uncertainQueueReplacementSurvivesRecreationWithoutReplayOrLosingNewerEdits() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
+        val target = PhoneQueueEntry("ab".repeat(16), "waiting", false)
+        val other = PhoneQueueEntry("ac".repeat(16), "other waiting", false)
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false, listOf(target, other), null, null)
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        val text = "submitted text"
+        replaceEditor().setText(text)
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        val pending = store.pending().single()
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertEquals(7, pending.action)
+        assertFalse(pending.toString().contains(text))
+        assertEquals(phoneControlHex(MessageDigest.getInstance("SHA-256")
+            .digest(phoneControlQueuePayload(7, target.id, text = text))), pending.payloadHash)
+        val bytes = pendingCiphertext()
+        val prompts = PhoneScreenFixture.prompts
+        val recovery = recoverQueueDialog()
+        val input = queueDialogInput(recovery)
+        assertEquals("", input.text.toString())
+        previousQueueChange(recovery, text, "Not sure if the change was made.")
+        assertEquals("New text for waiting instruction", input.hint.toString())
+        assertNull(recovery.getButton(DialogInterface.BUTTON_POSITIVE)?.takeIf { it.isShown })
+        val copy = queueDialogText(recovery, "Copy to box") as Button
+        assertTrue(copy.isEnabled)
+        copy.performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(text, input.text.toString())
+        assertTrue(queueDialogText(recovery, "Saved on this phone. Not sent.").isShown)
+        assertFalse(copy.isEnabled)
+        input.setText("newer edit")
+        copy.performClick()
+        assertEquals("newer edit", input.text.toString())
+        repeat(5) { drainBackground() }
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertEquals(listOf(pending), store.pending())
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
+
+        // The original entry is gone, but the owner has not established the outcome.
+        PhoneScreenFixture.sessionQueue = PhoneScreenFixture.sessionQueue?.copy(revision = 8, entries = listOf(other))
+        PhoneScreenFixture.revision++
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        val restarted = restartTextDraftSession(intent)
+        assertNull(activity.authority.actPeriod)
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        openWorkspaceTool("Phone drafts")
+        val row = views(activity.window.decorView).filterIsInstance<Button>().single {
+            it.isShown && it.text.toString().contains("Queue replacement") && it.text.toString().contains(target.id)
+        }
+        assertTrue(row.text.toString().contains(pending.subjectId))
+        row.performClick()
+        val reopened = ShadowAlertDialog.getLatestAlertDialog()
+        val previous = previousQueueChange(reopened, text, "Not sure if the change was made.")
+        val next = queueDialogInput(reopened)
+        assertEquals("newer edit", next.text.toString())
+        val body = views(previous).filterIsInstance<TextView>().single { it.text.toString() == text }
+        next.setText("newer edit just before lock")
+        screenOff()
+        assertTrue(next.text.isEmpty())
+        assertTrue(body.text.isEmpty())
+        repeat(5) { drainBackground() }
+        openFixtureAccess(act = false)
+        val afterLock = recoverQueueDialog()
+        previousQueueChange(afterLock, text, "Not sure if the change was made.")
+        assertEquals("newer edit just before lock", queueDialogInput(afterLock).text.toString())
+        (queueDialogText(afterLock, "Remove saved copy") as Button).performClick()
+        val confirm = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(shadowOf(confirm).message.toString().contains("does not cancel"))
+        assertTrue(shadowOf(confirm).message.toString().contains("history"))
+        assertTrue(requireNotNull(confirm.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(durableDraftListing().submissions.isEmpty())
+        assertEquals(setOf("newer edit just before lock"), durableEditorTexts())
+        assertEquals("newer edit just before lock", queueDialogInput(afterLock).text.toString())
+        assertEquals("Clear text", afterLock.getButton(DialogInterface.BUTTON_NEGATIVE).text.toString())
+        afterLock.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(durableEditorTexts().isEmpty())
+
+        restartTextDraftSession(intent)
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        assertFalse(buttonText("Recover queue replacement").isShown)
+        assertEquals(listOf(pending), restarted.pending())
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.stopCalls)
+    }
+
+    @Test
+    fun cancelledQueueReplaceProofKeepsTextWithoutPreparingOrReservingAnAction() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
             listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
-            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
-        controller.close()
-        create(intent)
-        val store = disposablePendingStore()
-        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
-        openFixtureAccess()
-        button(R.string.phone_queue_manage).performClick()
-        val choices = ShadowAlertDialog.getLatestAlertDialog().listView
-        choices.performItemClick(choices.getChildAt(1), 1, choices.getItemIdAtPosition(1))
+        val store = openTextDraftSession(textDraftIntent())
+        replaceEditor().setText("not submitted")
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
-        views(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>().single().setText("submitted text")
+        repeat(4) { drainBackground() }
+        assertTrue(queueDialogText(dialog, "Saved on this phone. Not sent.").isShown)
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        var failure: Throwable? = null
-        val thread = Thread { try { executor.runAll() } catch (error: Throwable) { failure = error } }
-        thread.start()
-        thread.join()
-        failure?.let { throw AssertionError(it) }
-        assertEquals(1, PhoneScreenFixture.queueCalls)
-        assertEquals(7, store.pending().single().action)
-        assertFalse(store.pending().toString().contains("submitted text"))
-        assertFalse(button(R.string.phone_queue_manage).isEnabled)
-        buttonText("Recover queue replacement").performClick()
-        val recovery = ShadowAlertDialog.getLatestAlertDialog()
-        views(requireNotNull(recovery.window).decorView).filterIsInstance<EditText>().single().setText("newer edit")
+        repeat(5) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.prompts)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertTrue(durableDraftListing().submissions.isEmpty())
+        requireNotNull(PhoneScreenFixture.error).invoke(true)
+        repeat(5) { drainBackground() }
+        assertTrue(visibleText("Authentication cancelled. Action not sent."))
+        assertEquals("not submitted", queueDialogInput(recoverQueueDialog()).text.toString())
+        assertTrue(durableDraftListing().submissions.isEmpty())
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+    }
 
+    @Test
+    fun queueReplaceReviewCannotSubmitAnOlderTextRevisionAfterActProof() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val store = openTextDraftSession(textDraftIntent())
+        replaceEditor().setText("reviewed text")
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         repeat(4) { drainBackground() }
-        openTextDraftSession(intent, store)
-        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertEquals(1, PhoneScreenFixture.prompts)
+        assertTrue(durableDraftListing().submissions.isEmpty())
+        assertTrue(store.pendingForAdmission().isEmpty())
+        val recovery = recoverQueueDialog()
+        queueDialogInput(recovery).setText("changed")
+        queueDialogInput(recovery).setText("reviewed text")
+        recovery.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+        repeat(4) { drainBackground() }
+        requireNotNull(PhoneScreenFixture.prompt).invoke(null)
+        repeat(6) { drainBackground() }
+        assertTrue(visibleText("The text or queue changed. Review it again. Action not sent."))
+        assertEquals(setOf("reviewed text"), durableEditorTexts())
+        assertTrue(durableDraftListing().submissions.isEmpty())
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+    }
+
+    @Test
+    fun trackedQueueReplaceRejectionRetainsThePreviousChange() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.evidenceState = PhoneActionState.REJECTED
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        replaceEditor().setText("refused change")
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        val original = store.pending().single()
+        val restarted = restartTextDraftSession(intent)
+        val recovery = recoverQueueDialog()
+        assertEquals("", queueDialogInput(recovery).text.toString())
+        previousQueueChange(recovery, "refused change", "Change rejected.")
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
-        buttonText("Recover queue replacement").performClick()
-        val reopened = ShadowAlertDialog.getLatestAlertDialog()
-        assertEquals("newer edit", views(requireNotNull(reopened.window).decorView)
-            .filterIsInstance<EditText>().single().text.toString())
-        reopened.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
-        repeat(4) { drainBackground() }
-        assertTrue(durableEditorTexts().isEmpty())
-        assertFalse(views(activity.window.decorView).filterIsInstance<Button>()
-            .any { it.isShown && it.text.toString() == "Recover queue replacement" })
+        assertEquals(original, restarted.pending().single())
         assertEquals(1, PhoneScreenFixture.queueCalls)
-        assertEquals(1, store.pending().size)
+    }
+
+    @Test
+    fun interruptedQueueTransferCannotBeDiscardedToBypassItsMissingIdentity() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        val queue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        PhoneScreenFixture.sessionQueue = queue
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        val text = "interrupted queue transfer"
+        replaceEditor().setText(text)
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+        repeat(4) { drainBackground() }
+        executor.execute {
+            val drafts = activity.draftStore
+            val secret = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+            val original = drafts.list(secret).drafts.single()
+            val reference = PhoneSubmittedDraft(drafts.id(original.source, original.editor), requireNotNull(drafts.revision(original, secret)))
+            // Durable preparation succeeded, but no checkable action identity exists.
+            requireNotNull(drafts.retainSubmission(original, text, secret, reference, queue.revision) { true })
+        }
+        runBackground()
+        openTextDraftSession(intent, store)
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        assertFalse(button(R.string.phone_queue_continue).isEnabled)
+        val recovery = recoverQueueDialog()
+        assertEquals("", queueDialogInput(recovery).text.toString())
+        previousQueueChange(recovery, text, "Not sure if the change was made.")
+        val remove = queueDialogText(recovery, "Remove saved copy")
+        assertFalse(remove.isEnabled)
+        assertTrue(queueDialogText(recovery, "This copy is needed until the previous change can be identified. Check on your computer.").isShown)
+        (queueDialogText(recovery, "Copy to box") as Button).performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(text, queueDialogInput(recovery).text.toString())
+        recovery.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(durableDraftListing().drafts.isEmpty())
+        assertEquals(1, durableDraftListing().submissions.size)
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        assertFalse(button(R.string.phone_queue_continue).isEnabled)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertEquals(0, PhoneScreenFixture.prompts)
+
+        // An orphan cannot retarget or block a different Session's queue.
+        val independent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "cc".repeat(16))
+        openTextDraftSession(independent, store)
+        assertTrue(button(R.string.phone_queue_manage).isEnabled)
+        assertEquals("", replaceEditor().text.toString())
+        assertFalse(views(requireNotNull(ShadowAlertDialog.getLatestAlertDialog().window).decorView)
+            .filterIsInstance<TextView>().any { it.isShown && it.text.toString() == "Previous change" })
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+    }
+
+    @Test
+    fun reviewedQueueFenceDoesNotRetireEvidenceForSavedPreviousChange() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.evidenceState = PhoneActionState.FENCED_NO_EFFECT
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, true, false,
+            listOf(PhoneQueueEntry("ab".repeat(16), "waiting", false)), null, null)
+        val store = openTextDraftSession(textDraftIntent())
+        replaceEditor().setText("fenced change")
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        val pending = store.pending().single()
+        // Explicit refreshed review is necessary; the saved card is no bypass.
+        assertFalse(button(R.string.phone_queue_manage).isEnabled)
+        button(R.string.phone_refresh).performClick()
+        repeat(5) { drainBackground() }
+        reconcileTextActions()
+        assertEquals(pending, store.pending().single())
+        assertTrue(button(R.string.phone_queue_manage).isEnabled)
+        val input = replaceEditor()
+        val fresh = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals("", input.text.toString())
+        previousQueueChange(fresh, "fenced change", "No change. Earlier attempt cannot run.")
+        (queueDialogText(fresh, "Copy to box") as Button).performClick()
+        repeat(4) { drainBackground() }
+        assertEquals("fenced change", input.text.toString())
+        assertEquals(pending, store.pending().single())
+        assertEquals(1, PhoneScreenFixture.queueCalls)
     }
 
     @Test

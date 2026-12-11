@@ -171,40 +171,59 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     fun relatedQueueActions(): List<PendingPhoneAction> {
         val selected = sessionScreen.target ?: return emptyList()
         val receiver = authority.period?.grant?.receiverIdentity ?: return emptyList()
-        return reconciliation.pendingActions.filter { it.action in 5..8 && it.receiverIdentity == receiver &&
-            it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+        return relatedQueueActions(receiver, selected)
     }
 
-    private fun queueBlocked(): Boolean = relatedQueueActions().any { action ->
-        when (reconciliation.evidence[action.operationId]?.state) {
-            PhoneActionState.COMPLETED -> action.expectedRevision == sessionScreen.sessionPage?.queue?.revision
-            PhoneActionState.DETAILS_REMOVED -> action.expectedRevision == sessionScreen.sessionPage?.queue?.revision && action.operationId !in reconciliation.reviewed
-            PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reconciliation.reviewed
-            else -> true
+    private fun relatedQueueActions(receiver: String, selected: PhoneControlTarget): List<PendingPhoneAction> =
+        reconciliation.pendingActions.filter { it.action in 5..8 && it.receiverIdentity == receiver &&
+            it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
+
+    /** The same queue guard is visible in detached saved-work recovery; it grants no authority. */
+    fun queueBlockReasonFor(source: PhoneOfflineSource): Int? {
+        val revision = sessionScreen.sessionPage?.queue?.revision.takeIf {
+            source.target == sessionScreen.target && source.receiver == authority.period?.grant?.receiverIdentity
         }
+        return queueBlockReason(source.receiver, source.target, revision)
+    }
+
+    private fun queueBlockReason(receiver: String, target: PhoneControlTarget, revision: Long?): Int? {
+        val related = relatedQueueActions(receiver, target)
+        if (activity.textDrafts.hasUntrackedQueueSubmission(receiver, target, related)) return R.string.phone_queue_pending
+        var review = false
+        for (action in related) {
+            when (reconciliation.evidence[action.operationId]?.state) {
+                PhoneActionState.COMPLETED -> if (action.expectedRevision == revision) review = true
+                PhoneActionState.DETAILS_REMOVED -> if (action.expectedRevision == revision && action.operationId !in reconciliation.reviewed) review = true
+                PhoneActionState.FENCED_NO_EFFECT -> if (action.operationId !in reconciliation.reviewed) review = true
+                else -> return R.string.phone_queue_pending
+            }
+        }
+        return R.string.phone_queue_review.takeIf { review }
+    }
+
+    private fun queueBlockReason(): Int? {
+        val target = sessionScreen.target ?: return null
+        val receiver = authority.period?.grant?.receiverIdentity ?: return null
+        return queueBlockReason(receiver, target, sessionScreen.sessionPage?.queue?.revision)
     }
 
     private fun queueAvailable(): Boolean = activity.foreground && !activity.busy && !offline.showingOffline && !composer.showingDrafts &&
         !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice &&
         runReview.linkedRunSession == null && sessionScreen.target != null && sessionScreen.sessionPage?.queue?.uncertain == false &&
         authority.period?.isActive(SystemClock.elapsedRealtime()) == true && authority.canRequestSessionActions &&
-        reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && !queueBlocked()
+        reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && queueBlockReason() == null
 
     fun updateQueueControls() {
         if (!activity.hasConversation()) return
         val section = activity.conversation.findViewWithTag<LinearLayout>(R.string.phone_queue_heading) ?: return
-        val review = relatedQueueActions().any { action ->
-            val state = reconciliation.evidence[action.operationId]?.state
-            action.operationId !in reconciliation.reviewed && (state == PhoneActionState.FENCED_NO_EFFECT ||
-                state == PhoneActionState.DETAILS_REMOVED && action.expectedRevision == sessionScreen.sessionPage?.queue?.revision)
-        }
-        val waiting = !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable || queueBlocked()
+        val reason = queueBlockReason()
+        val waiting = !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable || reason != null
         val available = queueAvailable()
         fun update(view: View) {
             if (view is Button && view.tag == R.string.phone_queue_manage) view.isEnabled = available
             if (view is TextView && view.tag == R.string.phone_queue_pending) {
                 view.visibility = if (waiting) View.VISIBLE else View.GONE
-                view.setText(if (review) R.string.phone_queue_review else R.string.phone_queue_pending)
+                view.setText(reason ?: R.string.phone_queue_pending)
             }
             if (view is ViewGroup) for (index in 0 until view.childCount) update(view.getChildAt(index))
         }
@@ -217,7 +236,14 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             activity.render(R.string.phone_draft_save_failed)
             return
         }
-        if (!queueAvailable() || sessionScreen.target != requested || sessionScreen.sessionPage?.queue?.revision != revision) {
+        fun reviewedQueue() = queueAvailable() && sessionScreen.target == requested &&
+            sessionScreen.sessionPage?.queue?.revision == revision &&
+            (action != 7 || entry != null && snapshot != null &&
+                snapshot.draft.source.target == requested &&
+                snapshot.draft.editor == PhoneDraftEditor(PhoneDraftInput.QUEUE, entry.id) &&
+                sessionScreen.sessionPage?.queue?.entries?.any { it.id == entry.id } == true &&
+                activity.textDrafts.isCurrent(snapshot))
+        if (!reviewedQueue()) {
             activity.render(R.string.phone_queue_changed)
             return
         }
@@ -225,19 +251,30 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         val binding = PairingStore(activity.applicationContext).binding() ?: return
         val local = composer.draftKey
         authority.actTask({ act, maySend ->
-            when (val submitted = activity.textDrafts.references(listOfNotNull(snapshot), local)) {
-                is PhoneControlResult.Failure -> submitted
-                is PhoneControlResult.Value -> activity.client.queueAction(act, requested, revision,
-                    action, entry?.id ?: "00".repeat(16), position, snapshot?.draft?.text.orEmpty(), activity.pendingActionsStore,
-                    SystemClock.elapsedRealtime(), submitted.value) {
-                    activity.foreground && maySend() && PairingStore(activity.applicationContext).binding() == binding &&
-                        current.isActive(SystemClock.elapsedRealtime())
-                }
+            val permitted = {
+                activity.foreground && maySend() && PairingStore(activity.applicationContext).binding() == binding &&
+                    current.isActive(SystemClock.elapsedRealtime()) && (snapshot == null || local?.isAvailable() == true)
             }
+            if (snapshot != null && local != null) {
+                activity.textDrafts.submitQueueReplacement(snapshot, revision, local, permitted) { submitted ->
+                    activity.client.queueAction(act, requested, revision, action, entry?.id ?: "00".repeat(16), position,
+                        snapshot.draft.text, activity.pendingActionsStore, SystemClock.elapsedRealtime(), listOf(submitted), permitted)
+                }
+            } else if (action == 7) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+            else activity.client.queueAction(act, requested, revision, action, entry?.id ?: "00".repeat(16), position,
+                "", activity.pendingActionsStore, SystemClock.elapsedRealtime(), maySend = permitted)
         }, { outcome ->
             if (activity.foreground) {
                 activity.showFailure(outcome)
                 reconciliation.scheduleReconciliation(0)
+            }
+        }, reviewCurrent = {
+            if (action != 7 || authority.period === current && reviewedQueue() &&
+                snapshot?.draft?.source?.receiver == current.grant.receiverIdentity && composer.draftKey === local) true
+            else {
+                activity.render(if (authority.canRequestSessionActions) R.string.phone_queue_replace_review_changed
+                    else R.string.phone_unsupported)
+                false
             }
         }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false

@@ -753,7 +753,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             savedDrafts[key] = draft
         }
         submissions.clear()
-        submissions.putAll(data.listing.submissions)
+        submissions.putAll(data.listing.submissions.filterValues { it.editor == null })
         draftsReady = true
         draftsDamaged = data.listing.damaged.isNotEmpty()
         draftTarget = null
@@ -1174,67 +1174,30 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     fun submitReviewed(
         snapshot: PhoneDraft, text: String, local: PhoneLocalKey, mutation: Long, permitted: () -> Boolean,
         submit: (PhoneSubmittedDraft) -> PhoneControlResult<PhoneActionAttempt>,
-    ): PhoneControlResult<PhoneActionAttempt> {
-        // If the action journal is unavailable at preflight, don't move the
-        // editor or try to send. This read needs no new action identity.
-        val tracked = try {
-            activity.pendingActionsStore.pendingForAdmission()
-        } catch (_: PendingPhoneActionStoreException) {
-            return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+    ): PhoneControlResult<PhoneActionAttempt> = activity.submitRetainedDraft(local, prepare = { secret ->
+        val retained = activity.draftStore.retainSubmission(snapshot, text, secret) {
+            permitted() && local.isAvailable() && draftMutation.get() == mutation
         }
-        val prepared = offlineResult {
-            val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-            val retained = activity.draftStore.retainSubmission(snapshot, text, secret) {
-                permitted() && local.isAvailable() && draftMutation.get() == mutation
-            } ?: return@offlineResult PhoneControlResult.Failure(
-                if (draftMutation.get() != mutation) PhoneControlOutcome.STALE_SUBJECT else PhoneControlOutcome.UNAVAILABLE,
-            )
-            PhoneControlResult.Value(retained)
-        }
-        if (prepared !is PhoneControlResult.Value) return prepared as PhoneControlResult.Failure
-        val retained = prepared.value
-        val reference = requireNotNull(activity.draftStore.submittedReference(retained))
-        // A reference represents one authored submission, including the two
-        // linked replacement actions. Do not reuse a previously tracked version.
-        val result = if (tracked.any { it.draft == reference }) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-            else submit(reference)
-        // A failed response is not proof that nothing was reserved. A damaged
-        // journal also cannot justify dropping the prepared text.
-        val reserved = result is PhoneControlResult.Value || try {
-            activity.pendingActionsStore.pendingForAdmission().any { it.draft == reference }
-        } catch (_: PendingPhoneActionStoreException) {
-            true
-        }
-        val separated = offlineResult {
-            val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-            val finished = if (reserved) activity.draftStore.separateSubmission(reference, secret, local::isAvailable)
-                else activity.draftStore.abandonSubmission(reference, secret, local::isAvailable)
-            PhoneControlResult.Value(finished)
-        }
-        if (reserved || separated !is PhoneControlResult.Value || !separated.value) {
-            activity.runOnUiThread {
-                if (activity.isDestroyed || activity.isFinishing || draftKey !== local || !local.isAvailable() || !activity.deviceUsable())
-                    return@runOnUiThread
-                submissions[reference] = retained
-                val key = snapshot.source.receiver to snapshot.source.target
-                // A newer save (even with equal text), dirty edit or queued write
-                // belongs to the next instruction, not this submitted version.
-                if (savedDrafts[key] === snapshot) {
-                    savedDrafts.remove(key)
-                    if (matchesDraft(key, snapshot) && key !in dirtyDrafts &&
-                        pendingDraftSave?.get()?.source != snapshot.source) {
-                        drafts.remove(key)
-                        draftSources.remove(key)
-                        draftContexts.remove(key)
-                        if (draftReceiver == key.first && draftTarget == key.second) clearInput()
-                    }
-                }
-                draftMutation.incrementAndGet()
-                if (activity.foreground) activity.render()
+        if (retained == null) PhoneControlResult.Failure(
+            if (draftMutation.get() != mutation) PhoneControlOutcome.STALE_SUBJECT else PhoneControlOutcome.UNAVAILABLE,
+        ) else PhoneControlResult.Value(retained)
+    }, onRetained = { reference, retained ->
+        submissions[reference] = retained
+        val key = snapshot.source.receiver to snapshot.source.target
+        // A newer save (even with equal text), dirty edit or queued write
+        // belongs to the next instruction, not this submitted version.
+        if (savedDrafts[key] === snapshot) {
+            savedDrafts.remove(key)
+            if (matchesDraft(key, snapshot) && key !in dirtyDrafts &&
+                pendingDraftSave?.get()?.source != snapshot.source) {
+                drafts.remove(key)
+                draftSources.remove(key)
+                draftContexts.remove(key)
+                if (draftReceiver == key.first && draftTarget == key.second) clearInput()
             }
         }
-        return result
-    }
+        draftMutation.incrementAndGet()
+    }, submit = submit)
 
     private fun sendPrompt() {
         if (runReview.linkedRunSession != null) return

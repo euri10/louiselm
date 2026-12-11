@@ -298,18 +298,38 @@ numbered status and **Manage** button. Paused entries explicitly say they are
 paused until **Continue queue**; the Stop and send replacement has its own
 labelled block.
 
-Queue Replace, plan feedback and question notes save as protected phone drafts
-for their exact queue entry, plan or question, separately from the composer.
-They reopen in their original editors after app restart. **Recover queue
-replacement** and **Phone drafts** also open source-labelled saved work, even
-if its target has disappeared. Recovery never sends or retargets an action:
-return to the exact live target for an explicit submission, or copy text into
-another reviewed draft. Confirmed completion consumes only the exact submitted
-version; newer edits, refused or uncertain submissions, and text omitted from
-an answer remain. Answer acceptance alone proves only a local response write,
-not completed delivery. Explicit **Discard** removes the draft, not action
-evidence. These editors share the composer’s encrypted storage and limits;
-the action journal carries only their record IDs and ciphertext revisions.
+Queue **Manage** → **Replace** saves **New text for waiting instruction** on
+the phone, independently of the composer. **Saved on this phone. Not sent.**
+acknowledges the local edit. Replace reviews the exact waiting entry and queue
+revision; it still cancels that entry and admits a new frozen instruction in
+the same position, never modifying active work. A cancelled Act prompt keeps
+the text and creates neither an action nor a submitted copy.
+
+Once a Replace action is tracked, its exact reviewed text and source appear
+in a read-only **Previous change** card, separate from the empty next box.
+Acceptance is not completion; the card reports the known result or uncertainty
+from the exact action evidence, not from whether the waiting entry is visible.
+**Recover queue replacement** and **Phone drafts** reopen both the previous
+change and any newer text after restart or screen-off, even for a vanished
+entry. Recovery is local-only and identifies the original Session and entry;
+it never retargets the change. **Copy to box** copies into an empty new-text
+box without acting. **Remove saved copy** removes only the previous saved
+text, not its action history or uncertainty guard. If the original action
+cannot be identified, the phone keeps the copy. **Clear text** clears only the
+next edit. Exact confirmed completion clears only its own submitted copy,
+never a newer edit (even if the text matches). Check unresolved queue changes
+in action history or on the computer; editing text does not authorize a retry.
+
+Plan feedback and question notes save as protected phone drafts for their
+exact plan or question and reopen independently after app restart. **Phone
+drafts** also opens source-labelled saved work for a vanished target. Recovery
+never sends or retargets an action. Confirmed completion consumes only the
+exact submitted version; newer edits, refused or uncertain submissions, and
+text omitted from an answer remain. Answer acceptance alone proves only a
+local response write, not completed delivery. Explicit **Discard** removes
+the draft, not action evidence. All these editors share the composer’s
+encrypted storage and limits; the action journal carries only their record IDs
+and ciphertext revisions.
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. The composer is visible when a Session is selected; its
 independent local key needs only an unlocked device, including in airplane mode.
@@ -626,6 +646,18 @@ in `louiselm-qbr.9.9`.
   unchanged phone pending evidence and both native seals, and human answers
   (including TalkBack order/speech) in `louiselm-bqree.9`. Keep .2/.3/.6 open
   until their exact physical acceptance.
+- Queue Replace previous change (`louiselm-ltc88`): in the isolated QA app,
+  replace an exact waiting instruction and repeat with a held/uncertain
+  response. Reopen **Recover queue replacement** with a separate new edit,
+  then restart and screen-off/unlock, including when the old entry disappears.
+  Ask the operator to identify the previous change, unsent text and actual
+  outcome, and explain **Copy to box**, **Remove saved copy** and **Clear text**.
+  Check TalkBack order, the original source/entry identity and unchanged
+  action/queue evidence after local edits or cancelled proof. Confirm exact
+  completion consumes only the previous copy, not the newer edit, and an
+  unknown change cannot be retried merely by removing text. Record the exact
+  APK/build, Session and action identities and human observations in the
+  parent issue; this task's automated gates are not physical acceptance.
 - Selected Session rotation (`louiselm-bqree.4`): select a live QA Session
   from the list, load older messages and scroll away from the top. With a
   submitted replacement and a separate unsent draft, rotate portrait to

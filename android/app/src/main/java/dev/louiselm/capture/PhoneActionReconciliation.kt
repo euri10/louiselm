@@ -10,7 +10,7 @@ private data class PhoneReconciliation(
     val consumed: List<Pair<String, PhoneControlTarget>>,
     val settledSubmissions: Set<PhoneSubmittedDraft>,
     val cleanup: Map<String, Boolean>,
-    val textSettlements: Map<String, PhoneDraftSettlement?>,
+    val textSettlements: Map<PhoneSubmittedDraft, PhoneDraftSettlement?>,
 )
 
 private const val RECONCILE_INTERVAL_MS = 10_000L
@@ -153,7 +153,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
             val settledSubmissions = mutableSetOf<PhoneSubmittedDraft>()
             val cleanup = mutableMapOf<String, Boolean>()
             val resolved = mutableListOf<Pair<PendingPhoneAction, PhoneActionRecord>>()
-            val textSettlements = mutableMapOf<String, PhoneDraftSettlement?>()
+            val textSettlements = mutableMapOf<PhoneSubmittedDraft, PhoneDraftSettlement?>()
             val settledTextActions = mutableSetOf<String>()
             val known = prior.toMutableMap().apply { records.forEach { put(it.operationId, it) } }
             fun newerOutcome(action: PendingPhoneAction, record: PhoneActionRecord, state: PhoneActionState,
@@ -215,7 +215,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     } ?: continue
                     var settled = true
                     for (submitted in action.textDrafts) {
-                        if (submitted.id in textVersions && textVersions[submitted.id] == null) {
+                        if (action.action != 7 && submitted.id in textVersions && textVersions[submitted.id] == null) {
                             settled = false
                             continue
                         }
@@ -226,7 +226,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                             })
                         }
                         val disposition = (result as? PhoneControlResult.Value)?.value
-                        textSettlements[submitted.id] = disposition
+                        textSettlements[submitted] = disposition
                         if (disposition == null || disposition == PhoneDraftSettlement.CANCELLED) settled = false
                     }
                     if (settled) settledTextActions.add(record.operationId)
@@ -236,14 +236,16 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 // Fenced/removed evidence still describes a retained card. Review
                 // permits a new explicit Send but must not hide that prior outcome.
                 fun retainsSubmission(action: PendingPhoneAction): Boolean {
-                    val submitted = action.draft ?: return false
-                    if (submitted in settledSubmissions) return false
-                    if (!inspectDrafts || submitted in submissions) return true
-                    val result = offlineResult {
-                        val secret = local?.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                        PhoneControlResult.Value(activity.draftStore.hasSubmission(submitted, secret))
+                    val references = listOfNotNull(action.draft) + action.textDrafts.filter { action.action == 7 }
+                    return references.any { submitted ->
+                        if (submitted in settledSubmissions) return@any false
+                        if (!inspectDrafts || submitted in submissions) return@any true
+                        val result = offlineResult {
+                            val secret = local?.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                            PhoneControlResult.Value(activity.draftStore.hasSubmission(submitted, secret))
+                        }
+                        result !is PhoneControlResult.Value || result.value
                     }
-                    return result !is PhoneControlResult.Value || result.value
                 }
                 for (action in pending.orEmpty()) {
                     val record = prior[action.operationId] ?: continue

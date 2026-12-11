@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import java.io.IOException
+import java.security.MessageDigest
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,6 +100,44 @@ class PhoneDraftStoreTest {
         assertTrue(reopened.list(key).submissions.isEmpty())
     }
 
+    @Test fun interruptedQueueSubmissionKeepsExactTargetAndRevisionBesideAnIdenticalNextEdit() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val entry = "ab".repeat(16)
+        val original = PhoneDraft(source, "replace this exact waiting instruction", emptyList(), PhoneDraftEditor(PhoneDraftInput.QUEUE, entry))
+        val id = store.id(source, original.editor)
+        assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
+        val stale = PhoneSubmittedDraft(id, requireNotNull(store.revision(original, key)))
+        assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
+        val reference = PhoneSubmittedDraft(id, requireNotNull(store.revision(original, key)))
+        assertFalse(stale == reference)
+        assertEquals(null, store.retainSubmission(original, original.text, key, stale, 7) { true })
+        assertEquals(null, store.retainSubmission(original, original.text, key, reference, 7) { false })
+        val retained = requireNotNull(store.retainSubmission(original, original.text, key, reference, 7) { true })
+        assertEquals(reference, store.submittedReference(retained))
+        assertEquals(7L, retained.submitted?.queueRevision)
+        assertFalse(root.walk().filter { it.isFile }.any { it.readBytes().toString(Charsets.ISO_8859_1).contains(original.text) })
+        // Crash after publication, before separating the old editable ciphertext.
+        val reopened = PhoneDraftStore(root)
+        assertTrue(reopened.list(key).drafts.isEmpty())
+        assertEquals(mapOf(reference to retained), reopened.list(key).submissions)
+        val next = requireNotNull(reopened.sealDraft(original, key))
+        assertEquals(PhoneDraftSave.SAVED, reopened.saveSealed(next))
+        assertFalse(reference.revision == reopened.revision(original, key))
+        val action = PendingPhoneAction("aa".repeat(16), source.receiver, source.target.controllerId, source.target.subjectId,
+            7, phoneControlHex(MessageDigest.getInstance("SHA-256").digest(phoneControlQueuePayload(7, entry, text = original.text))),
+            "cc".repeat(16), 1, "dd".repeat(16), 7, textDrafts = listOf(reference))
+        assertThrows(IOException::class.java) { reopened.settle(reference, key, action.copy(expectedRevision = 8)) { true } }
+        assertThrows(IOException::class.java) { reopened.settle(reference, key, action.copy(subjectId = "ff".repeat(16))) { true } }
+        assertThrows(IOException::class.java) { reopened.settle(reference, key, action.copy(payloadHash = "ef".repeat(32))) { true } }
+        assertThrows(IOException::class.java) { reopened.settle(reference, key) { true } }
+        assertEquals(PhoneDraftSettlement.CANCELLED, reopened.settle(reference, key, action) { false })
+        assertEquals(mapOf(reference to retained), reopened.list(key).submissions)
+        assertEquals(PhoneDraftSettlement.SUBMISSION_CONSUMED, reopened.settle(reference, key, action) { true })
+        assertTrue(reopened.list(key).submissions.isEmpty())
+        assertEquals(listOf(original), reopened.list(key).drafts)
+    }
+
     @Test fun limitsAndCorruptionNeverEvictOtherDrafts() {
         val root = temporary.newFolder()
         val store = PhoneDraftStore(root)
@@ -193,6 +232,9 @@ class PhoneDraftStoreTest {
         }
         val extra = question.copy(editor = PhoneDraftEditor(PhoneDraftInput.QUESTION, "8"))
         assertEquals(PhoneDraftSave.COUNT_LIMIT, store.save(extra, key) { true })
+        val reference = PhoneSubmittedDraft(store.id(queue.source, queue.editor), requireNotNull(store.revision(queue, key)))
+        assertEquals(null, store.retainSubmission(queue, queue.text, key, reference, 7) { true })
+        assertTrue(store.list(key).submissions.isEmpty())
         assertEquals(128, store.list(key).drafts.size)
         assertTrue(store.discard(queue.source, key, queue.editor) { true })
         assertEquals(PhoneDraftSave.SAVED, store.save(extra, key) { true })

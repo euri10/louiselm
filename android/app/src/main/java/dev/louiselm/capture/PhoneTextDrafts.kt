@@ -1,6 +1,10 @@
 package dev.louiselm.capture
 
 import android.app.AlertDialog
+import android.content.DialogInterface
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -9,6 +13,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -20,8 +25,11 @@ internal data class PhoneTextSnapshot(val draft: PhoneDraft, val reference: Phon
 internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
     private data class Edit(val draft: PhoneDraft, val version: Long, val notice: Int? = null, val revision: String? = null)
     private data class Field(val template: PhoneDraft, val id: String, val notice: TextView)
+    private data class PreviousChangeViews(val status: TextView, val body: TextView, val copy: Button,
+        val copyNotice: TextView, val remove: Button, val removeNotice: TextView)
 
     private val edits = linkedMapOf<String, Edit>()
+    private val submissions = linkedMapOf<PhoneSubmittedDraft, PhoneDraft>()
     private val fields = mutableMapOf<EditText, Field>()
     private val generation = AtomicLong()
     private val failedSaves = ConcurrentHashMap<String, Pair<Long, Int>>()
@@ -30,12 +38,15 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
     private var changing = false
     private var dialog: AlertDialog? = null
     private var dialogInput: EditText? = null
+    private var previousChanges: LinearLayout? = null
+    private val previousViews = linkedMapOf<PhoneSubmittedDraft, PreviousChangeViews>()
+    private var queueNotice: TextView? = null
     private lateinit var saveStatus: TextView
 
     val available: Boolean get() = activity.deviceUsable() && activity.composer.draftsReady &&
         activity.composer.draftKey?.isAvailable() == true
-    val isEmpty: Boolean get() = edits.isEmpty()
-    val hasQueueEdits: Boolean get() = edits.values.any { it.draft.editor?.kind == PhoneDraftInput.QUEUE }
+    val isEmpty: Boolean get() = edits.isEmpty() && submissions.isEmpty()
+    val hasQueueEdits: Boolean get() = submissions.isNotEmpty() || edits.values.any { it.draft.editor?.kind == PhoneDraftInput.QUEUE }
 
     fun install(listing: PhoneDraftListing) {
         edits.clear()
@@ -43,6 +54,8 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
             val id = id(draft)
             edits[id] = Edit(draft, ++version, revision = listing.revisions[id])
         }
+        submissions.clear()
+        submissions.putAll(listing.submissions.filterValues { it.editor?.kind == PhoneDraftInput.QUEUE })
     }
 
     fun clear() {
@@ -52,6 +65,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         changing = false
         fields.clear()
         edits.clear()
+        submissions.clear()
         failedCleanup.clear()
         dismissDialog()
     }
@@ -68,6 +82,9 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
     }
 
     private fun clearDialogInput() {
+        previousChanges?.let { clearPreviousViews(it) }
+        previousChanges = null
+        queueNotice = null
         val input = dialogInput ?: return
         dialogInput = null
         fields.remove(input)
@@ -95,7 +112,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
             notice.setText(R.string.phone_draft_unavailable)
             return notice
         }
-        val field = Field(draft.copy(text = ""), id(draft), notice)
+        val field = Field(draft.copy(text = "", submitted = null), id(draft), notice)
         fields[input] = field
         input.setText(edits[field.id]?.draft?.text.orEmpty())
         input.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -132,6 +149,34 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         if (edit.draft.text != input.text.toString()) return null
         return PhoneTextSnapshot(edit.draft, PhoneSubmittedDraft(field.id, revision))
     }
+
+    fun isCurrent(snapshot: PhoneTextSnapshot): Boolean {
+        val edit = edits[snapshot.reference.id] ?: return false
+        return available && edit.revision == snapshot.reference.revision && edit.draft == snapshot.draft
+    }
+
+    /** Queue Replace retains one exact saved version after Act proof, independently of later edits. */
+    fun submitQueueReplacement(snapshot: PhoneTextSnapshot, revision: Long, local: PhoneLocalKey, permitted: () -> Boolean,
+        submit: (PhoneSubmittedDraft) -> PhoneControlResult<PhoneActionAttempt>,
+    ): PhoneControlResult<PhoneActionAttempt> = activity.submitRetainedDraft(local, prepare = { secret ->
+        val retained = activity.draftStore.retainSubmission(snapshot.draft, snapshot.draft.text, secret,
+            snapshot.reference, revision) { permitted() && local.isAvailable() }
+        if (retained == null) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE) else PhoneControlResult.Value(retained)
+    }, onRetained = { reference, retained ->
+        submissions[reference] = retained
+        if (edits[reference.id]?.revision == reference.revision) {
+            edits.remove(reference.id)
+            failedSaves.remove(reference.id)
+        }
+        activity.composer.refreshDraftRows()
+    }, submit = submit)
+
+    /** A prepared copy with no checkable action may itself be the only local uncertainty guard. */
+    fun hasUntrackedQueueSubmission(receiver: String, target: PhoneControlTarget, related: List<PendingPhoneAction>): Boolean =
+        submissions.any { (reference, draft) ->
+            draft.source.receiver == receiver && draft.source.target == target &&
+                related.none { draft.matchesQueueSubmission(reference, it) }
+        }
 
     fun references(snapshots: List<PhoneTextSnapshot>, local: PhoneLocalKey?): PhoneControlResult<List<PhoneSubmittedDraft>> = offlineResult {
         if (snapshots.isEmpty()) return@offlineResult PhoneControlResult.Value(emptyList())
@@ -205,28 +250,33 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
                 field.notice.visibility = if (ready && edit == null) View.GONE else View.VISIBLE
                 field.notice.text = when {
                     !ready -> activity.getString(R.string.phone_draft_unavailable)
-                    edit != null -> activity.getString(edit.notice ?: R.string.phone_draft_saved)
+                    edit != null -> activity.getString(edit.notice ?: if (field.template.editor?.kind == PhoneDraftInput.QUEUE)
+                        R.string.phone_next_draft_saved else R.string.phone_draft_saved)
                     else -> ""
                 }
             }
         } finally {
             changing = false
         }
+        renderPreviousChanges()
     }
 
     /** Only saved versions may be removed from presentation after a confirmed settlement. */
     fun settlementVersions(): Map<String, Long?>? = if (!available) null else
         edits.mapValues { (_, edit) -> edit.version.takeIf { edit.notice == null } }
 
-    fun applySettlements(local: PhoneLocalKey?, versions: Map<String, Long?>?, dispositions: Map<String, PhoneDraftSettlement?>) {
+    fun applySettlements(local: PhoneLocalKey?, versions: Map<String, Long?>?, dispositions: Map<PhoneSubmittedDraft, PhoneDraftSettlement?>) {
         if (versions == null || local !== activity.composer.draftKey || !available || activity.isDestroyed || activity.isFinishing) return
         var consumed = false
-        for ((id, disposition) in dispositions) {
+        for ((reference, disposition) in dispositions) {
+            val id = reference.id
             if (disposition == null || disposition == PhoneDraftSettlement.CANCELLED) failedCleanup.add(id)
             else failedCleanup.remove(id)
-            if (disposition == PhoneDraftSettlement.CONSUMED || disposition == PhoneDraftSettlement.MISSING) {
+            if (disposition != null && disposition != PhoneDraftSettlement.CANCELLED && submissions.remove(reference) != null) consumed = true
+            if (disposition in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING, PhoneDraftSettlement.SUBMISSION_CONSUMED)) {
                 val expected = versions[id] ?: continue
-                if (edits[id]?.version == expected) {
+                val edit = edits[id]
+                if (edit != null && edit.version == expected && edit.revision == reference.revision) {
                     edits.remove(id)
                     consumed = true
                 }
@@ -238,25 +288,28 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         }
     }
 
+    private fun editorSources(): Map<String, PhoneDraft> =
+        submissions.entries.associate { (reference, draft) -> reference.id to draft } + edits.mapValues { it.value.draft }
+
     fun addRows() {
-        for ((id, edit) in edits) {
+        for ((id, draft) in editorSources()) {
             activity.conversation.addView(Button(activity).apply {
-                text = sourceLabel(edit.draft)
-                setOnClickListener { edits[id]?.draft?.let { showEditor(it) } }
+                text = sourceLabel(draft)
+                setOnClickListener { editorSources()[id]?.let { showEditor(it) } }
             })
         }
     }
 
     fun recoverQueue() {
-        val items = edits.filterValues { it.draft.editor?.kind == PhoneDraftInput.QUEUE }
-            .map { (id, edit) -> id to sourceLabel(edit.draft) }
+        val items = editorSources().filterValues { it.editor?.kind == PhoneDraftInput.QUEUE }
+            .map { (id, draft) -> id to sourceLabel(draft) }
         if (!available || items.isEmpty()) return
-        if (items.size == 1) edits[items.single().first]?.draft?.let { showEditor(it) }
+        if (items.size == 1) editorSources()[items.single().first]?.let { showEditor(it) }
         else {
             dismissDialog()
             val picker = AlertDialog.Builder(activity).setTitle(R.string.phone_queue_recover)
                 .setItems(items.map { it.second }.toTypedArray()) { _, index ->
-                    edits[items[index].first]?.draft?.let { showEditor(it) }
+                    editorSources()[items[index].first]?.let { showEditor(it) }
                 }.create()
             showDialog(picker)
         }
@@ -277,11 +330,154 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
             source.project, source.receiver, source.target.controllerId, source.target.subjectId)
     }
 
+    private fun queueSubmissionStatus(record: PhoneActionRecord?): Int = when (record?.state) {
+        PhoneActionState.ACCEPTED -> R.string.phone_queue_submission_accepted
+        PhoneActionState.DISPATCHED -> R.string.phone_queue_submission_dispatched
+        PhoneActionState.COMPLETED -> R.string.phone_submission_completed
+        PhoneActionState.REJECTED -> R.string.phone_queue_submission_rejected
+        PhoneActionState.FENCED_NO_EFFECT -> R.string.phone_queue_submission_fenced
+        PhoneActionState.DETAILS_REMOVED -> R.string.phone_queue_submission_history_missing
+        else -> when {
+            record?.dispatchedEvidence?.isNotEmpty() == true -> R.string.phone_queue_submission_dispatched_unknown
+            record?.acceptedEvidence?.isNotEmpty() == true -> R.string.phone_queue_submission_accepted_unknown
+            else -> R.string.phone_queue_submission_unknown
+        }
+    }
+
+    private fun clearPreviousViews(panel: LinearLayout) {
+        previousViews.values.forEach { it.body.text = "" }
+        previousViews.clear()
+        panel.removeAllViews()
+    }
+
+    private fun renderPreviousChanges() {
+        val panel = previousChanges ?: return
+        val input = dialogInput ?: return
+        val field = fields[input] ?: return
+        val visible = if (available) submissions.filterKeys { it.id == field.id } else emptyMap()
+        val spacing = (8 * activity.resources.displayMetrics.density).toInt()
+        if (previousViews.keys.toList() != visible.keys.toList()) {
+            clearPreviousViews(panel)
+            for ((reference, draft) in visible) {
+                val submitted = requireNotNull(draft.submitted)
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(spacing, spacing, spacing, spacing)
+                    background = GradientDrawable().apply {
+                        cornerRadius = spacing.toFloat()
+                        setColor(Color.TRANSPARENT)
+                        setStroke(maxOf(1, spacing / 8), TextView(activity).currentTextColor)
+                    }
+                }
+                panel.addView(card)
+                fun line(value: String) = TextView(activity).apply {
+                    text = value
+                    isSaveEnabled = false
+                    card.addView(this)
+                }
+                line(activity.getString(R.string.phone_queue_submission_heading)).apply {
+                    setTypeface(typeface, Typeface.BOLD)
+                    isAccessibilityHeading = true
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                }
+                val status = line("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+                line(activity.getString(R.string.phone_queue_submission_source, sourceLabel(draft), requireNotNull(submitted.queueRevision)))
+                val body = line(submitted.text).apply { setTextIsSelectable(true) }
+                val copy = Button(activity).apply {
+                    setText(R.string.phone_submission_put_back)
+                    isAllCaps = false
+                    minHeight = (48 * activity.resources.displayMetrics.density).toInt()
+                    setOnClickListener {
+                        val previous = submissions[reference] ?: return@setOnClickListener
+                        if (dialogInput === input && available && activity.foreground && !activity.busy &&
+                            input.text.isEmpty() && edits[field.id]?.notice == null) input.setText(previous.text)
+                    }
+                }
+                card.addView(copy)
+                val copyNotice = line(activity.getString(R.string.phone_queue_submission_box_not_empty))
+                val removeNotice = line(activity.getString(R.string.phone_queue_submission_discard_unavailable))
+                val remove = Button(activity).apply {
+                    setText(R.string.phone_submission_discard)
+                    isAllCaps = false
+                    minHeight = (48 * activity.resources.displayMetrics.density).toInt()
+                    setOnClickListener { confirmRemoveSubmission(reference) }
+                }
+                card.addView(remove)
+                previousViews[reference] = PreviousChangeViews(status, body, copy, copyNotice, remove, removeNotice)
+            }
+        }
+        val reconciliation = activity.reconciliation
+        val empty = input.text.isEmpty()
+        for ((reference, views) in previousViews) {
+            val draft = visible.getValue(reference)
+            val action = reconciliation.pendingActions.firstOrNull { draft.matchesQueueSubmission(reference, it) }
+            val message = activity.getString(queueSubmissionStatus(action?.let { reconciliation.evidence[it.operationId] }))
+            if (views.status.text.toString() != message) views.status.text = message
+            views.copy.isEnabled = empty && !activity.busy && edits[field.id]?.notice == null
+            views.copyNotice.visibility = if (empty) View.GONE else View.VISIBLE
+            // Without its exact durable action identity the retained copy may be
+            // the only local guard. Do not let removal erase that uncertainty.
+            val missingIdentity = reconciliation.reconciliationLoaded && (!reconciliation.answerStorageAvailable || action == null)
+            views.removeNotice.visibility = if (missingIdentity) View.VISIBLE else View.GONE
+            views.removeNotice.setText(R.string.phone_queue_submission_discard_unavailable)
+            views.remove.isEnabled = !missingIdentity && !activity.busy
+        }
+        val reason = activity.queueControls.queueBlockReasonFor(field.template.source)
+        queueNotice?.apply {
+            visibility = if (reason != null) View.VISIBLE else View.GONE
+            if (reason != null) setText(reason)
+        }
+        dialog?.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled = reason == null
+    }
+
+    private fun confirmRemoveSubmission(reference: PhoneSubmittedDraft) {
+        val local = activity.composer.draftKey ?: return
+        if (reference !in submissions || !available || activity.busy || previousViews[reference]?.remove?.isEnabled != true) return
+        val confirmation = AlertDialog.Builder(activity).setTitle(R.string.phone_submission_discard)
+            .setMessage(R.string.phone_queue_submission_discard_warning)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.phone_submission_discard) { _, _ ->
+                val draft = submissions[reference] ?: return@setPositiveButton
+                if (!available || activity.busy || activity.composer.draftKey !== local) return@setPositiveButton
+                activity.authority.task({ mayContinue ->
+                    if (!mayContinue() || !local.isAvailable()) return@task PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    val tracked = try {
+                        activity.pendingActionsStore.pendingForAdmission().any { draft.matchesQueueSubmission(reference, it) }
+                    } catch (_: PendingPhoneActionStoreException) {
+                        false
+                    }
+                    if (!tracked) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    else offlineResult {
+                        val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                        if (!activity.draftStore.discardSubmission(reference, secret) { mayContinue() && local.isAvailable() })
+                            return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                        PhoneControlResult.Value(Unit)
+                    }
+                }, {
+                    if (activity.foreground) {
+                        activity.render()
+                        previousViews[reference]?.removeNotice?.apply {
+                            setText(R.string.phone_queue_submission_remove_failed)
+                            visibility = View.VISIBLE
+                        }
+                    }
+                }) { _, _ ->
+                    activity.busy = false
+                    if (activity.composer.draftKey !== local || !available) return@task
+                    submissions.remove(reference)
+                    activity.composer.refreshDraftRows()
+                    activity.render()
+                }
+            }.create()
+        activity.showReview(confirmation)
+    }
+
     /** The recovery dialog cannot send. Only an explicit live-target caller supplies [submit]. */
     fun showEditor(draft: PhoneDraft, submit: ((PhoneTextSnapshot) -> Unit)? = null) {
         if (!available) return
         dismissDialog()
         val editor = requireNotNull(draft.editor)
+        val queue = editor.kind == PhoneDraftInput.QUEUE
         val input = EditText(activity).apply {
             setHint(when (editor.kind) {
                 PhoneDraftInput.QUEUE -> R.string.phone_queue_replace_hint
@@ -297,16 +493,38 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         }
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            if (queue) {
+                val cards = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                previousChanges = cards
+                addView(cards)
+                addView(TextView(activity).apply {
+                    setText(R.string.phone_queue_replace_hint)
+                    setTypeface(typeface, Typeface.BOLD)
+                    isAccessibilityHeading = true
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                })
+            }
             addView(input)
             addView(bind(input, draft))
+            if (queue) {
+                queueNotice = TextView(activity).apply {
+                    setText(R.string.phone_queue_pending)
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                }
+                addView(queueNotice)
+            }
         }
         val draftId = id(draft)
         val builder = AlertDialog.Builder(activity).setTitle(kindLabel(draft))
             .setMessage(if (submit == null) activity.getString(R.string.phone_text_draft_recovery, sourceLabel(draft)) else sourceLabel(draft))
-            .setView(panel)
-            .setNegativeButton(R.string.phone_queue_discard) { _, _ -> discard(draftId) }
+            .setView(if (queue) ScrollView(activity).apply {
+                val padding = (16 * activity.resources.displayMetrics.density).toInt()
+                setPadding(padding, 0, padding, 0)
+                addView(panel)
+            } else panel)
+            .setNegativeButton(if (queue) R.string.phone_draft_discard else R.string.phone_queue_discard) { _, _ -> discard(draftId) }
             .setNeutralButton(R.string.phone_queue_keep, null)
-        if (submit != null) builder.setPositiveButton(android.R.string.ok) { _, _ ->
+        if (submit != null) builder.setPositiveButton(if (queue) R.string.phone_queue_replace else android.R.string.ok) { _, _ ->
             if (input.text.isNotEmpty()) {
                 val snapshot = snapshot(input)
                 if (snapshot != null) submit(snapshot) else activity.render(R.string.phone_draft_save_failed)
@@ -314,6 +532,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         }
         dialogInput = input
         showDialog(builder.create())
+        render()
     }
 
     private fun showDialog(value: AlertDialog) {
