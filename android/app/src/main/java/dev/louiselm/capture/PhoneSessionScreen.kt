@@ -175,7 +175,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
         answers.updateAnswerControls()
         stopControls.updateStopControl()
-        stopControls.updateStopAndSendControl()
         settingControls.updateSettingControl()
         queueControls.updateQueueControls()
     }

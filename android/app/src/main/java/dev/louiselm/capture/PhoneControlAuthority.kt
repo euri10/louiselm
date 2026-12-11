@@ -392,15 +392,21 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         }
     }
 
-    /** The only UI route to a new acting request; [before] runs after proof, never before it. */
+    /**
+     * The only UI route to a new acting request. [reviewCurrent] may refuse a stale
+     * review on the main thread after Act proof; [before] and the operation then
+     * run only for a still-current review.
+     */
     fun actTask(
         operation: (PhoneControlPeriod, () -> Boolean) -> PhoneControlResult<PhoneActionAttempt>,
         failure: ((PhoneControlOutcome) -> Unit)? = null,
         stale: ((PhoneControlResult<PhoneActionAttempt>) -> Unit)? = null,
+        reviewCurrent: () -> Boolean = { true },
         before: () -> Unit = {},
         complete: (PhoneActionAttempt, Long) -> Unit,
     ) {
         withAct(period) { act ->
+            if (!reviewCurrent()) return@withAct
             before()
             task({ maySend -> operation(act) { maySend() && act.isActive(SystemClock.elapsedRealtime()) } },
                 { outcome ->

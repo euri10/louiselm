@@ -212,10 +212,24 @@ still applies. The explicit recorded-results action described below can mark
 matching displayed results as seen. Physical Keystore and authentication acceptance is tracked in
 `louiselm-qbr.12.22`.
 
-The Session screen offers an explicit **Send** for a reviewed text instruction
-when the displayed Session is ready and the receiver supports Send. Cancelling
-or failing Act authentication leaves the instruction in the box and records no
-action. After proof succeeds, the phone saves an encrypted copy of the exact
+The Session composer offers one **Send**. When the Session is idle, Send works
+normally, with a review if there is selected context or a chosen destination.
+While the Agent is working or an earlier interruption is being handled, Send
+opens a single review of the exact target, current work, instruction and
+selected context. **Add to queue** waits behind current work and earlier
+accepted instructions. **Stop current work and do this next** deliberately
+interrupts the displayed turn. Both choices appear even if one is unavailable,
+with its reason beside it. A full queue of 20 ordinary waiting instructions
+does not prevent an otherwise eligible interruption; a held replacement does
+not prevent an otherwise eligible append. If neither can act, Send is disabled
+with the reason above it. Plain **Stop Session** remains separate.
+
+The choice is the confirmation; closing the review does nothing, and a changed
+Session, turn, queue or instruction requires a new review. Opening the review
+does not ask for a fingerprint. The selected action opens an Act period only
+if needed. Cancelling or failing Act authentication leaves the instruction in
+the box and records no action. After proof succeeds and the review is still
+current, the phone saves an encrypted copy of the exact
 reviewed text and stores a private, payload-free operation identity before
 sending. It checks retained owner evidence while the app is open with read
 access. A lost response is not confirmation, and reopening never resends.
@@ -226,8 +240,9 @@ the required draft or review checks. Unresolved actions and ambiguous removed
 history remain protected. Workspace action history and the computer's
 permanent replay guards are retained separately.
 
-**Stop and send** reserves the reviewed instruction and stops the exact turn;
-waiting instructions stay paused. The replacement is dispatched only after
+**Stop current work and do this next** uses the existing Stop-and-send action:
+it reserves the reviewed instruction (outside the ordinary queue) and stops the
+exact turn; stopping does not undo changes. The replacement is dispatched only after
 cancellation is acknowledged and a separate authorization succeeds. If the
 first reply is lost while the same Act period and Session remain open,
 the phone checks the original action and matching reservation before proceeding;
@@ -238,22 +253,23 @@ prevents automatic continuation.
 Refresh Sessions and inspect action history and the reserved replacement before
 deciding what to do.
 Cancellation acknowledgement alone does not confirm replacement delivery.
+Older waiting instructions, including ordinary Sends added during cancellation
+or pause, stay paused until an explicit **Continue queue**.
 
-After either **Send** or **Stop and send** is attempted with a reserved action,
+After either ordinary Send or the interrupting choice is attempted with a reserved action,
 the exact submitted instruction is shown in a read-only **Submitted instruction**
 card in the composer, with its own state (for example, waiting in queue, sent
 to Agent, or unknown). The **Your next instruction** box is empty; typing there
-creates a separate unsent draft. The buttons are disabled for an empty box.
+creates a separate unsent draft. Send is disabled for an empty box.
 New text can be sent when the earlier action evidence and Session allow it;
-**Stop and send** also needs a stoppable turn and no pending replacement.
-The composer explains a blocked Send or Stop and send beside the buttons.
+the interrupting choice also needs a stoppable turn and no pending replacement.
 For an unknown, rejected, or unsuccessful send, **Put back in box** restores
 the saved text and selected context only into an empty box. It does not send
 anything or clear the card's outcome. **Discard submitted text** removes just
 that saved copy, not the next draft or action evidence.
 
 Only exact completion evidence clears a submitted copy automatically. For
-Stop and send this must be evidence for the separate replacement action, not
+the interrupting choice this must be evidence for the separate replacement action, not
 the cancellation. The current owner records dispatch, not replacement-turn
 completion, so a sent replacement is retained until exact proof or explicit
 discard. A vanished reservation is not completion proof.
@@ -567,10 +583,15 @@ in `louiselm-qbr.9.9`.
   Record the exact APK/build and observations; the full phone-lock acceptance
   remains the separate physical Pixel round.
 - Submitted instruction card (`louiselm-bqree.2`): in the isolated QA app,
-  send reviewed text, then repeat with **Stop and send** and a held replacement.
+  send reviewed text, then repeat with **Send** → **Stop current work and do
+  this next** and a held replacement.
   Confirm the exact text is read-only in its card, the next box is empty, and
   the card does not claim completion. Type a new instruction without sending:
-  confirm it is clearly unsent and check the reason for any disabled button.
+  confirm it is clearly unsent. Open Send and ask the operator to explain the
+  two choices, including the reason next to the unavailable interruption;
+  cancel without acting. Check waiting order and pause with ordinary append,
+  a full ordinary list with the reserved interruption, plain Stop, and no
+  implicit Continue. Physical understanding is tracked in `louiselm-bqree.9`.
   Check TalkBack order, the waiting queue, screen-off/reopen and app restart.
   For an uncertain or refused attempt, put the exact text back into an empty
   box and confirm no action is created. Confirm exact completion or an explicit

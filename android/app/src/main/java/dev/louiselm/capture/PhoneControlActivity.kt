@@ -305,7 +305,6 @@ class PhoneControlActivity : Activity() {
             conversation.removeAllViews()
         }
         composer.hideComposerControls()
-        stopControls.hideStopAndSend()
         answers.hideAnswerStatus()
         voice.hideVoiceControls()
         super.onPause()
@@ -473,7 +472,6 @@ class PhoneControlActivity : Activity() {
         answers.renderAnswerStatus(unlocked)
         answers.updateAnswerControls()
         stopControls.updateStopControl()
-        stopControls.updateStopAndSendControl()
         settingControls.updateSettingControl()
         queueControls.updateQueueControls()
         authority.renderEnrollment()
