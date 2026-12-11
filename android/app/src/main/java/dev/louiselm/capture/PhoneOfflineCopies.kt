@@ -16,6 +16,12 @@ import java.util.Locale
 private const val PIN_REFRESH_INTERVAL_MS = 10_000L
 private const val MEBIBYTE = 1024L * 1024
 
+internal enum class PhonePinWarning(val message: Int?) {
+    CLEAR(null),
+    INCOMPLETE(R.string.phone_offline_incomplete),
+    UNAVAILABLE(R.string.phone_offline_failed),
+}
+
 /** Owns downloaded-copy browsing, retention controls, local key and periodic pin refresh for one Activity. */
 internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     private val actionHistory get() = activity.actionHistory
@@ -34,6 +40,8 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     private lateinit var offlineUnpinButton: Button
     private lateinit var offlineRemoveButton: Button
     private lateinit var offlineBudgetButton: Button
+    private lateinit var pinWarningView: TextView
+    private var displayedPinWarning = PhonePinWarning.CLEAR
     var offlineKey: PhoneLocalKey? = null
         private set
     var visibleOfflinePage: PhoneControlReply.SessionPage? = null
@@ -48,8 +56,9 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     private var pinRefreshIndex = 0
     private val pinRefresh = Runnable { refreshPinnedCopy() }
 
-    fun installOfflineKey(key: PhoneLocalKey) {
+    fun installOfflineKey(key: PhoneLocalKey, warning: PhonePinWarning) {
         offlineKey = key
+        updatePinWarning(warning)
     }
 
     fun clearSelectedCopy() {
@@ -59,6 +68,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     fun closeOfflineKey() {
         offlineKey?.close()
         offlineKey = null
+        updatePinWarning(PhonePinWarning.CLEAR)
     }
 
     fun clearOfflinePage() {
@@ -79,6 +89,39 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         val position = lockedCopy ?: return
         if (!activity.foreground || !activity.deviceUsable() || activity.busy || offlineKey?.isAvailable() != true) return
         showOfflineCopies(position)
+    }
+
+    fun addPinWarning(add: (View) -> Unit) {
+        pinWarningView = TextView(activity).apply { textSize = 16f; visibility = View.GONE }
+        add(pinWarningView)
+    }
+
+    // Automatic recent-page copies may be partial by design. The workspace
+    // warning tracks kept copies; individual copy views report their own state.
+    private fun pinWarning(listing: PhoneOfflineListing): PhonePinWarning = when {
+        listing.damaged.isNotEmpty() -> PhonePinWarning.UNAVAILABLE
+        listing.copies.any { it.pinned && (it.incomplete || it.refreshFailed) } -> PhonePinWarning.INCOMPLETE
+        else -> PhonePinWarning.CLEAR
+    }
+
+    /** Load the persisted warning alongside the local key, off the main thread. */
+    fun readPinWarning(local: PhoneLocalKey): PhonePinWarning = when (val result = offlineResult {
+        val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+        PhoneControlResult.Value(pinWarning(activity.offlineStore.listAll(key)))
+    }) {
+        is PhoneControlResult.Value -> result.value
+        is PhoneControlResult.Failure -> PhonePinWarning.UNAVAILABLE
+    }
+
+    private fun canPublishPinWarning(local: PhoneLocalKey): Boolean =
+        activity.foreground && !activity.isDestroyed && !activity.isFinishing && activity.deviceUsable() &&
+            offlineKey === local && local.isAvailable()
+
+    private fun updatePinWarning(warning: PhonePinWarning) {
+        if (displayedPinWarning == warning) return
+        displayedPinWarning = warning
+        pinWarningView.text = warning.message?.let(activity::getString).orEmpty()
+        pinWarningView.visibility = if (warning.message == null) View.GONE else View.VISIBLE
     }
 
     fun addOfflineTool(addTool: (Button, () -> Unit) -> Unit) {
@@ -162,6 +205,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             activity.busy = false
             if (!activity.foreground || offlineKey !== current || !current.isAvailable()) return@task
             val (maintenance, listing) = result
+            updatePinWarning(pinWarning(listing))
             if (restore != null && lockedCopy === restore) {
                 val copy = listing.copies.firstOrNull { it.source.receiver to it.source.target == restore.identity }
                 if (copy != null) {
@@ -171,7 +215,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                 }
                 forgetUnlockPosition()
             }
-            activity.render(if (listing.damaged.isNotEmpty()) R.string.phone_offline_failed else offlineSaveMessage(maintenance))
+            activity.render(offlineSaveMessage(maintenance).takeUnless { it == displayedPinWarning.message })
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
             if (listing.copies.isEmpty()) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_empty) })
@@ -332,24 +376,33 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             ?: PhoneOfflineSource(online.grant.receiverIdentity, requested, activity.getString(R.string.phone_open_session), "", "")
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: return
-        authority.task({ mayContinue -> offlineResult {
-            val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-            downloadPhoneOffline(activity.offlineStore, source, key, offlineBudget(), System.currentTimeMillis(), true,
-                { activity.foreground && mayContinue() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                    local.isAvailable() },
-                { count -> activity.runOnUiThread {
-                    if (activity.foreground && mayContinue() && local.isAvailable()) {
-                        activity.statusView.text = activity.resources.getQuantityString(R.plurals.phone_offline_progress, count, count)
+        authority.task({ mayContinue ->
+            val result = offlineResult {
+                val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                downloadPhoneOffline(activity.offlineStore, source, key, offlineBudget(), System.currentTimeMillis(), true,
+                    { activity.foreground && mayContinue() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
+                        local.isAvailable() },
+                    { count -> activity.runOnUiThread {
+                        if (activity.foreground && mayContinue() && local.isAvailable()) {
+                            activity.statusView.text = activity.resources.getQuantityString(R.plurals.phone_offline_progress, count, count)
+                        }
+                    } },
+                ) { cursor, revision, interaction ->
+                    activity.client.readSession(online, requested, SystemClock.elapsedRealtime(), before = cursor, limit = 50,
+                        expectedRevision = revision, interaction = interaction) {
+                        activity.foreground && mayContinue() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
+                            local.isAvailable()
                     }
-                } },
-            ) { cursor, revision, interaction ->
-                activity.client.readSession(online, requested, SystemClock.elapsedRealtime(), before = cursor, limit = 50,
-                    expectedRevision = revision, interaction = interaction) {
-                    activity.foreground && mayContinue() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                        local.isAvailable()
                 }
             }
-        } }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { result, _ ->
+            if (activity.foreground && local.isAvailable()) {
+                val warning = readPinWarning(local)
+                activity.runOnUiThread {
+                    if (canPublishPinWarning(local)) updatePinWarning(warning)
+                }
+            }
+            result
+        }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { result, _ ->
             activity.busy = false
             if (!activity.foreground || offlineKey !== local || authority.period !== online) return@task
             val message = when {
@@ -357,7 +410,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                 result.interruption != null -> R.string.phone_offline_partial
                 else -> R.string.phone_offline_saved
             }
-            activity.render(message)
+            activity.render(message.takeUnless { it == displayedPinWarning.message })
         }
     }
 
@@ -388,31 +441,32 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         pinRefreshIndex = (pinRefreshIndex + 1) % PHONE_OFFLINE_SESSION_LIMIT
         activity.networkExecutor.execute {
             val result = offlineResult {
-                val key = local.key()
-                    ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                val key = local.key() ?: return@offlineResult PhoneControlResult.Value(null)
                 val mayContinue = {
                     activity.foreground && activity.active(token) && pairing.binding() == binding &&
                         online.isActive(SystemClock.elapsedRealtime()) && local.isAvailable()
                 }
-                if (!mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                val pins = activity.offlineStore.list(online.grant.receiverIdentity, key).copies.filter { it.pinned }
-                if (pins.isEmpty()) return@offlineResult PhoneControlResult.Value(null)
+                if (!mayContinue()) return@offlineResult PhoneControlResult.Value(null)
+                val listing = activity.offlineStore.listAll(key)
+                val pins = listing.copies.filter { it.pinned && it.source.receiver == online.grant.receiverIdentity }
+                if (pins.isEmpty()) return@offlineResult PhoneControlResult.Value(pinWarning(listing))
                 val copy = pins[index % pins.size]
-                val refresh = downloadPhoneOffline(activity.offlineStore, copy.source, key, offlineBudget(), System.currentTimeMillis(),
+                // The downloader records failure on a retained pin, and replaces its
+                // metadata on success. Cancellation or revocation need not leave a pin.
+                // Read the resulting saved state, not the outcome of this one attempt.
+                downloadPhoneOffline(activity.offlineStore, copy.source, key, offlineBudget(), System.currentTimeMillis(),
                     false, mayContinue, {}) { cursor, revision, interaction ->
                     activity.client.readSession(online, copy.source.target, SystemClock.elapsedRealtime(), before = cursor,
                         expectedRevision = revision, interaction = interaction, maySend = mayContinue)
                 }
-                PhoneControlResult.Value(copy.source to refresh)
+                if (!activity.foreground || !local.isAvailable()) return@offlineResult PhoneControlResult.Value(null)
+                PhoneControlResult.Value(pinWarning(activity.offlineStore.listAll(key)))
             }
             activity.runOnUiThread {
-                if (activity.foreground && authority.period === online && offlineKey === local && !activity.isDestroyed && !activity.isFinishing) {
-                    if (activity.active(token)) {
-                        val refreshed = (result as? PhoneControlResult.Value)?.value?.second
-                        val failed = result is PhoneControlResult.Failure || refreshed is PhoneControlResult.Failure ||
-                            refreshed is PhoneControlResult.Value &&
-                            (refreshed.value.save != PhoneOfflineSave.SAVED || refreshed.value.interruption != null)
-                        if (failed) activity.render(R.string.phone_offline_incomplete)
+                if (canPublishPinWarning(local) && authority.period === online) {
+                    when (result) {
+                        is PhoneControlResult.Value -> result.value?.let(::updatePinWarning)
+                        is PhoneControlResult.Failure -> if (activity.active(token)) updatePinWarning(PhonePinWarning.UNAVAILABLE)
                     }
                     schedulePinRefresh()
                 }

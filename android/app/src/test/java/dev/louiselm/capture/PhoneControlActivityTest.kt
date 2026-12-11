@@ -4611,6 +4611,241 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun unavailableSavedPinWarningSurvivesPassiveReconciliationOnSessionList() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val liveSubject = "bb".repeat(16)
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(liveSubject, "QA A", "agent", "project", "ready", false))
+        val source = PhoneOfflineSource(PhoneScreenFixture.grant.receiverIdentity,
+            PhoneControlTarget("dd".repeat(16), "cc".repeat(16)), "old Session", "agent", "project")
+        val page = PhoneControlReply.SessionPage(source.target.controllerId, source.target.subjectId, "88".repeat(16), 1, "ready",
+            listOf(PhoneControlEntry.Message(1, "assistant", "retained", false)), 0, true,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+        val store = PhoneOfflineStore(File(activity.filesDir, "phone-offline-v1"))
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        val other = PhoneOfflineSource(source.receiver, PhoneControlTarget(PhoneScreenFixture.controllerId, liveSubject),
+            "QA A", "agent", "project")
+        val otherPage = page.copy(controllerId = other.target.controllerId, subjectId = other.target.subjectId)
+        assertEquals(PhoneOfflineSave.SAVED, store.save(other, sequenceOf(otherPage), true, 1, 1, 1_000_000, key) { true })
+        assertEquals(PhoneOfflineSave.SAVED, store.save(source, sequenceOf(page), true, 2, 2, 1_000_000, key) { true })
+        fun copyOf(wanted: PhoneOfflineSource) = store.list(wanted.receiver, key).copies.single { it.source == wanted }
+        val saved = copyOf(source)
+        val otherSaved = copyOf(other)
+        PhoneScreenFixture.unavailableReadTargets.add(source.target)
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+
+        // A retained action makes the independent action-evidence poll observable.
+        val pending = disposablePendingStore()
+        val grant = PhoneScreenFixture.grant
+        assertEquals(PendingReservation.NEW, pending.reserve(PhoneControlRequest(grant.grantId, grant.revision,
+            "77".repeat(16), grant.receiverIdentity, PhoneScreenFixture.controllerId, liveSubject,
+            phoneControlSendPayload("previous instruction"), "98".repeat(16), 1, true, 3)))
+        ReflectionHelpers.setField(activity, "pendingActionsStore", pending)
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        val row = views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("QA A\n") }
+        val warning = activity.getString(R.string.phone_offline_incomplete)
+        val main = shadowOf(Looper.getMainLooper())
+        val online = requireNotNull(PhoneScreenFixture.lastPeriod)
+        val before = online.remainingMs(SystemClock.elapsedRealtime())
+        val originalPending = pending.pending()
+        assertFalse(visibleText(warning))
+        assertEquals(0, PhoneScreenFixture.reads)
+
+        // Both timers run in the list; deliver their actual FIFO worker and UI
+        // completions separately rather than inspecting only the end of a tick.
+        fun completeOne() {
+            val task = java.util.concurrent.FutureTask<Boolean> { executor.runNext() }
+            Thread(task).start()
+            assertTrue(task.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            main.idle()
+        }
+        main.idleFor(Duration.ofSeconds(10))
+        completeOne()
+        assertEquals(listOf(Triple(source.target, 50, false)), PhoneScreenFixture.sessionReadTargets)
+        assertEquals(0, PhoneScreenFixture.evidenceReads)
+        assertEquals(saved.copy(refreshFailed = true), copyOf(source))
+        assertEquals(otherSaved, copyOf(other))
+        assertTrue("Failed pin refresh must be shown", visibleText(warning))
+        val notice = shownText(warning)
+        var warningChanges = 0
+        notice.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { warningChanges++ }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+
+        completeOne()
+        assertEquals(1, PhoneScreenFixture.evidenceReads)
+        assertFalse(PhoneScreenFixture.evidenceReadOnMain)
+        assertEquals(saved.copy(refreshFailed = true), copyOf(source))
+        assertEquals(page, store.readPage(source, 0, key))
+        assertTrue("Reconciliation must not erase an unchanged failed pin warning", visibleText(warning))
+        assertSame(notice, shownText(warning))
+
+        // Keep rotating through both pins. A successful refresh of the other
+        // copy and another failure of the stale one are not recovery.
+        for (expected in listOf(other, source, other)) {
+            main.idleFor(Duration.ofSeconds(10))
+            assertSame(notice, shownText(warning))
+            completeOne()
+            assertEquals(Triple(expected.target, 50, false), PhoneScreenFixture.sessionReadTargets.last())
+            assertEquals(saved.copy(refreshFailed = true), copyOf(source))
+            assertEquals(page, store.readPage(source, 0, key))
+            assertSame(notice, shownText(warning))
+            completeOne()
+            assertSame(notice, shownText(warning))
+        }
+        assertTrue(copyOf(other).refreshedAtMs > otherSaved.refreshedAtMs)
+        assertEquals(otherSaved.openedAtMs, copyOf(other).openedAtMs)
+        assertFalse(copyOf(other).refreshFailed)
+        assertEquals("private session text", (store.readPage(other, 0, key).entries.single() as PhoneControlEntry.Message).text)
+        assertEquals("Unchanged warning must not be rebound on each tick", 0, warningChanges)
+
+        PhoneScreenFixture.unavailableReadTargets.remove(source.target)
+        main.idleFor(Duration.ofSeconds(10))
+        assertTrue(visibleText(warning)) // Until the saved copy actually changes.
+        completeOne()
+        val recovered = copyOf(source)
+        assertFalse(recovered.incomplete || recovered.refreshFailed)
+        assertTrue(recovered.refreshedAtMs > saved.refreshedAtMs)
+        assertEquals(saved.openedAtMs, recovered.openedAtMs)
+        assertEquals("private session text", (store.readPage(source, 0, key).entries.single() as PhoneControlEntry.Message).text)
+        assertFalse("Successful recovery may clear the warning", visibleText(warning))
+        assertEquals(1, warningChanges)
+        completeOne()
+        assertFalse(visibleText(warning))
+        assertTrue(row.isShown && row.isEnabled)
+        assertEquals(originalPending, pending.pending())
+        assertEquals(5, PhoneScreenFixture.evidenceReads)
+        assertSame(online, activity.authority.period)
+        assertTrue(online.remainingMs(SystemClock.elapsedRealtime()) <= before - 50_000)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun incompleteKeptCopyWarningSurvivesSessionPollingAndRemainsLocalOnLock() {
+        val subject = "bb".repeat(16)
+        val source = PhoneOfflineSource(PhoneScreenFixture.grant.receiverIdentity,
+            PhoneControlTarget("dd".repeat(16), "cc".repeat(16)), "partial pin", "agent", "project")
+        val store = PhoneOfflineStore(File(activity.filesDir, "phone-offline-v1"))
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        val page = PhoneControlReply.SessionPage(source.target.controllerId, source.target.subjectId, "88".repeat(16), 1, "ready",
+            listOf(PhoneControlEntry.Message(1, "assistant", "partial history", false)), 0, false,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", true, false))
+        assertEquals(PhoneOfflineSave.SAVED, store.save(source, sequenceOf(page), true, 1, 1, 1_000_000, key) { true })
+        store.markRefreshFailed(source, key)
+        val saved = store.list(source.receiver, key).copies.single()
+        assertTrue(saved.incomplete && saved.refreshFailed)
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(subject, "QA A", "agent", "project", "ready", false))
+        PhoneScreenFixture.unavailableReadTargets.add(source.target)
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        val warning = activity.getString(R.string.phone_offline_incomplete)
+        assertTrue("Persisted incompleteness is visible before any refresh", visibleText(warning))
+        val notice = shownText(warning)
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("QA A\n") }.performClick()
+        repeat(5) { drainBackground() }
+        assertSame(notice, shownText(warning))
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        input.setText("keep next draft")
+        repeat(5) { drainBackground() }
+        val draftStore = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val draft = draftStore.list(key).drafts.single()
+        val online = requireNotNull(PhoneScreenFixture.lastPeriod)
+        val before = online.remainingMs(SystemClock.elapsedRealtime())
+        val sendEnabled = button(R.string.phone_send).isEnabled
+        val main = shadowOf(Looper.getMainLooper())
+        val readsBefore = PhoneScreenFixture.sessionReadTargets.size
+        // The live Session reader renders on completion even at an unchanged revision.
+        main.idleFor(Duration.ofSeconds(5))
+        assertSame(notice, shownText(warning))
+        repeat(5) { drainBackground() }
+        assertEquals(listOf(Triple(PhoneControlTarget(PhoneScreenFixture.controllerId, subject), 50, false)),
+            PhoneScreenFixture.sessionReadTargets.drop(readsBefore))
+        assertSame(notice, shownText(warning))
+        assertEquals(saved, store.list(source.receiver, key).copies.single { it.source == source })
+        assertEquals(page, store.readPage(source, 0, key))
+        assertEquals(draft, draftStore.list(key).drafts.single())
+        assertEquals("keep next draft", input.text.toString())
+        assertEquals(sendEnabled, button(R.string.phone_send).isEnabled)
+        assertSame(online, activity.authority.period)
+        assertTrue(online.remainingMs(SystemClock.elapsedRealtime()) <= before - 5_000)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+
+        // An independent operation status can coexist with the saved-copy warning.
+        PhoneScreenFixture.preparedFailure = PhoneControlOutcome.UNSUPPORTED
+        openWorkspaceTool(activity.getString(R.string.phone_prepared))
+        repeat(5) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_unsupported)))
+        assertSame(notice, shownText(warning))
+
+        button(R.string.phone_sessions).performClick()
+        repeat(5) { drainBackground() }
+        PhoneScreenFixture.unavailableReadTargets.remove(source.target)
+        PhoneScreenFixture.latestSource = page.source
+        // A successful download can still omit history. Its timestamp may
+        // advance, but its incompleteness must not disappear from the workspace.
+        main.idleFor(Duration.ofSeconds(10))
+        runBackground()
+        val refreshed = store.list(source.receiver, key).copies.single { it.source == source }
+        assertTrue(refreshed.incomplete)
+        assertFalse(refreshed.refreshFailed)
+        assertTrue(refreshed.refreshedAtMs > saved.refreshedAtMs)
+        assertEquals(saved.openedAtMs, refreshed.openedAtMs)
+        assertSame(notice, shownText(warning))
+        main.idle()
+        assertSame(notice, shownText(warning))
+
+        // Queue another pin completion, then lock before delivering it.
+        main.idleFor(Duration.ofSeconds(10))
+        runBackground()
+        screenOff()
+        assertFalse(visibleText(warning))
+        assertFalse(hasText(R.string.phone_offline_incomplete))
+        assertEquals(draft, draftStore.list(key).drafts.single())
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        assertTrue(visibleText(warning))
+
+        openWorkspaceTool(activity.getString(R.string.phone_offline_copies))
+        repeat(3) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("partial pin") }.performClick()
+        repeat(3) { drainBackground() }
+        button(R.string.phone_offline_unpin).performClick()
+        repeat(5) { drainBackground() }
+        val unpinned = store.list(source.receiver, key).copies.single { it.source == source }
+        assertFalse(unpinned.pinned)
+        assertTrue(unpinned.incomplete)
+        assertFalse("The workspace warning concerns kept copies", visibleText(warning))
+        assertTrue("Unpinning must not hide the copy's own incomplete status", views(activity.window.decorView)
+            .filterIsInstance<Button>().any { it.isShown && it.text.toString().contains("partial pin") && it.text.toString().contains(warning) })
+        assertEquals(draft, draftStore.list(key).drafts.single())
+
+        button(R.string.phone_sessions).performClick()
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("QA A\n") }.performClick()
+        repeat(5) { drainBackground() }
+        assertFalse("An automatic recent-page copy is not a kept download", visibleText(warning))
+        button(R.string.phone_offline_keep).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue("A newly kept incomplete copy must be reported immediately", visibleText(warning))
+        val kept = store.list(source.receiver, key).copies.single { it.source.target.subjectId == subject }
+        assertTrue(kept.pinned && kept.incomplete)
+        assertEquals(draft, draftStore.list(key).drafts.single())
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
     fun passiveSessionRefreshKeepsControlsUsableAndDoesNotUndoNavigation() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "QA A", "agent", "project", "ready", false))

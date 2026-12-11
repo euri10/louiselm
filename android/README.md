@@ -425,8 +425,10 @@ raise the byte limit, when needed. While the app is foregrounded and connected
 with the phone unlocked and current read authorization active, it refreshes kept
 copies without resetting their open age or renewing online authority. A failed or oversized
 refresh keeps the previous copy and
-marks it out of date. An unreadable copy can be removed after confirmation;
-retry a temporary key-access failure first.
+marks it out of date. The workspace warning reflects the retained incomplete or
+out-of-date kept copies, independently of routine live Session updates.
+**Offline copies** shows the status of each saved copy. An unreadable copy can
+be removed after confirmation; retry a temporary key-access failure first.
 
 An observed authenticated workspace revocation or a different paired computer
 removes the affected downloaded copies, including pins. A network failure alone

@@ -328,6 +328,7 @@ class PhoneControlActivity : Activity() {
         add(introView)
         statusView = TextView(this).apply { textSize = 18f; setPadding(0, padding / 2, 0, padding / 2) }
         add(statusView)
+        offline.addPinWarning(::add)
         localData.addRetryControl(::add)
         authority.addEnrollmentControls(::add)
         val workspaceBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }

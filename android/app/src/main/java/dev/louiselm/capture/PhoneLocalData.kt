@@ -12,9 +12,10 @@ import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONException
 
 internal data class LocalDraftData(val key: PhoneLocalKey, val listing: PhoneDraftListing)
-private data class PendingLocalData(val token: Long, val offline: PhoneLocalKey?, val drafts: LocalDraftData?) {
+private data class LocalOfflineData(val key: PhoneLocalKey, val pinWarning: PhonePinWarning)
+private data class PendingLocalData(val token: Long, val offline: LocalOfflineData?, val drafts: LocalDraftData?) {
     fun discard() {
-        offline?.close()
+        offline?.key?.close()
         drafts?.key?.close()
     }
 }
@@ -91,7 +92,8 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
         val valid = { localGeneration.get() == token && !activity.isDestroyed && !activity.isFinishing && activity.deviceUsable() }
         activity.networkExecutor.execute {
             val openedOffline = if (needOffline && valid()) offlineResult {
-                PhoneControlResult.Value(activity.offlineKeyStore.open())
+                val key = activity.offlineKeyStore.open()
+                PhoneControlResult.Value(LocalOfflineData(key, offline.readPinWarning(key)))
             } else null
             val loaded = if (needDrafts && valid()) offlineResult {
                 val key = activity.draftKeyStore.open()
@@ -121,7 +123,7 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
                     result?.discard()
                     return@runOnUiThread
                 }
-                result.offline?.let(offline::installOfflineKey)
+                result.offline?.let { offline.installOfflineKey(it.key, it.pinWarning) }
                 result.drafts?.let(composer::installDrafts)
                 localLoadAttempted = true
                 offline.schedulePinRefresh()
