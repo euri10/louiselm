@@ -116,7 +116,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (!offline.showingOffline) {
             stopControls.addStopCard(page)
             settingControls.addSettings(page, ::line)
-            queueControls.addQueue(page, ::line)
+            queueControls.addQueue(page)
             answers.addCurrentInteractions(page, ::line)
         }
         if (historyChanged) line(activity.getString(R.string.phone_history_changed))

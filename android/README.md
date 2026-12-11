@@ -237,8 +237,12 @@ already submitted, with Send disabled for that text. Edits prepare a separate
 draft. Only exact replacement completion evidence can clear the submitted saved
 version; the current owner records dispatch, not replacement-turn completion,
 so a dispatched draft is retained and may be explicitly discarded. A vanished
-reservation is not completion proof. Each ordinary waiting instruction is
-labelled paused until an explicit **Continue queue**.
+reservation is not completion proof. Dispatch and draft notices sit directly
+between the instruction editor and Send controls, separate from voice input.
+Each ordinary waiting instruction has its own block with its text first,
+numbered status and **Manage** button. Paused entries explicitly say they are
+paused until **Continue queue**; the Stop and send replacement has its own
+labelled block.
 
 Queue Replace, plan feedback and question notes save as protected phone drafts
 for their exact queue entry, plan or question, separately from the composer.

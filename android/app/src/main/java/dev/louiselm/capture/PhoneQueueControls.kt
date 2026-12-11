@@ -1,10 +1,17 @@
 package dev.louiselm.capture
 
 import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.roundToInt
 
 /** Owns queue presentation and explicit revision-bound queue operations. */
 internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
@@ -36,46 +43,108 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             activity.textDrafts.hasQueueEdits) View.VISIBLE else View.GONE
     }
 
-    fun addQueue(page: PhoneControlReply.SessionPage, line: (String) -> TextView) {
+    fun addQueue(page: PhoneControlReply.SessionPage) {
+        val density = activity.resources.displayMetrics.density
+        val spacing = (8 * density).roundToInt()
+        val section = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = R.string.phone_queue_heading
+            setPadding(0, spacing * 2, 0, spacing * 2)
+        }
+        activity.conversation.addView(section)
+        fun line(parent: LinearLayout, value: String, size: Float = 16f): TextView {
+            val view = TextView(activity).apply { text = value; textSize = size; setTextIsSelectable(true) }
+            parent.addView(view)
+            return view
+        }
+        fun heading(parent: LinearLayout, value: String, size: Float = 18f) = line(parent, value, size).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            isAccessibilityHeading = true
+        }
         val queue = page.queue
-        if (queue != null) {
-            fun queueEntry(label: String, entry: PhoneQueueEntry) {
-                line(activity.getString(R.string.phone_queue_entry, label, entry.text))
-                if (entry.truncated) line(activity.getString(R.string.phone_truncated))
+        if (queue == null) {
+            line(section, activity.getString(R.string.phone_queue_unavailable))
+            return
+        }
+        fun themeColor(attribute: Int): Int {
+            val color = activity.obtainStyledAttributes(intArrayOf(attribute))
+            return try {
+                color.getColor(0, Color.GRAY)
+            } finally {
+                color.recycle()
             }
-            line(activity.getString(R.string.phone_queue_heading))
-            line(activity.getString(R.string.phone_queue_pending)).apply { tag = R.string.phone_queue_pending; visibility = View.GONE }
-            val queueTarget = sessionScreen.target
-            if (queue.paused && runReview.linkedRunSession == null) {
-                line(activity.getString(R.string.phone_queue_paused))
-                if (queueTarget != null) activity.conversation.addView(Button(activity).apply {
-                    isAllCaps = false
-                    text = activity.getString(R.string.phone_queue_continue)
-                    tag = R.string.phone_queue_manage
-                    setOnClickListener { mutateQueue(8, queueTarget, queue.revision) }
-                })
+        }
+        val normalBorder = themeColor(android.R.attr.colorControlNormal)
+        val replacementBorder = themeColor(android.R.attr.colorAccent)
+        fun block(replacement: Boolean = false): LinearLayout {
+            val border = GradientDrawable().apply {
+                cornerRadius = spacing.toFloat()
+                setColor(Color.TRANSPARENT)
+                setStroke(maxOf(1, ((if (replacement) 2 else 1) * density).roundToInt()),
+                    if (replacement) replacementBorder else normalBorder)
             }
-            if (queue.uncertain) line(activity.getString(R.string.phone_queue_uncertain))
-            queue.stop?.let { stop -> line(activity.getString(R.string.phone_stop_outcome, queueCancellation(stop.status))) }
-            queue.active?.let { active ->
-                queueEntry(activity.getString(R.string.phone_queue_active, queueState(active.status)), active.entry)
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = border
+                setPadding(spacing, spacing, spacing, spacing)
             }
-            if (queue.entries.isEmpty()) line(activity.getString(R.string.phone_queue_empty))
-            for ((index, entry) in queue.entries.withIndex()) {
-                val label = if (queue.paused) R.string.phone_queue_waiting_paused else R.string.phone_queue_waiting
-                queueEntry(activity.getString(label, index + 1), entry)
-                activity.conversation.addView(Button(activity).apply {
-                    isAllCaps = false
-                    text = activity.getString(R.string.phone_queue_manage)
-                    tag = R.string.phone_queue_manage
-                    setOnClickListener { if (queueTarget != null) manageQueueEntry(entry, index, queue.entries.size, queueTarget, queue.revision) }
-                })
+            section.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = spacing })
+            return row
+        }
+        fun instruction(row: LinearLayout, entry: PhoneQueueEntry) {
+            line(row, entry.text)
+            if (entry.truncated) line(row, activity.getString(R.string.phone_truncated))
+        }
+        heading(section, activity.getString(R.string.phone_queue_heading))
+        line(section, activity.getString(R.string.phone_queue_pending)).apply { tag = R.string.phone_queue_pending; visibility = View.GONE }
+        if (queue.uncertain) line(section, activity.getString(R.string.phone_queue_uncertain))
+        queue.stop?.let { stop -> line(section, activity.getString(R.string.phone_stop_outcome, queueCancellation(stop.status))) }
+        queue.active?.let { active ->
+            val row = block()
+            heading(row, activity.getString(R.string.phone_queue_active, queueState(active.status)), 16f)
+            instruction(row, active.entry)
+        }
+        val queueTarget = sessionScreen.target
+        if (queue.paused && runReview.linkedRunSession == null) {
+            heading(section, activity.getString(R.string.phone_queue_paused), 16f).setPadding(0, spacing, 0, 0)
+            if (queueTarget != null) section.addView(Button(activity).apply {
+                isAllCaps = false
+                text = activity.getString(R.string.phone_queue_continue)
+                tag = R.string.phone_queue_manage
+                setOnClickListener { mutateQueue(8, queueTarget, queue.revision) }
+            })
+        } else if (queue.entries.isNotEmpty()) {
+            heading(section, activity.getString(R.string.phone_queue_waiting_heading), 16f).setPadding(0, spacing, 0, 0)
+        }
+        if (queue.entries.isEmpty()) line(section, activity.getString(R.string.phone_queue_empty))
+        for ((index, entry) in queue.entries.withIndex()) {
+            val row = block()
+            instruction(row, entry)
+            val footer = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
-            queue.replacement?.let { replacement ->
-                queueEntry(activity.getString(R.string.phone_queue_replacement, queueState(replacement.status)), replacement.entry)
-                line(activity.getString(R.string.phone_queue_cancellation, queueCancellation(replacement.cancellation)))
+            val label = if (queue.paused) R.string.phone_queue_waiting_paused else R.string.phone_queue_waiting
+            line(footer, activity.getString(label, index + 1), 14f).layoutParams =
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            val manage = Button(activity).apply {
+                isAllCaps = false
+                setText(R.string.phone_queue_manage)
+                contentDescription = activity.getString(R.string.phone_queue_manage_description, index + 1)
+                minHeight = (48 * density).roundToInt()
+                tag = R.string.phone_queue_manage
+                setOnClickListener { if (queueTarget != null) manageQueueEntry(entry, index, queue.entries.size, queueTarget, queue.revision) }
             }
-        } else line(activity.getString(R.string.phone_queue_unavailable))
+            footer.addView(manage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            row.addView(footer)
+        }
+        queue.replacement?.let { replacement ->
+            val row = block(replacement = true)
+            heading(row, activity.getString(R.string.phone_queue_replacement, queueState(replacement.status)), 16f)
+            instruction(row, replacement.entry)
+            line(row, activity.getString(R.string.phone_queue_cancellation, queueCancellation(replacement.cancellation)), 14f)
+        }
     }
 
     private fun queueState(status: String): String = activity.getString(when (status) {
@@ -123,20 +192,23 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
 
     fun updateQueueControls() {
         if (!activity.hasConversation()) return
+        val section = activity.conversation.findViewWithTag<LinearLayout>(R.string.phone_queue_heading) ?: return
         val review = relatedQueueActions().any { action ->
             val state = reconciliation.evidence[action.operationId]?.state
             action.operationId !in reconciliation.reviewed && (state == PhoneActionState.FENCED_NO_EFFECT ||
                 state == PhoneActionState.DETAILS_REMOVED && action.expectedRevision == sessionScreen.sessionPage?.queue?.revision)
         }
         val waiting = !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable || queueBlocked()
-        for (index in 0 until activity.conversation.childCount) {
-            val view = activity.conversation.getChildAt(index)
-            if (view is Button && view.tag == R.string.phone_queue_manage) view.isEnabled = queueAvailable()
+        val available = queueAvailable()
+        fun update(view: View) {
+            if (view is Button && view.tag == R.string.phone_queue_manage) view.isEnabled = available
             if (view is TextView && view.tag == R.string.phone_queue_pending) {
                 view.visibility = if (waiting) View.VISIBLE else View.GONE
                 view.setText(if (review) R.string.phone_queue_review else R.string.phone_queue_pending)
             }
+            if (view is ViewGroup) for (index in 0 until view.childCount) update(view.getChildAt(index))
         }
+        update(section)
     }
 
     private fun mutateQueue(action: Int, requested: PhoneControlTarget, revision: Long,
@@ -190,7 +262,8 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             if (index + 1 < count) add(activity.getString(R.string.phone_queue_move_later))
             add(activity.getString(R.string.phone_queue_replace))
         }.toTypedArray()
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_queue_manage).setItems(actions) { _, which ->
+        val title = activity.getString(R.string.phone_queue_manage_description, index + 1)
+        val dialog = AlertDialog.Builder(activity).setTitle(title).setItems(actions) { _, which ->
             when (actions[which]) {
                 activity.getString(R.string.phone_queue_cancel) -> mutateQueue(5, target, revision, entry)
                 activity.getString(R.string.phone_queue_move_earlier) -> mutateQueue(6, target, revision, entry, index)

@@ -278,11 +278,9 @@ class PhoneControlActivity : Activity() {
             sessionSelection.resetChoice()
             conversation.removeAllViews()
         }
-        composer.hideInputAndSend()
+        composer.hideComposerControls()
         stopControls.hideStopAndSend()
-        composer.hideSendStatus()
         answers.hideAnswerStatus()
-        composer.hideDraftDetails()
         voice.hideVoiceControls()
         super.onPause()
     }
@@ -405,7 +403,6 @@ class PhoneControlActivity : Activity() {
         textDrafts.addSaveStatus(::add)
         add(moreSessionsButton)
         answers.addAnswerStatus(::add)
-        composer.addSendStatus(::add)
         voice.addVoiceControls(::add)
         composer.addComposerControls(::add)
         add(TextView(this).apply { text = getString(R.string.phone_admin) })

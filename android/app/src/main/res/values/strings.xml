@@ -133,6 +133,7 @@
     <string name="phone_action_fenced">No effect; original fenced</string>
     <string name="phone_action_removed">Action details removed</string>
     <string name="phone_send">Send</string>
+    <string name="phone_composer_heading">Instruction</string>
     <string name="phone_send_hint">Instruction for this Session</string>
     <string name="phone_send_ready">Review your instruction before sending.</string>
     <string name="phone_send_pending">Send requested; checking owner evidence.</string>
@@ -353,6 +354,7 @@
     <string name="phone_draft_context_previous">Previous selected context</string>
     <string name="phone_draft_context_next">Next selected context</string>
     <string name="phone_voice_list">Session voice recordings</string>
+    <string name="phone_voice_heading">Voice input</string>
     <string name="phone_voice_route">Session voice follows the phone → paired computer → OpenAI route. Only a separate reviewed Send can prompt the Session.</string>
     <string name="phone_voice_start">Record voice instruction</string>
     <string name="phone_voice_stop">Stop voice recording</string>
@@ -396,11 +398,11 @@
     <string name="phone_queue_review">Refresh this Session and review the queue before another change.</string>
     <string name="phone_queue_changed">The queue changed. Refresh and review it again.</string>
     <string name="phone_queue_empty">No waiting instructions.</string>
-    <string name="phone_queue_waiting">Waiting %1$d</string>
-    <string name="phone_queue_waiting_paused">Waiting %1$d (paused until Continue queue)</string>
+    <string name="phone_queue_waiting_heading">Waiting instructions</string>
+    <string name="phone_queue_waiting">%1$d · Waiting</string>
+    <string name="phone_queue_waiting_paused">%1$d · Paused until Continue queue</string>
     <string name="phone_queue_active">Active · %1$s</string>
     <string name="phone_queue_replacement">Stop and send replacement · %1$s</string>
-    <string name="phone_queue_entry">%1$s: %2$s</string>
     <string name="phone_queue_cancellation">Target cancellation: %1$s</string>
     <string name="phone_stop">Stop Session</string>
     <string name="phone_stop_and_send">Stop and send</string>
@@ -426,7 +428,8 @@
     <string name="phone_queue_cancel_completed">target completed</string>
     <string name="phone_queue_cancel_not_sent">not sent</string>
     <string name="phone_queue_cancel_unknown">unknown</string>
-    <string name="phone_queue_manage">Manage waiting instruction</string>
+    <string name="phone_queue_manage">Manage</string>
+    <string name="phone_queue_manage_description">Manage waiting instruction %1$d</string>
     <string name="phone_queue_cancel">Cancel</string>
     <string name="phone_queue_move_earlier">Move earlier</string>
     <string name="phone_queue_move_later">Move later</string>

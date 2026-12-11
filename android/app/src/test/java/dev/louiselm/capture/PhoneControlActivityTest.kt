@@ -24,6 +24,7 @@ import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.security.Signature
 import java.time.Duration
 import java.util.concurrent.ExecutorService
@@ -686,6 +687,47 @@ class PhoneControlActivityTest {
 
     private fun visibleText(text: String) = views(activity.window.decorView).filterIsInstance<TextView>()
         .any { it.isShown && it.text.toString() == text }
+
+    private fun shownText(text: String) = views(activity.window.decorView).filterIsInstance<TextView>()
+        .single { it.isShown && it.text.toString() == text }
+
+    private fun assertWaitingBlocks(entries: List<PhoneQueueEntry>, paused: Boolean): List<ViewGroup> {
+        val heading = shownText("Session queue")
+        val queue = heading.parent as ViewGroup
+        val manage = views(queue).filterIsInstance<Button>()
+            .filter { it.isShown && it.text.toString() == activity.getString(R.string.phone_queue_manage) }.toList()
+        assertEquals(entries.size, manage.size)
+        assertEquals("Manage controls must belong to separate waiting blocks", entries.size,
+            manage.map { it.parent }.distinct().size)
+        assertTrue(heading.createAccessibilityNodeInfo().isHeading)
+        val waitingHeading = shownText(if (paused) "Waiting instructions are paused until you choose Continue queue." else "Waiting instructions")
+        assertSame(queue, waitingHeading.parent)
+        assertTrue(waitingHeading.createAccessibilityNodeInfo().isHeading)
+        val rows = entries.mapIndexed { index, entry ->
+            val instruction = views(queue).filterIsInstance<TextView>().single { it.isShown && it.text.toString() == entry.text }
+            val row = instruction.parent as ViewGroup
+            assertSame(queue, row.parent)
+            assertSame(instruction, row.getChildAt(0))
+            assertTrue("Waiting blocks need visible separation", row.background != null && row.paddingTop > 0)
+            val status = if (paused) "${index + 1} · Paused until Continue queue" else "${index + 1} · Waiting"
+            val labels = listOf(entry.text) +
+                (if (entry.truncated) listOf(activity.getString(R.string.phone_truncated)) else emptyList()) +
+                listOf(status, "Manage")
+            assertEquals(labels, views(row).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList())
+            val button = views(row).filterIsInstance<Button>().single()
+            assertSame(manage[index], button)
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, button.layoutParams.width)
+            assertTrue(button.minHeight >= (48 * activity.resources.displayMetrics.density).toInt())
+            val node = button.createAccessibilityNodeInfo()
+            assertEquals("Manage waiting instruction ${index + 1}", node.contentDescription.toString())
+            assertTrue(node.isClickable)
+            assertEquals(button.isEnabled, node.isEnabled)
+            row
+        }
+        assertEquals(rows, (0 until queue.childCount).map(queue::getChildAt).filter { it in rows })
+        assertTrue(queue.indexOfChild(waitingHeading) < queue.indexOfChild(rows.first()))
+        return rows
+    }
 
     private fun disposablePendingStore(): PendingPhoneActionStore {
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
@@ -2259,7 +2301,8 @@ class PhoneControlActivityTest {
         button(R.string.phone_refresh).performClick()
         repeat(5) { drainBackground() }
         assertTrue(hasText(R.string.phone_queue_heading))
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString() == "Waiting 1: waiting" })
+        assertTrue(visibleText("waiting"))
+        assertTrue(visibleText("1 · Waiting"))
         assertFalse(hasText(R.string.phone_queue_unavailable))
 
         val replacement = PhoneQueueReplacement(PhoneQueueEntry("cd".repeat(16), "replacement", false),
@@ -2271,6 +2314,64 @@ class PhoneControlActivityTest {
         assertTrue(hasText(R.string.phone_queue_heading))
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("replacement") })
         assertFalse(hasText(R.string.phone_queue_unavailable))
+    }
+
+    @Test
+    fun groupedQueueManagementFollowsTheDisplayedOrderAndRevision() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "running"
+        val entries = listOf(
+            PhoneQueueEntry("01".repeat(16), "first instruction", false),
+            PhoneQueueEntry("02".repeat(16), "second instruction", false),
+            PhoneQueueEntry("03".repeat(16), "truncated instruction", true),
+        )
+        val active = PhoneQueueActive(PhoneQueueEntry("04".repeat(16), "active instruction", false), "dispatched")
+        PhoneScreenFixture.latestSource = PhoneScreenFixture.latestSource.copy(truncated = true)
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(7, false, false, entries, active, null)
+        val store = openTextDraftSession(textDraftIntent())
+        openFixtureAccess()
+        val initialRows = assertWaitingBlocks(entries, paused = false)
+        val activeBlock = shownText("Active · dispatched").parent as ViewGroup
+        assertEquals(listOf("Active · dispatched", active.entry.text),
+            views(activeBlock).filterIsInstance<TextView>().map { it.text.toString() }.toList())
+        val section = activeBlock.parent as ViewGroup
+        assertTrue(section.indexOfChild(activeBlock) < section.indexOfChild(initialRows.first()))
+        assertFalse(visibleText("Continue queue"))
+
+        val reordered = listOf(entries[2], entries[0], entries[1])
+        PhoneScreenFixture.sessionQueue = requireNotNull(PhoneScreenFixture.sessionQueue)
+            .copy(revision = 8, paused = true, entries = reordered)
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(8) { drainBackground() }
+        val rows = assertWaitingBlocks(reordered, paused = true)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        val middle = views(rows[1]).filterIsInstance<Button>().single()
+        assertTrue(middle.isEnabled)
+        middle.performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(requireNotNull(dialog.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        val choices = dialog.listView
+        val move = (0 until choices.count).single { choices.getItemAtPosition(it).toString() == activity.getString(R.string.phone_queue_move_later) }
+        choices.performItemClick(choices.getChildAt(move), move, choices.getItemIdAtPosition(move))
+        repeat(5) { drainBackground() }
+        val pending = store.pending().single()
+        assertEquals(6, pending.action)
+        assertEquals(8L, pending.expectedRevision)
+        assertEquals(phoneControlHex(MessageDigest.getInstance("SHA-256")
+            .digest(phoneControlQueuePayload(6, reordered[1].id, 3, ""))), pending.payloadHash)
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertFalse(PhoneScreenFixture.queueOnMain)
+        assertEquals(reordered, requireNotNull(PhoneScreenFixture.sessionQueue).entries)
+        assertTrue(requireNotNull(PhoneScreenFixture.sessionQueue).paused)
+        assertTrue(visibleText(activity.getString(R.string.phone_queue_pending)))
+        val blockedRows = assertWaitingBlocks(reordered, paused = true)
+        assertTrue(blockedRows.flatMap { views(it).filterIsInstance<Button>().toList() }.none { it.isEnabled })
+        assertFalse(button(R.string.phone_queue_continue).isEnabled)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
     }
 
     @Test
@@ -2465,7 +2566,8 @@ class PhoneControlActivityTest {
         assertEquals(target, PhoneScreenFixture.replacementDestination)
         assertEquals(Triple(turn, entry, original), PhoneScreenFixture.replacementTarget)
         assertTrue(hasText(R.string.phone_queue_paused))
-        assertTrue(visibleText("Waiting 1 (paused until Continue queue): qa keep text"))
+        assertTrue(visibleText(waiting.text))
+        assertTrue(visibleText("1 · Paused until Continue queue"))
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
         repeat(8) { drainBackground() }
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
@@ -2473,8 +2575,11 @@ class PhoneControlActivityTest {
 
     // 2026-12-11 Pixel case 2, codex/01a263a6-3f46-7fc3-9c06-1e0d462f3bec
     // (case2-verdict.json): action 10 reply lost, cancellation completed,
-    // separate action 11 dispatched, same paused waiting entry. IDs/text here
-    // are synthetic; the later completion and edit orderings were not observed.
+    // separate action 11 dispatched, same paused waiting entry. Follow-up
+    // codex/01a263e9-a23d-7a62-8fbd-be01b35df7a1 (step5-queue-layout.json,
+    // step6-composer-layout.json): two paused entries, dispatched replacement,
+    // then a newer edit. IDs/text here are synthetic; terminal completion
+    // and edits before dispatch were not observed.
     private fun beginHeldReplacement(): PendingPhoneActionStore {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
@@ -2529,7 +2634,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.stopTurnId = "ef".repeat(16)
         PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.DISPATCHED
         PhoneScreenFixture.previouslyDispatched += "14".repeat(16)
-        PhoneScreenFixture.sessionQueue = queue.copy(revision = 3,
+        PhoneScreenFixture.sessionQueue = queue.copy(revision = 3, stop = PhoneQueueStop("ab".repeat(16), "acknowledged"),
             replacement = requireNotNull(queue.replacement).copy(status = "dispatched"))
         button(R.string.phone_refresh).performClick()
         repeat(8) { drainBackground() }
@@ -2702,13 +2807,20 @@ class PhoneControlActivityTest {
         val store = beginHeldReplacement()
         acknowledgeHeldReplacement()
         observeHeldReplacementDispatch()
-        assertTrue(visibleText("Waiting instructions are paused until you choose Continue queue."))
-        val rows = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }
-            .map { it.text.toString() }.filter { it.startsWith("Waiting ") && it.contains("(paused until Continue queue)") }.toList()
-        assertEquals(listOf("Waiting 1 (paused until Continue queue): keep waiting",
-            "Waiting 2 (paused until Continue queue): keep waiting second"), rows)
-        assertTrue(visibleText("Stop and send replacement · dispatched: reviewed replacement"))
         val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        assertTrue(visibleText("Waiting instructions are paused until you choose Continue queue."))
+        val rows = assertWaitingBlocks(queue.entries, paused = true)
+        assertTrue(rows.all { views(it).filterIsInstance<Button>().single().isEnabled })
+        val replacementHeading = shownText("Stop and send replacement · dispatched")
+        val replacement = replacementHeading.parent as ViewGroup
+        assertTrue(replacementHeading.createAccessibilityNodeInfo().isHeading)
+        assertSame(rows.last().parent, replacement.parent)
+        assertTrue(replacement !in rows && replacement.background != null)
+        val section = replacement.parent as ViewGroup
+        assertTrue(section.indexOfChild(rows.last()) < section.indexOfChild(replacement))
+        assertEquals(listOf("Stop and send replacement · dispatched", "reviewed replacement", "Target cancellation: acknowledged"),
+            views(replacement).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }.toList())
+        assertTrue(visibleText("Stop: acknowledged"))
         assertTrue(queue.paused)
         assertEquals(0, PhoneScreenFixture.queueCalls)
         assertTrue(button(R.string.phone_queue_continue).isEnabled)
@@ -2719,6 +2831,55 @@ class PhoneControlActivityTest {
         assertEquals(8, store.pending().single { it.action in 5..8 }.action)
         assertEquals(queue.entries, requireNotNull(PhoneScreenFixture.sessionQueue).entries)
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
+    }
+
+    @Test
+    fun dispatchAndDraftStatusStayBesideTheEditorAndSendControls() {
+        val store = beginHeldReplacement()
+        acknowledgeHeldReplacement()
+        observeHeldReplacementDispatch()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        val send = button(R.string.phone_send)
+        val stopAndSend = button(R.string.phone_stop_and_send)
+        val voice = button(R.string.phone_voice_start)
+        val panel = input.parent as ViewGroup
+        fun assertComposerOrder(draftLabel: String) {
+            val dispatch = shownText("Replacement dispatched; completion is not confirmed.")
+            val draft = shownText(draftLabel)
+            val siblings = (0 until panel.childCount).map(panel::getChildAt).filter { it.isShown }
+            assertEquals("Editor, dispatch status, draft status and Send must be contiguous",
+                listOf(input, dispatch, draft, send, stopAndSend), siblings.drop(siblings.indexOf(input)).take(5))
+            assertFalse("Voice must have its own section", views(panel).any { it === voice })
+            val voiceHeading = shownText("Voice input")
+            assertSame(voice.parent, voiceHeading.parent)
+            assertTrue(voiceHeading.createAccessibilityNodeInfo().isHeading)
+            val ordered = views(activity.window.decorView).filter { it.isShown }.toList()
+            assertTrue(ordered.indexOf(voice) < ordered.indexOf(input))
+            assertTrue(shownText("Instruction").createAccessibilityNodeInfo().isHeading)
+            assertEquals(draftLabel, draft.createAccessibilityNodeInfo().text.toString())
+        }
+        assertComposerOrder("This text matches the submitted replacement. Editing prepares a separate instruction.")
+        assertEquals("reviewed replacement", input.text.toString())
+        assertFalse(send.isEnabled)
+        assertFalse(stopAndSend.isEnabled)
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        val pending = store.pending()
+        assertEquals(listOf(10, 11), pending.map { it.action })
+        val queue = PhoneScreenFixture.sessionQueue
+
+        input.append(" new draft")
+        repeat(5) { drainBackground() }
+        assertComposerOrder("This draft is separate from the replacement.")
+        assertTrue(send.isEnabled)
+        assertFalse(stopAndSend.isEnabled)
+        val drafts = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        assertEquals("reviewed replacement new draft", drafts.list(SecretKeySpec(ByteArray(32) { 7 }, "AES")).drafts.single().text)
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        assertEquals(pending, store.pending())
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import android.app.AlertDialog
+import android.graphics.Typeface
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.SystemClock
@@ -39,7 +40,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     private var voiceJobsRunning = false
     private var voiceJobsAgain = false
     private val voiceRetry = Runnable { resumeVoiceJobs() }
-    private lateinit var voiceDisclosure: TextView
+    private lateinit var voicePanel: LinearLayout
     private lateinit var voiceStatus: TextView
     private lateinit var voiceButton: Button
     private lateinit var voiceListButton: Button
@@ -70,9 +71,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     }
 
     fun hideVoiceControls() {
-        voiceDisclosure.visibility = View.GONE
-        voiceStatus.visibility = View.GONE
-        voiceButton.visibility = View.GONE
+        voicePanel.visibility = View.GONE
         voiceListButton.visibility = View.GONE
         voiceArchiveButton.visibility = View.GONE
         voicePlaybackStop.visibility = View.GONE
@@ -91,14 +90,26 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     }
 
     fun addVoiceControls(add: (View) -> Unit) {
-        voiceDisclosure = TextView(activity).apply { text = activity.getString(R.string.phone_voice_route) }
-        add(voiceDisclosure)
+        val spacing = (16 * activity.resources.displayMetrics.density).toInt()
+        voicePanel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, spacing, 0, 0)
+            visibility = View.GONE
+        }
+        voicePanel.addView(TextView(activity).apply {
+            setText(R.string.phone_voice_heading)
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            isAccessibilityHeading = true
+        })
+        voicePanel.addView(TextView(activity).apply { setText(R.string.phone_voice_route) })
         voiceStatus = TextView(activity)
-        add(voiceStatus)
+        voicePanel.addView(voiceStatus)
         voiceButton = Button(activity).apply {
             setOnClickListener { if (voiceRecorder != null) stopVoice(true) else requestVoiceRecording() }
         }
-        add(voiceButton)
+        voicePanel.addView(voiceButton)
+        add(voicePanel)
     }
 
     fun renderVoiceControls(unlocked: Boolean, draftAvailable: Boolean, showComposer: Boolean) {
@@ -109,9 +120,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         voicePlaybackStop.visibility = if (activity.foreground && showingVoice && voicePlayer != null) View.VISIBLE else View.GONE
         val eligibleVoice = voiceEligible()
         val showVoiceControls = activity.foreground && (showComposer || voiceRecorder != null)
-        voiceDisclosure.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
-        voiceStatus.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
-        voiceButton.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
+        voicePanel.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
         voiceButton.text = activity.getString(if (voiceRecorder != null) R.string.phone_voice_stop else R.string.phone_voice_start)
         voiceButton.isEnabled = voiceRecorder != null || (eligibleVoice && !activity.busy && !voicePreparing && !voiceSaving &&
             composer.writesSettled)

@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import android.app.AlertDialog
+import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputFilter
@@ -41,6 +42,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private lateinit var draftListButton: Button
     private lateinit var draftDiscardButton: Button
     private lateinit var draftDestinationButton: Button
+    private lateinit var composerPanel: LinearLayout
     private lateinit var draftContextView: LinearLayout
     private lateinit var sendInput: EditText
     private lateinit var sendButton: Button
@@ -184,17 +186,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         changingDraft = false
     }
 
-    fun hideInputAndSend() {
+    fun hideComposerControls() {
+        composerPanel.visibility = View.GONE
         sendInput.visibility = View.GONE
         sendButton.visibility = View.GONE
-    }
-
-    fun hideSendStatus() {
         replacementStatus.visibility = View.GONE
         sendStatus.visibility = View.GONE
-    }
-
-    fun hideDraftDetails() {
         draftContextView.visibility = View.GONE
         draftDiscardButton.visibility = View.GONE
         draftDestinationButton.visibility = View.GONE
@@ -205,14 +202,27 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         addTool(draftListButton) { sessionSelection.clearSelection(); showDrafts() }
     }
 
-    fun addSendStatus(add: (View) -> Unit) {
-        replacementStatus = TextView(activity)
-        add(replacementStatus)
-        sendStatus = TextView(activity)
-        add(sendStatus)
-    }
-
-    fun addComposerControls(add: (View) -> Unit) {
+    fun addComposerControls(addToColumn: (View) -> Unit) {
+        val spacing = (16 * activity.resources.displayMetrics.density).toInt()
+        composerPanel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, spacing, 0, spacing)
+            visibility = View.GONE
+        }
+        fun add(view: View) = composerPanel.addView(view)
+        add(TextView(activity).apply {
+            setText(R.string.phone_composer_heading)
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            isAccessibilityHeading = true
+        })
+        draftContextView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        add(draftContextView)
+        draftDestinationButton = Button(activity).apply {
+            setText(R.string.phone_draft_destination)
+            setOnClickListener { selectedDraft?.let { source -> activity.withNetwork { sessionScreen.showSessions(source) } } }
+        }
+        add(draftDestinationButton)
         sendInput = EditText(activity).apply {
             hint = activity.getString(R.string.phone_send_hint)
             isSaveEnabled = false
@@ -230,15 +240,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             minLines = 3
         }
         add(sendInput)
-        draftContextView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        add(draftContextView)
-        draftDiscardButton = Button(activity).apply { text = activity.getString(R.string.phone_draft_discard); setOnClickListener { confirmDiscardDraft() } }
-        add(draftDiscardButton)
-        draftDestinationButton = Button(activity).apply {
-            setText(R.string.phone_draft_destination)
-            setOnClickListener { selectedDraft?.let { source -> activity.withNetwork { sessionScreen.showSessions(source) } } }
-        }
-        add(draftDestinationButton)
+        replacementStatus = TextView(activity)
+        add(replacementStatus)
+        sendStatus = TextView(activity)
+        add(sendStatus)
         sendButton = Button(activity).apply {
             text = activity.getString(R.string.phone_send)
             setOnClickListener {
@@ -246,7 +251,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             }
         }
         add(sendButton)
-        stopControls.addStopAndSend(add)
+        stopControls.addStopAndSend(::add)
+        draftDiscardButton = Button(activity).apply { text = activity.getString(R.string.phone_draft_discard); setOnClickListener { confirmDiscardDraft() } }
+        add(draftDiscardButton)
         sendInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -265,10 +272,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 activity.render()
             }
         })
+        addToColumn(composerPanel)
     }
 
     fun renderComposer(unlocked: Boolean, draftAvailable: Boolean): Boolean {
         val showComposer = activity.foreground && activity.deviceUsable() && !sessionSelection.showingSelection && draftSource != null
+        composerPanel.visibility = if (showComposer) View.VISIBLE else View.GONE
         sendInput.visibility = if (showComposer) View.VISIBLE else View.GONE
         val currentDraftKey = if (draftReceiver != null && draftTarget != null) requireNotNull(draftReceiver) to requireNotNull(draftTarget) else null
         sendInput.isEnabled = draftAvailable && !voice.voicePreparing && !voiceArchive.voiceApplying && (currentDraftKey == null || currentDraftKey != discardingDraft)
