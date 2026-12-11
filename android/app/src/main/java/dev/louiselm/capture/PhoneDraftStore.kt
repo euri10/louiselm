@@ -20,7 +20,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal data class PhoneDraftSelection(val source: PhoneOfflineSource, val page: PhoneControlReply.SessionPage)
-internal enum class PhoneDraftInput { QUEUE, PLAN, QUESTION }
+internal enum class PhoneDraftInput(val action: Int, val textLimit: Int) { QUEUE(7, 4095), PLAN(4, 500), QUESTION(4, 4000) }
 
 /** The queue entry or history sequence within one exact Session, not a reusable ACP request ID. */
 internal data class PhoneDraftEditor(val kind: PhoneDraftInput, val targetId: String) {
@@ -40,8 +40,17 @@ internal data class PhoneDraft(
     val editor: PhoneDraftEditor? = null,
     val submitted: PhoneDraftSubmission? = null,
 )
+/** Binds each included note or feedback to the full reviewed answer, including omitted selections. */
+internal data class PhoneDraftAnswerBinding(val expectedRevision: Long, val payloadHash: String) {
+    init {
+        require(expectedRevision in 1..9_007_199_254_740_991L)
+        phoneControlHex(payloadHash, 32)
+    }
+}
+
 /** The original editor's ciphertext revision and the exact reviewed wire text. */
-internal data class PhoneDraftSubmission(val revision: String, val text: String, val queueRevision: Long? = null)
+internal data class PhoneDraftSubmission(val revision: String, val text: String, val queueRevision: Long? = null,
+    val answer: PhoneDraftAnswerBinding? = null)
 internal data class PhoneDraftListing(
     val drafts: List<PhoneDraft>, val damaged: List<String>, val revisions: Map<String, String> = emptyMap(),
     val submissions: Map<PhoneSubmittedDraft, PhoneDraft> = emptyMap(),
@@ -52,15 +61,21 @@ internal enum class PhoneDraftSettlement { CONSUMED, SUBMISSION_CONSUMED, MISSIN
 /** No draft text or decrypting key crosses the screen-lock write boundary. */
 internal data class PhoneSealedDraft(val id: String, val keyId: String, val ciphertext: ByteArray)
 
-/** Match a retained queue change to its exact payload-free action evidence, never to a current queue row. */
-internal fun PhoneDraft.matchesQueueSubmission(reference: PhoneSubmittedDraft, action: PendingPhoneAction): Boolean {
-    val target = editor?.takeIf { it.kind == PhoneDraftInput.QUEUE } ?: return false
+/** Match retained text to its exact payload-free action identity without consulting a live target. */
+internal fun PhoneDraft.matchesTextSubmission(reference: PhoneSubmittedDraft, action: PendingPhoneAction): Boolean {
+    val target = editor ?: return false
     val reviewed = submitted ?: return false
-    return action.action == 7 && reference in action.textDrafts && action.receiverIdentity == source.receiver &&
-        action.controllerId == source.target.controllerId && action.subjectId == source.target.subjectId &&
-        action.expectedRevision == reviewed.queueRevision &&
-        action.payloadHash == phoneControlHex(MessageDigest.getInstance("SHA-256")
-            .digest(phoneControlQueuePayload(7, target.targetId, text = reviewed.text)))
+    if (action.action != target.kind.action || reference !in action.textDrafts ||
+        reference.revision != reviewed.revision || action.receiverIdentity != source.receiver ||
+        action.controllerId != source.target.controllerId || action.subjectId != source.target.subjectId) return false
+    return when (target.kind) {
+        PhoneDraftInput.QUEUE -> action.expectedRevision == reviewed.queueRevision &&
+            action.payloadHash == phoneControlHex(MessageDigest.getInstance("SHA-256")
+                .digest(phoneControlQueuePayload(7, target.targetId, text = reviewed.text)))
+        PhoneDraftInput.PLAN, PhoneDraftInput.QUESTION -> reviewed.answer?.let {
+            action.expectedRevision == it.expectedRevision && action.payloadHash == it.payloadHash
+        } == true
+    }
 }
 
 /** Separate encrypted phone work. Call filesystem operations on a background thread. */
@@ -95,9 +110,9 @@ internal class PhoneDraftStore(private val root: File) {
      * and the original editor revision. Never replace an existing submitted version.
      */
     fun retainSubmission(draft: PhoneDraft, text: String, key: SecretKey, expected: PhoneSubmittedDraft? = null,
-        queueRevision: Long? = null, mayCommit: () -> Boolean): PhoneDraft? = locked {
+        queueRevision: Long? = null, answer: PhoneDraftAnswerBinding? = null, mayCommit: () -> Boolean): PhoneDraft? = locked {
         require(draft.submitted == null)
-        validateSubmission(draft, text, queueRevision)
+        validateSubmission(draft, text, queueRevision, answer)
         val id = id(draft.source, draft.editor)
         require(draft.editor == null || expected?.id == id)
         if (!mayCommit() || !keyMatches(key, false)) return@locked null
@@ -105,7 +120,7 @@ internal class PhoneDraftStore(private val root: File) {
         if (!editor.exists() || read(editor, key) != draft) return@locked null
         val revision = ciphertextRevision(readCiphertext(editor))
         if (expected != null && expected != PhoneSubmittedDraft(id, revision)) return@locked null
-        val retained = draft.copy(submitted = PhoneDraftSubmission(revision, text, queueRevision))
+        val retained = draft.copy(submitted = PhoneDraftSubmission(revision, text, queueRevision, answer))
         val identifier = recordId(retained)
         val files = records()
         if (Files.exists(File(root, "$identifier.draft").toPath(), LinkOption.NOFOLLOW_LINKS)) return@locked null
@@ -371,7 +386,7 @@ internal class PhoneDraftStore(private val root: File) {
         if (textAction != null && submitted !in textAction.textDrafts) throw IOException("draft is not part of the action")
         val retained = readSubmission(submitted, key)
         if (retained != null) {
-            val matches = if (textAction == null) retained.editor == null else retained.matchesQueueSubmission(submitted, textAction)
+            val matches = if (textAction == null) retained.editor == null else retained.matchesTextSubmission(submitted, textAction)
             if (!matches) throw IOException("submitted draft settlement target changed")
             if (!mayCommit()) return@locked PhoneDraftSettlement.CANCELLED
             removeEditorCopy(submitted)
@@ -533,6 +548,10 @@ internal class PhoneDraftStore(private val root: File) {
                 draft.submitted?.let {
                     put("submitted", JSONObject().put("revision", it.revision).put("text", it.text).apply {
                         it.queueRevision?.let { revision -> put("queue_revision", revision) }
+                        it.answer?.let { answer ->
+                            put("answer_revision", answer.expectedRevision)
+                            put("answer_payload_hash", answer.payloadHash)
+                        }
                     })
                 }
             }.toString().toByteArray(Charsets.UTF_8)
@@ -564,31 +583,46 @@ internal class PhoneDraftStore(private val root: File) {
         val draft = PhoneDraft(source, text, selections, editor)
         val submitted = if (json.has("submitted")) {
             val value = json.getJSONObject("submitted")
-            val fields = setOf("revision", "text") + if (editor == null) emptySet() else setOf("queue_revision")
+            val fields = setOf("revision", "text") + when (editor?.kind) {
+                null -> emptySet()
+                PhoneDraftInput.QUEUE -> setOf("queue_revision")
+                PhoneDraftInput.PLAN, PhoneDraftInput.QUESTION -> setOf("answer_revision", "answer_payload_hash")
+            }
             require(value.keys().asSequence().toSet() == fields)
             val revision = value.get("revision") as? String ?: throw IOException("invalid submitted revision")
             phoneControlHex(revision, 32)
             val sentText = value.get("text") as? String ?: throw IOException("invalid submitted text")
-            val queueRevision = if (editor == null) null else when (val number = value.get("queue_revision")) {
-                is Int -> number.toLong()
-                is Long -> number
-                else -> throw IOException("invalid submitted queue revision")
-            }
-            validateSubmission(draft, sentText, queueRevision)
-            PhoneDraftSubmission(revision, sentText, queueRevision)
+            val queueRevision = if (value.has("queue_revision")) submissionRevision(value, "queue_revision") else null
+            val answer = if (value.has("answer_revision")) PhoneDraftAnswerBinding(submissionRevision(value, "answer_revision"),
+                value.get("answer_payload_hash") as? String ?: throw IOException("invalid submitted answer hash")) else null
+            validateSubmission(draft, sentText, queueRevision, answer)
+            PhoneDraftSubmission(revision, sentText, queueRevision, answer)
         } else null
         return draft.copy(submitted = submitted)
     }
 
-    private fun validateSubmission(draft: PhoneDraft, text: String, queueRevision: Long?) {
+    private fun submissionRevision(value: JSONObject, field: String): Long = when (val number = value.get(field)) {
+        is Int -> number.toLong()
+        is Long -> number
+        else -> throw IOException("invalid submitted action revision")
+    }
+
+    private fun validateSubmission(draft: PhoneDraft, text: String, queueRevision: Long?, answer: PhoneDraftAnswerBinding?) {
         val editor = draft.editor
-        if (editor == null) {
-            require(queueRevision == null)
-            phoneControlSendPayload(text)
-        } else {
-            require(editor.kind == PhoneDraftInput.QUEUE && draft.context.isEmpty() && draft.text == text &&
-                queueRevision != null && queueRevision in 1..9_007_199_254_740_991L)
-            phoneControlQueuePayload(7, editor.targetId, text = text)
+        when (editor?.kind) {
+            null -> {
+                require(queueRevision == null && answer == null)
+                phoneControlSendPayload(text)
+            }
+            PhoneDraftInput.QUEUE -> {
+                require(answer == null && draft.context.isEmpty() && draft.text == text &&
+                    queueRevision != null && queueRevision in 1..9_007_199_254_740_991L)
+                phoneControlQueuePayload(7, editor.targetId, text = text)
+            }
+            PhoneDraftInput.PLAN, PhoneDraftInput.QUESTION -> {
+                require(queueRevision == null && answer != null && draft.context.isEmpty() && draft.text == text &&
+                    text.length in 1..editor.kind.textLimit && validText(text))
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package dev.louiselm.capture
 import java.io.IOException
 import java.security.MessageDigest
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -136,6 +137,26 @@ class PhoneDraftStoreTest {
         assertEquals(PhoneDraftSettlement.SUBMISSION_CONSUMED, reopened.settle(reference, key, action) { true })
         assertTrue(reopened.list(key).submissions.isEmpty())
         assertEquals(listOf(original), reopened.list(key).drafts)
+    }
+
+    @Test fun answerCopyRequiresTheExactReviewedResponseAndLocalReferenceToSettle() {
+        val store = PhoneDraftStore(temporary.newFolder())
+        val original = PhoneDraft(source, "reviewed note", emptyList(), PhoneDraftEditor(PhoneDraftInput.QUESTION, "14"))
+        assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
+        val reference = PhoneSubmittedDraft(store.id(source, original.editor), requireNotNull(store.revision(original, key)))
+        val response = JSONObject("""{"outcome":"accepted","selections":[{"options":[]},{"options":[],"notes":"reviewed note"}]}""")
+        val hash = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(phoneControlInteractionPayload(13, response)))
+        val binding = PhoneDraftAnswerBinding(7, hash)
+        val retained = requireNotNull(store.retainSubmission(original, original.text, key, reference, answer = binding) { true })
+        val action = PendingPhoneAction("aa".repeat(16), source.receiver, source.target.controllerId, source.target.subjectId,
+            4, hash, "cc".repeat(16), 1, "dd".repeat(16), 7, textDrafts = listOf(reference))
+
+        assertThrows(IOException::class.java) { store.settle(reference, key, action.copy(expectedRevision = 8)) { true } }
+        assertThrows(IOException::class.java) { store.settle(reference, key, action.copy(payloadHash = "ab".repeat(32))) { true } }
+        assertThrows(IOException::class.java) { store.settle(reference, key, action.copy(textDrafts = emptyList())) { true } }
+        assertEquals(mapOf(reference to retained), store.list(key).submissions)
+        assertEquals(PhoneDraftSettlement.SUBMISSION_CONSUMED, store.settle(reference, key, action) { true })
+        assertTrue(store.list(key).submissions.isEmpty())
     }
 
     @Test fun limitsAndCorruptionNeverEvictOtherDrafts() {

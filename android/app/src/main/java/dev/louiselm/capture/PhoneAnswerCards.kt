@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,6 +30,7 @@ private data class PhonePlanCard(
     val target: PhoneControlTarget, val revision: Long, val plan: PhoneControlEntry.Plan,
     val choices: RadioGroup, val feedback: EditText, val button: Button,
 )
+private data class PhoneAnswerNotice(val target: PhoneControlTarget, val message: Int, val operationId: String? = null)
 
 private fun answerableQuestions(questions: List<PhoneControlEntry.Question>, current: PhoneCurrentInteractions): Boolean =
     !current.incomplete && questions.isNotEmpty() && questions.all { question ->
@@ -55,12 +57,10 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     private val questionCards = mutableListOf<PhoneQuestionCard>()
     private val permissionCards = mutableListOf<PhonePermissionCard>()
     private val planCards = mutableListOf<PhonePlanCard>()
-    private var answerNotice: Int? = null
-    private var answerNoticeTarget: PhoneControlTarget? = null
+    private var answerNotice: PhoneAnswerNotice? = null
 
     fun clearNotice() {
         answerNotice = null
-        answerNoticeTarget = null
     }
 
     fun clearCards() {
@@ -83,26 +83,32 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         add(answerStatus)
     }
 
-    fun renderAnswerStatus(unlocked: Boolean) {
-        val answers = relatedAnswers()
-        val notice = if (answerNoticeTarget == sessionScreen.target) answerNotice else null
-        val answerable = sessionScreen.sessionPage?.currentInteractions?.let { current ->
-            current.entries.filterIsInstance<PhoneControlEntry.Question>().groupBy { it.requestId }.values.any { answerableQuestions(it, current) } ||
-                (!current.incomplete && current.entries.any { it is PhoneControlEntry.Plan && !it.truncated })
-        } == true && runReview.linkedRunSession == null
-        val answerMessage = when {
-            !reconciliation.answerStorageAvailable && reconciliation.reconciliationLoaded && answerable -> R.string.phone_answer_storage_unavailable
-            answers.any { reconciliation.evidence[it.operationId]?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED, PhoneActionState.FENCED_NO_EFFECT) } ->
-                notice ?: R.string.phone_answer_unknown
-            answers.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reconciliation.reviewed } -> R.string.phone_answer_review
-            answers.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.ACCEPTED ||
-                reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_answer_accepted
-            answers.isNotEmpty() -> R.string.phone_answer_fenced
-            else -> notice
+    private fun renderAnswerStatus() {
+        if (!activity.foreground || !activity.deviceUsable() || authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
+            sessionScreen.target == null || sessionScreen.sessionPage == null || offline.showingOffline || composer.showingDrafts ||
+            sessionSelection.showingSelection || actionHistory.showingActionHistory || runReview.showingPrepared || runReview.showingRuns ||
+            voice.showingVoice) {
+            hideAnswerStatus()
+            return
         }
-        answerStatus.visibility = if (activity.foreground && unlocked && sessionScreen.target != null && sessionScreen.sessionPage != null && !offline.showingOffline &&
-            !composer.showingDrafts && !sessionSelection.showingSelection && !actionHistory.showingActionHistory &&
-            !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice && answerMessage != null) View.VISIBLE else View.GONE
+        val answers = relatedAnswers()
+        val withoutCard = answers.filterNot(activity.textDrafts::showsAnswerSubmission)
+        val notice = answerNotice?.takeIf { notice ->
+            notice.target == sessionScreen.target && (notice.operationId == null || answers.any { it.operationId == notice.operationId })
+        }?.message
+        val answerMessage = when {
+            !reconciliation.answerStorageAvailable && reconciliation.reconciliationLoaded &&
+                (questionCards.isNotEmpty() || planCards.isNotEmpty()) -> R.string.phone_answer_storage_unavailable
+            hasUntrackedAnswer(answers) -> R.string.phone_answer_unknown
+            withoutCard.any { reconciliation.evidence[it.operationId]?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED, PhoneActionState.FENCED_NO_EFFECT) } ->
+                notice?.takeUnless { it == R.string.phone_answer_checking } ?: R.string.phone_answer_unknown
+            answers.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reconciliation.reviewed } -> R.string.phone_answer_review
+            withoutCard.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_answer_accepted
+            withoutCard.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_submission_completed
+            withoutCard.isNotEmpty() -> R.string.phone_answer_fenced
+            else -> notice.takeIf { answerNotice?.operationId == null }
+        }
+        answerStatus.visibility = if (answerMessage != null) View.VISIBLE else View.GONE
         if (answerMessage != null) answerStatus.setText(answerMessage)
     }
 
@@ -123,9 +129,9 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                     }
                     val feedback = EditText(activity).apply {
                         setHint(R.string.phone_plan_feedback)
-                        filters = arrayOf(InputFilter.LengthFilter(500))
+                        filters = arrayOf(InputFilter.LengthFilter(PhoneDraftInput.PLAN.textLimit))
                     }
-                    val feedbackNotice = activity.textDrafts.bind(feedback,
+                    val editor = activity.textDrafts.bind(feedback,
                         activity.textDrafts.template(selected, PhoneDraftEditor(PhoneDraftInput.PLAN, entry.seq.toString())))
                     val answer = Button(activity).apply { setText(R.string.phone_answer) }
                     val card = PhonePlanCard(selected, page.revision, entry, choices, feedback, answer)
@@ -133,8 +139,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                     choices.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
                     answer.setOnClickListener { activity.withNetwork { answerPlan(card) } }
                     activity.conversation.addView(choices)
-                    activity.conversation.addView(feedback)
-                    activity.conversation.addView(feedbackNotice)
+                    activity.conversation.addView(editor)
                     activity.conversation.addView(answer)
                 }
             }
@@ -166,9 +171,8 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             } else null
             val notes = EditText(activity).apply {
                 setHint(R.string.phone_question_notes)
-                filters = arrayOf(InputFilter.LengthFilter(4000))
+                filters = arrayOf(InputFilter.LengthFilter(PhoneDraftInput.QUESTION.textLimit))
             }
-            panel.addView(notes)
             panel.addView(activity.textDrafts.bind(notes,
                 activity.textDrafts.template(selected, PhoneDraftEditor(PhoneDraftInput.QUESTION, question.seq.toString())),
                 ::updateAnswerControls))
@@ -251,6 +255,23 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             it.controllerId == selected.controllerId && it.subjectId == selected.subjectId }
     }
 
+    private fun hasUntrackedAnswer(related: List<PendingPhoneAction>): Boolean {
+        val selected = sessionScreen.target ?: return false
+        val receiver = authority.period?.grant?.receiverIdentity ?: return false
+        return activity.textDrafts.hasUntrackedSubmission(receiver, selected, PhoneDraftInput.QUESTION.action, related)
+    }
+
+    private fun answerBlocked(revision: Long): Boolean {
+        val related = relatedAnswers()
+        return hasUntrackedAnswer(related) || related.any { action ->
+            when (reconciliation.evidence[action.operationId]?.state) {
+                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reconciliation.reviewed
+                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.expectedRevision == revision
+                else -> true
+            }
+        }
+    }
+
     private fun questionAvailable(card: PhoneQuestionCard): Boolean {
         val page = sessionScreen.sessionPage ?: return false
         if (!activity.foreground || activity.busy || offline.showingOffline || composer.showingDrafts || sessionSelection.showingSelection || actionHistory.showingActionHistory ||
@@ -262,16 +283,11 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             } != true ||
             authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return false
-        return relatedAnswers().none { action ->
-            when (reconciliation.evidence[action.operationId]?.state) {
-                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reconciliation.reviewed
-                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.expectedRevision == card.revision
-                else -> true
-            }
-        }
+        return !answerBlocked(card.revision)
     }
 
     fun updateAnswerControls() {
+        renderAnswerStatus()
         for (card in questionCards) {
             val available = questionAvailable(card)
             val answered = card.inputs.any { input -> input.notes.text.isNotEmpty() || input.choices.any { it.isChecked } }
@@ -298,8 +314,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         for (card in planCards) {
             val available = planAvailable(card)
             for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
-            card.feedback.isEnabled = activity.foreground && activity.textDrafts.available &&
-                card.choices.checkedRadioButtonId == card.choices.getChildAt(1).id
+            card.feedback.isEnabled = activity.foreground && activity.textDrafts.available
             card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID
         }
     }
@@ -312,19 +327,14 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 !it.incomplete && !card.plan.truncated && card.plan in it.entries
             } != true || authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return false
-        return relatedAnswers().none { action ->
-            when (reconciliation.evidence[action.operationId]?.state) {
-                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reconciliation.reviewed
-                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.expectedRevision == card.revision
-                else -> true
-            }
-        }
+        return !answerBlocked(card.revision)
     }
 
     private fun answerPlan(card: PhonePlanCard) {
         if (!card.button.isEnabled || !planAvailable(card)) return
+        val choice = card.choices.checkedRadioButtonId
         val selected = (0 until card.choices.childCount).firstOrNull {
-            card.choices.getChildAt(it).id == card.choices.checkedRadioButtonId
+            card.choices.getChildAt(it).id == choice
         } ?: return
         val response = JSONObject().put("outcome", listOf("approved", "cancelled", "abandoned")[selected])
         val snapshot = if (selected == 1 && card.feedback.text.isNotEmpty()) {
@@ -335,11 +345,14 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             response.put("feedback", saved.draft.text)
             saved
         } else null
-        submitInteraction(card.target, card.revision, card.plan.seq, response, listOfNotNull(snapshot))
+        submitInteraction(card.target, card.revision, card.plan.seq, response, listOfNotNull(snapshot)) {
+            card in planCards && planAvailable(card) && card.choices.checkedRadioButtonId == choice &&
+                (selected != 1 || card.feedback.text.toString() == snapshot?.draft?.text.orEmpty())
+        }
     }
 
     private fun submitInteraction(requested: PhoneControlTarget, revision: Long, sequence: Long, response: JSONObject,
-        snapshots: List<PhoneTextSnapshot> = emptyList()) {
+        snapshots: List<PhoneTextSnapshot>, stillReviewed: () -> Boolean) {
         val current = authority.period ?: return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: run {
@@ -349,12 +362,18 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         }
         val local = composer.draftKey
         authority.actTask({ act, maySend ->
-            when (val submitted = activity.textDrafts.references(snapshots, local)) {
-                is PhoneControlResult.Failure -> submitted
-                is PhoneControlResult.Value -> activity.client.answerInteraction(act, requested, revision, sequence,
-                    response, activity.pendingActionsStore, SystemClock.elapsedRealtime(), submitted.value) {
-                    activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
-                }
+            val permitted = {
+                activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
+                    (snapshots.isEmpty() || local?.isAvailable() == true)
+            }
+            fun submit(references: List<PhoneSubmittedDraft>) = activity.client.answerInteraction(act, requested, revision, sequence,
+                response, activity.pendingActionsStore, SystemClock.elapsedRealtime(), references, permitted)
+            if (snapshots.isEmpty()) submit(emptyList())
+            else if (local == null) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+            else offlineResult {
+                val payload = phoneControlInteractionPayload(sequence, response)
+                val answer = PhoneDraftAnswerBinding(revision, phoneControlHex(MessageDigest.getInstance("SHA-256").digest(payload)))
+                activity.textDrafts.submitAnswer(snapshots, answer, local, permitted, ::submit)
             }
         }, { outcome ->
             if (!activity.foreground) return@actTask
@@ -363,27 +382,25 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 activity.showFailure(outcome)
                 return@actTask
             }
-            answerNotice = when (outcome) {
-                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
-                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
-                else -> R.string.phone_answer_unknown
-            }
+            answerNotice = PhoneAnswerNotice(requested, R.string.phone_answer_not_sent)
             activity.render()
             reconciliation.scheduleReconciliation(0)
+        }, reviewCurrent = {
+            if (authority.period === current && pairing.binding() == binding && stillReviewed() &&
+                (snapshots.isEmpty() || composer.draftKey === local && snapshots.all(activity.textDrafts::isCurrent))) true
+            else {
+                answerNotice = PhoneAnswerNotice(requested, R.string.phone_answer_changed)
+                activity.render()
+                false
+            }
         }, before = {
-            answerNoticeTarget = requested
-            answerNotice = R.string.phone_answer_checking
+            answerNotice = PhoneAnswerNotice(requested, R.string.phone_answer_checking)
             reconciliation.invalidateAvailability()
         }) { attempt, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberAttempt(attempt)
-            answerNotice = when (attempt.outcome) {
-                null -> R.string.phone_answer_checking
-                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
-                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
-                else -> R.string.phone_answer_unknown
-            }
+            rememberAnswerNotice(requested, attempt)
             if (attempt.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.EXPIRED)) {
                 activity.lockWorkspace()
                 activity.showFailure(requireNotNull(attempt.outcome))
@@ -402,13 +419,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             card.permission.incomplete || card.permission.options.size !in 1..50 ||
             authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             !reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return false
-        return relatedAnswers().none { action ->
-            when (reconciliation.evidence[action.operationId]?.state) {
-                PhoneActionState.FENCED_NO_EFFECT -> action.operationId !in reconciliation.reviewed
-                PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED -> action.expectedRevision == card.revision
-                else -> true
-            }
-        }
+        return !answerBlocked(card.revision)
     }
 
     private fun answerPermission(card: PhonePermissionCard) {
@@ -432,30 +443,34 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 activity.showFailure(outcome)
                 return@actTask
             }
-            answerNotice = when (outcome) {
+            val message = when (outcome) {
                 PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
                 PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
                 else -> R.string.phone_answer_unknown
             }
+            answerNotice = PhoneAnswerNotice(requested, message)
             activity.render()
             reconciliation.scheduleReconciliation(0)
         }, before = {
-            answerNoticeTarget = requested
-            answerNotice = R.string.phone_answer_checking
+            answerNotice = PhoneAnswerNotice(requested, R.string.phone_answer_checking)
             reconciliation.invalidateAvailability()
         }) { attempt, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberPending(attempt.pending)
-            answerNotice = when (attempt.outcome) {
-                null -> R.string.phone_answer_checking
-                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
-                PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
-                else -> R.string.phone_answer_unknown
-            }
+            rememberAnswerNotice(requested, attempt)
             activity.render()
             reconciliation.scheduleReconciliation(0)
         }
+    }
+
+    private fun rememberAnswerNotice(target: PhoneControlTarget, attempt: PhoneActionAttempt) {
+        val message = when (attempt.outcome) {
+            PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_answer_retired
+            PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_answer_out_of_scope
+            else -> R.string.phone_answer_unknown
+        }
+        answerNotice = PhoneAnswerNotice(target, message, attempt.pending.operationId)
     }
 
     private fun questionResponse(card: PhoneQuestionCard, outcome: String): JSONObject {
@@ -485,6 +500,10 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             }
             snapshots.add(draft)
         }
-        submitInteraction(card.target, card.revision, card.inputs.first().question.seq, questionResponse(card, outcome), snapshots)
+        val response = questionResponse(card, outcome)
+        submitInteraction(card.target, card.revision, card.inputs.first().question.seq, response, snapshots) {
+            card in questionCards && questionAvailable(card) && button.isEnabled &&
+                questionResponse(card, outcome).toString() == response.toString()
+        }
     }
 }

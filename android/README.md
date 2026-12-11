@@ -325,16 +325,21 @@ next edit. Exact confirmed completion clears only its own submitted copy,
 never a newer edit (even if the text matches). Check unresolved queue changes
 in action history or on the computer; editing text does not authorize a retry.
 
-Plan feedback and question notes save as protected phone drafts for their
-exact plan or question and reopen independently after app restart. **Phone
-drafts** also opens source-labelled saved work for a vanished target. Recovery
-never sends or retargets an action. Confirmed completion consumes only the
-exact submitted version; newer edits, refused or uncertain submissions, and
-text omitted from an answer remain. Answer acceptance alone proves only a
-local response write, not completed delivery. Explicit **Discard** removes
-the draft, not action evidence. All these editors share the composer’s
-encrypted storage and limits; the action journal carries only their record IDs
-and ciphertext revisions.
+**Your feedback** and **Your notes** save on the phone for the original plan
+or question. Choose the plan response or question action explicitly. Once an
+answer is tracked, the text it includes moves to a read-only **Previous
+feedback** or **Previous notes** card with the last known outcome. Acceptance
+confirms a response write. Exact completion clears only the submitted copy.
+Newer edits and notes omitted from the response stay in their own boxes.
+
+**Copy to box** fills an empty box locally. **Remove saved copy** deletes
+only that text from the phone and leaves the original action and its history
+intact. Check an unresolved answer in action history. Retrying requires proof
+that the earlier attempt had no effect and cannot run. **Phone drafts** reopens
+the previous text and next edit after restart or screen-off, with the original
+plan or question identified even if the target has disappeared.
+All editors share the composer’s encrypted storage and limits. The action
+journal carries the text record IDs and ciphertext revisions.
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. The composer is visible when a Session is selected; its
 independent local key needs only an unlocked device, including in airplane mode.
@@ -668,6 +673,15 @@ in `louiselm-qbr.9.9`.
   unknown change cannot be retried merely by removing text. Record the exact
   APK/build, Session and action identities and human observations in the
   parent issue; this task's automated gates are not physical acceptance.
+- Plan feedback and question notes (`louiselm-ltc88`): on the isolated QA
+  app, answer a plan with feedback and a question set with notes. Repeat with
+  an unresolved or refused response and a newer local edit. Reopen the
+  original source in **Phone drafts** after screen-off and restart, including
+  when the target has disappeared. Ask the operator to identify the previous
+  text, the next edit, the reported outcome and why answering is unavailable.
+  Check TalkBack order, local copy and removal, and unchanged action evidence.
+  Record the exact APK, Session and action identities and operator observations
+  on the parent issue.
 - Selected Session rotation (`louiselm-bqree.4`): select a live QA Session
   from the list, load older messages and scroll away from the top. With a
   submitted replacement and a separate unsent draft, rotate portrait to

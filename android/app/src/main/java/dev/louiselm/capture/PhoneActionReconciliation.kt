@@ -117,6 +117,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
         val submissions = if (inspectDrafts) composer.submittedVersions() else emptySet()
         val savedWork = if (inspectDrafts) composer.savedDraftsForDigest() else emptyList()
         val textVersions = activity.textDrafts.settlementVersions()
+        val textSubmissions = activity.textDrafts.submissionReferences()
         activity.networkExecutor.execute {
             val savedDigests = savedWork.mapNotNull(composer::draftDigest).toSet()
             val mayContinue = {
@@ -215,7 +216,8 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     } ?: continue
                     var settled = true
                     for (submitted in action.textDrafts) {
-                        if (action.action != 7 && submitted.id in textVersions && textVersions[submitted.id] == null) {
+                        if (action.action != 7 && submitted !in textSubmissions &&
+                            submitted.id in textVersions && textVersions[submitted.id] == null) {
                             settled = false
                             continue
                         }
@@ -236,10 +238,10 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 // Fenced/removed evidence still describes a retained card. Review
                 // permits a new explicit Send but must not hide that prior outcome.
                 fun retainsSubmission(action: PendingPhoneAction): Boolean {
-                    val references = listOfNotNull(action.draft) + action.textDrafts.filter { action.action == 7 }
+                    val references = listOfNotNull(action.draft) + action.textDrafts
                     return references.any { submitted ->
                         if (submitted in settledSubmissions) return@any false
-                        if (!inspectDrafts || submitted in submissions) return@any true
+                        if (!inspectDrafts || submitted in submissions || submitted in textSubmissions) return@any true
                         val result = offlineResult {
                             val secret = local?.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                             PhoneControlResult.Value(activity.draftStore.hasSubmission(submitted, secret))

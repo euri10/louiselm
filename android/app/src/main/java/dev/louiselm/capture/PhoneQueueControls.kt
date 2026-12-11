@@ -188,7 +188,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
 
     private fun queueBlockReason(receiver: String, target: PhoneControlTarget, revision: Long?): Int? {
         val related = relatedQueueActions(receiver, target)
-        if (activity.textDrafts.hasUntrackedQueueSubmission(receiver, target, related)) return R.string.phone_queue_pending
+        if (activity.textDrafts.hasUntrackedSubmission(receiver, target, PhoneDraftInput.QUEUE.action, related)) return R.string.phone_queue_pending
         var review = false
         for (action in related) {
             when (reconciliation.evidence[action.operationId]?.state) {

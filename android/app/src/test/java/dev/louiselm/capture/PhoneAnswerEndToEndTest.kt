@@ -207,13 +207,13 @@ class PhoneAnswerEndToEndTest {
             assertTrue("Blue must be enabled; failures=$failures; displayed: $openDisplay", requireNotNull(blue).isEnabled)
             requireNotNull(blue).performClick()
             if (plan) views(activity.window.decorView).filterIsInstance<EditText>()
-                .single { it.isShown && it.hint?.toString() == "Feedback (optional)" }.setText("Please revise step two")
+                .single { it.isShown && it.hint?.toString() == "Your feedback" }.setText("Please revise step two")
             if (questionSet) {
                 val checks = views(activity.window.decorView).filterIsInstance<CheckBox>().filter { it.isShown }.toList()
                 checks.single { it.text.toString().contains("Circle") }.performClick()
                 checks.single { it.text.toString().contains("Square") }.performClick()
                 val notes = views(activity.window.decorView).filterIsInstance<EditText>().filter {
-                    it.isShown && it.hint?.toString() == "Other or notes (optional)"
+                    it.isShown && it.hint?.toString() == "Your notes"
                 }.toList()
                 notes[2].setText("Extra")
             }
