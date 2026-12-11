@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.doOnNextLayout
 
@@ -13,6 +14,12 @@ private data class ActionHistoryRows(
     val records: List<PhoneActionRecord>,
     val unavailable: List<Pair<PendingPhoneAction, PhoneControlOutcome>>,
     val nextAfter: String?,
+)
+
+private data class PreviousSend(
+    val actions: List<PendingPhoneAction>,
+    val copies: List<PhoneDraft>,
+    val hasUntrackedText: Boolean,
 )
 
 /** Owns paginated receiver action-history presentation for one Activity. */
@@ -28,10 +35,12 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
 
     private lateinit var actionHistoryButton: Button
     private lateinit var moreActionHistoryButton: Button
+    private lateinit var previousSendPanel: LinearLayout
+    private var previousSendDetails: LinearLayout? = null
     private var nextAfter: String? = null
     // Non-null means exact previous-send inspection, even if its local identity
     // could not be recovered. Never fall back to unrelated history in that case.
-    private var previousSendActions: List<PendingPhoneAction>? = null
+    private var previousSend: PreviousSend? = null
     var showingActionHistory = false
 
     fun clearPage() {
@@ -40,14 +49,16 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
 
     fun closeHistory() {
         showingActionHistory = false
-        previousSendActions = null
+        previousSend = null
+        previousSendDetails = null
+        previousSendPanel.removeAllViews()
         clearPage()
     }
 
     fun addHistoryTool(addTool: (Button, () -> Unit) -> Unit) {
         actionHistoryButton = Button(activity).apply { text = activity.getString(R.string.phone_action_history) }
         addTool(actionHistoryButton) { activity.withNetwork {
-            previousSendActions = null
+            closeHistory()
             sessionSelection.clearSelection()
             readActionHistory()
         } }
@@ -71,11 +82,30 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         moreActionHistoryButton.isEnabled = !activity.busy
     }
 
+    fun addPreviousSendView(parent: LinearLayout) {
+        previousSendPanel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        parent.addView(previousSendPanel)
+    }
+
+    /** The workspace and its recovery controls are inaccessible while inspecting one Send. */
+    fun renderPreviousSend(unlocked: Boolean): Boolean {
+        val show = unlocked && activity.foreground && showingActionHistory && previousSend != null
+        previousSendPanel.visibility = if (show) View.VISIBLE else View.GONE
+        return show
+    }
+
     /** Open the exact pending identities, not a paginated search across the workspace. */
-    fun openPreviousSend(actions: List<PendingPhoneAction>) {
+    fun openPreviousSend(actions: List<PendingPhoneAction>, copies: List<PhoneDraft>, hasUntrackedText: Boolean) {
         if (activity.busy || !activity.foreground || !activity.deviceUsable() || activity.isDestroyed || activity.isFinishing ||
             authority.period?.isActive(SystemClock.elapsedRealtime()) != true) return
-        previousSendActions = actions.sortedWith(compareBy(PendingPhoneAction::expectedRevision, PendingPhoneAction::action, PendingPhoneAction::operationId))
+        previousSend = PreviousSend(
+            actions.sortedWith(compareBy(PendingPhoneAction::expectedRevision, PendingPhoneAction::action, PendingPhoneAction::operationId)),
+            copies, hasUntrackedText,
+        )
+        previousSendDetails = null
         sessionSelection.clearSelection()
         offline.showingOffline = false
         offline.clearOfflinePage()
@@ -102,20 +132,25 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         composer.closeDraftList()
         showingActionHistory = true
         sessionScreen.cancelRefresh()
-        val focused = previousSendActions
+        val focusedActions = previousSend?.actions
+        val expanded = previousSendDetails?.visibility == View.VISIBLE
+        if (focusedActions != null) {
+            previousSendPanel.removeAllViews()
+            addLine(previousSendPanel, activity.getString(R.string.phone_previous_send), heading = true)
+            addLine(previousSendPanel, activity.getString(R.string.phone_send_pending))
+        }
         authority.task({ maySend ->
             val permitted = {
                 activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
             }
-            if (focused != null) readPreviousSend(current, focused, after, permitted)
+            if (focusedActions != null) readPreviousSend(current, focusedActions, after, permitted)
             else when (val result = activity.client.readActionHistoryPage(current, SystemClock.elapsedRealtime(), after = after, maySend = permitted)) {
                 is PhoneControlResult.Value -> PhoneControlResult.Value(ActionHistoryRows(result.value.records, emptyList(), result.value.nextAfter))
                 is PhoneControlResult.Failure -> result
             }
         }, { outcome ->
             if (activity.foreground) {
-                if (focused != null && outcome in setOf(PhoneControlOutcome.EXPIRED, PhoneControlOutcome.REVOKED,
-                        PhoneControlOutcome.UNAUTHENTICATED)) closeHistory()
+                if (focusedActions != null) closeHistory()
                 activity.showFailure(outcome)
             }
         }) { page, token ->
@@ -132,72 +167,116 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
             activity.render()
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
-            if (focused != null) {
-                val title = addLine(activity.getString(R.string.phone_previous_send), heading = true)
-                title.doOnNextLayout {
-                    if (activity.active(token) && activity.foreground && showingActionHistory)
-                        it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true)
-                }
-                addLine(activity.getString(R.string.phone_previous_send_read_only))
-                if (focused.isEmpty()) addLine(activity.getString(R.string.phone_previous_send_no_identity))
-            } else if (page.records.isEmpty()) {
-                addLine(activity.getString(R.string.phone_no_actions))
-            }
-            for (record in page.records) {
-                val state = if (focused != null) previousSendState(record) else when (record.state) {
-                    PhoneActionState.UNKNOWN -> when {
-                        record.dispatchedEvidence.isNotEmpty() -> R.string.phone_action_dispatched_unknown
-                        record.acceptedEvidence.isNotEmpty() -> R.string.phone_action_accepted_unknown
-                        else -> R.string.phone_action_unknown
-                    }
-                    PhoneActionState.ACCEPTED -> R.string.phone_action_accepted
-                    PhoneActionState.QUEUED -> R.string.phone_action_queued
-                    PhoneActionState.DISPATCHED -> R.string.phone_action_dispatched
-                    PhoneActionState.COMPLETED -> if (record.action == 10) R.string.phone_replacement_cancel_acknowledged else R.string.phone_action_completed
-                    PhoneActionState.REMOVED -> R.string.phone_queue_entry_removed
-                    PhoneActionState.REJECTED -> R.string.phone_action_rejected
-                    PhoneActionState.FENCED_NO_EFFECT -> R.string.phone_action_fenced
-                    PhoneActionState.DETAILS_REMOVED -> R.string.phone_action_removed
-                }
-                val link = record.replacement
-                val row = when {
-                    link?.entryId != null && link.originalOperationId != null -> activity.getString(
-                        R.string.phone_action_replacement_dispatch_row, record.action, activity.getString(state), record.operationId,
-                        link.targetTurnId, link.entryId, link.originalOperationId,
-                    )
-                    link != null -> activity.getString(R.string.phone_action_replacement_start_row,
-                        record.action, activity.getString(state), record.operationId, link.targetTurnId)
-                    else -> activity.getString(R.string.phone_action_row, record.action, activity.getString(state), record.operationId)
-                }
-                addLine(if (focused == null) row else previousSendRow(record.action, record.controllerId, record.subjectId, row))
-            }
-            if (focused != null) {
-                for ((action, outcome) in page.unavailable) {
-                    val state = if (outcome == PhoneControlOutcome.OUT_OF_SCOPE) R.string.phone_previous_send_history_denied
-                        else R.string.phone_previous_send_history_unavailable
-                    addLine(previousSendRow(action.action, action.controllerId, action.subjectId, activity.getString(R.string.phone_action_row,
-                        action.action, activity.getString(state), action.operationId)))
-                }
-                val unknown = focused.isEmpty() || page.unavailable.isNotEmpty() || page.records.any {
-                    it.state in setOf(PhoneActionState.UNKNOWN, PhoneActionState.DETAILS_REMOVED)
-                } || focused.none { it.action in setOf(3, 11) }
-                if (unknown) addLine(activity.getString(R.string.phone_previous_send_manual))
-                if (unknown || page.records.any { it.state == PhoneActionState.REJECTED })
-                    addLine(activity.getString(R.string.phone_previous_send_retry_guard))
-                else addLine(activity.getString(R.string.phone_previous_send_refresh))
-                addLine(activity.getString(R.string.phone_previous_send_other_session))
+            if (focusedActions != null) {
+                val focused = previousSend?.takeIf { it.actions === focusedActions } ?: return@task
+                showPreviousSend(focused, page, expanded, token)
+            } else {
+                if (page.records.isEmpty()) addLine(activity.conversation, activity.getString(R.string.phone_no_actions))
+                for (record in page.records) addLine(activity.conversation, historyRow(record, historyState(record)))
             }
         }
     }
 
-    private fun addLine(value: String, heading: Boolean = false): TextView =
+    private fun showPreviousSend(focused: PreviousSend, page: ActionHistoryRows, expanded: Boolean, token: Long) {
+        val panel = previousSendPanel
+        panel.removeAllViews()
+        val title = addLine(panel, activity.getString(R.string.phone_previous_send), heading = true)
+        val actions = focused.actions
+        title.doOnNextLayout {
+            if (activity.active(token) && activity.foreground && previousSend?.actions === actions)
+                it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true)
+        }
+        if (focused.copies.isEmpty()) addLine(panel, activity.getString(R.string.phone_previous_send_no_text))
+        for (copy in focused.copies) addLine(panel, copy.text)
+        // Summarize the instruction's send, not its preceding Stop. A partial
+        // history page cannot establish an outcome for the whole selection.
+        val send = page.records.singleOrNull { it.action != 10 } ?: page.records.singleOrNull()
+        val incomplete = focused.hasUntrackedText || page.records.size != focused.actions.size
+        val status = when {
+            focused.actions.isEmpty() -> R.string.phone_previous_send_no_identity
+            page.unavailable.isNotEmpty() -> R.string.phone_previous_send_history_unavailable
+            incomplete || send == null -> R.string.phone_send_unknown
+            send.action == 10 && send.state == PhoneActionState.COMPLETED -> R.string.phone_previous_send_stop_confirmed
+            else -> previousSendState(send)
+        }
+        val needsComputer = incomplete || send == null || send.action == 10 || page.records.any {
+            it.state in setOf(PhoneActionState.UNKNOWN, PhoneActionState.DETAILS_REMOVED, PhoneActionState.REJECTED)
+        }
+        addLine(panel, activity.getString(status))
+        addLine(panel, activity.getString(if (needsComputer) R.string.phone_previous_send_manual else R.string.phone_previous_send_refresh))
+
+        val details = activity.addDetails(panel, expanded)
+        previousSendDetails = details
+        for (record in page.records) {
+            addLine(details, previousSendRow(record.action, record.controllerId, record.subjectId, historyRow(record, previousSendState(record))))
+        }
+        for ((action, outcome) in page.unavailable) {
+            val state = if (outcome == PhoneControlOutcome.OUT_OF_SCOPE) R.string.phone_previous_send_history_denied
+                else R.string.phone_previous_send_history_unavailable
+            val row = activity.getString(R.string.phone_action_row, action.action, activity.getString(state), action.operationId)
+            addLine(details, previousSendRow(action.action, action.controllerId, action.subjectId, row))
+        }
+        for (copy in focused.copies) {
+            if (copy.context.isNotEmpty()) {
+                addLine(details, activity.getString(R.string.phone_send_review_instruction))
+                addLine(details, requireNotNull(copy.submitted).text)
+            }
+        }
+        addLine(details, activity.getString(R.string.phone_previous_send_read_only))
+        if (needsComputer) addLine(details, activity.getString(R.string.phone_previous_send_retry_guard))
+        addLine(details, activity.getString(R.string.phone_previous_send_other_session))
+        nextAfter?.let { after -> addButton(details, R.string.phone_more_actions) { readActionHistory(after) } }
+        addButton(details, R.string.phone_previous_send_refresh_history) { readActionHistory() }
+        addButton(panel, R.string.phone_sessions) { sessionScreen.showSessions() }
+    }
+
+    private fun addButton(parent: LinearLayout, label: Int, click: () -> Unit) {
+        parent.addView(Button(activity).apply {
+            setText(label)
+            isAllCaps = false
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+            setOnClickListener { if (!activity.busy) activity.withNetwork(click) }
+        })
+    }
+
+    private fun addLine(parent: LinearLayout, value: String, heading: Boolean = false): TextView =
         TextView(activity).apply {
             text = value
             textSize = if (heading) 20f else 16f
             isAccessibilityHeading = heading
+            isSaveEnabled = false
             setTextIsSelectable(!heading)
-            activity.conversation.addView(this)
+            parent.addView(this)
         }
+
+    private fun historyState(record: PhoneActionRecord): Int = when (record.state) {
+        PhoneActionState.UNKNOWN -> when {
+            record.dispatchedEvidence.isNotEmpty() -> R.string.phone_action_dispatched_unknown
+            record.acceptedEvidence.isNotEmpty() -> R.string.phone_action_accepted_unknown
+            else -> R.string.phone_action_unknown
+        }
+        PhoneActionState.ACCEPTED -> R.string.phone_action_accepted
+        PhoneActionState.QUEUED -> R.string.phone_action_queued
+        PhoneActionState.DISPATCHED -> R.string.phone_action_dispatched
+        PhoneActionState.COMPLETED -> if (record.action == 10) R.string.phone_replacement_cancel_acknowledged else R.string.phone_action_completed
+        PhoneActionState.REMOVED -> R.string.phone_queue_entry_removed
+        PhoneActionState.REJECTED -> R.string.phone_action_rejected
+        PhoneActionState.FENCED_NO_EFFECT -> R.string.phone_action_fenced
+        PhoneActionState.DETAILS_REMOVED -> R.string.phone_action_removed
+    }
+
+    private fun historyRow(record: PhoneActionRecord, state: Int): String {
+        val link = record.replacement
+        return when {
+            link?.entryId != null && link.originalOperationId != null -> activity.getString(
+                R.string.phone_action_replacement_dispatch_row, record.action, activity.getString(state), record.operationId,
+                link.targetTurnId, link.entryId, link.originalOperationId,
+            )
+            link != null -> activity.getString(R.string.phone_action_replacement_start_row,
+                record.action, activity.getString(state), record.operationId, link.targetTurnId)
+            else -> activity.getString(R.string.phone_action_row, record.action, activity.getString(state), record.operationId)
+        }
+    }
 
     private fun previousSendRow(action: Int, controllerId: String, subjectId: String, row: String): String =
         activity.getString(R.string.phone_previous_send_row, activity.getString(when (action) {

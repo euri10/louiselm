@@ -412,7 +412,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         val extra = when {
             recovery && !offline.showingOffline && sessionScreen.sessionPage?.status == "error" -> R.string.phone_send_session_not_live
-            recovery && !unlocked -> R.string.phone_previous_send_read_required
+            recovery && !unlocked -> R.string.phone_previous_send_manual
             recovery && !offline.showingOffline && sessionScreen.target != null && sessionScreen.sessionPage == null ->
                 R.string.phone_send_session_unavailable
             else -> null
@@ -446,12 +446,16 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         return related.filter { it.action == 10 && it.operationId == reservation.phoneOperationId && isSelectedReplacement(it) }
     }
 
-    private fun previousSendBlockReason(related: List<PendingPhoneAction>): Int? {
+    private fun untrackedSubmissions(related: List<PendingPhoneAction>): List<PhoneSubmittedDraft> {
         val sourceId = draftSource?.let { activity.draftStore.id(it) }
-        val orphan = submissions.keys.any { reference -> reference.id == sourceId && related.none { it.draft == reference } }
+        return submissions.keys.filter { reference -> reference.id == sourceId && related.none { it.draft == reference } }
+    }
+
+    private fun previousSendBlockReason(related: List<PendingPhoneAction>): Int? {
         val states = related.map { reconciliation.evidence[it.operationId]?.state }
         return when {
-            orphan || states.any { it == null || it == PhoneActionState.UNKNOWN } || uncertainReservationActions(related).isNotEmpty() ->
+            untrackedSubmissions(related).isNotEmpty() || states.any { it == null || it == PhoneActionState.UNKNOWN } ||
+                uncertainReservationActions(related).isNotEmpty() ->
                 R.string.phone_send_unknown
             PhoneActionState.DETAILS_REMOVED in states -> R.string.phone_send_history_missing
             PhoneActionState.REJECTED in states -> R.string.phone_send_rejected
@@ -481,7 +485,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         activity.withNetwork {
             if (activity.foreground && !activity.busy && authority.period === current &&
-                draftSource == source && sessionScreen.target == target) actionHistory.openPreviousSend(exact)
+                draftSource == source && sessionScreen.target == target) {
+                val untracked = untrackedSubmissions(related)
+                val copies = (exact.mapNotNull { it.draft } + untracked).distinct().mapNotNull(submissions::get)
+                actionHistory.openPreviousSend(exact, copies, untracked.isNotEmpty())
+            }
         }
     }
 
@@ -1242,15 +1250,18 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             orientation = LinearLayout.VERTICAL
             setPadding(spacing, 0, spacing, 0)
         }
-        val details = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         fun line(parent: LinearLayout, value: String) {
             parent.addView(TextView(activity).apply {
                 text = value
                 isSaveEnabled = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             })
         }
         // Keep the long, exact reviewed text scrollable without burying either choice.
-        content.addView(ScrollView(activity).apply { addView(details) },
+        val instruction = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        line(instruction, review.draft.text)
+        val details = activity.addDetails(instruction)
+        content.addView(ScrollView(activity).apply { addView(instruction) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         line(details, reviewTitle(review))
         val page = review.page
@@ -1269,13 +1280,20 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             }
             line(details, activity.getString(R.string.phone_send_review_waiting, queue.entries.size))
         }
-        line(details, activity.getString(R.string.phone_send_review_instruction))
-        line(details, review.text)
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_send_busy_title).setView(content)
+        if (review.draft.context.isNotEmpty()) {
+            line(details, activity.getString(R.string.phone_send_review_instruction))
+            line(details, review.text)
+        }
+        line(details, activity.getString(if (page.queue?.paused == true) R.string.phone_send_queue_paused_explanation
+            else R.string.phone_send_queue_explanation))
+        line(details, activity.getString(R.string.phone_stop_and_send_explanation))
+        if (review.choices.interruptionBlocked == R.string.phone_stop_and_send_invalid)
+            line(details, activity.getString(R.string.phone_stop_and_send_limit))
+        val title = if (review.draft.context.isEmpty()) R.string.phone_send_busy_title else R.string.phone_send_busy_context_title
+        val dialog = AlertDialog.Builder(activity).setTitle(title).setView(content)
             .setNegativeButton(android.R.string.cancel, null).create()
-        fun choice(label: Int, explanation: Int, reason: Int?, interrupt: Boolean) {
-            line(content, activity.getString(explanation))
-            if (reason != null) line(content, activity.getString(reason))
+        fun choice(label: Int, explanation: String, reason: Int?, interrupt: Boolean) {
+            line(content, reason?.let(activity::getString) ?: explanation)
             content.addView(Button(activity).apply {
                 setText(label)
                 isAllCaps = false
@@ -1289,10 +1307,14 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 }
             })
         }
-        choice(R.string.phone_send_add_to_queue,
-            if (page.queue?.paused == true) R.string.phone_send_queue_paused_explanation else R.string.phone_send_queue_explanation,
-            review.choices.ordinaryBlocked, interrupt = false)
-        choice(R.string.phone_stop_and_send, R.string.phone_stop_and_send_explanation,
+        val waiting = page.queue?.entries?.size ?: 0
+        val queueSummary = when {
+            page.queue?.paused == true -> activity.getString(R.string.phone_send_queue_paused_summary)
+            waiting > 0 -> activity.resources.getQuantityString(R.plurals.phone_send_queue_summary, waiting, waiting)
+            else -> activity.getString(R.string.phone_send_queue_after_current)
+        }
+        choice(R.string.phone_send_add_to_queue, queueSummary, review.choices.ordinaryBlocked, interrupt = false)
+        choice(R.string.phone_stop_and_send, activity.getString(R.string.phone_stop_and_send_summary),
             review.choices.interruptionBlocked, interrupt = true)
         activity.showReview(dialog)
     }

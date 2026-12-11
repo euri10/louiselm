@@ -215,14 +215,16 @@ matching displayed results as seen. Physical Keystore and authentication accepta
 The Session composer offers one **Send**. When the Session is idle, Send works
 normally, with a review if there is selected context or a chosen destination.
 While the Agent is working or an earlier interruption is being handled, Send
-opens a single review of the exact target, current work, instruction and
-selected context. **Add to queue** waits behind current work and earlier
-accepted instructions. **Stop current work and do this next** deliberately
-interrupts the displayed turn. Both choices appear even if one is unavailable,
-with its reason beside it. A full queue of 20 ordinary waiting instructions
-does not prevent an otherwise eligible interruption; a held replacement does
-not prevent an otherwise eligible append. If neither can act, Send is disabled
-with the reason above it. Plain **Stop Session** remains separate.
+opens a single review with the typed instruction. Each choice has one short
+line. **Add to queue** goes behind current work and
+earlier instructions. **Stop current work and do this next** pauses waiting
+work and keeps changes already made. An unavailable choice shows its reason
+in the same place. Open **Details** for the exact target, current work, turn
+IDs, selected context and the full effects of each choice. The reserved
+interruption can still be available with 20 ordinary instructions waiting.
+An ordinary append can still be available with an interruption in progress.
+If neither can act, Send is disabled with the reason above it. Plain **Stop
+Session** remains separate.
 
 The choice is the confirmation; closing the review does nothing, and a changed
 Session, turn, queue or instruction requires a new review. Opening the review
@@ -277,12 +279,15 @@ or dispatched instruction need not block a new ordinary Send; the interrupting
 choice still needs a stoppable turn and no pending replacement. An unknown
 previous result blocks affected sends, even after copying or removing the
 saved copy, clearing the box or typing new text. A stopped/error Session also
-reports that it is not live. **Check previous send** opens the exact affected
-action history, including the linked stop and next-instruction actions, under
-read access rather than an Act prompt. It never sends, cancels or resolves
-uncertainty by itself. Missing or unavailable history is not proof of no effect.
-If the result remains unknown, check on the computer; do not try the earlier
-action again without authoritative proof of no effect and a durable fence.
+reports that it is not live. **Check previous send** shows only the affected
+instruction’s retained text, a short status and a next step. If history cannot
+settle the result, the screen says **Check this Session on your computer.**
+Open **Details** for selected context and the exact action records, including
+the linked stop and next-instruction actions. Opening and refreshing history
+use read access.
+Only authoritative proof of no effect and a durable fence can make a new
+review of the earlier send safe. Removing a saved copy leaves its history and
+uncertainty intact.
 For different work, explicitly choose another live Session and review the
 instruction there, subject to the existing authority and independence guards.
 
@@ -627,8 +632,11 @@ in `louiselm-qbr.9.9`.
   **Your next instruction** box is empty, and the card does not claim
   completion. Type a new instruction without sending: confirm **Saved on this
   phone. Not sent.** describes that text. Open Send and ask the operator to explain the
-  two choices, including the reason next to the unavailable interruption;
-  cancel without acting. Check waiting order and pause with ordinary append,
+  two choices, including where two older instructions go, what happens to
+  changes already made, and why the earlier stop-and-send disables only the
+  interruption. Ask before explaining. Check that the exact IDs and full
+  effects are reachable with TalkBack when **Details** is open. Cancel without
+  acting. Check waiting order and pause with ordinary append,
   a full ordinary list with the reserved interruption, plain Stop, and no
   implicit Continue. Physical understanding is tracked in `louiselm-bqree.9`.
   Check TalkBack order, the waiting queue, screen-off/reopen and app restart.
@@ -637,14 +645,16 @@ in `louiselm-qbr.9.9`.
   box and create no action. **Remove saved copy**, then **Clear text** and type
   a different instruction; confirm Send stays off, both reasons are visible,
   and the operator understands local removal is not cancellation.
-  **Check previous send** must open the exact action record(s), not general
-  history, without an Act prompt or change to action/queue evidence. If history
-  cannot confirm the result, ask the operator to explain computer recovery or
-  safe selection of a different live Session for new work. Confirm exact
-  completion or explicit local removal clears only its own card, never a
-  newer saved edit. Record the APK/build, Session and action identities,
-  unchanged phone pending evidence and both native seals, and human answers
-  (including TalkBack order/speech) in `louiselm-bqree.9`. Keep .2/.3/.6 open
+  **Check previous send** must show the affected text if retained, a short
+  status and **Check this Session on your computer.** Queue replacement
+  controls stay in the workspace. Check the same view with a live Session and
+  missing history. Open **Details** with TalkBack and inspect the exact records.
+  Confirm there is no Act prompt or change to action or queue evidence. Ask the
+  operator what they would do next and what removing the saved copy changed.
+  Confirm exact completion or explicit local removal clears only its own card
+  and preserves any newer saved edit. Record the APK/build, Session and action
+  identities, unchanged phone pending evidence and both native seals, and
+  human answers (including TalkBack order/speech) in `louiselm-bqree.9`. Keep .2/.3/.6 open
   until their exact physical acceptance.
 - Queue Replace previous change (`louiselm-ltc88`): in the isolated QA app,
   replace an exact waiting instruction and repeat with a held/uncertain

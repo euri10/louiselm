@@ -77,6 +77,7 @@ class PhoneControlActivity : Activity() {
     private lateinit var workspaceTools: LinearLayout
     private lateinit var workspaceToolsButton: Button
     private var workspaceToolsExpanded = false
+    private lateinit var workspaceContent: LinearLayout
     private lateinit var refreshButton: Button
     private lateinit var sessionsButton: Button
     private lateinit var moreSessionsButton: Button
@@ -133,6 +134,25 @@ class PhoneControlActivity : Activity() {
     internal fun dismissReview() {
         sendReview?.dismiss()
         sendReview = null
+    }
+
+    /** A disclosure keeps its contents next in the reading order when opened. */
+    internal fun addDetails(parent: LinearLayout, expanded: Boolean = false): LinearLayout {
+        val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val toggle = Button(this).apply {
+            setText(R.string.phone_details)
+            isAllCaps = false
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        fun show(open: Boolean) {
+            details.visibility = if (open) View.VISIBLE else View.GONE
+            toggle.stateDescription = getString(if (open) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
+        }
+        show(expanded)
+        toggle.setOnClickListener { show(details.visibility != View.VISIBLE) }
+        parent.addView(toggle)
+        parent.addView(details)
+        return details
     }
 
     internal fun hasConversation(): Boolean = ::conversation.isInitialized
@@ -300,6 +320,7 @@ class PhoneControlActivity : Activity() {
         offline.cancelPinRefresh()
         reconciliation.cancelPoll()
         conversation.visibility = View.GONE
+        actionHistory.renderPreviousSend(unlocked = false)
         if (sessionSelection.showingSelection) {
             sessionSelection.resetChoice()
             conversation.removeAllViews()
@@ -353,10 +374,12 @@ class PhoneControlActivity : Activity() {
 
     private fun contentView(): ScrollView {
         val padding = (16 * resources.displayMetrics.density).toInt()
-        val column = LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(padding, padding, padding, padding)
         }
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        workspaceContent = column
         fun add(view: View) = column.addView(view, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
@@ -444,7 +467,9 @@ class PhoneControlActivity : Activity() {
         voice.addVoiceControls(::add)
         composer.addComposerControls(::add)
         add(TextView(this).apply { text = getString(R.string.phone_admin) })
-        return ScrollView(this).apply { addView(column) }
+        content.addView(column)
+        actionHistory.addPreviousSendView(content)
+        return ScrollView(this).apply { addView(content) }
     }
 
     private fun renderWorkspaceTools(unlocked: Boolean) {
@@ -461,6 +486,7 @@ class PhoneControlActivity : Activity() {
         if (deviceUsable()) composer.selectDraft()
         authority.renderAuthorityStatus(message, preserveStatus)
         val unlocked = deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true
+        workspaceContent.visibility = if (actionHistory.renderPreviousSend(unlocked)) View.GONE else View.VISIBLE
         val offlineAvailable = offline.offlineKey?.isAvailable() == true
         val draftAvailable = composer.draftKey?.isAvailable() == true && composer.draftsReady
         localData.renderRetry(offlineAvailable, draftAvailable)
@@ -469,7 +495,6 @@ class PhoneControlActivity : Activity() {
         renderWorkspaceTools(unlocked)
         val showComposer = composer.renderComposer(unlocked, draftAvailable)
         textDrafts.render()
-        answers.renderAnswerStatus(unlocked)
         answers.updateAnswerControls()
         stopControls.updateStopControl()
         settingControls.updateSettingControl()
