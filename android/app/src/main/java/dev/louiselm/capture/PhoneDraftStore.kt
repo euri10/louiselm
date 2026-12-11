@@ -110,7 +110,7 @@ internal class PhoneDraftStore(private val root: File) {
     }
 
     /**
-     * A known pre-reservation refusal leaves the original unsent draft. If a
+     * A known unsent refusal with no retained action leaves the original draft. If a
      * reload already separated it, restore it before removing the prepared copy.
      * A different, newer editor is never overwritten.
      */

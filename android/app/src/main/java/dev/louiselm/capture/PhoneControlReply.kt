@@ -14,7 +14,8 @@ internal enum class PhoneControlOutcome {
 }
 
 internal sealed class PhoneControlReply {
-    data class Failure(val outcome: PhoneControlOutcome) : PhoneControlReply()
+    /** [notTransmitted] is local transport proof, never decoded from a receiver reply. */
+    data class Failure(val outcome: PhoneControlOutcome, val notTransmitted: Boolean = false) : PhoneControlReply()
     data class Offer(val enrollmentId: String, val matchingCode: String, val receiverIdentity: String, val expiresAtMs: Long) : PhoneControlReply()
     data class Pending(val enrollmentId: String) : PhoneControlReply()
     data class Granted(val enrollmentId: String, val grantId: String, val revision: Long, val keyHash: String,

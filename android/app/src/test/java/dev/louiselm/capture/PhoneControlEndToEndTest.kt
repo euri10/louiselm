@@ -179,7 +179,9 @@ class PhoneControlEndToEndTest {
                     JSONObject().put("v", 1).put("type", "challenge"), { true })
             }
             phoneExecutor.runAll()
-            assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE), rejected.get())
+            val refusal = rejected.get()
+            assertTrue(refusal is PhoneControlReply.Failure)
+            assertEquals(PhoneControlOutcome.UNAVAILABLE, (refusal as PhoneControlReply.Failure).outcome)
             phone.close()
             assertFalse(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })

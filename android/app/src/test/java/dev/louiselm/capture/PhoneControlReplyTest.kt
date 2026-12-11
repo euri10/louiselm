@@ -61,6 +61,9 @@ class PhoneControlReplyTest {
             assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parse(bad))
         }
         assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.EXPIRED), parse("""{"v":1,"type":"error","code":"expired"}"""))
+        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE), parse("""{"v":1,"type":"error","code":"unavailable"}"""))
+        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED),
+            parse("""{"v":1,"type":"error","code":"unavailable","not_transmitted":true}"""))
         assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED), parse("""{"v":2,"type":"error","code":"expired"}"""))
         assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED), parse("""{"v":1,"type":"error","code":"new_code"}"""))
         assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parsePhoneControlReply(byteArrayOf(0xff.toByte())))

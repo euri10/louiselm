@@ -722,23 +722,26 @@ internal class PhoneControlClient(
         val pending = PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId,
             request.subjectId, request.action, request.payloadHash, request.grantId, request.grantRevision,
             request.periodId, request.expectedRevision, draft, textDrafts.toList())
-        val attempt = PhoneActionAttempt(pending, PhoneControlOutcome.UNAVAILABLE)
-        // Once the identity is durable, even a thrown transport/local error
-        // belongs to that attempt. A bare Failure is only a pre-transport refusal.
+        var mayHaveTransmitted = false
         val observed = guarded<PhoneActionAttempt> {
-            if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded PhoneControlResult.Value(attempt)
-            val currentConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Value(attempt)
-            if (currentGrant(currentConfig) != period.grant) return@guarded PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
-            val reply = transport(currentConfig, "request", message("request").put("request", request.json(signature))) {
+            if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
+            val currentConfig = pairingStore.load() ?: return@guarded unavailable()
+            if (currentGrant(currentConfig) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+            val body = message("request").put("request", request.json(signature))
+            // Handing off to the transport loses local no-transmission certainty
+            // unless it explicitly proves that the signed body never started.
+            mayHaveTransmitted = true
+            val reply = transport(currentConfig, "request", body) {
                 maySend() && period.isActive(SystemClock.elapsedRealtime())
             }
-            if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded PhoneControlResult.Value(attempt)
-            val finalConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Value(attempt)
-            if (currentGrant(finalConfig) != period.grant) return@guarded PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
-            if (reply is PhoneControlReply.Failure) {
-                val outcome = refusal(reply).outcome
-                return@guarded PhoneControlResult.Value(PhoneActionAttempt(pending, outcome))
+            if (reply is PhoneControlReply.Failure && reply.notTransmitted) {
+                mayHaveTransmitted = false
+                return@guarded PhoneControlResult.Failure(reply.outcome)
             }
+            if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
+            val finalConfig = pairingStore.load() ?: return@guarded unavailable()
+            if (currentGrant(finalConfig) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+            if (reply is PhoneControlReply.Failure) return@guarded refusal(reply)
             val record = (reply as? PhoneControlReply.ActionHistory)?.record
             if (reply !is PhoneControlReply.ActionHistory || reply.requestId != operationId || record == null ||
                 record.operationId != operationId || record.receiverIdentity != request.receiverIdentity ||
@@ -746,7 +749,7 @@ internal class PhoneControlClient(
                 record.action != action || record.payloadHash != request.payloadHash || record.grantId != request.grantId ||
                 record.grantRevision != request.grantRevision || record.periodId != request.periodId ||
                 record.expectedRevision != request.expectedRevision) {
-                return@guarded PhoneControlResult.Value(attempt)
+                return@guarded unavailable()
             }
             if (request.interaction && record.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED,
                     PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) {
@@ -754,8 +757,17 @@ internal class PhoneControlClient(
             }
             PhoneControlResult.Value(PhoneActionAttempt(pending, null, record))
         }
-        return if (observed is PhoneControlResult.Failure)
-            PhoneControlResult.Value(attempt.copy(outcome = observed.outcome)) else observed
+        if (observed !is PhoneControlResult.Failure) return observed
+        if (!mayHaveTransmitted) {
+            val retired = guarded<Unit> {
+                pendingStore.abandonUnsent(pending)
+                PhoneControlResult.Value(Unit)
+            }
+            if (retired is PhoneControlResult.Value) return observed
+        }
+        // Anything that might have reached the receiver (or whose rollback was
+        // not durable) remains an attempt. No automatic resend or new ID bypass.
+        return PhoneControlResult.Value(PhoneActionAttempt(pending, observed.outcome))
     }
 
     /** Inspect the original operation under current read authority without renewing the period. */

@@ -126,11 +126,14 @@ internal object PinnedHttps {
         body: JSONObject,
         maySend: () -> Boolean,
     ): PhoneControlReply {
+        var bodyWriteStarted = false
+        fun failed(outcome: PhoneControlOutcome) =
+            PhoneControlReply.Failure(outcome, notTransmitted = !bodyWriteStarted)
         return try {
             require(endpoint in PHONE_CONTROL_ENDPOINTS) { "invalid phone-control endpoint" }
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             require(bytes.size <= PHONE_CONTROL_MAX_RESPONSE) { "phone-control request too large" }
-            if (!maySend()) return PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+            if (!maySend()) return failed(PhoneControlOutcome.UNAVAILABLE)
             val connection = connection("${config.receiverUrl}/v1/phone-control/$endpoint", config.receiverIdentitySha256).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -139,14 +142,17 @@ internal object PinnedHttps {
                 setFixedLengthStreamingMode(bytes.size)
             }
             try {
-                if (!maySend()) return PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+                if (!maySend()) return failed(PhoneControlOutcome.UNAVAILABLE)
                 connection.outputStream.use { output ->
-                    if (!maySend()) return PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    if (!maySend()) return failed(PhoneControlOutcome.UNAVAILABLE)
+                    // Even a throwing write may have sent the signed body. Headers and TLS
+                    // setup alone cannot expose an action identity or any signed payload.
+                    bodyWriteStarted = true
                     output.write(bytes)
                 }
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-                if (stream == null) return PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+                if (stream == null) return failed(PhoneControlOutcome.UNAVAILABLE)
                 val reply = parsePhoneControlReply(readBoundedBytes(stream, PHONE_CONTROL_MAX_RESPONSE))
                 if (status !in 200..299 && reply !is PhoneControlReply.Failure) {
                     PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
@@ -155,11 +161,11 @@ internal object PinnedHttps {
                 connection.disconnect()
             }
         } catch (_: IOException) {
-            PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+            failed(PhoneControlOutcome.UNAVAILABLE)
         } catch (_: SecurityException) {
-            PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+            failed(PhoneControlOutcome.UNAVAILABLE)
         } catch (_: IllegalArgumentException) {
-            PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
+            failed(PhoneControlOutcome.MALFORMED)
         }
     }
 

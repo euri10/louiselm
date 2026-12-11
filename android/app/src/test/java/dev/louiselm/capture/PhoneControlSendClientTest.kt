@@ -177,7 +177,14 @@ class PhoneControlSendClientTest {
     }
 
     @Test
-    fun lockDuringReservationKeepsIdentityAndPreventsTransmission() {
+    fun lockDuringReservationRetiresOnlyTheNeverTransmittedIdentity() =
+        lockDuringReservation(failRollback = false)
+
+    @Test
+    fun failedUnsentRollbackKeepsIdentityAndPreventsTransmission() =
+        lockDuringReservation(failRollback = true)
+
+    private fun lockDuringReservation(failRollback: Boolean) {
         val context = RuntimeEnvironment.getApplication()
         val snapshot = File(context.noBackupFilesDir, "phone-action-pending-v1")
         assertTrue(!snapshot.exists() || snapshot.delete())
@@ -196,17 +203,38 @@ class PhoneControlSendClientTest {
         val period = PhoneControlPeriod(grant, "22".repeat(16), key.private, 0, sendSupported = true)
         val secret = SecretKeySpec(ByteArray(32), "AES")
         var initialized = false
+        var lockOnReserve = false
+        var rollback = false
         val store = PendingPhoneActionStore(context, { create ->
             if (create) initialized = true
             if (initialized) secret else null
-        }, syncFile = { descriptor -> descriptor.sync(); period.lock() })
+        }, syncFile = { descriptor ->
+            descriptor.sync()
+            if (lockOnReserve) {
+                lockOnReserve = false
+                period.lock()
+                rollback = true
+            } else if (rollback && failRollback) throw IOException("fixture rollback failed")
+        })
+        val old = PhoneControlRequest(grant.grantId, grant.revision, period.periodId, grant.receiverIdentity,
+            "55".repeat(16), "66".repeat(16), phoneControlSendPayload("old unknown"), "88".repeat(16), 7, true, 3)
+        assertEquals(PendingReservation.NEW, store.reserve(old))
+        val earlier = store.pending().single()
+        lockOnReserve = true
         var calls = 0
         val client = PhoneControlClient(context, keys) { _, _, _, _ -> calls++; PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE) }
         val result = client.sendPrompt(period, PhoneControlTarget("33".repeat(16), "44".repeat(16)),
             7, "text", store, 100) { true }
-        assertTrue(result is PhoneControlResult.Value)
-        assertEquals(PhoneControlOutcome.UNAVAILABLE, (result as PhoneControlResult.Value).value.outcome)
-        assertEquals(1, store.pending().size)
         assertEquals(0, calls)
+        assertTrue(rollback)
+        if (failRollback) {
+            assertTrue(result is PhoneControlResult.Value)
+            val attempt = (result as PhoneControlResult.Value).value
+            assertEquals(PhoneControlOutcome.UNAVAILABLE, attempt.outcome)
+            assertEquals(listOf(earlier, attempt.pending), store.pending())
+        } else {
+            assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), result)
+            assertEquals(listOf(earlier), store.pending())
+        }
     }
 }

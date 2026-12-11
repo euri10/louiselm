@@ -33,6 +33,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
@@ -95,6 +96,13 @@ class PhoneActActivityTest {
     private var pageReads = 0
     private var pageFailure: PhoneControlOutcome? = null
     private var actFailure: PhoneControlOutcome? = null
+    private var afterReservation: (() -> Unit)? = null
+    private var refuseBeforeBody = false
+    private var holdingTurn = false
+    private val turn = "ef".repeat(16)
+    private val waiting = listOf(PhoneQueueEntry("01".repeat(16), "first waiting", false),
+        PhoneQueueEntry("02".repeat(16), "second waiting", false))
+    private val replacementPosts = mutableListOf<PendingPhoneAction>()
     private lateinit var grant: PhoneControlGrant
 
     @Before
@@ -124,8 +132,13 @@ class PhoneActActivityTest {
         pending = PendingPhoneActionStore(app, { create ->
             if (create) initialized = true
             if (initialized) secret else null
+        }, syncFile = { descriptor ->
+            descriptor.sync()
+            val hook = afterReservation
+            afterReservation = null
+            hook?.invoke()
         })
-        client = PhoneControlClient(app, keys) { _, path, body, maySend ->
+        client = PhoneControlClient(app, keys) { config, path, body, maySend ->
             assertTrue(Looper.myLooper() != Looper.getMainLooper())
             assertTrue(maySend())
             when (path) {
@@ -155,9 +168,13 @@ class PhoneActActivityTest {
                             val failure = pageFailure
                             pageFailure = null
                             if (failure != null) PhoneControlReply.Failure(failure)
-                            else PhoneControlReply.SessionPage(controller, subject, operation, 1, "ready",
+                            else PhoneControlReply.SessionPage(controller, subject, operation,
+                                if (holdingTurn) 6 else 1, if (holdingTurn) "prompting" else "ready",
                                 listOf(PhoneControlEntry.Message(1, "assistant", "Ready", false)), 0, true,
-                                PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+                                PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
+                                queue = if (holdingTurn) PhoneSessionQueue(6, false, false, waiting,
+                                    PhoneQueueActive(PhoneQueueEntry("03".repeat(16), "held original", false), "dispatched"), null) else null,
+                                stopTurnId = turn.takeIf { holdingTurn })
                         }
                         2 -> records[request.getString("payload").removePrefix("00")]?.let { PhoneControlReply.ActionHistory(operation, it) }
                             ?: PhoneControlReply.ActionHistoryPage(operation, emptyList(), "")
@@ -172,6 +189,26 @@ class PhoneActActivityTest {
                             val record = PhoneActionRecord(operation, grant.receiverIdentity, controller, subject, 3,
                                 retained.payloadHash, grant.grantId, grant.revision, period, retained.expectedRevision,
                                 1, 2, PhoneActionState.COMPLETED, digest, digest, digest, digest)
+                            records[operation] = record
+                            PhoneControlReply.ActionHistory(operation, record)
+                        }
+                        10 -> {
+                            val retained = pending.pending().single { it.operationId == operation }
+                            assertEquals(6L, retained.expectedRevision)
+                            assertEquals(phoneControlHex(phoneControlReplacementPayload(turn, "reviewed replacement")),
+                                request.getString("payload"))
+                            if (refuseBeforeBody) {
+                                // The final transport authority check refuses before obtaining a connection.
+                                // Exercise the real HTTP implementation without opening any network socket.
+                                return@PhoneControlClient PinnedHttps.phoneControl(config, path, body) { false }
+                            }
+                            replacementPosts.add(retained)
+                            actFailure?.let { return@PhoneControlClient PhoneControlReply.Failure(it) }
+                            val digest = "66".repeat(32)
+                            val record = PhoneActionRecord(operation, grant.receiverIdentity, controller, subject, 10,
+                                retained.payloadHash, grant.grantId, grant.revision, period, retained.expectedRevision,
+                                1, 2, PhoneActionState.ACCEPTED, digest, digest, "", "",
+                                PhoneReplacementLink(turn, null, null))
                             records[operation] = record
                             PhoneControlReply.ActionHistory(operation, record)
                         }
@@ -227,6 +264,140 @@ class PhoneActActivityTest {
     private fun authenticate() {
         requireNotNull(ActPrompt.success).invoke()
         drain()
+    }
+
+    private fun reviewHeldReplacement() {
+        val earlier = pending.pendingForAdmission()
+        holdingTurn = true
+        button(activity.getString(R.string.phone_refresh)).performClick()
+        drain()
+        input().setText("reviewed replacement")
+        drain()
+        val send = button(activity.getString(R.string.phone_send))
+        assertTrue(send.isEnabled)
+        send.performClick()
+        val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertTrue(dialog.isShowing)
+        val stopAndSend = visible(requireNotNull(dialog.window).decorView).filterIsInstance<Button>()
+            .single { it.text.toString() == activity.getString(R.string.phone_stop_and_send) }
+        assertTrue(stopAndSend.isEnabled)
+        stopAndSend.performClick()
+        drain()
+        assertEquals(1, ActPrompt.count)
+        assertEquals(earlier, pending.pendingForAdmission())
+        assertTrue(replacementPosts.isEmpty())
+        assertEquals("reviewed replacement", input().text.toString())
+        // Actual Pixel order: review confirmed, biometric focused for ~53 seconds, proof succeeds.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(53))
+    }
+
+    private fun assertReplacementNotSent() {
+        assertTrue(replacementPosts.isEmpty())
+        assertTrue(records.isEmpty())
+        assertEquals("reviewed replacement", input().text.toString())
+        assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text == activity.getString(R.string.phone_send_unavailable) })
+        assertFalse(visible(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text == activity.getString(R.string.phone_submission_heading) })
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertTrue(button(activity.getString(R.string.phone_send)).isEnabled)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        drain()
+        assertTrue(replacementPosts.isEmpty())
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertEquals("reviewed replacement", input().text.toString())
+    }
+
+    private fun reopen() {
+        screen.close()
+        executor.runAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        executor.shutdownNow()
+        open()
+    }
+
+    @Test
+    fun delayedProofWithValidAuthorityTransmitsTheReviewedStopAndSendOnce() {
+        reviewHeldReplacement()
+        authenticate()
+        assertEquals(1, actOpens)
+        val sent = replacementPosts.single()
+        assertEquals(10, sent.action)
+        assertEquals(sent, pending.pending().single())
+        assertEquals(PhoneActionState.ACCEPTED, records[sent.operationId]?.state)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        drain()
+        assertEquals(listOf(sent), replacementPosts)
+    }
+
+    @Test
+    fun stopAndSendPairingReadFailsAfterReservationBeforeTransport() {
+        reviewHeldReplacement()
+        afterReservation = { ActPairing.failNextLoad = true }
+        authenticate()
+        assertFalse("failure occurred after publishing the reservation", ActPairing.failNextLoad)
+        assertReplacementNotSent()
+        reopen()
+        assertEquals("reviewed replacement", input().text.toString())
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertTrue(replacementPosts.isEmpty())
+        assertTrue(button(activity.getString(R.string.phone_send)).isEnabled)
+    }
+
+    @Test
+    fun stopAndSendTransportRefusesBeforeAnyBodyWrite() {
+        reviewHeldReplacement()
+        refuseBeforeBody = true
+        authenticate()
+        assertReplacementNotSent()
+    }
+
+    @Test
+    fun stopAndSendAfterTransmittedUnavailableStaysUnknownEvenWithoutAdmission() {
+        // Structural fixture from tltzx setup-before-action.json: a different
+        // controller's already dispatched action remains unknown in native history.
+        val earlierRequest = PhoneControlRequest(grant.grantId, grant.revision, "99".repeat(16),
+            grant.receiverIdentity, "77".repeat(16), "88".repeat(16), phoneControlSendPayload("earlier instruction"),
+            "66".repeat(16), 1, true, 3)
+        assertEquals(PendingReservation.NEW, pending.reserve(earlierRequest))
+        val earlier = pending.pending().single()
+        val earlierRecord = PhoneActionRecord(earlier.operationId, earlier.receiverIdentity, earlier.controllerId,
+            earlier.subjectId, earlier.action, earlier.payloadHash, earlier.grantId, earlier.grantRevision,
+            earlier.periodId, earlier.expectedRevision, 1, 2, PhoneActionState.UNKNOWN, "",
+            "11".repeat(32), "22".repeat(32), "")
+        records[earlier.operationId] = earlierRecord
+        reviewHeldReplacement()
+        // A wire-level unavailable (for example an unresolved foreign-controller action)
+        // does not prove absence of delivery; this receiver creates no new action record.
+        actFailure = PhoneControlOutcome.UNAVAILABLE
+        authenticate()
+        val sent = replacementPosts.single()
+        assertEquals(listOf(earlier, sent), pending.pending())
+        assertEquals(mapOf(earlier.operationId to earlierRecord), records)
+        assertEquals("", input().text.toString())
+        fun unknownVisible() = visible(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text == activity.getString(R.string.phone_submission_unknown) }
+        assertTrue(unknownVisible())
+        assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text.toString() == "reviewed replacement" })
+        input().setText("new unsent text")
+        drain()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
+        drain()
+        assertTrue(unknownVisible())
+        assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
+        assertEquals(listOf(earlier, sent), pending.pending())
+        assertEquals(listOf(sent), replacementPosts)
+        reopen()
+        assertTrue(unknownVisible())
+        assertEquals("new unsent text", input().text.toString())
+        val blocked = button(activity.getString(R.string.phone_send))
+        assertFalse(blocked.isEnabled)
+        blocked.performClick()
+        drain()
+        assertEquals(listOf(earlier, sent), pending.pending())
+        assertEquals(listOf(sent), replacementPosts)
+        assertEquals(mapOf(earlier.operationId to earlierRecord), records)
     }
 
     @After

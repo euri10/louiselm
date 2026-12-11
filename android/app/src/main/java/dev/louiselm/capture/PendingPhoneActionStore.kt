@@ -96,6 +96,20 @@ internal class PendingPhoneActionStore(
         load() ?: emptyList()
     }
 
+    /**
+     * Roll back this submission's NEW reservation only when the caller knows no
+     * signed body could have been transmitted. Never use absence of owner
+     * evidence, a remote refusal, or an existing reservation as such proof.
+     * A failed durable removal must not authorize another attempt.
+     */
+    fun abandonUnsent(action: PendingPhoneAction) = synchronized(lock) {
+        val actions = load() ?: throw PendingPhoneActionStoreException(PendingPhoneActionFailure.UNAVAILABLE)
+        if (actions.firstOrNull { it.operationId == action.operationId } != action) {
+            throw PendingPhoneActionStoreException(PendingPhoneActionFailure.CONFLICT)
+        }
+        save(actions.filterNot { it == action })
+    }
+
     /** Retire exact owner evidence after draft settlement or the operator's fenced-action review. */
     fun retireResolved(resolved: List<Pair<PendingPhoneAction, PhoneActionRecord>>): List<PendingPhoneAction> = synchronized(lock) {
         val actions = load() ?: throw PendingPhoneActionStoreException(PendingPhoneActionFailure.UNAVAILABLE)
