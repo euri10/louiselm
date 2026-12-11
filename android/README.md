@@ -209,12 +209,14 @@ matching displayed results as seen. Physical Keystore and authentication accepta
 `louiselm-qbr.12.22`.
 
 The Session screen offers an explicit **Send** for a reviewed text instruction
-when the displayed Session is ready and the receiver supports Send. A refusal
-is displayed and the text remains on screen. After Act authentication succeeds, the phone stores a private,
-payload-free operation identity before sending and checks retained owner evidence
-while the app is open with read access. A lost response is not confirmation,
-and reopening never resends. Another attempt requires owner evidence that the
-original had no effect and was fenced, followed by a Session refresh and review.
+when the displayed Session is ready and the receiver supports Send. Cancelling
+or failing Act authentication leaves the instruction in the box and records no
+action. After proof succeeds, the phone saves an encrypted copy of the exact
+reviewed text and stores a private, payload-free operation identity before
+sending. It checks retained owner evidence while the app is open with read
+access. A lost response is not confirmation, and reopening never resends.
+Retrying an uncertain attempt requires owner evidence that the original had no
+effect and was fenced, followed by a Session refresh and review.
 The phone can retire local pending identities after a confirmed outcome and
 the required draft or review checks. Unresolved actions and ambiguous removed
 history remain protected. Workspace action history and the computer's
@@ -231,14 +233,28 @@ the Act period, Activity destruction or a changed Session identity also
 prevents automatic continuation.
 Refresh Sessions and inspect action history and the reserved replacement before
 deciding what to do.
-Cancellation acknowledgement alone does not confirm replacement delivery. The
-composer reports the replacement dispatch separately and labels matching text as
-already submitted, with Send disabled for that text. Edits prepare a separate
-draft. Only exact replacement completion evidence can clear the submitted saved
-version; the current owner records dispatch, not replacement-turn completion,
-so a dispatched draft is retained and may be explicitly discarded. A vanished
-reservation is not completion proof. Dispatch and draft notices sit directly
-between the instruction editor and Send controls, separate from voice input.
+Cancellation acknowledgement alone does not confirm replacement delivery.
+
+After either **Send** or **Stop and send** is attempted with a reserved action,
+the exact submitted instruction is shown in a read-only **Submitted instruction**
+card in the composer, with its own state (for example, waiting in queue, sent
+to Agent, or unknown). The **Your next instruction** box is empty; typing there
+creates a separate unsent draft. The buttons are disabled for an empty box.
+New text can be sent when the earlier action evidence and Session allow it;
+**Stop and send** also needs a stoppable turn and no pending replacement.
+The composer explains a blocked Send or Stop and send beside the buttons.
+For an unknown, rejected, or unsuccessful send, **Put back in box** restores
+the saved text and selected context only into an empty box. It does not send
+anything or clear the card's outcome. **Discard submitted text** removes just
+that saved copy, not the next draft or action evidence.
+
+Only exact completion evidence clears a submitted copy automatically. For
+Stop and send this must be evidence for the separate replacement action, not
+the cancellation. The current owner records dispatch, not replacement-turn
+completion, so a sent replacement is retained until exact proof or explicit
+discard. A vanished reservation is not completion proof.
+Cards and the next instruction share the composer panel; voice input remains
+in its own section.
 Each ordinary waiting instruction has its own block with its text first,
 numbered status and **Manage** button. Paused entries explicitly say they are
 paused until **Continue queue**; the Stop and send replacement has its own
@@ -263,12 +279,14 @@ Edits save in the background. Screen-off encrypts any outstanding composer
 edits before clearing the editor; their ciphertext is saved before the next
 local-data load. Wait for saving to finish before leaving the app.
 A failed save keeps the last saved version
-and reports that the current edit was not saved. A completed native Send removes
-only the exact saved version submitted; later edits remain. Unknown outcomes
-retain the draft and its pending identity. If local cleanup fails, the phone
-reports it and checks again while authorized. You can also explicitly **Discard
-draft**. At most 128 drafts, 8 MiB per draft
-and 64 MiB total are retained; freeing space requires a discard.
+and reports that the current edit was not saved. Each submitted snapshot is
+stored separately under the same local draft key, alongside any next draft;
+both survive app restart and screen-off. Unknown outcomes retain the submitted
+copy and its pending identity. If local cleanup fails, the phone reports it
+and checks again while authorized. **Discard draft** removes the unsent
+instruction only. At most 128 saved records (including submitted copies),
+8 MiB per record and 64 MiB total are retained; sending needs room to retain the
+reviewed text before transmission, and freeing space requires a discard.
 
 Use **Add to draft** beside an authorized live or saved offline entry to freeze
 that entry and its source in the current draft. Later refreshes and removal of a
@@ -542,6 +560,16 @@ in `louiselm-qbr.9.9`.
   check that both are readable without another prompt and Send cannot dispatch.
   Record the exact APK/build and observations; the full phone-lock acceptance
   remains the separate physical Pixel round.
+- Submitted instruction card (`louiselm-bqree.2`): in the isolated QA app,
+  send reviewed text, then repeat with **Stop and send** and a held replacement.
+  Confirm the exact text is read-only in its card, the next box is empty, and
+  the card does not claim completion. Type a new instruction without sending:
+  confirm it is clearly unsent and check the reason for any disabled button.
+  Check TalkBack order, the waiting queue, screen-off/reopen and app restart.
+  For an uncertain or refused attempt, put the exact text back into an empty
+  box and confirm no action is created. Confirm exact completion or an explicit
+  discard clears only its own card, never a newer draft. Record the APK/build,
+  Session and action identities with the human-observed behavior.
 - Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the phone and
   open **Phone control** with two Sessions available. Confirm the Sessions are easy to find before
   **Session choices**, **Refresh** and, during an Act period, **Lock actions** are easy to reach,

@@ -231,7 +231,8 @@ class PhoneSendEndToEndTest {
                     drain()
                     controls().filterIsInstance<EditText>().single().setText(text)
                     drain()
-                    val accepted = setOf(R.string.phone_action_accepted, R.string.phone_action_dispatched, R.string.phone_action_completed)
+                    val accepted = setOf(R.string.phone_submission_accepted, R.string.phone_submission_sent, R.string.phone_submission_queued,
+                        R.string.phone_action_completed)
                         .map { activity.getString(it) }
                     assertTrue("recovered evidence must reach the Send UI", controls().filterIsInstance<TextView>().any {
                         it.text.toString() in accepted
@@ -272,9 +273,13 @@ class PhoneSendEndToEndTest {
                     val pending = requireNotNull(original)
                     val period = requireNotNull(activity.authority.actPeriod)
                     val deadline = SystemClock.elapsedRealtime() + period.remainingMs(SystemClock.elapsedRealtime())
-                    fun retainedInput() {
+                    fun retainedSubmission() {
                         val editor = controls().filterIsInstance<EditText>().single()
-                        assertEquals("uncertain Send retains editable text", text, editor.text.toString())
+                        assertEquals("the uncertain Send is no longer editable text", "", editor.text.toString())
+                        assertTrue(controls().filterIsInstance<TextView>().any {
+                            it.text == activity.getString(R.string.phone_submission_heading)
+                        })
+                        assertTrue(controls().filterIsInstance<TextView>().any { it !is EditText && it.text == text })
                         assertTrue(editor.isEnabled)
                         assertFalse("unknown outcome must block a repeat", button(R.string.phone_send).isEnabled)
                         assertEquals(pending, original)
@@ -284,7 +289,7 @@ class PhoneSendEndToEndTest {
                     drain()
                     fun authorizedReads() = authorizedHistoryReads[pending] ?: 0
                     assertTrue("authorized foreground read reaches the original operation", authorizedReads() > 0)
-                    retainedInput()
+                    retainedSubmission()
 
                     // Queue the next poll before pausing, but do not run its executor yet.
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
@@ -302,7 +307,7 @@ class PhoneSendEndToEndTest {
                     assertTrue("foreground read must receive owner evidence", authorizedReads() > authorizedBefore)
                     assertEquals("passive reads must not renew the working period", deadline,
                         SystemClock.elapsedRealtime() + period.remainingMs(SystemClock.elapsedRealtime()))
-                    retainedInput()
+                    retainedSubmission()
 
                     screen.pause()
                     shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(false)
@@ -321,7 +326,7 @@ class PhoneSendEndToEndTest {
                     drain()
                     assertTrue("phone unlock permits the original history read", historyReads > readsBefore)
                     assertTrue("phone unlock receives owner evidence", authorizedReads() > authorizedBefore)
-                    retainedInput()
+                    retainedSubmission()
 
                     screen.pause()
                     readsBefore = historyReads
@@ -336,12 +341,13 @@ class PhoneSendEndToEndTest {
                     drain()
                     assertTrue("read reopens silently after expiry", historyReads > readsBefore)
                     assertTrue("fresh read receives owner evidence", authorizedReads() > authorizedBefore)
-                    retainedInput()
+                    retainedSubmission()
                     reconnected = true
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
                     drain()
                     assertTrue("the foreground Activity must reconcile the original Send", reconciled)
-                    val accepted = setOf(R.string.phone_action_accepted, R.string.phone_action_dispatched, R.string.phone_action_completed)
+                    val accepted = setOf(R.string.phone_submission_accepted, R.string.phone_submission_sent, R.string.phone_submission_queued,
+                        R.string.phone_action_completed)
                         .map { activity.getString(it) }
                     assertTrue("recovered evidence must reach the current Send UI", controls().filterIsInstance<TextView>().any {
                         it.text.toString() in accepted

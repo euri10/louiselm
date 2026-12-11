@@ -1,13 +1,16 @@
 package dev.louiselm.capture
 
 import android.app.AlertDialog
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -46,6 +49,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private lateinit var draftContextView: LinearLayout
     private lateinit var sendInput: EditText
     private lateinit var sendButton: Button
+    private lateinit var submittedPanel: LinearLayout
     private lateinit var replacementStatus: TextView
     private lateinit var sendStatus: TextView
     var draftKey: PhoneLocalKey? = null
@@ -69,6 +73,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private val draftSources = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneOfflineSource>()
     private val draftContexts = mutableMapOf<Pair<String, PhoneControlTarget>, List<PhoneDraftSelection>>()
     private val savedDrafts = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneDraft>()
+    private val submissions = linkedMapOf<PhoneSubmittedDraft, PhoneDraft>()
+    private data class SubmittedViews(val status: TextView, val body: TextView, val putBack: Button, val discard: Button, val notice: TextView)
+    private val submittedViews = linkedMapOf<PhoneSubmittedDraft, SubmittedViews>()
     private val failedDraftCleanup = mutableSetOf<String>()
     private val dirtyDrafts = linkedMapOf<Pair<String, PhoneControlTarget>, PhoneDraft>()
     private val draftGeneration = AtomicLong()
@@ -111,6 +118,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     fun matchesSelectedDraft(snapshot: PhoneDraft): Boolean =
         draftSource == snapshot.source && matchesDraft(snapshot.source.receiver to snapshot.source.target, snapshot)
 
+    fun reviewedVersion(snapshot: PhoneDraft): PhoneDraft? =
+        savedDrafts[snapshot.source.receiver to snapshot.source.target]?.takeIf { it == snapshot }
+
     fun noteSendOutcome(message: Int) {
         sendNotice = message
     }
@@ -150,13 +160,18 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     fun presentDraftIds(): Set<String> =
         (savedDrafts.values.map { it.source } + draftSources.values).map(activity.draftStore::id).toSet()
 
+    fun submittedVersions(): Set<PhoneSubmittedDraft> = submissions.keys.toSet()
+
     fun savedDraftsForDigest(): List<PhoneDraft> = savedDrafts.values.toList()
 
     fun applySettlements(
         draftToken: Long, mutation: Long, local: PhoneLocalKey?,
         cleanup: Map<String, Boolean>, consumed: List<Pair<String, PhoneControlTarget>>,
+        settledSubmissions: Set<PhoneSubmittedDraft>,
     ) {
-        if (draftGeneration.get() == draftToken && draftMutation.get() == mutation && draftKey === local) {
+        if (draftGeneration.get() != draftToken || draftKey !== local) return
+        val removedSubmission = settledSubmissions.mapNotNull(submissions::remove).isNotEmpty()
+        if (draftMutation.get() == mutation) {
             for ((id, succeeded) in cleanup) {
                 if (succeeded) failedDraftCleanup.remove(id) else failedDraftCleanup.add(id)
             }
@@ -168,6 +183,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 if (draftReceiver == key.first && draftTarget == key.second) clearInput()
             }
         }
+        if (removedSubmission && activity.foreground && activity.deviceUsable()) refreshDraftRows()
     }
 
     fun closeDraftList() {
@@ -213,6 +229,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         add(TextView(activity).apply {
             setText(R.string.phone_composer_heading)
             textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            isAccessibilityHeading = true
+        })
+        submittedPanel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        add(submittedPanel)
+        add(TextView(activity).apply {
+            setText(R.string.phone_send_hint)
             setTypeface(typeface, Typeface.BOLD)
             isAccessibilityHeading = true
         })
@@ -267,8 +290,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     draftSource?.let { draftSources[key] = it }
                     queueDraftSave(key)
                 }
-                if (sendNotice == R.string.phone_send_invalid && sendDigest() != null) sendNotice = null
-                if (sendNotice == R.string.phone_draft_limit && !s.isNullOrEmpty()) sendNotice = null
+                sendNotice = when (sendNotice) {
+                    R.string.phone_send_invalid -> sendNotice.takeIf { sendDigest() == null }
+                    R.string.phone_draft_limit -> sendNotice.takeIf { s.isNullOrEmpty() }
+                    else -> null
+                }
                 activity.render()
             }
         })
@@ -292,6 +318,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftDestinationButton.isEnabled = !activity.busy && saved && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null
         renderDraftContext()
         val related = relatedPendingActions()
+        renderSubmittedCards(showComposer && draftAvailable, related, currentDraftKey)
         val sends = related.filter { it.action == 3 }
         val acceptedStates = setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
         val resolvedStates = acceptedStates + setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REMOVED)
@@ -312,7 +339,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val reservation = sessionScreen.sessionPage?.queue?.replacement
         val uncertainReplacement = replacement in selectedReplacements && reservation?.status == "uncertain" &&
             reservation.phoneOperationId != null && reservation.phoneOperationId == record?.replacement?.originalOperationId
-        val replacementMessage = when (replacement?.action) {
+        // Once a submitted version has its own card, its state belongs there,
+        // not to the next editable instruction.
+        val replacementMessage = if (replacement?.draft in submissions) null else when (replacement?.action) {
             10 -> when (record?.state) {
                 PhoneActionState.COMPLETED -> R.string.phone_replacement_cancel_acknowledged
                 PhoneActionState.ACCEPTED -> R.string.phone_replacement_cancel_pending
@@ -330,8 +359,17 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             }
             else -> null
         }
-        replacementStatus.visibility = if (showComposer && replacementMessage != null) View.VISIBLE else View.GONE
-        if (replacementMessage != null) replacementStatus.setText(replacementMessage) else replacementStatus.text = ""
+        val earlierSends = sends.filter { it.draft !in submissions }
+        val earlierMessage = replacementMessage ?: when {
+            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_action_completed
+            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.DISPATCHED } -> R.string.phone_submission_sent
+            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.QUEUED } -> R.string.phone_submission_queued
+            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REMOVED } -> R.string.phone_submission_removed
+            earlierSends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_submission_accepted
+            else -> null
+        }
+        replacementStatus.visibility = if (showComposer && earlierMessage != null) View.VISIBLE else View.GONE
+        if (earlierMessage != null) replacementStatus.setText(earlierMessage) else replacementStatus.text = ""
 
         val original = replacement?.let { selected ->
             if (selected.action == 10) selected else replacements.firstOrNull {
@@ -348,6 +386,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val onlineReceiver = authority.period?.grant?.receiverIdentity
         val wrongTarget = draftTarget != null && destinationDraft != draftSource &&
             (draftTarget != sessionScreen.target || (onlineReceiver != null && draftReceiver != onlineReceiver))
+        val liveTarget = runReview.linkedRunSession == null && sessionScreen.target != null &&
+            sessionScreen.sessionPage?.status in setOf("ready", "admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling") &&
+            !offline.showingOffline && !actionHistory.showingActionHistory && !showingDrafts
+        val duplicate = acceptedDraft || draftMatchesReplacement == true
+        val sourceId = draftSource?.let { activity.draftStore.id(it) }
+        val orphan = submissions.keys.any { reference -> reference.id == sourceId &&
+            related.none { it.draft == reference } }
         sendStatus.text = activity.getString(when {
             !draftAvailable -> if (localData.loadingLocalData) R.string.phone_draft_loading else R.string.phone_draft_unavailable
             sendNotice == R.string.phone_draft_limit -> R.string.phone_draft_limit
@@ -359,32 +404,179 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             reviewNeeded -> R.string.phone_send_review
             unresolved && related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REJECTED } -> R.string.phone_send_rejected
             unresolved && related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.DETAILS_REMOVED } -> R.string.phone_action_removed
-            unresolved -> sendNotice ?: R.string.phone_send_unknown
-            draftMatchesReplacement == true -> R.string.phone_replacement_matching_draft
-            draftMatchesReplacement == false && !acceptedDraft && sendInput.text.isNotEmpty() -> R.string.phone_replacement_new_draft
-            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_action_completed
-            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.DISPATCHED } -> R.string.phone_action_dispatched
-            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.QUEUED } -> R.string.phone_action_queued
-            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REMOVED } -> R.string.phone_queue_entry_removed
-            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_action_accepted
-            related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT } -> R.string.phone_send_fenced
-            sendNotice in setOf(R.string.phone_send_pending, R.string.phone_send_unknown, R.string.phone_send_unsupported) -> R.string.phone_send_ready
-            else -> sendNotice ?: if (saved) R.string.phone_draft_saved else R.string.phone_send_ready
+            unresolved || orphan -> if (sendNotice == R.string.phone_send_unsupported) R.string.phone_send_unsupported else R.string.phone_send_unknown
+            sendInput.text.isEmpty() -> R.string.phone_send_empty
+            duplicate -> R.string.phone_send_duplicate
+            !unlocked || !liveTarget -> R.string.phone_send_live_required
+            activity.busy || !reconciliation.reconciliationLoaded -> R.string.phone_send_wait
+            sendNotice in setOf(R.string.phone_send_pending, R.string.phone_send_unknown, R.string.phone_send_unsupported) -> R.string.phone_next_draft_saved
+            else -> sendNotice ?: if (saved) R.string.phone_next_draft_saved else R.string.phone_send_ready
         })
         sendButton.isEnabled = saved && unlocked && draftAvailable &&
             !showingDrafts && !activity.busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
-            reconciliation.reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
-            draftMatchesReplacement != true &&
-            !settingControls.settingBlocked() &&
-            runReview.linkedRunSession == null && sendInput.text.isNotEmpty() &&
-            sessionScreen.sessionPage?.status in setOf("ready", "admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling") &&
-            sessionScreen.target != null && !offline.showingOffline && !actionHistory.showingActionHistory
+            reconciliation.reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !duplicate && !orphan &&
+            !settingControls.settingBlocked() && liveTarget && sendInput.text.isNotEmpty()
         return showComposer
     }
 
     fun renderDraftTool(draftAvailable: Boolean) {
         draftListButton.visibility = if (draftAvailable) View.VISIBLE else View.GONE
         draftListButton.isEnabled = !activity.busy
+    }
+
+    private data class SubmissionPresentation(val message: Int, val putBack: Boolean = false)
+
+    private fun submissionPresentation(reference: PhoneSubmittedDraft, related: List<PendingPhoneAction>): SubmissionPresentation {
+        val actions = related.filter { it.draft == reference }
+        val original = actions.firstOrNull { it.action == 10 }
+        val dispatch = actions.firstOrNull {
+            it.action == 11 && original != null && it.receiverIdentity == original.receiverIdentity &&
+                it.controllerId == original.controllerId && it.subjectId == original.subjectId && it.periodId == original.periodId &&
+                reconciliation.evidence[it.operationId]?.replacement?.originalOperationId.let { link ->
+                    link == null || link == original.operationId
+                }
+        }
+        val action = dispatch ?: original ?: actions.firstOrNull { it.action == 3 }
+        val record = action?.let { reconciliation.evidence[it.operationId] }
+        val reservation = sessionScreen.sessionPage?.queue?.replacement?.takeIf {
+            original != null && it.phoneOperationId == original.operationId &&
+                sessionScreen.target == PhoneControlTarget(original.controllerId, original.subjectId) &&
+                authority.period?.grant?.receiverIdentity == original.receiverIdentity
+        }
+        fun status(message: Int, restore: Boolean = false) = SubmissionPresentation(message, restore)
+        return when (record?.state) {
+            PhoneActionState.COMPLETED -> if (action?.action != 10) status(R.string.phone_submission_completed)
+                else when (reservation?.status) {
+                    "unsent" -> status(R.string.phone_submission_not_sent, true)
+                    "acknowledged" -> status(R.string.phone_submission_stopped, stopControls.replacementOperationId != original?.operationId)
+                    else -> status(R.string.phone_submission_unknown, true)
+                }
+            PhoneActionState.ACCEPTED -> if (action?.action == 10) {
+                if (reservation?.status == "unsent") status(R.string.phone_submission_not_sent, true)
+                else if (reservation?.status == "uncertain" || stopControls.replacementOperationId != original?.operationId)
+                    status(R.string.phone_submission_unknown, true)
+                else status(R.string.phone_submission_stopping)
+            } else status(R.string.phone_submission_accepted)
+            PhoneActionState.QUEUED -> status(R.string.phone_submission_queued)
+            PhoneActionState.DISPATCHED -> if (reservation?.status == "uncertain") status(R.string.phone_submission_sent_unknown, true)
+                else status(R.string.phone_submission_sent)
+            PhoneActionState.REMOVED -> status(R.string.phone_submission_removed, true)
+            PhoneActionState.REJECTED -> status(R.string.phone_submission_rejected, true)
+            PhoneActionState.FENCED_NO_EFFECT -> status(R.string.phone_submission_fenced, true)
+            PhoneActionState.DETAILS_REMOVED -> status(R.string.phone_submission_history_missing, true)
+            else -> if (record?.dispatchedEvidence?.isNotEmpty() == true) status(R.string.phone_submission_sent_unknown, true)
+                else status(R.string.phone_submission_unknown, true)
+        }
+    }
+
+    private fun clearSubmittedViews() {
+        submittedViews.values.forEach { it.body.text = "" }
+        submittedViews.clear()
+        submittedPanel.removeAllViews()
+    }
+
+    private fun renderSubmittedCards(show: Boolean, related: List<PendingPhoneAction>, key: Pair<String, PhoneControlTarget>?) {
+        val visible = if (show) submissions.filterValues { it.source.receiver to it.source.target == key } else emptyMap()
+        val spacing = (8 * activity.resources.displayMetrics.density).toInt()
+        if (submittedViews.keys.toList() != visible.keys.toList()) {
+            clearSubmittedViews()
+            for ((reference, draft) in visible) {
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(spacing, spacing, spacing, spacing)
+                    background = GradientDrawable().apply {
+                        cornerRadius = spacing.toFloat()
+                        setColor(Color.TRANSPARENT)
+                        setStroke(maxOf(1, spacing / 8), TextView(activity).currentTextColor)
+                    }
+                }
+                submittedPanel.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = spacing })
+                card.addView(TextView(activity).apply {
+                    setText(R.string.phone_submission_heading)
+                    setTypeface(typeface, Typeface.BOLD)
+                    isAccessibilityHeading = true
+                })
+                val status = TextView(activity).apply {
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                }
+                card.addView(status)
+                val body = TextView(activity).apply {
+                    text = requireNotNull(draft.submitted).text
+                    isSaveEnabled = false
+                    setTextIsSelectable(true)
+                }
+                card.addView(body)
+                val putBack = Button(activity).apply {
+                    setText(R.string.phone_submission_put_back)
+                    isAllCaps = false
+                    minHeight = (48 * activity.resources.displayMetrics.density).toInt()
+                    setOnClickListener { putBackInBox(reference) }
+                }
+                card.addView(putBack)
+                val notice = TextView(activity).apply { setText(R.string.phone_submission_box_not_empty) }
+                card.addView(notice)
+                val discard = Button(activity).apply {
+                    setText(R.string.phone_submission_discard)
+                    isAllCaps = false
+                    minHeight = (48 * activity.resources.displayMetrics.density).toInt()
+                    setOnClickListener { confirmDiscardSubmission(reference) }
+                }
+                card.addView(discard)
+                submittedViews[reference] = SubmittedViews(status, body, putBack, discard, notice)
+            }
+        }
+        val empty = sendInput.text.isEmpty() && draftContexts[key].orEmpty().isEmpty()
+        for ((reference, views) in submittedViews) {
+            val state = submissionPresentation(reference, related)
+            val message = activity.getString(state.message)
+            if (views.status.text.toString() != message) views.status.text = message
+            views.putBack.visibility = if (state.putBack) View.VISIBLE else View.GONE
+            views.putBack.isEnabled = state.putBack && empty && sendInput.isEnabled && !activity.busy && writesSettled
+            views.notice.visibility = if (state.putBack && !empty) View.VISIBLE else View.GONE
+            views.discard.isEnabled = !activity.busy && writesSettled
+        }
+    }
+
+    private fun putBackInBox(reference: PhoneSubmittedDraft) {
+        val draft = submissions[reference] ?: return
+        val key = draft.source.receiver to draft.source.target
+        if (!activity.foreground || !activity.deviceUsable() || !sendInput.isEnabled || activity.busy || !writesSettled ||
+            key != (draftReceiver to draftTarget) || sendInput.text.isNotEmpty() || draftContexts[key].orEmpty().isNotEmpty() ||
+            !submissionPresentation(reference, relatedPendingActions()).putBack) return
+        // Copy locally, preserving the original outcome and any pending action identity.
+        draftSources[key] = draft.source
+        drafts[key] = draft.text
+        draftContexts[key] = draft.context
+        changingDraft = true
+        sendInput.setText(draft.text)
+        changingDraft = false
+        queueDraftSave(key)
+        activity.render()
+    }
+
+    private fun confirmDiscardSubmission(reference: PhoneSubmittedDraft) {
+        val local = draftKey ?: return
+        if (reference !in submissions || activity.busy || !writesSettled) return
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_submission_discard)
+            .setMessage(R.string.phone_submission_discard_warning)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.phone_submission_discard) { _, _ ->
+                authority.task({ mayContinue -> offlineResult {
+                    val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                    if (!activity.draftStore.discardSubmission(reference, secret) { mayContinue() && local.isAvailable() })
+                        return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    PhoneControlResult.Value(Unit)
+                } }, { if (activity.foreground) activity.render(R.string.phone_draft_save_failed) }) { _, _ ->
+                    activity.busy = false
+                    if (draftKey !== local || !local.isAvailable()) return@task
+                    submissions.remove(reference)
+                    refreshDraftRows()
+                    activity.render()
+                    reconciliation.scheduleReconciliation(0)
+                }
+            }.create()
+        activity.showReview(dialog)
     }
 
     fun installDrafts(data: LocalDraftData) {
@@ -401,6 +593,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             draftContexts[key] = draft.context
             savedDrafts[key] = draft
         }
+        submissions.clear()
+        submissions.putAll(data.listing.submissions)
         draftsReady = true
         draftsDamaged = data.listing.damaged.isNotEmpty()
         draftTarget = null
@@ -537,7 +731,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         if (!activity.foreground || !activity.deviceUsable() || !draftsReady) return
         forgetUnlockPosition()
         showDrafts()
-        val source = position.identity?.let(draftSources::get)
+        val source = position.identity?.let { draftSources[it] ?: submissions.values.firstOrNull { draft ->
+            draft.source.receiver to draft.source.target == it
+        }?.source }
         if (source != null) {
             selectedDraft = source
             activity.conversation.removeAllViews()
@@ -557,10 +753,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         selectedDraft = null
         activity.conversation.removeAllViews()
         activity.conversation.visibility = View.VISIBLE
-        if (drafts.isEmpty() && activity.textDrafts.isEmpty) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_empty) })
+        if (drafts.isEmpty() && submissions.isEmpty() && activity.textDrafts.isEmpty) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_empty) })
         if (draftsDamaged) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_damaged) })
-        for ((key, _) in drafts) {
-            val source = draftSources[key] ?: continue
+        val sources = draftSources + submissions.values.associate { it.source.receiver to it.source.target to it.source }
+        for (source in sources.values) {
             activity.conversation.addView(Button(activity).apply {
                 text = activity.getString(R.string.phone_draft_row, source.name, source.agent, source.project,
                     source.receiver, source.target.controllerId, source.target.subjectId)
@@ -720,6 +916,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         dirtyDrafts.clear()
         drafts.clear()
         savedDrafts.clear()
+        submissions.clear()
+        clearSubmittedViews()
         failedDraftCleanup.clear()
         draftSources.clear()
         draftContexts.clear()
@@ -810,6 +1008,76 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
     }
 
+    /**
+     * Called on the shared executor only after Act proof. Save a separate immutable
+     * version before the client can reserve/transmit; never make a new action here.
+     * A local refusal before reservation keeps the original editor.
+     */
+    fun submitReviewed(
+        snapshot: PhoneDraft, text: String, local: PhoneLocalKey, mutation: Long, permitted: () -> Boolean,
+        submit: (PhoneSubmittedDraft) -> PhoneControlResult<PhoneActionAttempt>,
+    ): PhoneControlResult<PhoneActionAttempt> {
+        // If the action journal is unavailable at preflight, don't move the
+        // editor or try to send. This read needs no new action identity.
+        val tracked = try {
+            activity.pendingActionsStore.pendingForAdmission()
+        } catch (_: PendingPhoneActionStoreException) {
+            return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        }
+        val prepared = offlineResult {
+            val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val retained = activity.draftStore.retainSubmission(snapshot, text, secret) {
+                permitted() && local.isAvailable() && draftMutation.get() == mutation
+            } ?: return@offlineResult PhoneControlResult.Failure(
+                if (draftMutation.get() != mutation) PhoneControlOutcome.STALE_SUBJECT else PhoneControlOutcome.UNAVAILABLE,
+            )
+            PhoneControlResult.Value(retained)
+        }
+        if (prepared !is PhoneControlResult.Value) return prepared as PhoneControlResult.Failure
+        val retained = prepared.value
+        val reference = requireNotNull(activity.draftStore.submittedReference(retained))
+        // A reference represents one authored submission, including the two
+        // linked replacement actions. Do not reuse a previously tracked version.
+        val result = if (tracked.any { it.draft == reference }) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+            else submit(reference)
+        // A failed response is not proof that nothing was reserved. A damaged
+        // journal also cannot justify dropping the prepared text.
+        val reserved = result is PhoneControlResult.Value || try {
+            activity.pendingActionsStore.pendingForAdmission().any { it.draft == reference }
+        } catch (_: PendingPhoneActionStoreException) {
+            true
+        }
+        val separated = offlineResult {
+            val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            val finished = if (reserved) activity.draftStore.separateSubmission(reference, secret, local::isAvailable)
+                else activity.draftStore.abandonSubmission(reference, secret, local::isAvailable)
+            PhoneControlResult.Value(finished)
+        }
+        if (reserved || separated !is PhoneControlResult.Value || !separated.value) {
+            activity.runOnUiThread {
+                if (activity.isDestroyed || activity.isFinishing || draftKey !== local || !local.isAvailable() || !activity.deviceUsable())
+                    return@runOnUiThread
+                submissions[reference] = retained
+                val key = snapshot.source.receiver to snapshot.source.target
+                // A newer save (even with equal text), dirty edit or queued write
+                // belongs to the next instruction, not this submitted version.
+                if (savedDrafts[key] === snapshot) {
+                    savedDrafts.remove(key)
+                    if (matchesDraft(key, snapshot) && key !in dirtyDrafts &&
+                        pendingDraftSave?.get()?.source != snapshot.source) {
+                        drafts.remove(key)
+                        draftSources.remove(key)
+                        draftContexts.remove(key)
+                        if (draftReceiver == key.first && draftTarget == key.second) clearInput()
+                    }
+                }
+                draftMutation.incrementAndGet()
+                if (activity.foreground) activity.render()
+            }
+        }
+        return result
+    }
+
     private fun sendPrompt() {
         if (runReview.linkedRunSession != null) return
         if (!sendButton.isEnabled) return
@@ -843,18 +1111,18 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
 
     private fun submitDraft(current: PhoneControlPeriod, requested: PhoneControlTarget, revision: Long, snapshot: PhoneDraft, text: String) {
         val local = draftKey ?: return
-        val source = snapshot.source
+        val saved = reviewedVersion(snapshot) ?: return
+        val mutation = mutationEpoch
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: return
         authority.actTask({ act, maySend ->
-            offlineResult {
-                val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                val draftRevision = activity.draftStore.revision(snapshot, secret) ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                val submitted = PhoneSubmittedDraft(activity.draftStore.id(source), draftRevision)
-                activity.client.sendPrompt(act, requested, revision, text, activity.pendingActionsStore, SystemClock.elapsedRealtime(), submitted) {
-                    activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
-                        local.isAvailable()
-                }
+            val permitted = {
+                activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
+                    local.isAvailable()
+            }
+            submitReviewed(saved, text, local, mutation, permitted) { submitted ->
+                activity.client.sendPrompt(act, requested, revision, text, activity.pendingActionsStore,
+                    SystemClock.elapsedRealtime(), submitted, permitted)
             }
         }, { outcome ->
             if (!activity.foreground) return@actTask
@@ -864,7 +1132,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 activity.showFailure(outcome)
                 return@actTask
             }
-            sendNotice = if (outcome == PhoneControlOutcome.UNSUPPORTED) R.string.phone_unsupported else R.string.phone_send_unavailable
+            sendNotice = when (outcome) {
+                PhoneControlOutcome.UNSUPPORTED -> R.string.phone_unsupported
+                PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_send_review_changed
+                else -> R.string.phone_send_unavailable
+            }
             if (authority.actPeriod?.sendSupported != true) {
                 reconciliation.reconciliationLoaded = true
                 activity.render()
@@ -875,7 +1147,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
-            reconciliation.rememberPending(attempt.pending)
+            reconciliation.rememberAttempt(attempt)
             sendNotice = when (attempt.outcome) {
                 PhoneControlOutcome.UNSUPPORTED -> R.string.phone_send_unsupported
                 null -> R.string.phone_send_pending

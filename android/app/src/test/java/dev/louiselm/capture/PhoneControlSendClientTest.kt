@@ -65,13 +65,18 @@ class PhoneControlSendClientTest {
             assertTrue(Signature.getInstance("SHA256withECDSA").run {
                 initVerify(working.public); update(request.transcript()); verify(phoneControlHex(wire.getString("signature")))
             })
+            if (action == 11) throw IOException("fixture transport lost after reservation")
             PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
         }
         val first = client.stopAndSend(period, target, 7, turn, "reviewed text", store, 100, submitted) { true }
         assertTrue(first is PhoneControlResult.Value)
         val firstId = (first as PhoneControlResult.Value).value.pending.operationId
         original = firstId
-        assertTrue(client.dispatchReplacement(period, target, 7, turn, entry, firstId, store, 100, submitted) { true } is PhoneControlResult.Value)
+        val dispatch = client.dispatchReplacement(period, target, 7, turn, entry, firstId, store, 100, submitted) { true }
+        assertTrue(dispatch is PhoneControlResult.Value)
+        val attempted = (dispatch as PhoneControlResult.Value).value
+        assertEquals(PhoneControlOutcome.UNAVAILABLE, attempted.outcome)
+        assertEquals(store.pending().single { it.action == 11 }, attempted.pending)
         assertEquals(listOf(10, 11), actions)
         period.lock()
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED),

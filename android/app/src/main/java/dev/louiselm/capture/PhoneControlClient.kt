@@ -723,33 +723,39 @@ internal class PhoneControlClient(
             request.subjectId, request.action, request.payloadHash, request.grantId, request.grantRevision,
             request.periodId, request.expectedRevision, draft, textDrafts.toList())
         val attempt = PhoneActionAttempt(pending, PhoneControlOutcome.UNAVAILABLE)
-        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return PhoneControlResult.Value(attempt)
-        val currentConfig = pairingStore.load() ?: return PhoneControlResult.Value(attempt)
-        if (currentGrant(currentConfig) != period.grant) return PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
-        val reply = transport(currentConfig, "request", message("request").put("request", request.json(signature))) {
-            maySend() && period.isActive(SystemClock.elapsedRealtime())
+        // Once the identity is durable, even a thrown transport/local error
+        // belongs to that attempt. A bare Failure is only a pre-transport refusal.
+        val observed = guarded<PhoneActionAttempt> {
+            if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded PhoneControlResult.Value(attempt)
+            val currentConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Value(attempt)
+            if (currentGrant(currentConfig) != period.grant) return@guarded PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
+            val reply = transport(currentConfig, "request", message("request").put("request", request.json(signature))) {
+                maySend() && period.isActive(SystemClock.elapsedRealtime())
+            }
+            if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded PhoneControlResult.Value(attempt)
+            val finalConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Value(attempt)
+            if (currentGrant(finalConfig) != period.grant) return@guarded PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
+            if (reply is PhoneControlReply.Failure) {
+                val outcome = refusal(reply).outcome
+                return@guarded PhoneControlResult.Value(PhoneActionAttempt(pending, outcome))
+            }
+            val record = (reply as? PhoneControlReply.ActionHistory)?.record
+            if (reply !is PhoneControlReply.ActionHistory || reply.requestId != operationId || record == null ||
+                record.operationId != operationId || record.receiverIdentity != request.receiverIdentity ||
+                record.controllerId != request.controllerId || record.subjectId != request.subjectId ||
+                record.action != action || record.payloadHash != request.payloadHash || record.grantId != request.grantId ||
+                record.grantRevision != request.grantRevision || record.periodId != request.periodId ||
+                record.expectedRevision != request.expectedRevision) {
+                return@guarded PhoneControlResult.Value(attempt)
+            }
+            if (request.interaction && record.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED,
+                    PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) {
+                period.confirmInteraction(SystemClock.elapsedRealtime(), nowMs)
+            }
+            PhoneControlResult.Value(PhoneActionAttempt(pending, null, record))
         }
-        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return PhoneControlResult.Value(attempt)
-        val finalConfig = pairingStore.load() ?: return PhoneControlResult.Value(attempt)
-        if (currentGrant(finalConfig) != period.grant) return PhoneControlResult.Value(attempt.copy(outcome = PhoneControlOutcome.REVOKED))
-        if (reply is PhoneControlReply.Failure) {
-            val outcome = refusal(reply).outcome
-            return PhoneControlResult.Value(PhoneActionAttempt(pending, outcome))
-        }
-        val record = (reply as? PhoneControlReply.ActionHistory)?.record
-        if (reply !is PhoneControlReply.ActionHistory || reply.requestId != operationId || record == null ||
-            record.operationId != operationId || record.receiverIdentity != request.receiverIdentity ||
-            record.controllerId != request.controllerId || record.subjectId != request.subjectId ||
-            record.action != action || record.payloadHash != request.payloadHash || record.grantId != request.grantId ||
-            record.grantRevision != request.grantRevision || record.periodId != request.periodId ||
-            record.expectedRevision != request.expectedRevision) {
-            return PhoneControlResult.Value(attempt)
-        }
-        if (request.interaction && record.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED,
-                PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) {
-            period.confirmInteraction(SystemClock.elapsedRealtime(), nowMs)
-        }
-        return PhoneControlResult.Value(PhoneActionAttempt(pending, null, record))
+        return if (observed is PhoneControlResult.Failure)
+            PhoneControlResult.Value(attempt.copy(outcome = observed.outcome)) else observed
     }
 
     /** Inspect the original operation under current read authority without renewing the period. */

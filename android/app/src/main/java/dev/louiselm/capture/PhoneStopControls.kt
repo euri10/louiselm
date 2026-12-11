@@ -29,6 +29,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
     private val voice get() = activity.voice
 
     private lateinit var stopAndSendButton: Button
+    private lateinit var stopAndSendStatus: TextView
     private var stopCard: PhoneStopCard? = null
     private var replacementFlight: PhoneReplacementFlight? = null
 
@@ -44,6 +45,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
 
     fun hideStopAndSend() {
         stopAndSendButton.visibility = View.GONE
+        stopAndSendStatus.visibility = View.GONE
     }
 
     fun addStopAndSend(add: (View) -> Unit) {
@@ -52,6 +54,8 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             setOnClickListener { reviewStopAndSend() }
         }
         add(stopAndSendButton)
+        stopAndSendStatus = TextView(activity).apply { visibility = View.GONE }
+        add(stopAndSendStatus)
     }
 
     fun addStopCard(page: PhoneControlReply.SessionPage) {
@@ -114,9 +118,18 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
 
     fun updateStopAndSendControl() {
         val card = stopCard
-        stopAndSendButton.visibility = if (composer.sendVisible && card != null) View.VISIBLE else View.GONE
-        stopAndSendButton.isEnabled = card != null && stopAvailable(card) && composer.sendEnabled &&
-            replacementFlight == null && sessionScreen.sessionPage?.queue?.replacement == null && sessionScreen.sessionPage?.queue?.uncertain != true
+        val visible = composer.sendVisible && card != null
+        stopAndSendButton.visibility = if (visible) View.VISIBLE else View.GONE
+        val replacementPending = replacementFlight != null || sessionScreen.sessionPage?.queue?.replacement != null
+        val uncertain = sessionScreen.sessionPage?.queue?.uncertain == true
+        stopAndSendButton.isEnabled = card != null && stopAvailable(card) && composer.sendEnabled && !replacementPending && !uncertain
+        val reason = if (visible && composer.sendEnabled && !stopAndSendButton.isEnabled) when {
+            replacementPending -> R.string.phone_stop_and_send_pending
+            uncertain -> R.string.phone_stop_and_send_uncertain
+            else -> R.string.phone_stop_and_send_unavailable
+        } else null
+        stopAndSendStatus.visibility = if (reason != null) View.VISIBLE else View.GONE
+        stopAndSendStatus.text = reason?.let(activity::getString).orEmpty()
     }
 
     private fun reviewStopAndSend() {
@@ -148,6 +161,8 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
     private fun submitStopAndSend(current: PhoneControlPeriod, card: PhoneStopCard, snapshot: PhoneDraft, text: String) {
         if (authority.period !== current || !stopAvailable(card) || !stopAndSendButton.isEnabled) return
         val local = composer.draftKey ?: return
+        val saved = composer.reviewedVersion(snapshot) ?: return
+        val mutation = composer.mutationEpoch
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: return
         // A transient pause may delay the reply; retaining its identity is not dispatch authority.
@@ -171,16 +186,13 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             return true
         }
         authority.actTask({ act, maySend ->
-            offlineResult {
-                val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-                val revision = activity.draftStore.revision(snapshot, secret)
-                    ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.STALE_SUBJECT)
-                val submitted = PhoneSubmittedDraft(activity.draftStore.id(snapshot.source), revision)
+            val permitted = {
+                activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
+                    local.isAvailable()
+            }
+            composer.submitReviewed(saved, text, local, mutation, permitted) { submitted ->
                 activity.client.stopAndSend(act, card.target, card.revision, card.turnId, text, activity.pendingActionsStore,
-                    SystemClock.elapsedRealtime(), submitted) {
-                    activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
-                        local.isAvailable()
-                }
+                    SystemClock.elapsedRealtime(), submitted, permitted)
             }
         }, { outcome ->
             if (!activity.foreground) return@actTask

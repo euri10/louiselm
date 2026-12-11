@@ -8,6 +8,7 @@ private data class PhoneReconciliation(
     val nextAfter: String?,
     val failure: PhoneControlOutcome?,
     val consumed: List<Pair<String, PhoneControlTarget>>,
+    val settledSubmissions: Set<PhoneSubmittedDraft>,
     val cleanup: Map<String, Boolean>,
     val textSettlements: Map<String, PhoneDraftSettlement?>,
 )
@@ -113,6 +114,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
         val inspectDrafts = local != null && composer.canInspectDrafts
         val eligible = if (inspectDrafts) composer.eligibleSubmittedDrafts() else emptyMap()
         val presentDraftIds = if (inspectDrafts) composer.presentDraftIds() else emptySet()
+        val submissions = if (inspectDrafts) composer.submittedVersions() else emptySet()
         val savedWork = if (inspectDrafts) composer.savedDraftsForDigest() else emptyList()
         val textVersions = activity.textDrafts.settlementVersions()
         activity.networkExecutor.execute {
@@ -148,6 +150,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 }
             }
             val consumed = mutableListOf<Pair<String, PhoneControlTarget>>()
+            val settledSubmissions = mutableSetOf<PhoneSubmittedDraft>()
             val cleanup = mutableMapOf<String, Boolean>()
             val resolved = mutableListOf<Pair<PendingPhoneAction, PhoneActionRecord>>()
             val textSettlements = mutableMapOf<String, PhoneDraftSettlement?>()
@@ -169,7 +172,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
                     val submitted = action.draft ?: continue
                     val key = eligible[submitted.id]
-                    if (key == null && submitted.id in presentDraftIds) continue
+                    if (submitted !in submissions && key == null && submitted.id in presentDraftIds) continue
                     val result = offlineResult {
                         val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                         PhoneControlResult.Value(activity.draftStore.settle(submitted, secret) {
@@ -179,14 +182,17 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     }
                     when (result) {
                         is PhoneControlResult.Value -> {
-                            cleanup[submitted.id] = true
-                            if (result.value in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING)) {
+                            cleanup[submitted.id] = result.value != PhoneDraftSettlement.CANCELLED
+                            if (result.value == PhoneDraftSettlement.SUBMISSION_CONSUMED ||
+                                submitted in submissions && result.value != PhoneDraftSettlement.CANCELLED) {
+                                settledSubmissions.add(submitted)
+                            } else if (result.value in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING)) {
                                 if (key != null) consumed.add(key)
                             }
                             // Keep the latest confirmation for the composer. Older confirmed
                             // Sends can be retired once no saved draft matches them; for a
                             // replacement the dispatch payload is not the text digest.
-                            if (result.value in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING, PhoneDraftSettlement.DIFFERENT) &&
+                            if (result.value != PhoneDraftSettlement.CANCELLED &&
                                 (action.action == 11 || action.payloadHash !in savedDigests) &&
                                 newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
                                     (other.action == 3 || action.action == 11 && other.action == 11) &&
@@ -227,9 +233,21 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 }
             }
             if (failure == null) {
+                // Fenced/removed evidence still describes a retained card. Review
+                // permits a new explicit Send but must not hide that prior outcome.
+                fun retainsSubmission(action: PendingPhoneAction): Boolean {
+                    val submitted = action.draft ?: return false
+                    if (submitted in settledSubmissions) return false
+                    if (!inspectDrafts || submitted in submissions) return true
+                    val result = offlineResult {
+                        val secret = local?.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                        PhoneControlResult.Value(activity.draftStore.hasSubmission(submitted, secret))
+                    }
+                    return result !is PhoneControlResult.Value || result.value
+                }
                 for (action in pending.orEmpty()) {
                     val record = prior[action.operationId] ?: continue
-                    if (action.operationId in reviewed && record.state == PhoneActionState.FENCED_NO_EFFECT) {
+                    if (action.operationId in reviewed && record.state == PhoneActionState.FENCED_NO_EFFECT && !retainsSubmission(action)) {
                         resolved.add(action to record)
                     }
                 }
@@ -237,7 +255,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 for (record in records) {
                     if (record.state == PhoneActionState.REMOVED) {
                         val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
-                        if (action.action == 3 && newerOutcome(action, record, PhoneActionState.REMOVED) { other ->
+                        if (action.action == 3 && !retainsSubmission(action) && newerOutcome(action, record, PhoneActionState.REMOVED) { other ->
                                 other.action == 3 && other.receiverIdentity == action.receiverIdentity
                             }) resolved.add(action to record)
                         continue
@@ -245,6 +263,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     if (record.state != PhoneActionState.COMPLETED || record.completedEvidence.isEmpty()) continue
                     val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
                     if (action.draft != null && action.action != 10) continue
+                    if (action.action == 10 && retainsSubmission(action)) continue
                     if (action.textDrafts.isNotEmpty() && action.operationId !in settledTextActions) continue
                     val actionTarget = PhoneControlTarget(action.controllerId, action.subjectId)
                     val page = if (selectedTarget == actionTarget) viewedPage else if (action.action in 4..11 && mayContinue()) {
@@ -303,11 +322,13 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
             } catch (_: PendingPhoneActionStoreException) {
                 null
             }
-            val result = PhoneReconciliation(remaining, records, selected.lastOrNull()?.operationId, failure, consumed, cleanup, textSettlements)
+            val result = PhoneReconciliation(remaining, records, selected.lastOrNull()?.operationId, failure, consumed,
+                settledSubmissions, cleanup, textSettlements)
             activity.runOnUiThread {
                 // Local settlement is independent of a later read generation. It can clear only
                 // a still-current local editor version, even when this online UI result is stale.
                 activity.textDrafts.applySettlements(local, textVersions, result.textSettlements)
+                composer.applySettlements(draftToken, mutation, local, result.cleanup, result.consumed, result.settledSubmissions)
                 if (!activity.foreground || !activity.active(token) || authority.period !== current || pairing.binding() != binding ||
                     !current.isActive(SystemClock.elapsedRealtime())) {
                     scheduleReconciliation()
@@ -331,7 +352,6 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     prior[it.operationId]?.state != PhoneActionState.COMPLETED &&
                         actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED
                 }
-                composer.applySettlements(draftToken, mutation, local, result.cleanup, result.consumed)
                 activity.render()
                 if (sessionSelection.showingSelection) sessionSelection.redisplaySelection()
                 if (confirmedSetting) sessionScreen.target?.let { settingControls.refreshConfirmedSetting(it) }

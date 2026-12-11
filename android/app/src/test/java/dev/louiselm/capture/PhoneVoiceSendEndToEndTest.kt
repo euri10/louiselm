@@ -235,6 +235,8 @@ class PhoneVoiceSendEndToEndTest {
             review.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
             drainNext()
             assertEquals("Send status: ${visible().filterIsInstance<TextView>().map { it.text }.toList()}", 1, posts)
+            assertEquals("", input.text.toString())
+            assertEquals(reviewed, store.list(secret).submissions.values.single().submitted?.text)
             input.setText("Later phone edit")
             drainNext()
             checkpoint("sent")
@@ -242,6 +244,7 @@ class PhoneVoiceSendEndToEndTest {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
             drainNext()
             assertTrue(visible().filterIsInstance<TextView>().any { it.text == next.getString(R.string.phone_action_completed) })
+            assertTrue(store.list(secret).submissions.isEmpty())
             assertEquals("Later phone edit", store.list(secret).drafts.single().text)
             val originalSource = store.list(secret).drafts.single().source
             assertEquals("isolated dummy audio", requireNotNull(PhoneVoiceStore(next) { secret }.list().records.single { it.id == recordId }.audio).audio.readText())

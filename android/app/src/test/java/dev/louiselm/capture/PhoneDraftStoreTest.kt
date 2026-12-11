@@ -55,6 +55,50 @@ class PhoneDraftStoreTest {
         assertTrue(store.list(key).drafts.isEmpty())
     }
 
+    @Test fun interruptedSubmissionTransferRetainsReviewedTextAndNeverConsumesTheNextVersion() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val original = PhoneDraft(source, "reviewed instruction", listOf(PhoneDraftSelection(source, page)))
+        val wire = "reviewed instruction\n\nExact frozen context"
+        assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
+        val reference = PhoneSubmittedDraft(store.id(source), requireNotNull(store.revision(original, key)))
+        assertEquals(null, store.retainSubmission(original, wire, key) { false })
+        val submitted = requireNotNull(store.retainSubmission(original, wire, key) { true })
+        assertEquals(reference, store.submittedReference(submitted))
+        assertEquals(null, store.retainSubmission(original, wire, key) { true })
+        assertFalse(root.walk().filter { it.isFile }.any {
+            it.readBytes().toString(Charsets.ISO_8859_1).contains(wire)
+        })
+        // Process loss after preserving the text but before the local transfer callback.
+        val reopened = PhoneDraftStore(root)
+        val listing = reopened.list(key)
+        assertTrue(listing.drafts.isEmpty())
+        assertEquals(mapOf(reference to submitted), listing.submissions)
+        assertEquals(wire, listing.submissions.getValue(reference).submitted?.text)
+        assertEquals(original, listing.submissions.getValue(reference).copy(submitted = null))
+        val next = original.copy()
+        assertEquals(PhoneDraftSave.SAVED, reopened.save(next, key) { true })
+        assertFalse(reference.revision == reopened.revision(next, key))
+        assertEquals(PhoneDraftSettlement.CANCELLED, reopened.settle(reference, key) { false })
+        assertEquals(PhoneDraftSettlement.SUBMISSION_CONSUMED, reopened.settle(reference, key) { true })
+        assertEquals(listOf(next), reopened.list(key).drafts)
+        assertTrue(reopened.list(key).submissions.isEmpty())
+    }
+
+    @Test fun preReservationRefusalRestoresEditorEvenIfReloadHasSeparatedIt() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val original = PhoneDraft(source, "not sent", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, store.save(original, key) { true })
+        val submitted = requireNotNull(store.retainSubmission(original, original.text, key) { true })
+        val reference = requireNotNull(store.submittedReference(submitted))
+        val reopened = PhoneDraftStore(root)
+        assertTrue(reopened.list(key).drafts.isEmpty())
+        assertTrue(store.abandonSubmission(reference, key) { true })
+        assertEquals(listOf(original), reopened.list(key).drafts)
+        assertTrue(reopened.list(key).submissions.isEmpty())
+    }
+
     @Test fun limitsAndCorruptionNeverEvictOtherDrafts() {
         val root = temporary.newFolder()
         val store = PhoneDraftStore(root)
