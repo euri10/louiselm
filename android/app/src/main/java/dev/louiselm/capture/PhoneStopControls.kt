@@ -13,6 +13,7 @@ private data class PhoneStopCard(
 
 private data class PhoneReplacementFlight(
     val target: PhoneControlTarget, val turnId: String, val operationId: String, val period: PhoneControlPeriod,
+    val draft: PhoneSubmittedDraft?,
 )
 
 /** Owns Stop and Stop-and-send controls and the in-memory, period-bound replacement flight. */
@@ -138,14 +139,15 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             .setPositiveButton(R.string.phone_stop_and_send) { _, _ ->
                 if (authority.period === current && stopAndSendButton.isEnabled && stopAvailable(card) &&
                     composer.matchesSelectedDraft(snapshot)) {
-                    activity.withNetwork { submitStopAndSend(current, card, text) }
+                    activity.withNetwork { submitStopAndSend(current, card, snapshot, text) }
                 } else activity.render(R.string.phone_send_review_changed)
             }.create()
         activity.showReview(dialog)
     }
 
-    private fun submitStopAndSend(current: PhoneControlPeriod, card: PhoneStopCard, text: String) {
+    private fun submitStopAndSend(current: PhoneControlPeriod, card: PhoneStopCard, snapshot: PhoneDraft, text: String) {
         if (authority.period !== current || !stopAvailable(card) || !stopAndSendButton.isEnabled) return
+        val local = composer.draftKey ?: return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding() ?: return
         // A transient pause may delay the reply; retaining its identity is not dispatch authority.
@@ -161,7 +163,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             if (known == null) attempt.record?.let(reconciliation::rememberRecord)
             if (attempt.record?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED) ||
                 attempt.record == null && attempt.outcome == PhoneControlOutcome.UNAVAILABLE) {
-                replacementFlight = PhoneReplacementFlight(card.target, card.turnId, attempt.pending.operationId, act)
+                replacementFlight = PhoneReplacementFlight(card.target, card.turnId, attempt.pending.operationId, act, attempt.pending.draft)
             }
             if (attempt.record?.state !in setOf(PhoneActionState.ACCEPTED, PhoneActionState.COMPLETED)) {
                 composer.noteSendOutcome(R.string.phone_send_unknown)
@@ -169,9 +171,16 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             return true
         }
         authority.actTask({ act, maySend ->
-            activity.client.stopAndSend(act, card.target, card.revision, card.turnId, text, activity.pendingActionsStore,
-                SystemClock.elapsedRealtime()) {
-                activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
+            offlineResult {
+                val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                val revision = activity.draftStore.revision(snapshot, secret)
+                    ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.STALE_SUBJECT)
+                val submitted = PhoneSubmittedDraft(activity.draftStore.id(snapshot.source), revision)
+                activity.client.stopAndSend(act, card.target, card.revision, card.turnId, text, activity.pendingActionsStore,
+                    SystemClock.elapsedRealtime(), submitted) {
+                    activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) &&
+                        local.isAvailable()
+                }
             }
         }, { outcome ->
             if (!activity.foreground) return@actTask
@@ -179,7 +188,10 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
                 activity.lockWorkspace()
                 activity.showFailure(outcome)
             } else {
-                activity.render(R.string.phone_send_unknown)
+                val message = if (outcome == PhoneControlOutcome.STALE_SUBJECT) R.string.phone_send_review_changed
+                    else R.string.phone_send_unavailable
+                composer.noteSendOutcome(message)
+                activity.render(message)
                 reconciliation.scheduleReconciliation(0)
             }
         }, stale = { result ->
@@ -230,7 +242,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         replacementFlight = null
         authority.task({ maySend ->
             activity.client.dispatchReplacement(flight.period, flight.target, page.revision, flight.turnId, replacement.entry.id,
-                flight.operationId, activity.pendingActionsStore, SystemClock.elapsedRealtime()) {
+                flight.operationId, activity.pendingActionsStore, SystemClock.elapsedRealtime(), flight.draft) {
                 activity.foreground && maySend() && pairing.binding() == binding && flight.period.isActive(SystemClock.elapsedRealtime())
             }
         }, { outcome ->

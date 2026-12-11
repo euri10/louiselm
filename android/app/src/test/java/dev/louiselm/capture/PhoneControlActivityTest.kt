@@ -94,6 +94,7 @@ private object PhoneScreenFixture {
     var replacementCalls = 0
     var replacementDispatches = 0
     var replacementText: String? = null
+    var replacementOriginalTurn: String? = null
     var replacementTarget: Triple<String, String, String>? = null
     var replacementDestination: PhoneControlTarget? = null
     var replacementOperationId = "13".repeat(16)
@@ -119,6 +120,7 @@ private object PhoneScreenFixture {
     var sendFailure: PhoneControlOutcome? = null
     var evidenceState: PhoneActionState? = null
     val evidenceStates = mutableMapOf<String, PhoneActionState>()
+    val previouslyDispatched = mutableSetOf<String>()
     val evidenceUpdatedAt = mutableMapOf<String, Long>()
     var evidenceReads = 0
     var evidenceReadOnMain = false
@@ -163,7 +165,7 @@ private object PhoneScreenFixture {
         selectionInteractions.clear()
         sendCalls = 0; answerCalls = 0; answered = null; reviewedPlan = null; answerOnMain = false; answerOutcome = PhoneControlOutcome.UNAVAILABLE
         sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
-        evidenceOperationIds.clear(); evidenceStates.clear(); evidenceUpdatedAt.clear()
+        evidenceOperationIds.clear(); evidenceStates.clear(); evidenceUpdatedAt.clear(); previouslyDispatched.clear()
         preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
         runController = PhoneRunController.ABSENT; runLiveFailure = null; runLiveReads.clear(); runSessionReads.clear(); savedReads.clear()
         savedReadOnMain = false; savedFailure = null; savedState = null; attentionDismissals.clear()
@@ -172,7 +174,7 @@ private object PhoneScreenFixture {
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
         currentInteractions = null; sessionStatus = "ready"; sessionQueue = null; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
         queueCalls = 0; queueRevision = null; queueOnMain = false; queueFailure = null
-        replacementCalls = 0; replacementDispatches = 0; replacementText = null; replacementTarget = null
+        replacementCalls = 0; replacementDispatches = 0; replacementText = null; replacementTarget = null; replacementOriginalTurn = null
         replacementDestination = null; replacementOperationId = "13".repeat(16); loseReplacementReply = false
         older = emptyList(); nextBefore = 0; olderNextBefore = 0; staleOlder = false; olderOutcome = null; readRequests.clear()
         latestSource = PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false); olderSource = latestSource
@@ -472,36 +474,37 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.queueCalls++
         PhoneScreenFixture.queueRevision = revision
         PhoneScreenFixture.queueOnMain = Looper.myLooper() == Looper.getMainLooper()
-        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single(), PhoneControlOutcome.UNAVAILABLE))
+        return PhoneControlResult.Value(PhoneActionAttempt(store.pending().single { it.operationId == request.operationId }, PhoneControlOutcome.UNAVAILABLE))
     }
 
     @Implementation(methodName = "stopAndSend")
     internal fun stopAndSend(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, turnId: String, text: String,
-        store: PendingPhoneActionStore, now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        store: PendingPhoneActionStore, now: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId, phoneControlReplacementPayload(turnId, text),
             PhoneScreenFixture.replacementOperationId, revision, true, 10)
-        assertEquals(PendingReservation.NEW, store.reserve(request))
+        assertEquals(PendingReservation.NEW, store.reserve(request, draft))
         PhoneScreenFixture.replacementCalls++
         PhoneScreenFixture.replacementText = text
+        PhoneScreenFixture.replacementOriginalTurn = turnId
         val pending = store.pending().single { it.operationId == request.operationId }
         if (PhoneScreenFixture.loseReplacementReply) return PhoneControlResult.Value(PhoneActionAttempt(pending, PhoneControlOutcome.UNAVAILABLE))
         val record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, pending.controllerId, pending.subjectId,
             10, pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId, pending.expectedRevision, 1, 2,
-            PhoneActionState.ACCEPTED, "66".repeat(32), "66".repeat(32), "", "")
+            PhoneActionState.ACCEPTED, "66".repeat(32), "66".repeat(32), "", "", PhoneReplacementLink(turnId, null, null))
         return PhoneControlResult.Value(PhoneActionAttempt(pending, null, record))
     }
 
     @Implementation(methodName = "dispatchReplacement")
     internal fun dispatchReplacement(period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long, turnId: String,
         entryId: String, originalOperationId: String, store: PendingPhoneActionStore, now: Long,
-        maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        draft: PhoneSubmittedDraft?, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId,
             phoneControlReplacementDispatchPayload(turnId, entryId, originalOperationId), "14".repeat(16), revision, false, 11)
-        assertEquals(PendingReservation.NEW, store.reserve(request))
+        assertEquals(PendingReservation.NEW, store.reserve(request, draft))
         PhoneScreenFixture.replacementDispatches++
         PhoneScreenFixture.replacementTarget = Triple(turnId, entryId, originalOperationId)
         PhoneScreenFixture.replacementDestination = target
@@ -517,14 +520,22 @@ class PhoneScreenClientFixture {
         PhoneScreenFixture.evidenceOperationIds.add(pending.operationId)
         val state = PhoneScreenFixture.evidenceStates[pending.operationId] ?: PhoneScreenFixture.evidenceState
             ?: return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        val replacement = when (pending.action) {
+            10 -> PhoneReplacementLink(requireNotNull(PhoneScreenFixture.replacementOriginalTurn), null, null)
+            11 -> requireNotNull(PhoneScreenFixture.replacementTarget).let { PhoneReplacementLink(it.first, it.second, it.third) }
+            else -> null
+        }
+        val dispatched = pending.operationId in PhoneScreenFixture.previouslyDispatched ||
+            pending.action != 10 && state in setOf(PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
         return PhoneControlResult.Value(PhoneActionRecord(pending.operationId, pending.receiverIdentity, pending.controllerId,
             pending.subjectId, pending.action, pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId,
             pending.expectedRevision, 1, PhoneScreenFixture.evidenceUpdatedAt[pending.operationId] ?: 2, state,
             if (state in setOf(PhoneActionState.UNKNOWN, PhoneActionState.DETAILS_REMOVED)) "" else "66".repeat(32),
-            if (state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED,
-                    PhoneActionState.COMPLETED, PhoneActionState.REMOVED)) "66".repeat(32) else "",
-            if (state in setOf(PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)) "66".repeat(32) else "",
-            if (state == PhoneActionState.COMPLETED) "66".repeat(32) else ""))
+            if (state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED) ||
+                pending.action != 11 && (dispatched || state in setOf(PhoneActionState.COMPLETED, PhoneActionState.REMOVED)))
+                "66".repeat(32) else "",
+            if (dispatched) "66".repeat(32) else "",
+            if (state == PhoneActionState.COMPLETED) "66".repeat(32) else "", replacement))
     }
 
     @Implementation(methodName = "answerQuestion")
@@ -672,6 +683,9 @@ class PhoneControlActivityTest {
     }
     private fun hasText(id: Int) = views(activity.window.decorView).filterIsInstance<TextView>()
         .any { it.text.toString() == activity.getString(id) }
+
+    private fun visibleText(text: String) = views(activity.window.decorView).filterIsInstance<TextView>()
+        .any { it.isShown && it.text.toString() == text }
 
     private fun disposablePendingStore(): PendingPhoneActionStore {
         val snapshot = File(activity.noBackupFilesDir, "phone-action-pending-v1")
@@ -2451,9 +2465,259 @@ class PhoneControlActivityTest {
         assertEquals(target, PhoneScreenFixture.replacementDestination)
         assertEquals(Triple(turn, entry, original), PhoneScreenFixture.replacementTarget)
         assertTrue(hasText(R.string.phone_queue_paused))
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString() == "Waiting 1: qa keep text" })
+        assertTrue(visibleText("Waiting 1 (paused until Continue queue): qa keep text"))
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
         repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+    }
+
+    // 2026-12-11 Pixel case 2, codex/01a263a6-3f46-7fc3-9c06-1e0d462f3bec
+    // (case2-verdict.json): action 10 reply lost, cancellation completed,
+    // separate action 11 dispatched, same paused waiting entry. IDs/text here
+    // are synthetic; the later completion and edit orderings were not observed.
+    private fun beginHeldReplacement(): PendingPhoneActionStore {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.loseReplacementReply = true
+        PhoneScreenFixture.stopTurnId = "ab".repeat(16)
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, listOf(
+            PhoneQueueEntry("01".repeat(16), "keep waiting", false),
+            PhoneQueueEntry("02".repeat(16), "keep waiting second", false),
+        ), null, null)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        openFixtureAccess()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        input.setText("reviewed replacement")
+        repeat(5) { drainBackground() }
+        assertTrue(button(R.string.phone_stop_and_send).isEnabled)
+        button(R.string.phone_stop_and_send).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(0, PhoneScreenFixture.replacementDispatches)
+        return store
+    }
+
+    private fun acknowledgeHeldReplacement() {
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.sessionQueue = queue.copy(revision = 2, paused = true, replacement =
+            PhoneQueueReplacement(PhoneQueueEntry("cd".repeat(16), "reviewed replacement", false),
+                "acknowledged", "acknowledged", "ab".repeat(16), "13".repeat(16)))
+        PhoneScreenFixture.evidenceStates["13".repeat(16)] = PhoneActionState.COMPLETED
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+            repeat(8) { drainBackground() }
+        }
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(Triple("ab".repeat(16), "cd".repeat(16), "13".repeat(16)), PhoneScreenFixture.replacementTarget)
+    }
+
+    private fun observeHeldReplacementDispatch() {
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.sessionStatus = "running"
+        PhoneScreenFixture.stopTurnId = "ef".repeat(16)
+        PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.DISPATCHED
+        PhoneScreenFixture.previouslyDispatched += "14".repeat(16)
+        PhoneScreenFixture.sessionQueue = queue.copy(revision = 3,
+            replacement = requireNotNull(queue.replacement).copy(status = "dispatched"))
+        button(R.string.phone_refresh).performClick()
+        repeat(8) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(8) { drainBackground() }
+    }
+
+    private fun removeHeldReplacementFromPage() {
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.sessionQueue = requireNotNull(PhoneScreenFixture.sessionQueue).copy(revision = 4, replacement = null)
+        button(R.string.phone_refresh).performClick()
+        repeat(8) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(8) { drainBackground() }
+    }
+
+    private fun completeHeldReplacement() {
+        // A hypothetical later exact terminal record: the current owner records
+        // dispatch only. Do not infer this from removal of the reservation.
+        PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.COMPLETED
+        removeHeldReplacementFromPage()
+    }
+
+    @Test
+    fun dispatchedReplacementIsLabelledSubmittedNotUnsent() {
+        val store = beginHeldReplacement()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        acknowledgeHeldReplacement()
+        assertEquals("reviewed replacement", input.text.toString())
+        assertTrue(visibleText("Replacement delivery is unknown."))
+        assertFalse(button(R.string.phone_send).isEnabled)
+        observeHeldReplacementDispatch()
+
+        // A cancelled original turn is not the terminal outcome of this text.
+        assertTrue(visibleText("Replacement dispatched; completion is not confirmed."))
+        assertTrue(visibleText("This text matches the submitted replacement. Editing prepares a separate instruction."))
+        assertFalse(hasText(R.string.phone_replacement_cancel_acknowledged))
+        assertEquals("reviewed replacement", input.text.toString())
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertEquals(listOf(10, 11), store.pending().map { it.action })
+
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        PhoneScreenFixture.sessionQueue = queue.copy(revision = 4, uncertain = true,
+            replacement = requireNotNull(queue.replacement).copy(status = "uncertain"))
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(8) { drainBackground() }
+        assertTrue(visibleText("Replacement dispatched; its later outcome is unknown."))
+        assertEquals("reviewed replacement", input.text.toString())
+
+        // Queue disappearance is the usual post-turn projection, not terminal
+        // replacement evidence. Keep the submitted version and both bindings.
+        PhoneScreenFixture.sessionQueue = queue.copy(uncertain = false)
+        removeHeldReplacementFromPage()
+        assertTrue(visibleText("Replacement dispatched; completion is not confirmed."))
+        assertEquals("reviewed replacement", input.text.toString())
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertEquals(listOf(10, 11), store.pending().map { it.action })
+
+        PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.UNKNOWN
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(8) { drainBackground() }
+        assertTrue(visibleText("Replacement dispatched; its later outcome is unknown."))
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertEquals("reviewed replacement", input.text.toString())
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun completedReplacementConsumesItsExactDraftOnlyAfterDispatchCompletion() {
+        val store = beginHeldReplacement()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        val drafts = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        val original = drafts.list(key).drafts.single()
+        val submitted = PhoneSubmittedDraft(drafts.id(original.source), requireNotNull(drafts.revision(original, key)))
+        assertEquals(submitted, store.pending().single { it.action == 10 }.draft)
+        acknowledgeHeldReplacement()
+        assertEquals(original, drafts.list(key).drafts.single())
+        assertEquals(submitted, store.pending().single { it.action == 11 }.draft)
+        observeHeldReplacementDispatch()
+        assertEquals(original, drafts.list(key).drafts.single())
+        assertEquals("reviewed replacement", input.text.toString())
+
+        val intent = activity.intent
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        openFixtureAccess()
+        val reopened = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        assertEquals("reviewed replacement", reopened.text.toString())
+        assertFalse(button(R.string.phone_send).isEnabled)
+        completeHeldReplacement()
+        assertEquals("", reopened.text.toString())
+        assertTrue(drafts.list(key).drafts.isEmpty())
+        assertTrue(visibleText("Replacement completed."))
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertTrue(store.pending().any { it.action == 11 })
+    }
+
+    @Test
+    fun refusedReplacementDispatchKeepsTextAndRequiresReview() {
+        val store = beginHeldReplacement()
+        acknowledgeHeldReplacement()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        val draft = store.pending().single { it.action == 11 }.draft
+        PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.REJECTED
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(8) { drainBackground() }
+        assertTrue(visibleText("Replacement delivery is unknown."))
+        assertTrue(hasText(R.string.phone_send_rejected))
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertEquals("reviewed replacement", input.text.toString())
+        assertEquals(draft, store.pending().single { it.action == 11 }.draft)
+
+        PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.FENCED_NO_EFFECT
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        repeat(8) { drainBackground() }
+        assertTrue(visibleText("Replacement dispatch had no effect and that attempt can no longer run."))
+        assertTrue(hasText(R.string.phone_send_review))
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertEquals("reviewed replacement", input.text.toString())
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun replacementCompletionPreservesEditsMadeBeforeItsDispatchAndAcrossReopen() {
+        val store = beginHeldReplacement()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        val submitted = requireNotNull(store.pending().single { it.action == 10 }.draft)
+        input.setText("a new instruction")
+        repeat(5) { drainBackground() }
+        acknowledgeHeldReplacement()
+        assertEquals(submitted, store.pending().single { it.action == 11 }.draft)
+        observeHeldReplacementDispatch()
+        assertEquals("reviewed replacement", PhoneScreenFixture.replacementText)
+        assertEquals("a new instruction", input.text.toString())
+        assertTrue(visibleText("Replacement dispatched; completion is not confirmed."))
+        assertTrue(visibleText("This draft is separate from the replacement."))
+        assertTrue(button(R.string.phone_send).isEnabled)
+
+        val intent = activity.intent
+        controller.close()
+        create(intent)
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        openFixtureAccess()
+        val reopened = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        assertEquals("a new instruction", reopened.text.toString())
+        assertTrue(visibleText("This draft is separate from the replacement."))
+        completeHeldReplacement()
+        assertEquals("a new instruction", reopened.text.toString())
+        assertTrue(visibleText("Replacement completed."))
+        val drafts = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        assertEquals("a new instruction", drafts.list(SecretKeySpec(ByteArray(32) { 7 }, "AES")).drafts.single().text)
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun dispatchedReplacementDoesNotMakeOrdinaryWaitingRowsLookRunnable() {
+        val store = beginHeldReplacement()
+        acknowledgeHeldReplacement()
+        observeHeldReplacementDispatch()
+        assertTrue(visibleText("Waiting instructions are paused until you choose Continue queue."))
+        val rows = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }
+            .map { it.text.toString() }.filter { it.startsWith("Waiting ") && it.contains("(paused until Continue queue)") }.toList()
+        assertEquals(listOf("Waiting 1 (paused until Continue queue): keep waiting",
+            "Waiting 2 (paused until Continue queue): keep waiting second"), rows)
+        assertTrue(visibleText("Stop and send replacement · dispatched: reviewed replacement"))
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        assertTrue(queue.paused)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertTrue(button(R.string.phone_queue_continue).isEnabled)
+        button(R.string.phone_queue_continue).performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.queueCalls)
+        assertEquals(queue.revision, PhoneScreenFixture.queueRevision)
+        assertEquals(8, store.pending().single { it.action in 5..8 }.action)
+        assertEquals(queue.entries, requireNotNull(PhoneScreenFixture.sessionQueue).entries)
         assertEquals(1, PhoneScreenFixture.replacementDispatches)
     }
 

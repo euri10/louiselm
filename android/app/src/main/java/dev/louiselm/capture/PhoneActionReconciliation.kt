@@ -162,7 +162,10 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 }
             if (failure == null && local != null && inspectDrafts) {
                 for (record in records) {
-                    if (record.state != PhoneActionState.COMPLETED || record.completedEvidence.isEmpty()) continue
+                    // Action 10 completes at cancellation acknowledgement. Only the
+                    // independent dispatch action (11) can settle its reviewed text.
+                    if (record.action !in setOf(3, 11) || record.state != PhoneActionState.COMPLETED ||
+                        record.completedEvidence.isEmpty()) continue
                     val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
                     val submitted = action.draft ?: continue
                     val key = eligible[submitted.id]
@@ -180,11 +183,14 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                             if (result.value in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING)) {
                                 if (key != null) consumed.add(key)
                             }
-                            // Keep the latest confirmation for the Send UI and its matching-text guard.
-                            // Older confirmed Sends can be retired once no saved draft matches them.
+                            // Keep the latest confirmation for the composer. Older confirmed
+                            // Sends can be retired once no saved draft matches them; for a
+                            // replacement the dispatch payload is not the text digest.
                             if (result.value in setOf(PhoneDraftSettlement.CONSUMED, PhoneDraftSettlement.MISSING, PhoneDraftSettlement.DIFFERENT) &&
-                                action.payloadHash !in savedDigests && newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
-                                    other.action == 3 && other.receiverIdentity == action.receiverIdentity
+                                (action.action == 11 || action.payloadHash !in savedDigests) &&
+                                newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
+                                    (other.action == 3 || action.action == 11 && other.action == 11) &&
+                                        other.receiverIdentity == action.receiverIdentity
                                 }) {
                                 resolved.add(action to record)
                             }
@@ -238,7 +244,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     }
                     if (record.state != PhoneActionState.COMPLETED || record.completedEvidence.isEmpty()) continue
                     val action = pending.orEmpty().firstOrNull { it.operationId == record.operationId } ?: continue
-                    if (action.draft != null) continue
+                    if (action.draft != null && action.action != 10) continue
                     if (action.textDrafts.isNotEmpty() && action.operationId !in settledTextActions) continue
                     val actionTarget = PhoneControlTarget(action.controllerId, action.subjectId)
                     val page = if (selectedTarget == actionTarget) viewedPage else if (action.action in 4..11 && mayContinue()) {
@@ -270,7 +276,16 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                         9 -> exactPage != null && exactPage.revision > action.expectedRevision &&
                             listOfNotNull(exactPage.stopTurnId, exactPage.queue?.replacement?.targetTurnId).none { stopControls.stopDigest(it) == action.payloadHash }
                         10, 11 -> exactPage != null && exactPage.revision > action.expectedRevision && exactPage.queue != null &&
-                            !exactPage.queue.uncertain && exactPage.queue.replacement == null && activeReplacement != action.operationId
+                            !exactPage.queue.uncertain && exactPage.queue.replacement == null && activeReplacement != action.operationId &&
+                            // The start record binds the text digest. Keep it while the
+                            // linked dispatch is tracked, including during draft cleanup.
+                            (action.action != 10 || pending.orEmpty().none { dispatch ->
+                                dispatch.action == 11 && dispatch.receiverIdentity == action.receiverIdentity &&
+                                    dispatch.controllerId == action.controllerId && dispatch.subjectId == action.subjectId &&
+                                    dispatch.periodId == action.periodId &&
+                                    (known[dispatch.operationId]?.replacement?.originalOperationId?.let { it == action.operationId }
+                                        ?: (dispatch.draft == action.draft))
+                            })
                         13 -> selectedTarget != actionTarget || newerOutcome(action, record, PhoneActionState.COMPLETED) { other ->
                             other.action == 13 && other.receiverIdentity == action.receiverIdentity &&
                                 other.controllerId == action.controllerId && other.subjectId == action.subjectId

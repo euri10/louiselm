@@ -68,7 +68,7 @@ internal class PendingPhoneActionStore(
     fun reserve(request: PhoneControlRequest, draft: PhoneSubmittedDraft? = null,
         textDrafts: List<PhoneSubmittedDraft> = emptyList()): PendingReservation = synchronized(lock) {
         val action = try {
-            require((request.action in 3..11 || request.action in setOf(13, 51)) && (request.action == 3 || draft == null))
+            require(request.action in 3..11 || request.action in setOf(13, 51))
             PendingPhoneAction(request.operationId, request.receiverIdentity, request.controllerId, request.subjectId,
                 request.action, request.payloadHash, request.grantId, request.grantRevision, request.periodId,
                 request.expectedRevision, draft, textDrafts.toList()).also(::validate)
@@ -245,7 +245,7 @@ private fun validate(action: PendingPhoneAction) {
     require(action.textDrafts.map { it.id }.distinct().size == action.textDrafts.size)
     action.textDrafts.forEach { phoneControlHex(it.id, 32); phoneControlHex(it.revision, 32) }
     require(action.action in 3..255 && action.grantRevision in 1..9_007_199_254_740_991L &&
-        action.expectedRevision in 0..9_007_199_254_740_991L && (action.draft == null || action.action == 3))
+        action.expectedRevision in 0..9_007_199_254_740_991L && (action.draft == null || action.action in setOf(3, 10, 11)))
 }
 
 private fun encode(action: PendingPhoneAction): JSONObject = JSONObject()

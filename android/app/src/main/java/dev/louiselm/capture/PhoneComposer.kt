@@ -44,6 +44,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private lateinit var draftContextView: LinearLayout
     private lateinit var sendInput: EditText
     private lateinit var sendButton: Button
+    private lateinit var replacementStatus: TextView
     private lateinit var sendStatus: TextView
     var draftKey: PhoneLocalKey? = null
         private set
@@ -189,6 +190,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     }
 
     fun hideSendStatus() {
+        replacementStatus.visibility = View.GONE
         sendStatus.visibility = View.GONE
     }
 
@@ -204,6 +206,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     }
 
     fun addSendStatus(add: (View) -> Unit) {
+        replacementStatus = TextView(activity)
+        add(replacementStatus)
         sendStatus = TextView(activity)
         add(sendStatus)
     }
@@ -279,12 +283,59 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftDestinationButton.isEnabled = !activity.busy && saved && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null
         renderDraftContext()
         val related = relatedPendingActions()
+        val sends = related.filter { it.action == 3 }
         val acceptedStates = setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
         val resolvedStates = acceptedStates + setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REMOVED)
         val unresolved = related.any { reconciliation.evidence[it.operationId]?.state !in resolvedStates }
         val reviewNeeded = related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT && it.operationId !in reconciliation.reviewed }
-        val acceptedDraft = related.any { reconciliation.evidence[it.operationId]?.state in acceptedStates &&
+        val acceptedDraft = sends.any { reconciliation.evidence[it.operationId]?.state in acceptedStates &&
             reconciliation.evidence[it.operationId]?.state != PhoneActionState.QUEUED && it.payloadHash == sendDigest() }
+        // Action 10 records cancellation; action 11 independently records the
+        // replacement. Display the latter even if the original is completed.
+        val replacements = related.filter { it.action in 10..11 }
+        val selectedReplacements = replacements.filter {
+            it.receiverIdentity == authority.period?.grant?.receiverIdentity &&
+                sessionScreen.target == PhoneControlTarget(it.controllerId, it.subjectId)
+        }
+        val replacement = selectedReplacements.ifEmpty { replacements }.maxWithOrNull(
+            compareBy(PendingPhoneAction::expectedRevision, PendingPhoneAction::action, PendingPhoneAction::operationId))
+        val record = replacement?.let { reconciliation.evidence[it.operationId] }
+        val reservation = sessionScreen.sessionPage?.queue?.replacement
+        val uncertainReplacement = replacement in selectedReplacements && reservation?.status == "uncertain" &&
+            reservation.phoneOperationId != null && reservation.phoneOperationId == record?.replacement?.originalOperationId
+        val replacementMessage = when (replacement?.action) {
+            10 -> when (record?.state) {
+                PhoneActionState.COMPLETED -> R.string.phone_replacement_cancel_acknowledged
+                PhoneActionState.ACCEPTED -> R.string.phone_replacement_cancel_pending
+                PhoneActionState.FENCED_NO_EFFECT -> null
+                else -> R.string.phone_replacement_cancel_unknown
+            }
+            11 -> when (record?.state) {
+                PhoneActionState.COMPLETED -> R.string.phone_replacement_completed
+                PhoneActionState.DISPATCHED -> if (uncertainReplacement) R.string.phone_replacement_dispatched_unknown
+                    else R.string.phone_replacement_dispatched
+                PhoneActionState.ACCEPTED -> R.string.phone_replacement_dispatch_pending
+                PhoneActionState.FENCED_NO_EFFECT -> R.string.phone_replacement_dispatch_fenced
+                else -> if (record?.dispatchedEvidence?.isNotEmpty() == true) R.string.phone_replacement_dispatched_unknown
+                    else R.string.phone_replacement_delivery_unknown
+            }
+            else -> null
+        }
+        replacementStatus.visibility = if (showComposer && replacementMessage != null) View.VISIBLE else View.GONE
+        if (replacementMessage != null) replacementStatus.setText(replacementMessage) else replacementStatus.text = ""
+
+        val original = replacement?.let { selected ->
+            if (selected.action == 10) selected else replacements.firstOrNull {
+                it.action == 10 && it.operationId == record?.replacement?.originalOperationId &&
+                    it.receiverIdentity == selected.receiverIdentity && it.controllerId == selected.controllerId &&
+                    it.subjectId == selected.subjectId
+            }
+        }
+        val tracksSubmitted = replacement?.action == 11 && record?.state in acceptedStates ||
+            replacement?.action == 10 && (record?.state == PhoneActionState.ACCEPTED ||
+                stopControls.replacementOperationId == replacement.operationId ||
+                reservation != null && reservation.phoneOperationId == replacement.operationId && reservation.status != "unsent")
+        val draftMatchesReplacement = if (tracksSubmitted) matchesReplacementDraft(original, record?.replacement?.targetTurnId) else null
         val onlineReceiver = authority.period?.grant?.receiverIdentity
         val wrongTarget = draftTarget != null && destinationDraft != draftSource &&
             (draftTarget != sessionScreen.target || (onlineReceiver != null && draftReceiver != onlineReceiver))
@@ -300,12 +351,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             unresolved && related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REJECTED } -> R.string.phone_send_rejected
             unresolved && related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.DETAILS_REMOVED } -> R.string.phone_action_removed
             unresolved -> sendNotice ?: R.string.phone_send_unknown
-            related.any { it.action == 10 && reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_replacement_cancel_acknowledged
-            related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_action_completed
-            related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.DISPATCHED } -> R.string.phone_action_dispatched
-            related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.QUEUED } -> R.string.phone_action_queued
-            related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REMOVED } -> R.string.phone_queue_entry_removed
-            related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_action_accepted
+            draftMatchesReplacement == true -> R.string.phone_replacement_matching_draft
+            draftMatchesReplacement == false && !acceptedDraft && sendInput.text.isNotEmpty() -> R.string.phone_replacement_new_draft
+            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.COMPLETED } -> R.string.phone_action_completed
+            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.DISPATCHED } -> R.string.phone_action_dispatched
+            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.QUEUED } -> R.string.phone_action_queued
+            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.REMOVED } -> R.string.phone_queue_entry_removed
+            sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.ACCEPTED } -> R.string.phone_action_accepted
             related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.FENCED_NO_EFFECT } -> R.string.phone_send_fenced
             sendNotice in setOf(R.string.phone_send_pending, R.string.phone_send_unknown, R.string.phone_send_unsupported) -> R.string.phone_send_ready
             else -> sendNotice ?: if (saved) R.string.phone_draft_saved else R.string.phone_send_ready
@@ -313,6 +365,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         sendButton.isEnabled = saved && unlocked && draftAvailable &&
             !showingDrafts && !activity.busy && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null &&
             reconciliation.reconciliationLoaded && !wrongTarget && !unresolved && !reviewNeeded && !acceptedDraft &&
+            draftMatchesReplacement != true &&
             !settingControls.settingBlocked() &&
             runReview.linkedRunSession == null && sendInput.text.isNotEmpty() &&
             sessionScreen.sessionPage?.status in setOf("ready", "admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling") &&
@@ -719,6 +772,20 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         null
     }
 
+    /** Match visible text/context for presentation only; settlement uses the saved ciphertext revision. */
+    private fun matchesReplacementDraft(original: PendingPhoneAction?, turn: String?): Boolean? {
+        val source = draftSource ?: return null
+        if (original == null || turn == null || (original.draft?.id != activity.draftStore.id(source) &&
+                (original.receiverIdentity != source.receiver || original.controllerId != source.target.controllerId ||
+                    original.subjectId != source.target.subjectId))) return null
+        return try {
+            val payload = phoneControlReplacementPayload(turn, draftSendText(editorSnapshot(source)))
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(payload)) == original.payloadHash
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     fun relatedPendingActions(): List<PendingPhoneAction> {
         val selected = sessionScreen.target
         val receiver = authority.period?.grant?.receiverIdentity
@@ -726,11 +793,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val draftId = source?.let { activity.draftStore.id(it) }
         val digest = sendDigest()
         return reconciliation.pendingActions.filter {
-            it.action in setOf(3, 10) && ((draftId != null && it.draft?.id == draftId) ||
+            it.action in setOf(3, 10, 11) && ((draftId != null && it.draft?.id == draftId) ||
                 (source != null && it.receiverIdentity == source.receiver && it.controllerId == source.target.controllerId &&
                     it.subjectId == source.target.subjectId) ||
                 (selected != null && it.receiverIdentity == receiver && it.controllerId == selected.controllerId && it.subjectId == selected.subjectId) ||
-                (digest != null && it.payloadHash == digest))
+                (it.action == 3 && digest != null && it.payloadHash == digest))
         }
     }
 

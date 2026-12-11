@@ -45,7 +45,8 @@ class PhoneControlSendClientTest {
         val target = PhoneControlTarget("33".repeat(16), "44".repeat(16))
         val turn = "55".repeat(16)
         val entry = "66".repeat(16)
-        val original = "77".repeat(16)
+        val submitted = PhoneSubmittedDraft("aa".repeat(32), "bb".repeat(32))
+        var original: String? = null
         val actions = mutableListOf<Int>()
         val client = PhoneControlClient(context, keys) { _, path, body, maySend ->
             assertTrue(maySend())
@@ -54,10 +55,11 @@ class PhoneControlSendClientTest {
             val action = wire.getInt("action")
             actions.add(action)
             val payload = if (action == 10) phoneControlReplacementPayload(turn, "reviewed text")
-                else phoneControlReplacementDispatchPayload(turn, entry, original)
+                else phoneControlReplacementDispatchPayload(turn, entry, requireNotNull(original))
             assertEquals(phoneControlHex(payload), wire.getString("payload"))
             assertEquals(if (action == 10) 1 else 0, wire.getInt("interaction"))
             val retained = store.pending().single { it.operationId == wire.getString("operation_id") }
+            assertEquals(submitted, retained.draft)
             val request = PhoneControlRequest(grant.grantId, grant.revision, period.periodId, grant.receiverIdentity,
                 target.controllerId, target.subjectId, payload, retained.operationId, 7, action == 10, action)
             assertTrue(Signature.getInstance("SHA256withECDSA").run {
@@ -65,12 +67,15 @@ class PhoneControlSendClientTest {
             })
             PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
         }
-        assertTrue(client.stopAndSend(period, target, 7, turn, "reviewed text", store, 100) { true } is PhoneControlResult.Value)
-        assertTrue(client.dispatchReplacement(period, target, 7, turn, entry, original, store, 100) { true } is PhoneControlResult.Value)
+        val first = client.stopAndSend(period, target, 7, turn, "reviewed text", store, 100, submitted) { true }
+        assertTrue(first is PhoneControlResult.Value)
+        val firstId = (first as PhoneControlResult.Value).value.pending.operationId
+        original = firstId
+        assertTrue(client.dispatchReplacement(period, target, 7, turn, entry, firstId, store, 100, submitted) { true } is PhoneControlResult.Value)
         assertEquals(listOf(10, 11), actions)
         period.lock()
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED),
-            client.dispatchReplacement(period, target, 7, turn, entry, original, store, 100) { true })
+            client.dispatchReplacement(period, target, 7, turn, entry, firstId, store, 100, submitted) { true })
         assertEquals(2, actions.size)
     }
 

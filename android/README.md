@@ -231,7 +231,14 @@ the Act period, Activity destruction or a changed Session identity also
 prevents automatic continuation.
 Refresh Sessions and inspect action history and the reserved replacement before
 deciding what to do.
-Cancellation acknowledgement alone does not confirm replacement delivery.
+Cancellation acknowledgement alone does not confirm replacement delivery. The
+composer reports the replacement dispatch separately and labels matching text as
+already submitted, with Send disabled for that text. Edits prepare a separate
+draft. Only exact replacement completion evidence can clear the submitted saved
+version; the current owner records dispatch, not replacement-turn completion,
+so a dispatched draft is retained and may be explicitly discarded. A vanished
+reservation is not completion proof. Each ordinary waiting instruction is
+labelled paused until an explicit **Continue queue**.
 
 Queue Replace, plan feedback and question notes save as protected phone drafts
 for their exact queue entry, plan or question, separately from the composer.

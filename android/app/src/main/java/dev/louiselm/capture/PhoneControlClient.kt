@@ -613,22 +613,24 @@ internal class PhoneControlClient(
             9, pendingStore, nowMs, null, maySend)
     }
 
+    /** Reserve the reviewed snapshot; completion of this action acknowledges cancellation only. */
     fun stopAndSend(
         period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, turnId: String, text: String,
-        pendingStore: PendingPhoneActionStore, nowMs: Long, maySend: () -> Boolean,
+        pendingStore: PendingPhoneActionStore, nowMs: Long, draft: PhoneSubmittedDraft? = null, maySend: () -> Boolean,
     ): PhoneControlResult<PhoneActionAttempt> = guarded {
         submitAction(period, target, expectedRevision, { phoneControlReplacementPayload(turnId, text) },
-            10, pendingStore, nowMs, null, maySend)
+            10, pendingStore, nowMs, draft, maySend)
     }
 
+    /** Carry the original reviewed draft reference, not the current contents of the composer. */
     fun dispatchReplacement(
         period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, turnId: String,
         entryId: String, originalOperationId: String, pendingStore: PendingPhoneActionStore, nowMs: Long,
-        maySend: () -> Boolean,
+        draft: PhoneSubmittedDraft? = null, maySend: () -> Boolean,
     ): PhoneControlResult<PhoneActionAttempt> = guarded {
         submitAction(period, target, expectedRevision,
             { phoneControlReplacementDispatchPayload(turnId, entryId, originalOperationId) },
-            11, pendingStore, nowMs, null, maySend)
+            11, pendingStore, nowMs, draft, maySend)
     }
 
     fun queueAction(

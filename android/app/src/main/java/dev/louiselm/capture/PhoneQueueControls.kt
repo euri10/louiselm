@@ -62,7 +62,8 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             }
             if (queue.entries.isEmpty()) line(activity.getString(R.string.phone_queue_empty))
             for ((index, entry) in queue.entries.withIndex()) {
-                queueEntry(activity.getString(R.string.phone_queue_waiting, index + 1), entry)
+                val label = if (queue.paused) R.string.phone_queue_waiting_paused else R.string.phone_queue_waiting
+                queueEntry(activity.getString(label, index + 1), entry)
                 activity.conversation.addView(Button(activity).apply {
                     isAllCaps = false
                     text = activity.getString(R.string.phone_queue_manage)

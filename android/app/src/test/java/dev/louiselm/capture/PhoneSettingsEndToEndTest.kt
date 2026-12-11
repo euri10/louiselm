@@ -88,9 +88,9 @@ class PhoneSettingsEndToEndTest {
             }
             button(activity.getString(R.string.phone_refresh)).performClick()
             repeat(3) { drain() }
-            assertTrue(visible("Queue paused for review."))
-            assertTrue(visible("Waiting 1: Desktop second"))
-            assertTrue(visible("Waiting 2: Desktop first"))
+            assertTrue(visible("Waiting instructions are paused until you choose Continue queue."))
+            assertTrue(visible("Waiting 1 (paused until Continue queue): Desktop second"))
+            assertTrue(visible("Waiting 2 (paused until Continue queue): Desktop first"))
             assertFalse(visible("Active · dispatched: Desktop active"))
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
@@ -105,25 +105,25 @@ class PhoneSettingsEndToEndTest {
             assertTrue(visible("Reasoning effort: Unavailable"))
             assertTrue(visible("Agent access mode: Unavailable"))
             assertFalse(visible("Model: Model B"))
-            assertFalse(visible("Waiting 1: Desktop second"))
+            assertFalse(visible("Waiting 1 (paused until Continue queue): Desktop second"))
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_QUEUE_SUBJECT")))
-            assertTrue(visible("Waiting 1: Desktop second"))
+            assertTrue(visible("Waiting 1 (paused until Continue queue): Desktop second"))
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(visible("Waiting 1: Desktop second"))
+            assertFalse(visible("Waiting 1 (paused until Continue queue): Desktop second"))
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
 
             repeat(12) { drain() }
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_QUEUE_SUBJECT")))
-            assertTrue(visible("Waiting 1: Desktop second"))
+            assertTrue(visible("Waiting 1 (paused until Continue queue): Desktop second"))
             ShadowSystemClock.advanceBy(Duration.ofMinutes(6))
             button(activity.getString(R.string.phone_refresh)).performClick()
             repeat(3) { drain() }
-            assertFalse(visible("Waiting 1: Desktop second"))
+            assertFalse(visible("Waiting 1 (paused until Continue queue): Desktop second"))
         } finally {
             screen.close()
             executor.runAll()
