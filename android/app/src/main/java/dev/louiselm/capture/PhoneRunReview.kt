@@ -82,6 +82,10 @@ internal class PhoneRunReview(private val activity: PhoneControlActivity) {
         linkedRunSession = null
     }
 
+    fun restoreLinkedRunSession(linked: PhoneRunSessionTarget?) {
+        linkedRunSession = linked
+    }
+
     fun clearRuns() {
         if (showingRuns) activity.conversation.removeAllViews()
         showingRuns = false

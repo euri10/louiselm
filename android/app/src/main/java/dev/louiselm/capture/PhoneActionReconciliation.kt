@@ -352,7 +352,8 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     prior[it.operationId]?.state != PhoneActionState.COMPLETED &&
                         actionEvidence[it.operationId]?.state == PhoneActionState.COMPLETED
                 }
-                activity.render()
+                // A passive evidence update must not erase the selected Session's read failure.
+                activity.render(preserveStatus = true)
                 if (sessionSelection.showingSelection) sessionSelection.redisplaySelection()
                 if (confirmedSetting) sessionScreen.target?.let { settingControls.refreshConfirmedSetting(it) }
                 scheduleReconciliation()

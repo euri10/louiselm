@@ -171,6 +171,10 @@ state and offers **Load older messages** for available history. Updates refresh
 the snapshot and recover the visible range when possible; the screen reports
 when older messages must be loaded again. It keeps at most 500 entries at once
 and offers Refresh to return to the newest messages.
+Rotating the phone silently reopens the same authorized live Session and
+restores its loaded history and scroll where possible. Draft text and Submitted
+instruction cards reload from encrypted local storage; rotation never resends
+an instruction or continues a pending replacement.
 The selected live Session also shows the Agent-confirmed Model, reasoning effort
 and access mode when advertised. With Read content and Operate Sessions, use
 **Change settings** while the Session is idle to select an advertised value and
@@ -572,6 +576,13 @@ in `louiselm-qbr.9.9`.
   box and confirm no action is created. Confirm exact completion or an explicit
   discard clears only its own card, never a newer draft. Record the APK/build,
   Session and action identities with the human-observed behavior.
+- Selected Session rotation (`louiselm-bqree.4`): select a live QA Session
+  from the list, load older messages and scroll away from the top. With a
+  submitted replacement and a separate unsent draft, rotate portrait to
+  landscape and back. Confirm the exact controller and Session, history,
+  scroll and both texts remain, with no new prompt, Send, Stop, replacement
+  dispatch or queue action. Record the installed APK and unchanged action/queue
+  evidence; repeat the screen-off/unlock check.
 - Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the phone and
   open **Phone control** with two Sessions available. Confirm the Sessions are easy to find before
   **Session choices**, **Refresh** and, during an Act period, **Lock actions** are easy to reach,

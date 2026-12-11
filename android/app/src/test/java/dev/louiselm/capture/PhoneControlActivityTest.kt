@@ -1,12 +1,17 @@
 package dev.louiselm.capture
 
 import android.Manifest
+import android.app.Activity
+import android.app.Application
 import android.app.KeyguardManager
 import android.content.Intent
 import android.content.DialogInterface
+import android.content.res.Configuration
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Looper
+import android.os.Parcel
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
@@ -33,6 +38,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -1268,6 +1274,16 @@ class PhoneControlActivityTest {
         assertEquals(2, PhoneScreenFixture.runSessionReads.size)
         assertEquals(PhoneScreenFixture.runSessionReads.first(), PhoneScreenFixture.runSessionReads.last())
         assertEquals(false, PhoneScreenFixture.readRequests.last().third)
+        val orientation = if (activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+            Configuration.ORIENTATION_PORTRAIT else Configuration.ORIENTATION_LANDSCAPE
+        rotateSession(orientation, disposablePendingStore())
+        repeat(8) { drainBackground() }
+        assertEquals(3, PhoneScreenFixture.runSessionReads.size)
+        assertEquals(PhoneScreenFixture.runSessionReads.first(), PhoneScreenFixture.runSessionReads.last())
+        assertEquals(false, PhoneScreenFixture.readRequests.last().third)
+        assertTrue(visibleText(activity.getString(R.string.phone_agent_message, "private session text")))
+        assertEquals(View.GONE, button(R.string.phone_send).visibility)
+        assertEquals(View.GONE, button(R.string.phone_offline_keep).visibility)
         screenOff()
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private session text") })
     }
@@ -2711,6 +2727,259 @@ class PhoneControlActivityTest {
         assertFalse(body.createAccessibilityNodeInfo().isEditable)
         assertEquals(text, body.createAccessibilityNodeInfo().text.toString())
         return card
+    }
+
+    private fun rotateSession(orientation: Int, pending: PendingPhoneActionStore): Bundle {
+        val previous = activity
+        val app = previous.application
+        val replacementExecutor = PausedExecutorService()
+        var saved: Bundle? = null
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
+            // Inject only the worker and the fixture's encrypted-store key boundary, before
+            // the real new Activity schedules its startup work.
+            override fun onActivityPreCreated(created: Activity, savedInstanceState: Bundle?) {
+                if (created is PhoneControlActivity) {
+                    ReflectionHelpers.getField<ExecutorService>(created, "networkExecutor").shutdown()
+                    ReflectionHelpers.setField(created, "networkExecutor", replacementExecutor)
+                }
+            }
+            override fun onActivityCreated(created: Activity, savedInstanceState: Bundle?) {
+                if (created is PhoneControlActivity) ReflectionHelpers.setField(created, "pendingActionsStore", pending)
+            }
+            override fun onActivityPostSaveInstanceState(created: Activity, outState: Bundle) {
+                if (created === previous) saved = Bundle(outState)
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        app.registerActivityLifecycleCallbacks(callbacks)
+        try {
+            val configuration = Configuration(previous.resources.configuration).apply {
+                this.orientation = orientation
+                screenWidthDp = if (orientation == Configuration.ORIENTATION_LANDSCAPE) 640 else 360
+                screenHeightDp = if (orientation == Configuration.ORIENTATION_LANDSCAPE) 360 else 640
+            }
+            controller.configurationChange(configuration).visible()
+            activity = controller.get()
+            executor = ReflectionHelpers.getField(activity, "networkExecutor")
+            assertTrue("Rotation must create a new Activity", previous !== activity)
+            assertEquals(orientation, activity.resources.configuration.orientation)
+        } finally {
+            app.unregisterActivityLifecycleCallbacks(callbacks)
+            if (executor !== replacementExecutor) replacementExecutor.shutdownNow()
+        }
+        return requireNotNull(saved)
+    }
+
+    private fun layoutSessionScroll(orientation: Int): ScrollView {
+        val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single()
+        val width = if (orientation == Configuration.ORIENTATION_LANDSCAPE) 640 else 360
+        val height = if (orientation == Configuration.ORIENTATION_LANDSCAPE) 360 else 640
+        scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        scroll.layout(0, 0, width, height)
+        return scroll
+    }
+
+    private fun assertNoSavedContent(state: Bundle, vararg sensitive: String) {
+        val parcel = Parcel.obtain()
+        try {
+            parcel.writeBundle(state)
+            val bytes = parcel.marshall()
+            for (marker in sensitive) {
+                assertFalse("Phone content must not be serialized into Activity state", bytes.toString(Charsets.UTF_8).contains(marker))
+                assertFalse("Phone content must not be serialized into Activity state", bytes.toString(Charsets.UTF_16LE).contains(marker))
+            }
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    private fun openRotationSession(): PendingPhoneActionStore {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("ab".repeat(16), "Other Session", "mock", "/other", "ready", false),
+            PhoneControlSessionSummary("bb".repeat(16), "Selected Session", "mock", "/work", PhoneScreenFixture.sessionStatus, false),
+        )
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        controller.close()
+        create()
+        val store = disposablePendingStore()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", store)
+        openFixtureAccess(act = false)
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("Selected Session\n") }.performClick()
+        repeat(6) { drainBackground() }
+        return store
+    }
+
+    // Pixel QA, 2026-12-11, codex/01a264a6-f58b-7c61-abf1-dbe2104bc0bb:
+    // a row-selected live Session with a submitted replacement and a newer draft
+    // was recreated in landscape and displayed the Sessions list instead.
+    @Test
+    @Config(sdk = [34, 37], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun rotationRestoresExactSessionHistoryDraftAndSubmittedCardWithoutActing() {
+        val target = PhoneControlTarget(PhoneScreenFixture.controllerId, "bb".repeat(16))
+        val turn = "cd".repeat(16)
+        val submitted = "private reviewed replacement"
+        var next = "private next instruction"
+        val waiting = PhoneQueueEntry("01".repeat(16), "keep waiting", false)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.stopTurnId = turn
+        PhoneScreenFixture.loseReplacementReply = true
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, listOf(waiting), null, null)
+        PhoneScreenFixture.latest = (16L..65L).map { PhoneControlEntry.Message(it, "assistant", "private history $it", false) }
+        PhoneScreenFixture.nextBefore = 16L
+        PhoneScreenFixture.older = (1L..15L).map { PhoneControlEntry.Message(it, "assistant", "private history $it", false) }
+        val store = openRotationSession()
+        button(R.string.phone_load_older).performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_agent_message, "private history 1")))
+        val input = draftInput(R.string.phone_send_hint)
+        input.setText(submitted)
+        repeat(5) { drainBackground() }
+        button(R.string.phone_stop_and_send).performClick()
+        submitTextAction { ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        submittedCard(submitted)
+        assertEquals("", input.text.toString())
+        input.setText("saved before the last edits")
+        repeat(5) { drainBackground() }
+        input.setText("queued edit")
+        input.setText(next) // Rotate before the latest editor writes have run.
+        val pending = store.pending()
+        val prompts = PhoneScreenFixture.prompts
+        val act = requireNotNull(activity.authority.actPeriod)
+        val deadline = SystemClock.elapsedRealtime() + act.remainingMs(SystemClock.elapsedRealtime())
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT).scrollTo(0, 350)
+        assertEquals(350, layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT).scrollY)
+
+        // The owner has since acknowledged the stop. Rotation may observe that
+        // evidence, but must not continue the old Activity's replacement flight.
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.stopTurnId = null
+        PhoneScreenFixture.sessionQueue = PhoneSessionQueue(2, true, false, listOf(waiting), null,
+            PhoneQueueReplacement(PhoneQueueEntry("ef".repeat(16), submitted, false), "acknowledged",
+                "acknowledged", turn, PhoneScreenFixture.replacementOperationId))
+        PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
+        fun assertRestored(orientation: Int, readsBefore: Int, expectedAct: PhoneControlPeriod? = act) {
+            val scroll = layoutSessionScroll(orientation)
+            assertEquals("Rotation lost the selected Session", target, activity.sessionScreen.target)
+            assertTrue("Rotation must display the selected Session, not the list",
+                visibleText(activity.getString(R.string.phone_session_identity, target.controllerId, target.subjectId)))
+            assertTrue(visibleText(activity.getString(R.string.phone_agent_message, "private history 1")))
+            assertEquals(350, scroll.scrollY)
+            assertEquals(next, draftInput(R.string.phone_send_hint).text.toString())
+            submittedCard(submitted)
+            assertTrue(visibleText(waiting.text))
+            val reads = PhoneScreenFixture.sessionReadTargets.drop(readsBefore)
+            assertTrue(reads.isNotEmpty() && reads.all { it.first == target && !it.third })
+            assertTrue(requireNotNull(activity.authority.period).readOnly)
+            assertSame(expectedAct, activity.authority.actPeriod)
+            if (expectedAct != null) assertEquals(deadline, SystemClock.elapsedRealtime() + act.remainingMs(SystemClock.elapsedRealtime()))
+            assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            assertEquals(prompts, PhoneScreenFixture.prompts)
+            assertNull(shadowOf(activity).lastRequestedPermission)
+            assertEquals(pending, store.pending())
+            assertEquals(1, PhoneScreenFixture.replacementCalls)
+            assertEquals(0, PhoneScreenFixture.replacementDispatches)
+            assertEquals(0, PhoneScreenFixture.sendCalls)
+            assertEquals(0, PhoneScreenFixture.queueCalls)
+        }
+        for (orientation in listOf(Configuration.ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_PORTRAIT)) {
+            if (orientation == Configuration.ORIENTATION_PORTRAIT) {
+                next = "private edited in landscape"
+                draftInput(R.string.phone_send_hint).setText(next)
+                runBackground() // The write completed, but its UI callback is still queued.
+            }
+            val oldRead = requireNotNull(activity.authority.period)
+            val oldKey = requireNotNull(activity.composer.draftKey)
+            val readsBefore = PhoneScreenFixture.sessionReadTargets.size
+            val state = rotateSession(orientation, store)
+            assertNoSavedContent(state, submitted, next, "private history")
+            repeat(10) { drainBackground() }
+            assertFalse(oldRead.isActive(SystemClock.elapsedRealtime()))
+            assertFalse(oldKey.isAvailable())
+            assertRestored(orientation, readsBefore)
+        }
+
+        // A further recreation while locked must not open keys or show any content.
+        val oldRead = requireNotNull(activity.authority.period)
+        val oldLocal = requireNotNull(activity.composer.draftKey)
+        val readsBeforeLock = PhoneScreenFixture.sessionReadTargets.size
+        val keyguard = shadowOf(activity.getSystemService(KeyguardManager::class.java))
+        keyguard.setIsDeviceLocked(true)
+        screenOff()
+        val state = rotateSession(Configuration.ORIENTATION_LANDSCAPE, store)
+        assertNoSavedContent(state, submitted, next, "private history")
+        repeat(10) { drainBackground() }
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        repeat(8) { drainBackground() }
+        assertFalse(oldRead.isActive(SystemClock.elapsedRealtime()))
+        assertSame(oldRead, PhoneScreenFixture.lastPeriod)
+        assertNull(activity.authority.period)
+        assertNull(activity.composer.draftKey)
+        assertNull(activity.offline.offlineKey)
+        assertEquals(readsBeforeLock, PhoneScreenFixture.sessionReadTargets.size)
+        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.text.toString() in setOf(submitted, next) || it.text.toString().contains("private history")
+        })
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        keyguard.setIsDeviceLocked(false)
+        activity.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT).setPackage(activity.packageName))
+        repeat(10) { drainBackground() }
+        assertFalse(oldLocal.isAvailable())
+        assertRestored(Configuration.ORIENTATION_LANDSCAPE, readsBeforeLock)
+
+        // Expiry of the new read lease also rebuilds the selected history passively.
+        val expiringRead = requireNotNull(activity.authority.period)
+        val readsBeforeExpiry = PhoneScreenFixture.sessionReadTargets.size
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(expiringRead.remainingMs(SystemClock.elapsedRealtime()) + 1))
+        repeat(10) { drainBackground() }
+        assertFalse(expiringRead.isActive(SystemClock.elapsedRealtime()))
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertRestored(Configuration.ORIENTATION_LANDSCAPE, readsBeforeExpiry, expectedAct = null)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun rotationShowsStaleSessionWithoutAnotherSelectionOrAction() {
+        val store = openRotationSession()
+        val target = requireNotNull(PhoneScreenFixture.lastTarget)
+        val readsBefore = PhoneScreenFixture.sessionReadTargets.size
+        PhoneScreenFixture.staleRead = true
+        rotateSession(Configuration.ORIENTATION_LANDSCAPE, store)
+        repeat(8) { drainBackground() }
+        assertEquals(listOf(Triple(target, 50, false)), PhoneScreenFixture.sessionReadTargets.drop(readsBefore))
+        assertTrue(visibleText(activity.getString(R.string.phone_stale)))
+        assertFalse(visibleText(activity.getString(R.string.phone_agent_message, "private session text")))
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertTrue(store.pendingForAdmission().isEmpty())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun rotationDoesNotReadAnOldSelectionUnderADifferentGrant() {
+        val store = openRotationSession()
+        val readsBefore = PhoneScreenFixture.sessionReadTargets.size
+        PhoneScreenFixture.grant = PhoneScreenFixture.grant.copy(receiverIdentity = "bb".repeat(32))
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        rotateSession(Configuration.ORIENTATION_LANDSCAPE, store)
+        repeat(8) { drainBackground() }
+        assertEquals(readsBefore, PhoneScreenFixture.sessionReadTargets.size)
+        assertTrue(visibleText(activity.getString(R.string.phone_stale)))
+        assertNull(activity.sessionScreen.target)
+        assertFalse(visibleText(activity.getString(R.string.phone_agent_message, "private session text")))
+        assertFalse(button(R.string.phone_send).isShown)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertTrue(store.pendingForAdmission().isEmpty())
     }
 
     @Test

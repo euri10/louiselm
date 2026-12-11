@@ -265,10 +265,15 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 reconciliation.resetReconciliation()
                 scheduleExpiry()
                 offline.schedulePinRefresh()
+                if (!activity.acceptRestoredHistory(opened.grant)) return@deliverPeriod
                 activity.render()
                 if (!attention.openRecordedOrDismiss()) {
                     reconciliation.scheduleReconciliation(0)
                     if (runReview.showingRuns && runReview.selectedRunId != null) activity.withNetwork { runReview.readSelectedRun() }
+                    else if (sessionScreen.target != null && sessionScreen.restoringHistory) {
+                        if (hasReceiverNetworkAccess(activity)) sessionScreen.readTarget(interaction = false)
+                        else activity.render(R.string.phone_unavailable)
+                    }
                     else if (sessionScreen.target != null) activity.withNetwork { sessionScreen.readTarget() }
                     else if (!attention.attentionNavigation) activity.withNetwork { sessionScreen.readSessions() }
                     voice.resumeVoiceJobs()
@@ -504,6 +509,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         activity.handler.removeCallbacks(expiryCheck)
         val remaining = period?.remainingMs(SystemClock.elapsedRealtime()) ?: return
         if (remaining == 0L) {
+            activity.rememberSessionHistory()
             queueControls.clearEdit()
             voiceArchive.clearVoiceReview()
             if (voice.recording) voice.stopVoice(false)

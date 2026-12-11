@@ -6,7 +6,11 @@ import android.widget.Button
 import android.widget.TextView
 
 private data class PhoneTargetRead(val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?)
-private data class PhoneLockedHistory(val oldest: Long?)
+/** Navigation only: never retain a page or its decrypted source across an Activity recreation. */
+internal data class PhoneHistoryPosition(
+    val target: PhoneControlTarget, val oldest: Long?, val linked: PhoneRunSessionTarget?,
+    val recreationGrant: PhoneControlGrant? = null,
+)
 
 private const val HISTORY_WINDOW = 500
 private const val REFRESH_INTERVAL_MS = 5_000L
@@ -36,7 +40,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     var newerOmitted = false
     var historyChanged = false
     var browsePage: PhoneBrowsePage? = null
-    private var lockedHistory: PhoneLockedHistory? = null
+    private var lockedHistory: PhoneHistoryPosition? = null
     val restoringHistory: Boolean get() = lockedHistory != null
     private val refreshPoll = Runnable {
         if (activity.foreground && sessionSelection.showingSelection && authority.period != null) {
@@ -57,15 +61,41 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         clearOpenedPages()
     }
 
-    fun rememberHistoryForUnlock() {
-        if (lockedHistory != null || target == null || offline.showingOffline || composer.showingDrafts ||
+    fun historyPosition(): PhoneHistoryPosition? {
+        val selected = target ?: return null
+        if (offline.showingOffline || offline.awaitingUnlock || composer.showingDrafts || composer.awaitingUnlock ||
             actionHistory.showingActionHistory || runReview.showingRuns || runReview.showingPrepared ||
-            voice.showingVoice || sessionSelection.showingSelection) return
-        lockedHistory = PhoneLockedHistory(sessionPage?.entries?.firstOrNull()?.seq)
+            voice.showingVoice || sessionSelection.showingSelection) return null
+        val linked = runReview.linkedRunSession
+        return lockedHistory?.takeIf { it.target == selected && it.linked == linked }
+            ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq, linked)
     }
+
+    fun positionForRecreation(): PhoneHistoryPosition? {
+        val position = historyPosition() ?: return null
+        // A replacement Activity must not reinterpret this selection under a
+        // different enrollment. Keep an already-pending recreation's binding.
+        val grant = position.recreationGrant ?: authority.period?.grant
+            ?: (authority.currentStatus as? PhoneControlStatus.Granted)?.value
+        return position.copy(recreationGrant = grant)
+    }
+
+    fun rememberHistoryForUnlock() {
+        if (lockedHistory == null) lockedHistory = historyPosition()
+    }
+
+    fun restoreHistoryPosition(position: PhoneHistoryPosition) {
+        target = position.target
+        runReview.restoreLinkedRunSession(position.linked)
+        lockedHistory = position
+    }
+
+    fun restoredGrantMatches(grant: PhoneControlGrant): Boolean =
+        lockedHistory?.recreationGrant?.let { it == grant } ?: true
 
     fun forgetHistoryPosition() {
         lockedHistory = null
+        activity.forgetRestoredScroll()
     }
 
     fun clearPageHistory() {

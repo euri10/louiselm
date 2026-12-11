@@ -83,7 +83,6 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private var savingDraft = false
     private var pendingDraftSave: AtomicReference<PhoneDraft?>? = null
     private var pendingDraftPublished: AtomicBoolean? = null
-    @Volatile private var screenOffSaveFailed = false
     private var discardingDraft: Pair<String, PhoneControlTarget>? = null
     private var draftSaveNotice: Int? = null
     private var sendNotice: Int? = null
@@ -599,9 +598,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftsDamaged = data.listing.damaged.isNotEmpty()
         draftTarget = null
         draftReceiver = null
-        if (screenOffSaveFailed) {
+        if (activity.sealedDraftSaveFailed.getAndSet(false)) {
             draftSaveNotice = R.string.phone_draft_save_failed
-            screenOffSaveFailed = false
         }
     }
 
@@ -683,7 +681,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
      * Seal the latest edit for each dirty composer before clearing its views and local key.
      * The shared executor publishes only ciphertext, in front of any subsequent unlock/load.
      */
-    fun saveBeforeScreenOff() {
+    fun sealPendingDrafts() {
         val current = draftKey ?: return
         draftGeneration.incrementAndGet()
         draftMutation.incrementAndGet()
@@ -711,7 +709,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 val result = if (write == null) null else offlineResult {
                     PhoneControlResult.Value(activity.draftStore.saveSealed(write))
                 }
-                if (result !is PhoneControlResult.Value || result.value != PhoneDraftSave.SAVED) screenOffSaveFailed = true
+                if (result !is PhoneControlResult.Value || result.value != PhoneDraftSave.SAVED) activity.sealedDraftSaveFailed.set(true)
             }
         }
     }

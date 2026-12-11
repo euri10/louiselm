@@ -27,14 +27,17 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnNextLayout
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 private data class PendingVoicePermission(val source: PhoneOfflineSource, val online: PhoneControlPeriod, val local: PhoneLocalKey)
 
 /**
  * Owns the phone screen lifecycle, permission prompts, one shared executor and generation.
- * All feature components are scoped to this Activity; their callbacks share its lifecycle fences.
+ * The worker transfers to a configuration successor; feature components and their
+ * lifecycle fences are always new.
  */
 class PhoneControlActivity : Activity() {
     internal val authority = PhoneControlAuthority(this)
@@ -55,7 +58,10 @@ class PhoneControlActivity : Activity() {
     internal val reconciliation = PhoneActionReconciliation(this)
     internal val actionHistory = PhoneActionHistoryScreen(this)
 
-    internal val networkExecutor = Executors.newSingleThreadExecutor()
+    internal var networkExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+        private set
+    internal var sealedDraftSaveFailed = AtomicBoolean()
+        private set
     internal val generation = AtomicLong()
     internal val handler = Handler(Looper.getMainLooper())
     internal lateinit var client: PhoneControlClient
@@ -79,6 +85,13 @@ class PhoneControlActivity : Activity() {
     private lateinit var scroll: ScrollView
     @Volatile private var screenSuspended = false
     private class ScrollPosition(val offset: Int)
+    private data class RetainedWorkspace(
+        val executor: ExecutorService,
+        val sealedDraftSaveFailed: AtomicBoolean,
+        val history: PhoneHistoryPosition?,
+        val scroll: ScrollPosition?,
+    )
+    private var retainingWorkspace = false
     private var lockedScroll: ScrollPosition? = null
     private var pausedScroll: Int? = null
     private var pendingNetworkAction: (() -> Unit)? = null
@@ -127,7 +140,16 @@ class PhoneControlActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        attention.readIntent(intent)
+        val retained = lastNonConfigurationInstance as? RetainedWorkspace
+        if (retained != null) {
+            networkExecutor.shutdown()
+            networkExecutor = retained.executor
+            sealedDraftSaveFailed = retained.sealedDraftSaveFailed
+        }
+        if (retained?.history != null) {
+            sessionScreen.restoreHistoryPosition(retained.history)
+            lockedScroll = retained.scroll
+        } else attention.readIntent(intent)
         client = PhoneControlClient(applicationContext)
         voiceJobs = PhoneVoiceJobClient(applicationContext, client)
         pendingActionsStore = PendingPhoneActionStore(applicationContext)
@@ -141,7 +163,11 @@ class PhoneControlActivity : Activity() {
         val page = contentView()
         scroll = page
         // Resize the actual scroll viewport so native focus scrolling keeps the editor above the IME.
-        val safeArea = FrameLayout(this).apply { addView(page) }
+        val safeArea = FrameLayout(this).apply {
+            // Never let Android serialize or restore the protected View hierarchy.
+            isSaveFromParentEnabled = false
+            addView(page)
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(safeArea) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
@@ -291,26 +317,38 @@ class PhoneControlActivity : Activity() {
         super.onStop()
     }
 
+    override fun onRetainNonConfigurationInstance(): Any {
+        // Android guarantees an immediate successor if it requests this instance.
+        // Transfer the worker so sealed writes from this Activity precede the next
+        // Activity's load. Only opaque navigation survives, never keys, pages, or actions.
+        retainingWorkspace = true
+        val history = if (screenSuspended && !sessionScreen.restoringHistory) null else sessionScreen.positionForRecreation()
+        return RetainedWorkspace(networkExecutor, sealedDraftSaveFailed, history,
+            history?.let { lockedScroll ?: ScrollPosition(pausedScroll ?: scroll.scrollY) })
+    }
+
     override fun onDestroy() {
         attention.disposeRecordedPage()
         if (voice.recording) voice.stopVoice(false)
         voice.cancelVoicePreparation()
         generation.incrementAndGet()
         pendingNetworkAction = null
+        stopControls.clearReplacement()
         authority.clearAuthority()
         offline.closeOfflineKey()
         offline.clearOfflinePage()
         runReview.disposeRunReview()
+        if (retainingWorkspace) composer.sealPendingDrafts()
         composer.clearDrafts()
         composer.clearInput()
-        sessionScreen.clearOpenedPages()
+        sessionScreen.clearBrowseForReview()
         conversation.removeAllViews()
         answers.clearQuestionAndPlanCards()
         stopControls.clearStopCard()
         settingControls.clearSettingCards()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
-        networkExecutor.shutdown()
+        if (!retainingWorkspace) networkExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -569,7 +607,7 @@ class PhoneControlActivity : Activity() {
         if (lockedScroll == null && (sessionScreen.restoringHistory || offline.awaitingUnlock || composer.awaitingUnlock)) {
             lockedScroll = ScrollPosition(pausedScroll ?: scroll.scrollY)
         }
-        composer.saveBeforeScreenOff()
+        composer.sealPendingDrafts()
         lockWorkspace(reopenLocal = false, screenOff = true)
     }
 
@@ -583,9 +621,37 @@ class PhoneControlActivity : Activity() {
         }
     }
 
+    internal fun forgetRestoredScroll() {
+        lockedScroll = null
+    }
+
+    /** A restored identity belongs to its original grant, not a new pairing/scope. */
+    internal fun acceptRestoredHistory(grant: PhoneControlGrant): Boolean {
+        if (sessionScreen.restoredGrantMatches(grant)) return true
+        runReview.clearRunSession()
+        sessionScreen.clearBrowseForReview()
+        render(R.string.phone_stale)
+        return false
+    }
+
+    internal fun rememberSessionHistory() {
+        sessionScreen.rememberHistoryForUnlock()
+        if (lockedScroll == null && sessionScreen.restoringHistory) {
+            lockedScroll = ScrollPosition(pausedScroll ?: scroll.scrollY)
+        }
+    }
+
     /** A stale read lease needs a fresh silent read, not another Act proof. */
     internal fun renewReadWorkspace() {
+        rememberSessionHistory()
+        val history = sessionScreen.historyPosition()
+        val position = lockedScroll
+        composer.sealPendingDrafts()
         lockWorkspace()
+        if (history != null) {
+            sessionScreen.restoreHistoryPosition(history)
+            lockedScroll = position
+        }
         authority.openReadIfNeeded()
     }
 
@@ -599,7 +665,6 @@ class PhoneControlActivity : Activity() {
         offline.closeOfflineKey()
         composer.clearDrafts()
         if (!screenOff) {
-            lockedScroll = null
             sessionScreen.forgetHistoryPosition()
             composer.forgetUnlockPosition()
             offline.forgetUnlockPosition()
