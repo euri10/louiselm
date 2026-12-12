@@ -19,8 +19,11 @@ After initialization, `quota/status` takes `{}` with no Session ID. Its
 `result` and the `params` of a `quota/status_update` notification have the
 same shape. Either replaces the whole snapshot for that connection. A push
 can arrive before a read. Omitted pools, meters and fields disappear.
-`{"pools":[]}` clears the display and means no data. Claude can return this
-before its first turn.
+`{"pools":[]}` clears the display. The winbar shows `limits not reported`.
+Claude can return this on a new connection, even when resuming a Session
+with previous turns. After the next turn, check `:LouiselmLimits claude`
+for any windows the Agent has reported. A status and reset time can arrive
+without a percentage.
 
 The draft follows the unstable ACP SDK types. Each pool has a unique
 `poolId` and a `meters` array, possibly empty. Each meter has a `meterId`
@@ -44,7 +47,9 @@ The headless `inspect_agent_limits`, `refresh_agent_limits` and
 `on_agent_limits` APIs expose pools as `snapshot.buckets` and ordered meters
 as `bucket.windows`. Draft meters can omit every measurement, including the
 window length and reset. The first pool is the normal summary choice when
-there is no explicit default. An urgent pool can take precedence.
+there is no explicit default. An urgent pool can take precedence. When a
+separate pool is exhausted and the first pool still has available windows,
+the winbar shows those windows alongside the name of the exhausted pool.
 
 ## Fallback extension v1
 

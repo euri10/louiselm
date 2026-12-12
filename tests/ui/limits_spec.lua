@@ -122,6 +122,37 @@ end
 
 T["alerts"] = MiniTest.new_set()
 
+T["summary"]["explains empty reads after resume and keeps an available plan beside exhausted extra usage"] = function()
+  -- Claude Agent ACP v0.117.1, session/load, repeated empty reads, then
+  -- quota/status_update during the first new turn (louiselm-quota-resume-fbgqu).
+  local value = state("empty", {})
+  MiniTest.expect.equality(Limits.summary(value, NOW), "limits not reported")
+  local empty = table.concat(Limits.render(value, NOW), "\n")
+  assert(empty:find("new turn", 1, true) and empty:find("resume", 1, true))
+  assert(not empty:find("%%"))
+
+  local plan = {
+    id = "plan",
+    label = "Plan usage",
+    state = "available",
+    windows = { { id = "five_hour", status = "ok", duration_mins = 300, resets_at = NOW + 7200 } },
+  }
+  local extra = {
+    id = "extra_usage",
+    label = "Extra usage",
+    state = "exhausted",
+    windows = { { id = "monthly_cap", status = "exceeded" } },
+  }
+  value = state("fresh", { plan, extra })
+  local text, group = Limits.summary(value, NOW)
+  MiniTest.expect.equality(text, "limits Plan usage ok/5h ↻2h · Extra usage exhausted")
+  MiniTest.expect.equality(group, "LouiselmStatusError")
+  assert(not table.concat(Limits.render(value, NOW), "\n"):find("new turn", 1, true))
+  plan.windows[1].used_percent = 15
+  plan.windows[2] = { id = "weekly", used_percent = 45, duration_mins = 10080 }
+  MiniTest.expect.equality(Limits.summary(value, NOW), "limits Plan usage 85%/5h ↻2h 55%/7d · Extra usage exhausted")
+end
+
 T["summary"]["renders ordered quota meters with partial windows, overage and main-unit amounts"] = function()
   local plan = {
     id = "plan",
@@ -175,6 +206,7 @@ T["alerts"]["scopes status-only exhaustion to the affected meter and deduplicate
   local summary, group = Limits.summary(value, NOW)
   assert(summary)
   assert(summary:find("Extra usage", 1, true) and summary:find("exceeded", 1, true))
+  assert(not summary:find("exhausted exceeded", 1, true))
   assert(not summary:find("%%"))
   MiniTest.expect.equality(group, "LouiselmStatusError")
   local alerts, seen = Limits.threshold_alerts(value, {}, NOW)

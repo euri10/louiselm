@@ -117,6 +117,7 @@ end
 
 ---@param snapshot louiselm.session.LimitsSnapshot
 ---@return louiselm.session.LimitBucket?
+---@return louiselm.session.LimitBucket? exhausted Additional pool whose exhaustion must stay visible.
 local function summary_bucket(snapshot)
   local default
   local urgent
@@ -132,7 +133,12 @@ local function summary_bucket(snapshot)
       end
     end
   end
-  return urgent or default or snapshot.buckets[1]
+  local first = snapshot.buckets[1]
+  -- An exhausted extra allowance can coexist with a usable plan.
+  if not default and urgent and urgent.state == "exhausted" and first.state == "available" and #first.windows > 0 then
+    return first, urgent
+  end
+  return urgent or default or first
 end
 
 ---@param meter louiselm.session.LimitMeter
@@ -181,9 +187,9 @@ function M.summary(state, now)
     return "limits unlimited", "LouiselmStatusReady"
   end
   if state.status == "empty" or #state.snapshot.buckets == 0 then
-    return "limits no data", "LouiselmStatusWarning"
+    return "limits not reported", "Comment"
   end
-  local bucket = summary_bucket(state.snapshot)
+  local bucket, exhausted = summary_bucket(state.snapshot)
   if bucket == nil then
     return nil, nil
   end
@@ -201,7 +207,8 @@ function M.summary(state, now)
   if bucket.id ~= state.snapshot.default_bucket_id or label:lower() ~= state.agent:lower() then
     fields[1] = fields[1] .. " " .. label
   end
-  if bucket.state and (bucket.state ~= "available" or #windows == 0) then
+  local repeated = bucket.state == "exhausted" and #windows == 1 and windows[1].status == "exceeded"
+  if bucket.state and not repeated and (bucket.state ~= "available" or #windows == 0) then
     fields[#fields + 1] = bucket.state
   end
   for index = 1, math.min(2, #windows) do
@@ -210,10 +217,13 @@ function M.summary(state, now)
   if #windows > 2 then
     fields[#fields + 1] = "+" .. (#windows - 2)
   end
+  if exhausted then
+    fields[#fields + 1] = "· " .. plain(exhausted.label or exhausted.id) .. " exhausted"
+  end
   if state.status == "stale" or state.status == "loading" then
     fields[#fields + 1] = state.status
   end
-  local rank = bucket_rank(bucket)
+  local rank = bucket_rank(exhausted or bucket)
   local group = rank >= 2 and "LouiselmStatusError" or rank == 1 and "LouiselmStatusWarning" or "LouiselmStatusReady"
   if state.status == "stale" or state.status == "loading" or bucket.state == "unavailable" then
     group = "LouiselmStatusWarning"
@@ -337,7 +347,12 @@ function M.render(state, now)
     lines[#lines + 1] = "Account limits: unlimited"
   end
   if #snapshot.buckets == 0 then
-    lines[#lines + 1] = "Metered buckets: none"
+    if state.status == "empty" then
+      lines[#lines + 1] = "The Agent reported no limits data."
+      lines[#lines + 1] = "Some Agents only report limits during a new turn, even after you resume a Session."
+    else
+      lines[#lines + 1] = "Metered buckets: none"
+    end
   else
     lines[#lines + 1] = ""
     lines[#lines + 1] = "## Buckets"
