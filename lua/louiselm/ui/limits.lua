@@ -24,7 +24,7 @@ local function duration(minutes)
   return string.format("%gm", minutes)
 end
 
----@param timestamp integer
+---@param timestamp number
 ---@param now integer
 ---@return string
 local function relative_reset(timestamp, now)
@@ -64,20 +64,53 @@ local function remaining_percent(value)
   return string.format("%.0f%%", math.max(0, value))
 end
 
+---@param value string
+---@return string
+local function plain(value)
+  return (value:gsub("[%c]", " "))
+end
+
+---@param meter louiselm.session.LimitMeter
+---@return string?
+local function period(meter)
+  return meter.duration_mins and duration(meter.duration_mins) or meter.window
+end
+
+---@param meter louiselm.session.LimitMeter
+---@return integer
+local function meter_rank(meter)
+  if meter.status == "exceeded" then
+    return 3
+  elseif meter.used_percent and meter.used_percent >= 90 then
+    return 2
+  elseif meter.status == "warning" or (meter.used_percent and meter.used_percent >= 80) then
+    return 1
+  end
+  return 0
+end
+
+---@param meter louiselm.session.LimitMeter
+---@return string
+local function amounts(meter)
+  local parts = {}
+  local unit = meter.unit and " " .. plain(meter.unit) or ""
+  for _, key in ipairs({ "remaining", "used", "limit" }) do
+    if meter[key] ~= nil then
+      parts[#parts + 1] = tostring(meter[key]) .. unit .. " " .. key
+    end
+  end
+  return table.concat(parts, " · ")
+end
+
 ---@param bucket louiselm.session.LimitBucket
 ---@return integer rank
 local function bucket_rank(bucket)
-  if bucket.reached_type ~= nil then
+  if bucket.reached_type ~= nil or bucket.state == "exhausted" then
     return 3
   end
   local rank = 0
   for _, window in ipairs(bucket.windows) do
-    local remaining = 100 - window.used_percent
-    if remaining <= 10 then
-      rank = math.max(rank, 2)
-    elseif remaining <= 20 then
-      rank = math.max(rank, 1)
-    end
+    rank = math.max(rank, meter_rank(window))
   end
   return rank
 end
@@ -99,7 +132,27 @@ local function summary_bucket(snapshot)
       end
     end
   end
-  return urgent or default
+  return urgent or default or snapshot.buckets[1]
+end
+
+---@param meter louiselm.session.LimitMeter
+---@param now integer
+---@return string
+local function meter_summary(meter, now)
+  local text = meter.used_percent and remaining_percent(100 - meter.used_percent) or amounts(meter)
+  if meter.status == "exceeded" or meter.status == "warning" then
+    text = meter.status .. (text ~= "" and " " .. text or "")
+  elseif text == "" then
+    text = meter.status or "unknown"
+  end
+  local length = period(meter)
+  if length then
+    text = text .. "/" .. length
+  end
+  if meter.resets_at then
+    text = text .. " ↻" .. relative_reset(meter.resets_at, now)
+  end
+  return text
 end
 
 ---@param state louiselm.session.LimitsState
@@ -107,6 +160,11 @@ end
 ---@return string? text
 ---@return string? highlight_group
 function M.summary(state, now)
+  if state.quota_exceeded then
+    local reset = state.quota_exceeded.resets_at
+    local suffix = reset and reset > (now or os.time()) and " ↻" .. relative_reset(reset, now or os.time()) or ""
+    return "quota exceeded" .. suffix, "LouiselmStatusError"
+  end
   if state.status == "unsupported" then
     return "limits n/a", "Comment"
   end
@@ -129,25 +187,25 @@ function M.summary(state, now)
   if bucket == nil then
     return nil, nil
   end
-  local windows = {}
-  for _, window in ipairs(bucket.windows) do
-    windows[#windows + 1] = window
+  local windows = bucket.windows
+  -- The extension has a default bucket and complete, unordered windows.
+  -- ACP quota has no default and supplies its own display order.
+  if state.snapshot.default_bucket_id then
+    windows = nvim.list_slice(windows)
+    table.sort(windows, function(left, right)
+      return left.duration_mins < right.duration_mins
+    end)
   end
-  table.sort(windows, function(left, right)
-    return left.duration_mins < right.duration_mins
-  end)
-  local label = (bucket.label or bucket.id):gsub("[%c]", " ")
+  local label = plain(bucket.label or bucket.id)
   local fields = { "limits" }
   if bucket.id ~= state.snapshot.default_bucket_id or label:lower() ~= state.agent:lower() then
     fields[1] = fields[1] .. " " .. label
   end
+  if bucket.state and (bucket.state ~= "available" or #windows == 0) then
+    fields[#fields + 1] = bucket.state
+  end
   for index = 1, math.min(2, #windows) do
-    local window = windows[index]
-    fields[#fields + 1] = remaining_percent(100 - window.used_percent)
-      .. "/"
-      .. duration(window.duration_mins)
-      .. " ↻"
-      .. relative_reset(window.resets_at, now or os.time())
+    fields[#fields + 1] = meter_summary(windows[index], now or os.time())
   end
   if #windows > 2 then
     fields[#fields + 1] = "+" .. (#windows - 2)
@@ -157,7 +215,7 @@ function M.summary(state, now)
   end
   local rank = bucket_rank(bucket)
   local group = rank >= 2 and "LouiselmStatusError" or rank == 1 and "LouiselmStatusWarning" or "LouiselmStatusReady"
-  if state.status == "stale" or state.status == "loading" then
+  if state.status == "stale" or state.status == "loading" or bucket.state == "unavailable" then
     group = "LouiselmStatusWarning"
   end
   return table.concat(fields, " "), group
@@ -173,44 +231,59 @@ end
 ---@return louiselm.ui.LimitsAlert[] alerts
 ---@return table<string, integer> next_seen
 function M.threshold_alerts(state, seen, now)
+  if state.status == "empty" or state.status == "unlimited" then
+    return {}, {}
+  end
   if state.status ~= "fresh" or state.snapshot == nil then
     return {}, seen
   end
   local alerts = {}
   local next_seen = {}
   for _, bucket in ipairs(state.snapshot.buckets) do
+    local name = plain(state.agent) .. " " .. plain(bucket.label or bucket.id)
+    local exceeded = false
     local reached_window
     if bucket.reached_type ~= nil then
       for _, window in ipairs(bucket.windows) do
-        if reached_window == nil or window.used_percent > reached_window.used_percent then
+        if window.used_percent and (reached_window == nil or window.used_percent > reached_window.used_percent) then
           reached_window = window
         end
       end
     end
     for _, window in ipairs(bucket.windows) do
-      local key = bucket.id .. "\0" .. window.duration_mins .. "\0" .. window.resets_at
+      local key =
+        table.concat({ bucket.id, window.id or tostring(window.duration_mins), tostring(window.resets_at) }, "\0")
       local previous_rank = seen[key] or 0
-      local remaining = 100 - window.used_percent
-      local rank = window == reached_window and 3 or remaining <= 10 and 2 or remaining <= 20 and 1 or 0
-      next_seen[key] = math.max(previous_rank, rank)
+      local rank = window == reached_window and 3 or meter_rank(window)
+      exceeded = exceeded or rank == 3
+      next_seen[key] = window.resets_at and math.max(previous_rank, rank) or rank
       if rank > previous_rank and rank > 0 then
-        local label = (bucket.label or bucket.id):gsub("[%c]", " ")
-        local prefix = state.agent:gsub("[%c]", " ") .. " " .. label .. " " .. duration(window.duration_mins)
-        local reset = "; resets in " .. relative_reset(window.resets_at, now or os.time())
+        local prefix = name .. " " .. plain(window.label or period(window) or window.id or "")
+        local reset = window.resets_at and "; resets in " .. relative_reset(window.resets_at, now or os.time()) or ""
         local message
         if rank == 3 then
-          message = prefix .. " limit reached (" .. bucket.reached_type .. ")" .. reset
+          local reason = bucket.reached_type and " (" .. plain(bucket.reached_type) .. ")" or ""
+          message = prefix .. " limit reached" .. reason .. reset
+        elseif window.used_percent then
+          message = prefix .. " has " .. remaining_percent(100 - window.used_percent) .. " remaining" .. reset
         else
-          message = prefix .. " has " .. remaining_percent(remaining) .. " remaining" .. reset
+          message = prefix .. " quota warning" .. reset
         end
         alerts[#alerts + 1] = { message = message, level = rank >= 2 and "error" or "warning" }
       end
+    end
+    if bucket.state == "exhausted" then
+      local key = bucket.id .. "\0"
+      if not exceeded and not seen[key] then
+        alerts[#alerts + 1] = { message = name .. " exhausted", level = "error" }
+      end
+      next_seen[key] = 3
     end
   end
   return alerts, next_seen
 end
 
----@param timestamp integer
+---@param timestamp number
 ---@param now integer
 ---@return string
 local function reset_time(timestamp, now)
@@ -237,7 +310,18 @@ function M.render(state, now)
       .. ")"
   end
   if state.error ~= nil then
-    lines[#lines + 1] = "Note: " .. state.error
+    lines[#lines + 1] = "Note: " .. plain(state.error)
+  end
+  local rejection = state.quota_exceeded
+  if rejection then
+    local scope = rejection.pool_id and " · " .. plain(rejection.pool_id) or ""
+    if rejection.meter_id then
+      scope = scope .. " / " .. plain(rejection.meter_id)
+    end
+    lines[#lines + 1] = "Quota exceeded" .. scope
+    if rejection.resets_at then
+      lines[#lines + 1] = "Resets: " .. reset_time(rejection.resets_at, now)
+    end
   end
   if state.status == "unsupported" then
     lines[#lines + 1] = "Account limits are unavailable: this Agent does not advertise support."
@@ -258,20 +342,40 @@ function M.render(state, now)
     lines[#lines + 1] = ""
     lines[#lines + 1] = "## Buckets"
     for _, bucket in ipairs(snapshot.buckets) do
-      local name = bucket.label or bucket.id
-      local suffix = bucket.label ~= nil and " (" .. bucket.id .. ")" or ""
+      local name = plain(bucket.label or bucket.id)
+      local suffix = bucket.label ~= nil and " (" .. plain(bucket.id) .. ")" or ""
       if bucket.id == snapshot.default_bucket_id then
         suffix = suffix .. " [default]"
       end
       lines[#lines + 1] = ""
       lines[#lines + 1] = "### " .. name .. suffix
+      if bucket.state then
+        lines[#lines + 1] = "State: " .. bucket.state
+      end
+      if bucket.description then
+        lines[#lines + 1] = plain(bucket.description)
+      end
       for _, window in ipairs(bucket.windows) do
-        local remaining = math.max(0, 100 - window.used_percent)
-        lines[#lines + 1] = percent(remaining) .. " left · " .. percent(window.used_percent) .. " used"
-        lines[#lines + 1] = "Window: "
-          .. duration(window.duration_mins)
-          .. " · Resets: "
-          .. reset_time(window.resets_at, now)
+        local title = window.label or window.id
+        if title then
+          lines[#lines + 1] = plain(title) .. (window.status and " · " .. window.status or "")
+        end
+        if window.used_percent then
+          local remaining = math.max(0, 100 - window.used_percent)
+          lines[#lines + 1] = percent(remaining) .. " left · " .. percent(window.used_percent) .. " used"
+        end
+        local quantity = amounts(window)
+        if quantity ~= "" then
+          lines[#lines + 1] = quantity
+        end
+        local length = period(window)
+        local timing = length and "Window: " .. length or ""
+        if window.resets_at then
+          timing = timing .. (length and " · " or "") .. "Resets: " .. reset_time(window.resets_at, now)
+        end
+        if timing ~= "" then
+          lines[#lines + 1] = timing
+        end
       end
       if bucket.reached_type ~= nil then
         local reached = "Reached: " .. bucket.reached_type

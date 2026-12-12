@@ -1607,54 +1607,57 @@ local function handle_prompt_result(self, result, rpc_error)
   if self.state.status == "disposed" or self.state.status == "disposing" or self.state.status == "error" then
     return
   end
-  if rpc_error ~= nil then
+  local turn_error, usage
+  if rpc_error ~= nil and rpc_error.code == -32003 then
+    -- A quota rejection settles the turn. Keep the connection alive for
+    -- quota/status_update and an operator-initiated retry after reset.
+    turn_error = "Quota exceeded"
+    self.owner:quota_exceeded(self, rpc_error.data)
+  elseif rpc_error ~= nil then
     local message = "ACP session/prompt failed: " .. error_message(rpc_error)
     fail(self, message, true)
     return
-  end
-  if type(result) ~= "table" then
+  elseif type(result) ~= "table" then
     fail(self, "ACP session/prompt returned a malformed result", true)
     return
+  else
+    local failure, failure_error = Validation.session_failure(result._meta)
+    if failure_error ~= nil then
+      fail(self, "ACP session/prompt returned " .. failure_error, true)
+      return
+    end
+    local usage_valid
+    usage, usage_valid = Validation.turn_usage(result.usage)
+    if not usage_valid then
+      fail(self, "ACP session/prompt returned malformed usage", true)
+      return
+    end
+    if failure ~= nil and failure.severity == "error" then
+      self.state.session_failure = failure
+      turn_error = failure.title
+    elseif self.codex_turn_failed then
+      -- Some peers report only systemError plus a normal-looking end_turn.
+      -- Preserve the failed outcome even when no detailed diagnostic is sent.
+      turn_error = "Codex agent reported a system error for this turn"
+    end
   end
-  local failure, failure_error = Validation.session_failure(result._meta)
-  if failure_error ~= nil then
-    fail(self, "ACP session/prompt returned " .. failure_error, true)
-    return
-  end
-  local usage, usage_valid = Validation.turn_usage(result.usage)
-  if not usage_valid then
-    fail(self, "ACP session/prompt returned malformed usage", true)
-    return
-  end
-  local turn_error
-  if failure ~= nil and failure.severity == "error" then
-    self.state.session_failure = failure
-    turn_error = failure.title
-  elseif self.codex_turn_failed then
-    -- Some peers report only systemError plus a normal-looking end_turn.
-    -- Preserve the failed outcome even when no detailed diagnostic is sent.
-    turn_error = "Codex agent reported a system error for this turn"
-  end
+  local cancelled = turn_error == nil and result.stopReason == "cancelled"
   local completed_turn_id = self.state.turn_id
   self.state.usage = usage
   if turn_error ~= nil then
     recover_economical(self, "turn_failed")
-  elseif result.stopReason ~= "cancelled" and self.admission ~= nil and self.admission.decision.recovery ~= nil then
+  elseif not cancelled and self.admission ~= nil and self.admission.decision.recovery ~= nil then
     self.state.routing_recovery = nil
     save_routing(self)
   end
   record_observation(self, "outcome", {
-    outcome = turn_error ~= nil and "failed" or (result.stopReason == "cancelled" and "cancelled" or "completed"),
+    outcome = turn_error ~= nil and "failed" or (cancelled and "cancelled" or "completed"),
     peer_response = true,
     usage = usage,
   })
   complete_turn(self, result, turn_error)
   if self.queue ~= nil and completed_turn_id ~= nil then
-    self.queue:target_result(
-      completed_turn_id,
-      turn_error == nil and result.stopReason == "cancelled",
-      turn_error ~= nil
-    )
+    self.queue:target_result(completed_turn_id, cancelled, turn_error ~= nil)
   end
 end
 

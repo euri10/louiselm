@@ -122,6 +122,108 @@ end
 
 T["alerts"] = MiniTest.new_set()
 
+T["summary"]["renders ordered quota meters with partial windows, overage and main-unit amounts"] = function()
+  local plan = {
+    id = "plan",
+    label = "Plan usage",
+    state = "available",
+    windows = {
+      { id = "five_hour", label = "5-hour limit", duration_mins = 300, resets_at = NOW + 7200, status = "ok" },
+      { id = "weekly", used_percent = 11, duration_mins = 10080 },
+    },
+  }
+  local credits = {
+    id = "credits",
+    state = "available",
+    windows = {
+      { id = "balance", remaining = 0, unit = "credits" },
+      { id = "spend_cap", label = "Monthly spend limit", used = 2.5, limit = 12, unit = "USD", window = "P1M" },
+    },
+  }
+  local value = state("fresh", {
+    plan,
+    credits,
+    {
+      id = "extra",
+      state = "unavailable",
+      description = "Disabled\nfor this seat",
+      windows = {},
+    },
+  })
+  local summary = assert(Limits.summary(value, NOW))
+  assert(summary:find("ok/5h ↻2h", 1, true) and summary:find("89%/7d", 1, true))
+  local lines = Limits.render(value, NOW)
+  local body = table.concat(lines, "\n")
+  assert(body:find("5-hour limit", 1, true))
+  assert(body:find("0 credits remaining", 1, true))
+  assert(body:find("2.5 USD used", 1, true) and body:find("12 USD limit", 1, true))
+  assert(body:find("P1M", 1, true) and body:find("unavailable", 1, true))
+  assert(body:find("Disabled for this seat", 1, true))
+  assert(not body:find("0%% used") and not body:find("100%% left"))
+  plan.windows[2].used_percent = 108.5
+  assert(table.concat(Limits.render(value, NOW), "\n"):find("108.5% used", 1, true))
+end
+
+T["alerts"]["scopes status-only exhaustion to the affected meter and deduplicates until recovery"] = function()
+  local bucket = {
+    id = "extra_usage",
+    label = "Extra usage",
+    state = "exhausted",
+    windows = { { id = "monthly_cap", label = "Monthly spend limit", status = "exceeded" } },
+  }
+  local value = state("fresh", { { id = "plan", windows = {} }, bucket })
+  local summary, group = Limits.summary(value, NOW)
+  assert(summary)
+  assert(summary:find("Extra usage", 1, true) and summary:find("exceeded", 1, true))
+  assert(not summary:find("%%"))
+  MiniTest.expect.equality(group, "LouiselmStatusError")
+  local alerts, seen = Limits.threshold_alerts(value, {}, NOW)
+  MiniTest.expect.equality(#alerts, 1)
+  assert(alerts[1].message:find("Monthly spend limit", 1, true))
+  assert(not alerts[1].message:find("resets"))
+  MiniTest.expect.equality(Limits.threshold_alerts(value, seen, NOW), {})
+  bucket.state, bucket.windows[1].status = "available", "ok"
+  alerts, seen = Limits.threshold_alerts(value, seen, NOW)
+  MiniTest.expect.equality(alerts, {})
+  bucket.state, bucket.windows[1].status = "exhausted", "exceeded"
+  alerts, seen = Limits.threshold_alerts(value, seen, NOW)
+  MiniTest.expect.equality(#alerts, 1)
+  bucket.windows = {}
+  assert(Limits.summary(value, NOW):find("exhausted", 1, true))
+  alerts, seen = Limits.threshold_alerts(value, {}, NOW)
+  MiniTest.expect.equality(#alerts, 1)
+  MiniTest.expect.equality(Limits.threshold_alerts(value, seen, NOW), {})
+end
+
+T["summary"]["shows the rejected turn's pool, meter and reset without marking other pools exhausted"] = function()
+  local value = state("fresh", { { id = "other", state = "available", windows = {} } })
+  value.quota_exceeded = { pool_id = "plan", meter_id = "weekly", resets_at = NOW + 7200 }
+  local text, group = Limits.summary(value, NOW)
+  assert(text and text:find("quota exceeded", 1, true))
+  MiniTest.expect.equality(group, "LouiselmStatusError")
+  local body = table.concat(Limits.render(value, NOW), "\n")
+  assert(body:find("plan / weekly", 1, true) and body:find("in 2h", 1, true))
+  assert(not body:find("exhausted", 1, true))
+end
+
+T["alerts"]["uses meter identities within pools even for equal reset times and durations"] = function()
+  local bucket = {
+    id = "plan",
+    windows = {
+      { id = "a", duration_mins = 300, used_percent = 85, resets_at = NOW + 60 },
+      { id = "b", duration_mins = 300, used_percent = 1, resets_at = NOW + 60 },
+    },
+  }
+  local value = state("fresh", { bucket })
+  local alerts, seen = Limits.threshold_alerts(value, {}, NOW)
+  MiniTest.expect.equality(#alerts, 1)
+  bucket.windows[2].used_percent = 85
+  alerts, seen = Limits.threshold_alerts(value, seen, NOW)
+  MiniTest.expect.equality(#alerts, 1)
+  local _, cleared = Limits.threshold_alerts(state("empty", {}), seen, NOW)
+  MiniTest.expect.equality(cleared, {})
+end
+
 T["alerts"]["deduplicates escalating thresholds per reset cycle and ignores stale data"] = function()
   local bucket = {
     id = "codex",

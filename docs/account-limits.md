@@ -1,14 +1,56 @@
 ---
-title: Account limits ACP extension v1
-description: The provider-neutral accountLimits v1 wire contract for ACP adapter authors, including complete snapshots, validation, and observation states.
+title: Account limits over ACP
+description: How LouiseLM reads the ACP quota draft and the accountLimits v1 fallback, validates snapshots and shows reported entitlement.
 ---
 
-# Account limits ACP extension v1
+# Account limits over ACP
 
-An Agent can advertise the `io.github.euri10.louiselm` `accountLimits`
-extension to report normalized Provider entitlement over its existing ACP
-connection. Account limits describe remaining quota in exact windows. They are
-separate from recorded turn usage, cost, and context-window occupancy.
+Use `:LouiselmLimits <agent>` to inspect Provider entitlement over an existing
+ACP connection. Recorded turn usage, cost and context occupancy are separate.
+
+## ACP quota draft
+
+LouiseLM prefers `initialize.result.agentCapabilities.quota` when it is an
+object, including `{}`. The draft is available over ACP v1. Only an absent or
+null capability permits fallback to the namespaced extension below. A failed
+read or empty snapshot never triggers a second transport.
+
+After initialization, `quota/status` takes `{}` with no Session ID. Its
+`result` and the `params` of a `quota/status_update` notification have the
+same shape. Either replaces the whole snapshot for that connection. A push
+can arrive before a read. Omitted pools, meters and fields disappear.
+`{"pools":[]}` clears the display and means no data. Claude can return this
+before its first turn.
+
+The draft follows the unstable ACP SDK types. Each pool has a unique
+`poolId` and a `meters` array, possibly empty. Each meter has a `meterId`
+unique within its pool. IDs are opaque and both arrays carry display order.
+Pool `state` can be `available`, `exhausted` or `unavailable`. An unrecognized
+state means unavailable. Omitted or null state stays unknown. Meter `status`
+can independently report `ok`, `warning` or `exceeded`.
+
+- A rate meter can supply `usedPercent` (including values above 100), an
+  ISO 8601 `window` and an RFC 3339 `resetsAt`. LouiseLM converts `PT5H` and
+  `P7D` to exact minutes and preserves a calendar month as `P1M`.
+- A balance or cap can supply `remaining`, `used`, `limit` and `unit`.
+  Currency amounts are already in main units. A reported zero is meaningful.
+  Missing and null measurements stay unknown, even when a meter is exceeded.
+- A `-32003` quota rejection fails the turn and keeps the connection open.
+  The inspector shows the reported reset time and any matching pool and
+  meter. A rejection alone supplies no percentage or account-wide state.
+  The next valid snapshot clears the rejection.
+
+The headless `inspect_agent_limits`, `refresh_agent_limits` and
+`on_agent_limits` APIs expose pools as `snapshot.buckets` and ordered meters
+as `bucket.windows`. Draft meters can omit every measurement, including the
+window length and reset. The first pool is the normal summary choice when
+there is no explicit default. An urgent pool can take precedence.
+
+## Fallback extension v1
+
+An Agent without quota can advertise the `io.github.euri10.louiselm`
+`accountLimits` extension. Only this wire format requires a default bucket
+when nonempty and complete windows with percentages, durations and resets.
 
 This page specifies the v1 wire format consumed by LouiseLM. The implementation
 is [session/limits.lua](https://github.com/euri10/louiselm/blob/main/lua/louiselm/session/limits.lua);
@@ -16,7 +58,7 @@ observation and refresh behavior live in
 [session/registry.lua](https://github.com/euri10/louiselm/blob/main/lua/louiselm/session/registry.lua).
 The JSON examples below are synthetic protocol examples, not captured account data.
 
-## Capability advertisement
+### Capability advertisement
 
 Include the following in the `initialize` response's `result.agentCapabilities`:
 
@@ -43,7 +85,7 @@ This metadata belongs inside `agentCapabilities`, not directly on the
 `initialize` result. It does not require another client capability or a
 separate subscription request.
 
-## Read and update messages
+### Read and update messages
 
 LouiseLM reads through a live, initialized Session advertising the capability.
 The request has an empty object as `params`, with no `sessionId`:
@@ -225,10 +267,10 @@ performs no refresh. Reads use an existing capable Session for that Agent.
 | State | Meaning |
 | --- | --- |
 | `not_observed` | With no cached state, no eligible initialized Session has been observed for this Agent. This is not evidence that the extension is unsupported. |
-| `unsupported` | With no cached state, an eligible initialized Session exists, but none advertises a valid v1 capability. No limits request is sent. |
+| `unsupported` | With no cached state, an eligible initialized Session exists, but none advertises a supported quota or v1 capability. No limits request is sent. |
 | `loading` | A capable Session exists but no snapshot has been accepted yet, or a refresh is in progress. A previous snapshot may remain available. |
 | `fresh` | A valid snapshot contains buckets and does not declare account-wide unlimited entitlement. A bucket may still have no windows. |
-| `empty` | A valid snapshot has `buckets: []` without `unlimited: true`. This means no metered bucket data, not zero usage or unlimited entitlement. |
+| `empty` | A valid snapshot has `pools: []` or v1 `buckets: []` without `unlimited: true`. The Agent has no quota data. |
 | `unlimited` | A valid snapshot explicitly declares top-level `unlimited: true`. |
 | `unavailable` | A read or validation failed with no last good snapshot, or a pending refresh lost its live source. |
 | `stale` | A last good snapshot exists but a later read/update failed validation or a read failed; inspection also marks it stale when any window reset time has passed or no live capable Session remains. |
@@ -243,15 +285,15 @@ quota locally; a new observation must confirm it.
 
 ## Ownership and reference implementations
 
-LouiseLM obtains Account limits only through an Agent-advertised ACP extension.
+LouiseLM obtains Account limits only through an Agent-advertised ACP capability.
 Neither LouiseLM nor maintainer-maintained adapters may read another tool's
 credential store or call a Provider API to obtain Account limits. An external
 adapter does not bypass that boundary. `unsupported` is a correct result when
-the Agent cannot supply the extension.
+the Agent cannot supply either capability.
 
 [euri10/codex-acp](https://github.com/euri10/codex-acp) and
 [euri10/claude-agent-acp](https://github.com/euri10/claude-agent-acp) are
-**unsupported reference implementations, with no compatibility promise**.
+**unsupported v1 extension reference implementations, with no compatibility promise**.
 They are not a supported distribution or installation path. Implement against
 this contract and the consumer validation, rather than assuming a fork's
 internal Provider payload is the wire format.

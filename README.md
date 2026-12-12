@@ -187,9 +187,8 @@ Session creation/loading options when an operation needs no supplied servers.
 ## Features
 
 - **Chat in Neovim.** Stream replies, reasoning when supplied, tool activity,
-  context usage, and cost when the Agent reports them. Account limits are
-  adapter-dependent: stock adapters generally do not advertise the required
-  extension. See [Account limits support](#agents-and-adapters).
+  context usage, and cost when the Agent reports them. Agents advertising
+  ACP quota can also show [Account limits](#agents-and-adapters).
   Agents supporting experimental ACP compaction updates also provide timeline
   status and optional retained summaries; inspect a compaction row with
   `:LouiselmInspectTool`. Support depends on protocol events, not Agent names.
@@ -280,8 +279,7 @@ delivering this content.
 
 The chat winbar shows turn state, a useful Session name, Agent, and current
 Model and effort while you scroll. The example below includes Account limits
-from an adapter advertising the extension; Agents without support, including
-the stock Codex quickstart, show `limits n/a`:
+from an Agent advertising quota. Agents without support show `limits n/a`.
 
 ```text
 Your turn · Review · codex · limits 98%/7d ↻6d 0h · GPT-6 e=high +2 · ctx 53% · compact ×3
@@ -410,17 +408,13 @@ The table links to each upstream installation source. LouiseLM gives stdio ACP
 commands the same `command`, `args`, and `env` configuration shape; that does
 not imply identical capabilities across Agents.
 
-Account limits require the [accountLimits v1 ACP extension](docs/account-limits.md).
-The maintainer's patched Codex and Claude adapters emit it; the stock adapters
-linked above do not provide those patches. The
-[Codex fork](https://github.com/euri10/codex-acp/tree/feat/account-limits) and
-[Claude fork](https://github.com/euri10/claude-agent-acp/tree/feat/account-limits)
-are unsupported reference implementations, with no compatibility promise or
-supported distribution. A separate local Copilot adapter also emits the
-extension but is not published; it is not the stock Copilot CLI listed above.
-OpenCode does not emit it, and Account limits support has not been established
-for the listed DeepSeek or Antigravity entrypoints. Without the extension,
-LouiseLM reports Account limits as unsupported; ordinary chat remains available.
+LouiseLM prefers the [ACP quota draft](docs/account-limits.md) advertised by
+upstream Codex ACP builds containing #865 and Claude Agent ACP v0.117.1.
+Use `:LouiselmLimits <agent>` to inspect rate windows, credit balances, spend
+caps and reset times. An Agent may report an exhausted limit without giving
+an amount, or have no data until after the first turn. LouiseLM shows only
+the measurements it receives. For Agents without quota, LouiseLM still reads
+the advertised `accountLimits` v1 extension. Ordinary chat works with neither.
 
 ## Optional components
 

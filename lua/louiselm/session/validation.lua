@@ -56,19 +56,19 @@ local function non_empty_string(value)
   return type(value) == "string" and value ~= ""
 end
 
----Validate a UTC timestamp and return its millisecond-sortable key.
----@param value unknown UTC timestamp with at most millisecond precision.
----@return string? key Nil for malformed dates or times.
-function M.timestamp_key(value)
-  if type(value) ~= "string" then
-    return nil
-  end
-  local year, month, day, hour, minute, second, fraction =
-    value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)(.-)Z$")
-  if not year or (fraction ~= "" and not fraction:match("^%.%d%d?%d?$")) then
+-- Parse the calendar once for both the UTC recording format and ACP reset
+-- times. os.time would reinterpret the peer's clock in the editor's timezone.
+---@param value string
+---@return integer? seconds
+---@return string? suffix
+local function calendar(value)
+  local year, month, day, hour, minute, second, suffix =
+    value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)(.*)$")
+  if not year then
     return nil
   end
   year, month, day = tonumber(year), tonumber(month), tonumber(day)
+  hour, minute, second = tonumber(hour), tonumber(minute), tonumber(second)
   local days = {
     31,
     (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) and 29 or 28,
@@ -83,18 +83,57 @@ function M.timestamp_key(value)
     30,
     31,
   }
-  if
-    month < 1
-    or month > 12
-    or day < 1
-    or day > days[month]
-    or tonumber(hour) >= 24
-    or tonumber(minute) >= 60
-    or tonumber(second) >= 60
-  then
+  if month < 1 or month > 12 or day < 1 or day > days[month] or hour >= 24 or minute >= 60 or second >= 60 then
     return nil
   end
-  return value:sub(1, 19) .. ((value:match("%.(%d+)Z$") or "") .. "000"):sub(1, 3)
+  local previous = year - 1
+  local leaps = math.floor(previous / 4) - math.floor(previous / 100) + math.floor(previous / 400)
+  local offset = (year - 1970) * 365 + (leaps - 477) + day - 1 -- 477 leap days through 1969.
+  for index = 1, month - 1 do
+    offset = offset + days[index]
+  end
+  return ((offset * 24 + hour) * 60 + minute) * 60 + second, suffix
+end
+
+---Validate a UTC timestamp and return its millisecond-sortable key.
+---@param value unknown UTC timestamp with at most millisecond precision.
+---@return string? key Nil for malformed dates or times.
+function M.timestamp_key(value)
+  if type(value) ~= "string" then
+    return nil
+  end
+  local _, suffix = calendar(value)
+  if suffix == nil or (suffix ~= "Z" and not suffix:match("^%.%d%d?%d?Z$")) then
+    return nil
+  end
+  return value:sub(1, 19) .. ((suffix:match("%.(%d+)Z$") or "") .. "000"):sub(1, 3)
+end
+
+---Convert an RFC 3339 quota reset to Unix seconds, independent of local DST.
+---@param value unknown
+---@return number? seconds Nil for malformed or unzoned timestamps.
+function M.reset_time(value)
+  if type(value) ~= "string" then
+    return nil
+  end
+  local seconds, suffix = calendar(value:upper())
+  if seconds == nil or suffix == nil then
+    return nil
+  end
+  local fraction = suffix:match("^%.%d+")
+  if fraction then
+    seconds = seconds + tonumber(fraction)
+    suffix = suffix:sub(#fraction + 1)
+  end
+  if suffix == "Z" then
+    return seconds
+  end
+  local sign, hour, minute = suffix:match("^([+-])(%d%d):(%d%d)$")
+  if not sign or tonumber(hour) >= 24 or tonumber(minute) >= 60 then
+    return nil
+  end
+  local offset = (tonumber(hour) * 60 + tonumber(minute)) * 60
+  return seconds - (sign == "+" and offset or -offset)
 end
 
 ---@param value unknown

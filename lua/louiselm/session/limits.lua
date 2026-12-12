@@ -1,12 +1,21 @@
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
+local Quota = require("louiselm.session.quota")
 
 ---@alias louiselm.session.LimitsStatus "loading"|"fresh"|"stale"|"unavailable"|"unsupported"|"empty"|"unlimited"|"not_observed"
 
----@class louiselm.session.LimitWindow
----@field used_percent number Consumed capacity from zero through one hundred.
----@field duration_mins integer Exact quota-window duration in minutes.
----@field resets_at integer Unix timestamp in seconds for the next reset.
+---@class louiselm.session.LimitMeter
+---@field id? string Opaque ACP meter identifier within the pool.
+---@field label? string Agent-supplied measurement name.
+---@field used_percent? number Consumed percentage, possibly above 100.
+---@field duration_mins? integer Exact window duration in whole minutes.
+---@field window? string ISO 8601 period without an exact whole-minute length.
+---@field resets_at? number Unix seconds for the next reset.
+---@field status? "ok"|"warning"|"exceeded" Agent assessment for this measurement.
+---@field remaining? number Reported balance or amount left.
+---@field used? number Reported amount consumed.
+---@field limit? number Reported cap.
+---@field unit? string Unit of the reported amounts, including main currency units.
 
 ---@class louiselm.session.LimitCredits
 ---@field balance? number Remaining workspace credit balance.
@@ -15,7 +24,9 @@ local nvim = vim
 ---@class louiselm.session.LimitBucket
 ---@field id string Stable metered bucket identifier.
 ---@field label? string Optional user-facing bucket label.
----@field windows louiselm.session.LimitWindow[] Quota windows for this bucket.
+---@field description? string Agent explanation, including reasons for unavailability.
+---@field state? "available"|"exhausted"|"unavailable" Whether this pool can be used.
+---@field windows louiselm.session.LimitMeter[] Ordered measurements. Only v1 requires complete windows.
 ---@field reached_type? string Provider classification for a reached limit.
 ---@field plan_type? string Plan associated with this bucket.
 ---@field credits? louiselm.session.LimitCredits Optional workspace credit state.
@@ -36,16 +47,22 @@ local nvim = vim
 ---@field unlimited? boolean Whether account limits are explicitly unlimited.
 ---@field reset_credits? louiselm.session.LimitResetCredits Optional earned reset credits.
 
+---@class louiselm.session.QuotaExceeded
+---@field pool_id? string Reported pool matched in the current snapshot.
+---@field meter_id? string Reported meter matched within that pool.
+---@field resets_at? number Agent-reported reset in Unix seconds.
+
 ---@class louiselm.session.LimitsState
 ---@field agent string Configured Agent name.
 ---@field status louiselm.session.LimitsStatus Current observation state.
 ---@field snapshot? louiselm.session.LimitsSnapshot Last good complete snapshot.
 ---@field updated_at? integer Local Unix timestamp when the last good snapshot arrived.
 ---@field error? string Sanitized reason current data is unavailable or stale.
+---@field quota_exceeded? louiselm.session.QuotaExceeded Last quota rejection until the next complete snapshot.
 
 ---@class louiselm.session.LimitsCapability
----@field read_method string ACP custom request returning a complete snapshot.
----@field updated_method string ACP custom notification carrying a complete snapshot.
+---@field read_method string ACP request returning a complete snapshot.
+---@field updated_method string ACP notification carrying a complete snapshot.
 
 local M = {}
 
@@ -85,10 +102,20 @@ local function optional_string(value)
   return value, true
 end
 
+---Select one advertised transport. A malformed quota advertisement cannot select v1.
 ---@param value unknown
 ---@return louiselm.session.LimitsCapability? capability
 function M.capability(value)
-  if type(value) ~= "table" or type(value._meta) ~= "table" then
+  if type(value) ~= "table" then
+    return nil
+  end
+  if not is_absent(value.quota) then
+    if type(value.quota) == "table" and not nvim.islist(value.quota) then
+      return { read_method = "quota/status", updated_method = "quota/status_update" }
+    end
+    return nil
+  end
+  if type(value._meta) ~= "table" then
     return nil
   end
   local namespace = value._meta[M.META_KEY]
@@ -110,7 +137,7 @@ function M.capability(value)
 end
 
 ---@param value unknown
----@return louiselm.session.LimitWindow? window
+---@return louiselm.session.LimitMeter? window
 local function window(value)
   if type(value) ~= "table" then
     return nil
@@ -207,11 +234,15 @@ local function reset_credits(value)
   return result, true
 end
 
----Validate and normalize one complete account-limits extension snapshot.
----@param value unknown ACP extension payload.
+---Validate and normalize one complete snapshot using the negotiated wire format.
+---@param value unknown ACP result or notification params.
+---@param capability louiselm.session.LimitsCapability
 ---@return louiselm.session.LimitsSnapshot? snapshot
 ---@return string? error_message Why the payload was rejected.
-function M.snapshot(value)
+function M.snapshot(value, capability)
+  if capability.read_method == "quota/status" then
+    return Quota.snapshot(value)
+  end
   if type(value) ~= "table" or not is_dense_array(value.buckets) then
     return nil, "account limits snapshot must contain a dense buckets array"
   end

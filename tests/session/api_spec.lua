@@ -1547,6 +1547,211 @@ T["new"]["reads and receives normalized Agent account limits through an advertis
   restore_processes(original_system)
 end
 
+-- Unpatched upstream ACP v1, sanitized field sets and ordering in
+-- ~/.cache/louiselm-9bz9i.PpNMPuNT/{codex,claude}-turn-shapes.log.
+-- Identifiers, amounts and dates in the cases below are test values.
+T["new"]["prefers connection quota, retaining Codex meters across a failed read until a full push"] = function()
+  -- 17caeb5, Session 01a2698c-44e8-78f0-9e71-0c7a00975fe9. Dual advertisement
+  -- and monthly cap are synthetic (38834ce:src/AccountQuota.ts:95-116).
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local capabilities = limits_capabilities()
+  capabilities.quota = nvim.empty_dict()
+  local session = assert(api:create_session("agent", { cwd = "/tmp/project" }))
+  local process = processes[1]
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = capabilities })
+  local refreshed
+  local function read()
+    assert(api:refresh_agent_limits("agent", function(state)
+      refreshed = state
+    end))
+    local request = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+    MiniTest.expect.equality(request.method, "quota/status")
+    MiniTest.expect.equality(nvim.json.encode(request.params), "{}")
+    return request.id
+  end
+  local pools = {
+    {
+      poolId = "codex",
+      state = "available",
+      meters = { { meterId = "primary", usedPercent = 0, window = "P7D", resetsAt = "2100-01-01T00:00:00.000Z" } },
+    },
+    {
+      poolId = "credits",
+      label = "Credits",
+      state = "available",
+      meters = {
+        { meterId = "balance", remaining = 0, unit = "credits" },
+        { meterId = "spend_cap", window = "P1M", used = 1.5, limit = 12, unit = "USD" },
+      },
+    },
+  }
+  respond(process, read(), { pools = pools })
+  MiniTest.expect.equality(refreshed.status, "fresh")
+  local buckets = refreshed.snapshot.buckets
+  MiniTest.expect.equality(buckets[1].windows[1], {
+    id = "primary",
+    used_percent = 0,
+    duration_mins = 10080,
+    resets_at = 4102444800,
+  })
+  MiniTest.expect.equality(buckets[2].windows, {
+    { id = "balance", remaining = 0, unit = "credits" },
+    { id = "spend_cap", window = "P1M", used = 1.5, limit = 12, unit = "USD" },
+  })
+  respond(process, 2, { sessionId = "agent-acp" })
+  respond_error(process, read(), { code = -32603, message = "private upstream diagnostic" })
+  MiniTest.expect.equality(refreshed.status, "stale")
+  MiniTest.expect.equality(refreshed.snapshot.buckets, buckets)
+  MiniTest.expect.equality(refreshed.error:find("private", 1, true), nil)
+  notification(process, LIMITS_UPDATED_METHOD, { buckets = {}, unlimited = true })
+  MiniTest.expect.equality(assert(api:inspect_agent_limits("agent")).status, "stale")
+  notification(process, "quota/status_update", { pools = { pools[1] } })
+  local updated = assert(api:inspect_agent_limits("agent"))
+  MiniTest.expect.equality(updated.status, "fresh")
+  MiniTest.expect.equality(updated.snapshot.buckets, { buckets[1] })
+  notification(process, "quota/status_update", { pools = {} })
+  MiniTest.expect.equality(assert(api:inspect_agent_limits("agent")).status, "empty")
+  local pending = read()
+  session:dispose()
+  respond(process, pending, { pools = pools })
+  notification(process, "quota/status_update", { pools = pools })
+  MiniTest.expect.equality(assert(api:inspect_agent_limits("agent")).snapshot.buckets, {})
+end
+
+T["new"]["replaces Claude's empty read with event-only quota and clears exhausted pools"] = function()
+  -- v0.117.1, Session 1837d203-b333-4705-a1f0-c925a9608c68. The push
+  -- supplied status but no percentage or currency. Recovery is synthetic.
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local _, process = start_ready_session(api, processes, "agent", "/tmp/project", { quota = nvim.empty_dict() })
+  assert(api:refresh_agent_limits("agent", function() end))
+  respond(process, 3, { pools = {} })
+  MiniTest.expect.equality(assert(api:inspect_agent_limits("agent")).status, "empty")
+  local plan = {
+    poolId = "plan",
+    label = "Plan usage",
+    state = "available",
+    meters = {
+      {
+        meterId = "five_hour",
+        label = "5-hour limit",
+        window = "PT5H",
+        status = "ok",
+        resetsAt = "2100-01-01T01:00:00+01:00",
+      },
+    },
+  }
+  local extra = {
+    poolId = "extra_usage",
+    label = "Extra usage",
+    state = "exhausted",
+    meters = { { meterId = "monthly_cap", label = "Monthly spend limit", status = "exceeded" } },
+  }
+  local fast
+  assert(api:on_agent_limits(function()
+    fast = nvim.in_fast_event()
+  end))
+  local timer = assert(nvim.uv.new_timer())
+  timer:start(0, 0, function()
+    timer:close()
+    notification(process, "quota/status_update", { pools = { plan, extra } })
+  end)
+  assert(nvim.wait(1000, function()
+    return fast ~= nil
+  end))
+  MiniTest.expect.equality(fast, true)
+  local state = assert(api:inspect_agent_limits("agent"))
+  MiniTest.expect.equality(state.status, "fresh")
+  MiniTest.expect.equality(state.snapshot.buckets[1].windows[1], {
+    id = "five_hour",
+    label = "5-hour limit",
+    duration_mins = 300,
+    resets_at = 4102444800,
+    status = "ok",
+  })
+  MiniTest.expect.equality(state.snapshot.buckets[2].state, "exhausted")
+  MiniTest.expect.equality(state.snapshot.buckets[2].windows[1], {
+    id = "monthly_cap",
+    label = "Monthly spend limit",
+    status = "exceeded",
+  })
+  plan.meters[1].usedPercent = 2
+  notification(process, "quota/status_update", { pools = { plan } })
+  local recovered = assert(assert(api:inspect_agent_limits("agent")).snapshot)
+  MiniTest.expect.equality(#recovered.buckets, 1)
+  MiniTest.expect.equality(recovered.buckets[1].windows[1].used_percent, 2)
+end
+
+T["new"]["quota rejection ends only the turn and correlates the error with the current snapshot"] = function()
+  -- Synthetic rejections from the SDK QuotaExceededErrorData shape. Claude
+  -- v0.117.1 src/quota-status.ts:228-261 pushes before returning -32003.
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project", { quota = nvim.empty_dict() })
+  local pool = { poolId = "plan", meters = { { meterId = "weekly", status = "exceeded" } } }
+  local pushed = { pools = { pool } }
+  for _, case in ipairs({
+    {
+      data = { poolId = "plan", meterId = "weekly", resetsAt = "2100-01-01T00:00:00Z", rateLimit = "private" },
+      expected = { pool_id = "plan", meter_id = "weekly", resets_at = 4102444800 },
+    },
+    { data = { poolId = "plan", meterId = "unmatched" }, expected = { pool_id = "plan" } },
+    { data = { poolId = "unmatched", meterId = "weekly", resetsAt = "invalid" }, expected = {} },
+    { expected = {} },
+  }) do
+    local completed = {}
+    assert(submit(session, "hello", function(result, err)
+      completed[#completed + 1] = { result = result, error = err }
+    end))
+    local request = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+    notification(process, "quota/status_update", pushed)
+    respond_error(process, request.id, { code = -32003, message = "private", data = case.data })
+    MiniTest.expect.equality(#completed, 1)
+    MiniTest.expect.equality(completed[1].result, nil)
+    assert(completed[1].error:find("Quota exceeded", 1, true))
+    assert(not completed[1].error:find("private", 1, true))
+    MiniTest.expect.equality(session:inspect().status, "ready")
+    local state = assert(api:inspect_agent_limits("agent"))
+    MiniTest.expect.equality(state.quota_exceeded, case.expected)
+    MiniTest.expect.equality(state.snapshot.buckets[1].state, nil)
+    notification(process, "quota/status_update", { pools = {} })
+    MiniTest.expect.equality(assert(api:inspect_agent_limits("agent")).quota_exceeded, nil)
+  end
+end
+
+T["new"]["a live quota source supersedes earlier extension requests for the Agent"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local _, legacy = start_ready_session(api, processes, "agent", "/tmp/project", limits_capabilities())
+  local finished
+  assert(api:refresh_agent_limits("agent", function(state)
+    finished = state
+  end))
+  local session, peer = start_ready_session(api, processes, "agent", "/tmp/project", { quota = nvim.empty_dict() })
+  local function inspect()
+    return assert(api:inspect_agent_limits("agent"))
+  end
+  local pool = { poolId = "plan", state = "available", meters = {} }
+  notification(peer, "quota/status_update", { pools = { pool } })
+  notification(legacy, LIMITS_UPDATED_METHOD, { buckets = {}, unlimited = true })
+  respond(legacy, 3, { buckets = {}, unlimited = true })
+  MiniTest.expect.equality(inspect().status, "fresh")
+  MiniTest.expect.equality(finished.status, "fresh")
+  notification(peer, "quota/status_update", { pools = { pool, pool } })
+  MiniTest.expect.equality(inspect().status, "stale")
+  MiniTest.expect.equality(inspect().snapshot.buckets[1].id, "plan")
+  assert(api:refresh_agent_limits("agent", function() end))
+  respond_error(peer, 3, { code = -32003, message = "private", data = { resetsAt = "2100-01-01T00:00:00Z" } })
+  MiniTest.expect.equality(inspect().quota_exceeded, { resets_at = 4102444800 })
+  notification(peer, "quota/status_update", { pools = {} })
+  MiniTest.expect.equality(inspect().quota_exceeded, nil)
+  session:dispose()
+  assert(api:refresh_agent_limits("agent", function() end))
+  respond(legacy, 4, { buckets = {}, unlimited = true })
+  MiniTest.expect.equality(inspect().status, "unlimited")
+end
+
 T["new"]["keeps last good account limits stale after malformed data or a refresh error"] = function()
   local processes, original_system = fake_processes()
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))

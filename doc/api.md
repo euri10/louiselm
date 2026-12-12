@@ -580,6 +580,7 @@ fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.Dis
 - `permission_store: louiselm.permission.Store` -- Remembered rules owned by this registry.
 - `qualification: louiselm.routing.Qualification` -- Durable comparison approvals used by Auto admission.
 - `queue_store: louiselm.session.QueueStore` -- Private queue payload storage.
+- `quota_exceeded: fun(self: louiselm.session.Registry, session: louiselm.session.Session, data: unknown)`
 - `read_selected_content: fun(self: louiselm.session.Api, job: louiselm.routing.ReaderJob, callback: fun(result?: louiselm.routing.ReaderResult, error?: louiselm.routing.ReaderError)):(louiselm.routing.Reader)?, (louiselm.routing.ReaderError)?`
 - `readers: table<louiselm.routing.Reader, boolean>` -- Owned reading jobs, including pending qualification reads.
 - `recording: louiselm.session.RecordingStore` -- Shared durable writer; failed writes gate subsequent prompts.
@@ -610,11 +611,19 @@ louiselm.session.LimitsStatus:
     | "not_observed"
 ```
 
-### louiselm.session.LimitWindow
+### louiselm.session.LimitMeter
 
-- `duration_mins: integer` -- Exact quota-window duration in minutes.
-- `resets_at: integer` -- Unix timestamp in seconds for the next reset.
-- `used_percent: number` -- Consumed capacity from zero through one hundred.
+- `duration_mins: integer?` -- Exact window duration in whole minutes.
+- `id: string?` -- Opaque ACP meter identifier within the pool.
+- `label: string?` -- Agent-supplied measurement name.
+- `limit: number?` -- Reported cap.
+- `remaining: number?` -- Reported balance or amount left.
+- `resets_at: number?` -- Unix seconds for the next reset.
+- `status: ("exceeded"|"ok"|"warning")?` -- Agent assessment for this measurement.
+- `unit: string?` -- Unit of the reported amounts, including main currency units.
+- `used: number?` -- Reported amount consumed.
+- `used_percent: number?` -- Consumed percentage, possibly above 100.
+- `window: string?` -- ISO 8601 period without an exact whole-minute length.
 
 ### louiselm.session.LimitCredits
 
@@ -624,11 +633,13 @@ louiselm.session.LimitsStatus:
 ### louiselm.session.LimitBucket
 
 - `credits: (louiselm.session.LimitCredits)?` -- Optional workspace credit state.
+- `description: string?` -- Agent explanation, including reasons for unavailability.
 - `id: string` -- Stable metered bucket identifier.
 - `label: string?` -- Optional user-facing bucket label.
 - `plan_type: string?` -- Plan associated with this bucket.
 - `reached_type: string?` -- Provider classification for a reached limit.
-- `windows: louiselm.session.LimitWindow[]` -- Quota windows for this bucket.
+- `state: ("available"|"exhausted"|"unavailable")?` -- Whether this pool can be used.
+- `windows: louiselm.session.LimitMeter[]` -- Ordered measurements. Only v1 requires complete windows.
 
 ### louiselm.session.LimitResetCredit
 
@@ -649,18 +660,25 @@ louiselm.session.LimitsStatus:
 - `reset_credits: (louiselm.session.LimitResetCredits)?` -- Optional earned reset credits.
 - `unlimited: boolean?` -- Whether account limits are explicitly unlimited.
 
+### louiselm.session.QuotaExceeded
+
+- `meter_id: string?` -- Reported meter matched within that pool.
+- `pool_id: string?` -- Reported pool matched in the current snapshot.
+- `resets_at: number?` -- Agent-reported reset in Unix seconds.
+
 ### louiselm.session.LimitsState
 
 - `agent: string` -- Configured Agent name.
 - `error: string?` -- Sanitized reason current data is unavailable or stale.
+- `quota_exceeded: (louiselm.session.QuotaExceeded)?` -- Last quota rejection until the next complete snapshot.
 - `snapshot: (louiselm.session.LimitsSnapshot)?` -- Last good complete snapshot.
 - `status: "empty"|"fresh"|"loading"|"not_observed"|"stale"...(+3)` -- Current observation state.
 - `updated_at: integer?` -- Local Unix timestamp when the last good snapshot arrived.
 
 ### louiselm.session.LimitsCapability
 
-- `read_method: string` -- ACP custom request returning a complete snapshot.
-- `updated_method: string` -- ACP custom notification carrying a complete snapshot.
+- `read_method: string` -- ACP request returning a complete snapshot.
+- `updated_method: string` -- ACP notification carrying a complete snapshot.
 
 ### louiselm.session.ConfigValue
 

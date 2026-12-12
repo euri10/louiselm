@@ -590,7 +590,7 @@ schedule_limits_expiry = function(self, state)
   local expires_at
   for _, bucket in ipairs(state.snapshot.buckets) do
     for _, window in ipairs(bucket.windows) do
-      if expires_at == nil or window.resets_at < expires_at then
+      if window.resets_at ~= nil and (expires_at == nil or window.resets_at < expires_at) then
         expires_at = window.resets_at
       end
     end

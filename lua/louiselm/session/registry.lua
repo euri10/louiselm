@@ -3,6 +3,7 @@ local Acp = require("louiselm.acp")
 local Permission = require("louiselm.permission")
 local Lifecycle = require("louiselm.session.lifecycle")
 local Limits = require("louiselm.session.limits")
+local Quota = require("louiselm.session.quota")
 local Validation = require("louiselm.session.validation")
 local ForensicsStore = require("louiselm.forensics.store")
 local Provenance = require("louiselm.output_provenance")
@@ -67,6 +68,7 @@ local nvim = vim
 ---@field refresh_agent_limits fun(self: louiselm.session.Registry, agent_name: string, callback: fun(state: louiselm.session.LimitsState, error?: string)): boolean, string?
 ---@field on_agent_limits fun(self: louiselm.session.Registry, callback: fun(state: louiselm.session.LimitsState)): fun()?, string?
 ---@field handle_agent_notification fun(self: louiselm.session.Registry, session: louiselm.session.Session, message: louiselm.acp.JsonRpcNotification)
+---@field quota_exceeded fun(self: louiselm.session.Registry, session: louiselm.session.Session, data: unknown)
 ---@field list_permissions fun(self: louiselm.session.Registry): louiselm.permission.Rule[]?, string?
 ---@field revoke_permission fun(self: louiselm.session.Registry, id: string): boolean, string?
 ---@field collect_forensics fun(self: louiselm.session.Registry, agent_name: string, acp_session_id: string, options?: louiselm.session.ForensicsOptions, callback?: louiselm.session.ForensicsCallback): boolean, string?
@@ -1120,7 +1122,7 @@ local function snapshot_expired(snapshot)
   local now = os.time()
   for _, bucket in ipairs(snapshot.buckets) do
     for _, window in ipairs(bucket.windows) do
-      if window.resets_at <= now then
+      if window.resets_at ~= nil and window.resets_at <= now then
         return true
       end
     end
@@ -1135,6 +1137,7 @@ end
 ---@return boolean observed
 local function limits_source(self, agent_name)
   local observed = false
+  local fallback, extension
   for _, id in ipairs(self.order) do
     local session = self.sessions[id]
     local state = session and session:inspect() or nil
@@ -1143,25 +1146,43 @@ local function limits_source(self, agent_name)
       state ~= nil
       and state.agent == agent_name
       and state.status ~= "disposed"
+      and state.status ~= "disposing"
       and state.status ~= "error"
       and client ~= nil
       and client.initialized
     then
       observed = true
       local capability = Limits.capability(client.agent_capabilities)
-      if capability ~= nil then
+      if capability ~= nil and capability.read_method == "quota/status" then
         return session, capability, true
+      elseif capability ~= nil and fallback == nil then
+        fallback, extension = session, capability
       end
     end
   end
-  return nil, nil, observed
+  return fallback, extension, observed
+end
+
+-- Multiple live Sessions can straddle an adapter upgrade. An extension
+-- response can still be in flight when a quota connection takes precedence.
+---@param self louiselm.session.Registry
+---@param agent_name string
+---@param capability louiselm.session.LimitsCapability
+---@return boolean
+local function superseded(self, agent_name, capability)
+  if capability.read_method == "quota/status" then
+    return false
+  end
+  local _, selected = limits_source(self, agent_name)
+  return selected ~= nil and selected.read_method == "quota/status"
 end
 
 ---@param self louiselm.session.Registry
 ---@param agent_name string
 ---@param message string
+---@param rejection? louiselm.session.QuotaExceeded
 ---@return louiselm.session.LimitsState state
-local function limits_failure(self, agent_name, message)
+local function limits_failure(self, agent_name, message, rejection)
   local previous = self.agent_limits[agent_name]
   local state = {
     agent = agent_name,
@@ -1169,6 +1190,7 @@ local function limits_failure(self, agent_name, message)
     snapshot = previous and previous.snapshot or nil,
     updated_at = previous and previous.updated_at or nil,
     error = message,
+    quota_exceeded = rejection or (previous and previous.quota_exceeded),
   }
   return set_agent_limits(self, agent_name, state)
 end
@@ -1176,10 +1198,11 @@ end
 ---@param self louiselm.session.Registry
 ---@param agent_name string
 ---@param value unknown
+---@param capability louiselm.session.LimitsCapability
 ---@return louiselm.session.LimitsState state
 ---@return string? error_message
-local function accept_limits(self, agent_name, value)
-  local snapshot, validation_error = Limits.snapshot(value)
+local function accept_limits(self, agent_name, value, capability)
+  local snapshot, validation_error = Limits.snapshot(value, capability)
   if snapshot == nil then
     local message = "malformed ACP account limits snapshot: " .. (validation_error or "invalid data")
     return limits_failure(self, agent_name, message), message
@@ -1256,6 +1279,7 @@ function Registry:refresh_agent_limits(agent_name, callback)
     status = "loading",
     snapshot = previous and previous.snapshot or nil,
     updated_at = previous and previous.updated_at or nil,
+    quota_exceeded = previous and previous.quota_exceeded,
   }
   set_agent_limits(self, agent_name, loading)
   local client = source.client
@@ -1272,13 +1296,26 @@ function Registry:refresh_agent_limits(agent_name, callback)
       if self.disposed or self.sessions[source_id] ~= source then
         return
       end
+      if superseded(self, agent_name, capability) then
+        callback(nvim.deepcopy(self.agent_limits[agent_name]))
+        return
+      end
       if rpc_error ~= nil then
-        local message = "ACP account limits read failed: " .. tostring(rpc_error.message or "request failed")
-        local state = limits_failure(self, agent_name, message)
+        local message
+        local rejection
+        if capability.read_method ~= "quota/status" then
+          message = "ACP account limits read failed: " .. rpc_error.message
+        elseif rpc_error.code == -32003 then
+          message = "Quota exceeded"
+          rejection = Quota.exceeded(self.agent_limits[agent_name].snapshot, rpc_error.data)
+        else
+          message = "ACP quota/status failed (error " .. rpc_error.code .. ")"
+        end
+        local state = limits_failure(self, agent_name, message, rejection)
         callback(nvim.deepcopy(state), message)
         return
       end
-      local state, validation_error = accept_limits(self, agent_name, result)
+      local state, validation_error = accept_limits(self, agent_name, result, capability)
       callback(nvim.deepcopy(state), validation_error)
     end
   )
@@ -1289,6 +1326,24 @@ function Registry:refresh_agent_limits(agent_name, callback)
     return false, message
   end
   return true
+end
+
+---Record a rejected prompt separately from the last good quota snapshot.
+---@param self louiselm.session.Registry
+---@param session louiselm.session.Session
+---@param data unknown Optional JSON-RPC error details.
+function Registry:quota_exceeded(session, data)
+  local client = session.client
+  local capability = client and Limits.capability(client.agent_capabilities)
+  if not capability or capability.read_method ~= "quota/status" then
+    return
+  end
+  local agent = session.state.agent
+  local state = self:inspect_agent_limits(agent)
+  if state then
+    state.quota_exceeded = Quota.exceeded(state.snapshot, data)
+    set_agent_limits(self, agent, state)
+  end
 end
 
 ---Subscribe to accepted Agent-level account-limit state changes.
@@ -1314,7 +1369,7 @@ function Registry:on_agent_limits(callback)
   end
 end
 
----Accept a custom account-limits notification from one owned Session.
+---Accept an account-limits notification from a live, negotiated connection.
 ---@param self louiselm.session.Registry
 ---@param session louiselm.session.Session Source Session.
 ---@param message louiselm.acp.JsonRpcNotification Raw ACP notification.
@@ -1323,15 +1378,23 @@ function Registry:handle_agent_notification(session, message)
     return
   end
   local session_state = session:inspect()
-  if session_state.status == "disposed" or self.sessions[session_state.id] ~= session then
+  if
+    session_state.status == "disposed"
+    or session_state.status == "disposing"
+    or session_state.status == "error"
+    or self.sessions[session_state.id] ~= session
+  then
     return
   end
   local client = session.client
-  local capability = client and Limits.capability(client.agent_capabilities) or nil
+  local capability = client and client.initialized and Limits.capability(client.agent_capabilities) or nil
   if capability == nil or message.method ~= capability.updated_method then
     return
   end
-  accept_limits(self, session_state.agent, message.params)
+  if superseded(self, session_state.agent, capability) then
+    return
+  end
+  accept_limits(self, session_state.agent, message.params, capability)
 end
 
 ---List persistent and live remembered permission rules.
