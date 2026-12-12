@@ -1376,7 +1376,7 @@ T["resuming in the same editor after the queue owner stopped drains the next Sen
   wait_for(function()
     return original:inspect().current_turn == 1 and original:inspect().status == "ready"
   end)
-  local acp_id = original:inspect().acp_session_id
+  local acp_id = assert(original:inspect().acp_session_id)
   assert(original:abandon())
   local resumed = assert(api:load_session("mock", acp_id, { cwd = nvim.fn.getcwd() }))
   wait_for(function()
