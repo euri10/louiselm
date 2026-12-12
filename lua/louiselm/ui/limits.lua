@@ -223,7 +223,8 @@ function M.summary(state, now)
   if state.status == "stale" or state.status == "loading" then
     fields[#fields + 1] = state.status
   end
-  local rank = bucket_rank(exhausted or bucket)
+  -- A usable plan sets the colour; an exhausted extra pool is noted, not alarmed.
+  local rank = bucket_rank(bucket)
   local group = rank >= 2 and "LouiselmStatusError" or rank == 1 and "LouiselmStatusWarning" or "LouiselmStatusReady"
   if state.status == "stale" or state.status == "loading" or bucket.state == "unavailable" then
     group = "LouiselmStatusWarning"

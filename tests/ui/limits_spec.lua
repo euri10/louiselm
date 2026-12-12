@@ -146,11 +146,16 @@ T["summary"]["explains empty reads after resume and keeps an available plan besi
   value = state("fresh", { plan, extra })
   local text, group = Limits.summary(value, NOW)
   MiniTest.expect.equality(text, "limits Plan usage ok/5h ↻2h · Extra usage exhausted")
-  MiniTest.expect.equality(group, "LouiselmStatusError")
+  MiniTest.expect.equality(group, "LouiselmStatusReady")
   assert(not table.concat(Limits.render(value, NOW), "\n"):find("new turn", 1, true))
   plan.windows[1].used_percent = 15
   plan.windows[2] = { id = "weekly", used_percent = 45, duration_mins = 10080 }
   MiniTest.expect.equality(Limits.summary(value, NOW), "limits Plan usage 85%/5h ↻2h 55%/7d · Extra usage exhausted")
+  -- The plan, not the exhausted extra pool, sets the colour.
+  plan.windows[1].used_percent = 85
+  MiniTest.expect.equality(select(2, Limits.summary(value, NOW)), "LouiselmStatusWarning")
+  plan.windows[1].used_percent = 95
+  MiniTest.expect.equality(select(2, Limits.summary(value, NOW)), "LouiselmStatusError")
 end
 
 T["summary"]["renders ordered quota meters with partial windows, overage and main-unit amounts"] = function()
