@@ -334,9 +334,12 @@ and to continue a paused queue. There can be 20 waiting instructions per Session
 Stop and failures pause the queue for review. Saved instructions return paused
 only when the same Agent Session can be recovered and its earlier outcome and
 owner can be reconciled; uncertain work never runs automatically. If an active
-instruction was interrupted by editor exit, inspect it in `:LouiselmQueue` and
-choose **Settled, drop it** or **Resend once**. The choice is recorded; another
-restart never repeats the resend. A new authorized phone Send can proceed while
+instruction was interrupted by editor exit or a reboot, open `:LouiselmQueue`
+and select the interrupted instruction. Choose **Settled, drop it** to keep
+the conversation and send a fresh follow-up. **Resend once** repeats the
+original instruction, including any work the Agent may already have done.
+LouiseLM records your choice and never repeats the resend on restart.
+A new authorized phone Send can proceed while
 this decision is pending. The computer
 stores the full queued instruction and its selected context privately. Under
 read authority, a paired phone with Read content access to the Session can

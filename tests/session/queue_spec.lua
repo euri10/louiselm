@@ -1196,6 +1196,62 @@ T["a crashed editor recovers its waiting payload paused without replaying an unc
   MiniTest.expect.equality(restored:inspect().current_turn, 0)
 end
 
+-- louiselm-24fm9: dispatch was durable when power failed. Only the previous
+-- boot identity is simulated. The killed editor never ran its exit handler.
+local function power_loss(directory)
+  local acp_id = crash_editor(directory, false, false, "power_loss")
+  local result = nvim
+    .system({
+      "sqlite3",
+      directory .. "/queues/queues.sqlite3",
+      "UPDATE queues SET payload=json_set(payload,'$.owner.boot','00000000-0000-0000-0000-000000000000');",
+    }, { text = true })
+    :wait()
+  assert(result.code == 0, result.stderr)
+  return acp_id
+end
+
+T["a reboot during dispatch permits review, then a fresh Send without replay"] = function()
+  local directory = nvim.fn.tempname()
+  local acp_id = power_loss(directory)
+  local api, restored = fixture(directory, acp_id, "echo")
+  local function reload()
+    assert(restored:abandon())
+    restored = assert(api:load_session("mock", acp_id, { cwd = nvim.fn.getcwd() }))
+    wait_for(function()
+      return restored:inspect().status == "ready"
+    end)
+  end
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality(queue.recovery_review, true)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  MiniTest.expect.equality(restored:enqueue("premature", function() end), false)
+  reload()
+  local review = restored:queue_inspect()
+  MiniTest.expect.equality(review.recovery_review, true)
+  MiniTest.expect.equality(review.active_turn_id, queue.active_turn_id)
+  local chat = assert(Chat.new(api))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(restored))
+  local submitted, err = chat:submit("continue")
+  MiniTest.expect.equality(submitted, nil)
+  MiniTest.expect.equality(err, "Review the interrupted instruction in :LouiselmQueue before sending.")
+  MiniTest.expect.equality(chat.views[restored:inspect().id].renderer:prompt_text(), "continue")
+  chat:dispose()
+  assert(change(function(callback)
+    return restored:queue_resolve_active(review.active.id, review.revision, "drop", callback)
+  end))
+  reload()
+  MiniTest.expect.equality(restored:queue_inspect().uncertain, false)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  assert(admit(restored, "continue"))
+  wait_for(function()
+    return restored:inspect().current_turn == 1 and restored:inspect().status == "ready"
+  end)
+end
+
 -- The 2026-12-08 report for ACP 01a254bf-7311-7513-b854-da249e379277
 -- recorded dispatch, then Disposal with peer_response=false. No payload from
 -- the live Session is used here.

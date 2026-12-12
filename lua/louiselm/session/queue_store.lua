@@ -10,6 +10,7 @@ local M = {}
 ---@field save fun(self: louiselm.session.QueueStore, id: string, expected: integer, snapshot: table, callback: fun(error_message?: string))
 ---@field load fun(self: louiselm.session.QueueStore, agent: string, acp_id: string, cwd: string, callback: fun(records: table[]?, error_message?: string))
 ---@field owner_dead fun(self: louiselm.session.QueueStore, owner: table?, callback: fun(dead: boolean), queue_id?: string, claimant?: table)
+---@field previous_boot fun(self: louiselm.session.QueueStore, boot: unknown): boolean
 ---@field next_phone_report fun(self: louiselm.session.QueueStore, after: integer, callback: fun(report: table?, error_message?: string))
 ---@field ack_phone_report fun(self: louiselm.session.QueueStore, id: integer, callback: fun(error_message?: string))
 ---@field record_phone_report fun(self: louiselm.session.QueueStore, id: string, revision: integer, report: table, callback: fun(error_message?: string))
@@ -212,6 +213,19 @@ local function process_identity(self, callback)
   end)
 end
 
+---Compare a saved boot ID with the identity acquired by owner_dead.
+---Missing or malformed evidence never proves a reboot.
+---@param boot unknown
+---@return boolean
+function Store:previous_boot(boot)
+  local current = self.owner and self.owner.boot
+  return current ~= nil
+    and type(boot) == "string"
+    and #boot == 36
+    and boot:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil
+    and boot:lower() ~= current
+end
+
 ---Prove the exact old editor process is absent. A different well-formed boot id
 ---proves it: no process survives a reboot. Otherwise require the same boot and PID
 ---namespace. PID reuse and unavailable evidence are conservatively treated as live.
@@ -224,14 +238,7 @@ end
 ---@param claimant? table The queue asking, excluded from live holders.
 function Store:owner_dead(old, callback, queue_id, claimant)
   process_identity(self, function(current)
-    if
-      type(old) == "table"
-      and current.boot ~= nil
-      and type(old.boot) == "string"
-      and #old.boot == 36
-      and old.boot:match("^[%da-f%-]+$") ~= nil
-      and old.boot ~= current.boot
-    then
+    if type(old) == "table" and self:previous_boot(old.boot) then
       callback(true)
       return
     end
@@ -686,12 +693,14 @@ function Store:load(agent, acp_id, cwd, callback)
       end)
       return
     end
-    private_store(self, false, function(private)
-      if not private then
-        callback(nil, "saved queue storage is unavailable or not private")
-        return
+    local function read_saved(decisions)
+      local reviewed = "'[]'"
+      if decisions then
+        -- A reviewed turn stays resolved even when its queue has since closed.
+        reviewed = [[(SELECT json_group_array(turn_id) FROM queue_decisions
+          WHERE queue_id=queues.id AND choice IN ('drop','resend'))]]
       end
-      local sql = [[
+      local header = [[
 .timeout 1000
   PRAGMA trusted_schema=OFF;
   PRAGMA synchronous=EXTRA;
@@ -704,9 +713,14 @@ function Store:load(agent, acp_id, cwd, callback)
    AND (SELECT journal_mode='delete' FROM pragma_journal_mode)
    AND (SELECT synchronous=3 FROM pragma_synchronous)
    AND (SELECT user_version=1 FROM pragma_user_version);
-  SELECT id,revision,payload FROM queues WHERE agent=]] .. text(agent) .. " AND acp_id=" .. text(acp_id) .. " AND cwd=" .. text(
-        cwd
-      ) .. "; COMMIT;"
+]]
+      local subject = "agent=" .. text(agent) .. " AND acp_id=" .. text(acp_id) .. " AND cwd=" .. text(cwd)
+      local sql = header
+        .. "SELECT id,revision,payload,EXISTS(SELECT 1 FROM sqlite_schema WHERE name='queue_decisions') AS has_decisions,"
+        .. reviewed
+        .. " AS reviewed FROM queues WHERE "
+        .. subject
+        .. "; COMMIT;"
       local started, process = pcall(nvim.system, {
         "sqlite3",
         "-readonly",
@@ -728,8 +742,26 @@ function Store:load(agent, acp_id, cwd, callback)
             callback(nil, "saved queue storage is malformed")
             return
           end
-          local records = {}
+          -- The decision table is created on the first operator choice.
+          -- If present, read both queues and decisions in one snapshot.
+          if not decisions and rows[1] and rows[1].has_decisions == 1 then
+            read_saved(true)
+            return
+          end
+          local records, reviewed_ids = {}, {}
           for _, row in ipairs(rows) do
+            local parsed, ids = pcall(nvim.json.decode, row.reviewed)
+            if not parsed or type(ids) ~= "table" or not nvim.islist(ids) then
+              callback(nil, "saved queue decisions are malformed")
+              return
+            end
+            for _, id in ipairs(ids) do
+              if type(id) ~= "string" or #id ~= 32 or not id:match("^%x+$") then
+                callback(nil, "saved queue decision has an invalid turn ID")
+                return
+              end
+              reviewed_ids[#reviewed_ids + 1] = id
+            end
             local decoded, snapshot = pcall(nvim.json.decode, row.payload)
             if
               not decoded
@@ -749,6 +781,7 @@ function Store:load(agent, acp_id, cwd, callback)
               return
             end
             if snapshot.state.disposed ~= true then
+              snapshot.reviewed_turns = reviewed_ids
               records[#records + 1] = snapshot
             end
           end
@@ -758,6 +791,13 @@ function Store:load(agent, acp_id, cwd, callback)
       if not started or process == nil then
         callback(nil, "saved queue storage is unavailable")
       end
+    end
+    private_store(self, false, function(private)
+      if not private then
+        callback(nil, "saved queue storage is unavailable or not private")
+        return
+      end
+      read_saved(false)
     end)
   end)
 end

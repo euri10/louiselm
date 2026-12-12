@@ -136,6 +136,15 @@ its asynchronous callback.
 
 When a fenced former owner left an active turn with a recorded Disposal but no
 peer response, `:LouiselmQueue` offers **Settled, drop it** and **Resend once**.
+After a reboot, the same choices are available if the saved active instruction
+has exactly one recorded dispatch and its outcome is the only one still
+unresolved. LouiseLM verifies the earlier boot and retains that evidence until
+you decide. An unknown Stop or a pending replacement blocks this recovery.
+Dropping the instruction keeps the conversation and lets you send a fresh
+follow-up. Resending may repeat work the Agent already performed.
+Your decision resolves that queue entry for future loads in the same workspace.
+The original turn's outcome stays unobserved in usage history.
+
 Headless clients inspect `recovery_review` and call
 `session:queue_resolve_active(entry_id, revision, "drop"|"resend", callback)`.
 The private queue store records the entry and turn IDs, choice and time without

@@ -315,13 +315,47 @@ T["queue reconciliation settles old disposed turns but keeps missing outcomes un
   MiniTest.expect.equality(reconcile(nil), { unresolved = true })
 end
 
+T["reboot review needs the exact dispatch and cannot settle another open turn"] = function()
+  local writer = store()
+  local function check(id, options, unresolved, outcome)
+    local result
+    writer:queue_reconciliation("mock", "session", id, function(blocked, value, err)
+      result = { blocked, value, err }
+    end, options)
+    wait_for(function()
+      return result ~= nil
+    end)
+    MiniTest.expect.equality(result, { unresolved, outcome })
+  end
+  local reboot = { rebooted = true }
+  MiniTest.expect.equality(append(writer, prepared("active")), nil)
+  check("active", reboot, true)
+  local dispatch = {
+    turn_id = "active",
+    sequence = 1,
+    kind = "dispatch",
+    observed_at = "2026-09-07T12:00:00Z",
+    data = { request_id = 1 },
+  }
+  MiniTest.expect.equality(append(writer, dispatch), nil)
+  check("active", {}, true)
+  check("unrelated", reboot, true)
+  check("active", reboot, false, "interrupted")
+  check(nil, { reviewed_turns = { "active" } }, false)
+  MiniTest.expect.equality(append(writer, prepared("other")), nil)
+  check("active", reboot, true)
+  check(nil, { reviewed_turns = { "active" } }, true)
+  check("active", { rebooted = true, reviewed_turns = { "other" } }, true)
+  MiniTest.expect.equality(query(writer, "SELECT * FROM turn_events WHERE kind='outcome';"), {})
+end
+
 T["cancelling an exit evidence read suppresses its pending callback"] = function()
   local writer = store()
   MiniTest.expect.equality(append(writer, prepared()), nil)
   local called = false
   local cancel = writer:queue_reconciliation("mock", "session", "one", function()
     called = true
-  end, true)
+  end, { await_exit = true })
   nvim.wait(50)
   cancel()
   nvim.wait(200)

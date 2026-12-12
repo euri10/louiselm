@@ -922,6 +922,9 @@ local function queue_prompt(self, view, text, target_turn_id)
     started, err = view.session:enqueue(content, admitted, metadata, text, contexts)
   end
   if not started then
+    if view.session:queue_inspect().recovery_review then
+      err = "Review the interrupted instruction in :LouiselmQueue before sending."
+    end
     notify_prompt_error(err or "queue admission failed")
     return nil, err
   end

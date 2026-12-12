@@ -30,7 +30,7 @@ local session = assert(api:create_session("mock", { cwd = root }, function(value
     assert(value:enqueue("finished before exit", function(id, enqueue_error)
       assert(id, enqueue_error)
     end))
-  elseif replacement_phase == "disposed_active" then
+  elseif replacement_phase == "disposed_active" or replacement_phase == "power_loss" then
     assert(value:enqueue("interrupted instruction", function(id, enqueue_error)
       assert(id, enqueue_error)
     end))
@@ -89,13 +89,18 @@ session:on(function(event)
       end)
     end)
   elseif
-    replacement_phase == "disposed_active"
+    (replacement_phase == "disposed_active" or replacement_phase == "power_loss")
     and event.type == "queue_changed"
     and event.data.active_status == "dispatched"
     and event.data.active_turn_id ~= nil
     and not event.data.pending
     and not saved
   then
+    if replacement_phase == "power_loss" then
+      -- The parent kills this editor after both dispatch records are durable.
+      publish_ready()
+      return
+    end
     saved = true
     nvim.schedule(function()
       assert(session:abandon())

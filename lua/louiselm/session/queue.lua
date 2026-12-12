@@ -37,7 +37,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field paused boolean Explicit review is needed before draining.
 ---@field reason? string Why draining is unavailable or paused.
 ---@field uncertain boolean A storage or delivery outcome is unresolved.
----@field recovery_review? boolean A fenced, disposed active turn awaits an operator decision.
+---@field recovery_review? boolean A fenced, interrupted active turn awaits an operator decision.
 ---@field uncertain_proposal? { entries: louiselm.session.QueueEntry[], active?: louiselm.session.QueueEntry, active_status?: string, replacement?: louiselm.session.QueueReplacement } Proposed state whose durable write was not acknowledged.
 ---@field disposed? boolean Explicit Disposal fenced this queue.
 
@@ -497,6 +497,16 @@ function Queue:reconcile(snapshot, callback)
       uncertain("multiple turn outcomes require reconciliation")
       return
     end
+    -- Taking ownership changes the saved owner. Retain the dispatch boot
+    -- until the operator decides, and prove it again on every Resume.
+    local dispatch_boot
+    if state.active ~= nil and unresolved_stop == nil and state.replacement == nil then
+      if state.active_status == "dispatched" then
+        dispatch_boot = snapshot.owner.boot
+      elseif state.active_status == "uncertain" and snapshot.state.recovery_review == true then
+        dispatch_boot = snapshot.interrupted_boot
+      end
+    end
     local session = self.session:inspect()
     self.cancel_reconciliation = self.session.owner.recording:queue_reconciliation(
       session.agent,
@@ -517,7 +527,7 @@ function Queue:reconcile(snapshot, callback)
           uncertain("saved queue has unresolved turn outcomes")
           return
         end
-        local review = outcome == "disposed"
+        local review = (outcome == "disposed" or outcome == "interrupted")
           and state.active ~= nil
           and state.active_status ~= "not_sent"
           and unresolved_stop == nil
@@ -566,6 +576,7 @@ function Queue:reconcile(snapshot, callback)
           acp_session_id = session.acp_session_id,
           working_dir = session.working_dir,
           agent_running = false,
+          interrupted_boot = outcome == "interrupted" and dispatch_boot or nil,
           state = state,
           phone_reports = { report },
         }, function(save_error)
@@ -580,7 +591,11 @@ function Queue:reconcile(snapshot, callback)
           callback()
         end)
       end,
-      state.active ~= nil and state.active_status == "dispatched" and unresolved_stop == nil
+      {
+        await_exit = state.active ~= nil and state.active_status == "dispatched" and unresolved_stop == nil,
+        rebooted = self.store:previous_boot(dispatch_boot),
+        reviewed_turns = snapshot.reviewed_turns,
+      }
     )
   end, snapshot.queue_id or self.id, self)
 end

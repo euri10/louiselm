@@ -83,7 +83,7 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@field save_session_name fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, name: string, callback?: louiselm.session.RecordingCallback)
 ---@field session_name fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, callback: fun(name: string?, error?: louiselm.session.RecordingError)): fun()
 ---@field session_names fun(self: louiselm.session.RecordingStore, callback: fun(names: table<string, table<string, string>>?, error?: louiselm.session.RecordingError)): fun()
----@field queue_reconciliation fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, turn_id: string?, callback: fun(unresolved: boolean?, outcome: string?, error?: louiselm.session.RecordingError), await_exit?: boolean): fun()
+---@field queue_reconciliation fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, turn_id: string?, callback: fun(unresolved: boolean?, outcome: string?, error?: louiselm.session.RecordingError), options?: louiselm.session.QueueEvidence): fun()
 ---@field record_exit_outcomes fun(self: louiselm.session.RecordingStore, callback: fun(error?: string)): boolean, string?
 
 ---@class louiselm.session.UsageCohort
@@ -900,32 +900,50 @@ COMMIT;
   end
 end
 
+---@class louiselm.session.QueueEvidence
+---@field await_exit? boolean Allow an in-flight exit write to finish.
+---@field rebooted? boolean The saved dispatch predates the current boot.
+---@field reviewed_turns? string[] Prior operator decisions for this Session and workspace.
+
 ---Read payload-free terminal evidence before a saved queue can be continued.
----Any recorded outcome settles a turn, including Disposal without a peer
----response; only a turn with no outcome is unresolved. The saved active turn
----still needs peer-confirmed or not-sent evidence; a disposed outcome only
----permits an explicit operator decision (louiselm-rm0n6).
+---A prior decision settles only its queue obligation. An interrupted dispatch
+---still has no observed outcome in the turn history.
 ---@param self louiselm.session.RecordingStore
 ---@param agent string
 ---@param acp_session_id string
 ---@param turn_id string?
 ---@param callback fun(unresolved: boolean?, outcome: string?, error?: louiselm.session.RecordingError)
----@param await_exit? boolean Allow an in-flight exit write to finish before refusing recovery.
+---@param options? louiselm.session.QueueEvidence
 ---@return fun() cancel Suppress pending reads and callback.
-function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback, await_exit)
-  local terminal = "(json_extract(e.data,'$.peer_response')=1 OR json_extract(e.data,'$.outcome')='not_sent'"
-    .. " OR (json_extract(e.data,'$.outcome')='disposed' AND json_extract(e.data,'$.peer_response')=0))"
-  local subject = "t.agent=" .. sql_text(agent) .. " AND t.acp_session_id=" .. sql_text(acp_session_id)
-  local sql = "SELECT EXISTS(SELECT 1 FROM turns t LEFT JOIN turn_events e ON e.turn_id=t.id AND e.kind='outcome' WHERE "
-    .. subject
-    .. " AND e.data IS NULL) AS unresolved, "
-    .. "(SELECT json_extract(e.data,'$.outcome') FROM turns t JOIN turn_events e ON e.turn_id=t.id AND e.kind='outcome' WHERE "
-    .. subject
-    .. " AND t.id="
-    .. sql_text(turn_id)
-    .. " AND "
-    .. terminal
-    .. " LIMIT 1) AS outcome;"
+function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback, options)
+  options = options or {}
+  local sql = string.format(
+    [[
+WITH subject AS (
+  SELECT id FROM turns WHERE agent=%s AND acp_session_id=%s
+), missing AS (
+  SELECT s.id, (SELECT count(*)=1 FROM turn_events d WHERE d.turn_id=s.id AND d.kind='dispatch') AS dispatched
+  FROM subject s LEFT JOIN turn_events e ON e.turn_id=s.id AND e.kind='outcome'
+  WHERE e.turn_id IS NULL
+), pending AS (
+  SELECT * FROM missing m
+  WHERE NOT dispatched OR NOT EXISTS (SELECT 1 FROM json_each(%s) WHERE value=m.id)
+)
+SELECT count(*)>0 AS unresolved,
+       count(*)=1 AND min(id) IS %s AND min(dispatched) AS interrupted,
+       (SELECT json_extract(e.data,'$.outcome') FROM subject s JOIN turn_events e ON e.turn_id=s.id
+        WHERE s.id=%s AND e.kind='outcome' AND (
+          json_extract(e.data,'$.peer_response')=1 OR json_extract(e.data,'$.outcome')='not_sent'
+          OR (json_extract(e.data,'$.outcome')='disposed' AND json_extract(e.data,'$.peer_response')=0)
+        )) AS outcome
+FROM pending;
+]],
+    sql_text(agent),
+    sql_text(acp_session_id),
+    sql_text(json(options.reviewed_turns or {})),
+    sql_text(turn_id),
+    sql_text(turn_id)
+  )
   local attempts, cancelled = 0, false
   local cancel_read, timer
   local function reconcile()
@@ -946,14 +964,19 @@ function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback, aw
       if
         #rows ~= 1
         or (row.unresolved ~= 0 and row.unresolved ~= 1)
-        or (row.outcome ~= nil and type(row.outcome) ~= "string")
+        or (row.interrupted ~= 0 and row.interrupted ~= 1)
+        or (row.outcome ~= nil and (type(row.outcome) ~= "string" or row.outcome == "interrupted"))
       then
         callback(nil, nil, failure("corrupt"))
         return
       end
+      if options.rebooted and row.interrupted == 1 and row.outcome == nil then
+        callback(false, "interrupted")
+        return
+      end
       -- Allow the exit writer's one-second SQLite lock timeout plus startup;
       -- only the evidence read is retried, never the instruction.
-      if await_exit and row.unresolved == 1 and row.outcome == nil and attempts < 15 then
+      if options.await_exit and row.unresolved == 1 and row.outcome == nil and attempts < 15 then
         attempts = attempts + 1
         timer = nvim.defer_fn(function()
           timer = nil
