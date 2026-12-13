@@ -412,7 +412,8 @@ mod tests {
         let (mut fixture, mut trace, _) = Fixture::prepare();
         fixture.release();
         let agent = trace.stop_at_exec().unwrap();
-        let expected_file = fs::File::open("/bin/cat").unwrap();
+        // Coreutils applets can share an inode. The test binary is distinct from sleep.
+        let expected_file = fs::File::open("/proc/self/exe").unwrap();
         let expected = expected_file.metadata().unwrap();
         let observed = fs::metadata("/bin/sleep").unwrap();
         let error = trace

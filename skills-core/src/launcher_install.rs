@@ -3329,7 +3329,7 @@ mod tests {
     use super::*;
     use crate::launch_receipt::{Authorization, ReceiptOutcome, SessionState};
 
-    pub(super) fn config_with_measured_bwrap(program: &Path) -> LauncherConfig {
+    pub(super) fn policy_config() -> LauncherConfig {
         LauncherConfig {
             conformance: crate::conformance::admission::Enforcement::PreCutover,
             schema: CONFIG_SCHEMA.to_owned(),
@@ -3345,10 +3345,8 @@ mod tests {
             ssh_keygen_digest: Digest::of(b"ssh-keygen").to_string(),
             getent_path: PathBuf::from("/usr/bin/getent"),
             getent_digest: Digest::of(b"getent").to_string(),
-            bwrap_path: program.to_path_buf(),
-            bwrap_digest: hash_file(program, "bubblewrap")
-                .expect("version fixture is readable")
-                .to_string(),
+            bwrap_path: LauncherPaths::system().bwrap,
+            bwrap_digest: Digest::of(b"bubblewrap").to_string(),
             pool: IdentityPool {
                 uid_start: 200_000,
                 gid_start: 300_000,
@@ -3359,7 +3357,10 @@ mod tests {
 
     #[test]
     fn bwrap_version_uses_the_absolute_operation_deadline() {
-        let config = config_with_measured_bwrap(Path::new("/usr/bin/true"));
+        let mut config = policy_config();
+        config.bwrap_digest = hash_file(&config.bwrap_path, "bubblewrap")
+            .expect("version fixture is readable")
+            .to_string();
 
         let error = bwrap_version_with_deadline(&config, Instant::now())
             .expect_err("an exhausted deadline must prevent version execution");

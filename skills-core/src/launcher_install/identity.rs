@@ -1060,7 +1060,7 @@ mod tests {
                 ssh_keygen: root_path.join("ssh-keygen"),
                 getent: root_path.join("getent"),
                 visudo: root_path.join("visudo"),
-                bwrap: PathBuf::from("/usr/bin/true"),
+                bwrap: LauncherPaths::system().bwrap,
                 broker_socket: root_path.join("control.sock"),
                 systemd_units: root_path.join("systemd"),
             };

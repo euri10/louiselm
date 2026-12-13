@@ -82,12 +82,12 @@ fn proposed(
     reason = "Pure policy fixture asserts exact changes/refusals."
 )]
 mod tests {
+    use super::super::tests::policy_config;
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn exact_policy_review_changes_only_conformance_and_requires_a_new_review_to_restore() {
-        let original = super::super::tests::config_with_measured_bwrap(Path::new("/usr/bin/true"));
+        let original = policy_config();
         let expected = Digest::of(&serde_json::to_vec(&original).unwrap());
         let changed = proposed(
             &original,
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn stale_foreign_and_no_op_reviews_refuse_exactly() {
-        let original = super::super::tests::config_with_measured_bwrap(Path::new("/usr/bin/true"));
+        let original = policy_config();
         let expected = Digest::of(&serde_json::to_vec(&original).unwrap());
         for (digest, operator, target) in [
             (

@@ -55,7 +55,7 @@ fn retained_release(paths: &LauncherPaths) -> LauncherConfig {
         fs::Permissions::from_mode(0o555),
     )
     .unwrap();
-    let mut config = super::tests::config_with_measured_bwrap(&paths.bwrap);
+    let mut config = super::tests::policy_config();
     config.release_id = manifest.release_id;
     config.launcher_digest = Digest::of(bytes).to_string();
     config.launcher_path = paths.launcher();
@@ -70,7 +70,6 @@ fn default_release_changes_preserve_pins_but_policy_and_byte_changes_do_not() {
     let paths = LauncherPaths {
         release_prefix: root.path().join("releases"),
         state_root: root.path().join("authority"),
-        bwrap: PathBuf::from("/usr/bin/true"),
         ..LauncherPaths::system()
     };
     fs::create_dir_all(&paths.state_root).unwrap();
