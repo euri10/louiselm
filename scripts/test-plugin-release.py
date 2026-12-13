@@ -32,6 +32,37 @@ HEAD = "b" * 40
 TAG = "plugin-v0.1.0"
 
 
+class ComponentChecks(unittest.TestCase):
+    def test_only_affected_components_require_each_check(self):
+        for name, affected in [
+            ("cargo (skills-core)", ["trusted"]),
+            ("cargo (capture-service)", ["capture"]),
+            ("Android tests, lint, and build", ["android"]),
+            ("mini.test (nvim stable)", ["plugin"]),
+            ("mini.test (nvim nightly)", []),
+            ("Broker, Capture and Neovim skill requests", ["plugin", "capture", "trusted"]),
+            ("Android, Capture and Neovim phone control", ["plugin", "capture", "android"]),
+            ("Plugin release contract", ["plugin", "capture", "android", "trusted"]),
+        ]:
+            for component in ("plugin", "capture", "android", "trusted"):
+                with self.subTest(name=name, component=component):
+                    jobs = [dict(name=job, status="completed", conclusion="failure" if job == name else "success")
+                            for job in release.CHECKS]
+                    if component in affected:
+                        with self.assertRaisesRegex(ValueError, "required check"):
+                            release.check_jobs(component, jobs)
+                        with self.assertRaisesRegex(ValueError, "missing"):
+                            release.check_jobs(component, [j for j in jobs if j["name"] != name])
+                    else:
+                        release.check_jobs(component, jobs)
+
+    def test_reject_unknown_or_duplicate_checks(self):
+        jobs = [dict(name=name, status="completed", conclusion="success") for name in release.CHECKS]
+        for extra in [jobs[0], dict(jobs[0], name="New CI gate")]:
+            with self.assertRaisesRegex(ValueError, "unclassified|duplicate"):
+                release.check_jobs("plugin", jobs + [extra])
+
+
 class ApiCredentials(unittest.TestCase):
     def test_administration_token_is_used_only_for_settings_read(self):
         settings = "repos/euri10/louiselm/immutable-releases"
@@ -74,7 +105,7 @@ class Publication(unittest.TestCase):
         self.writes = []
         self.draft = dict(id=7, tag_name=TAG, target_commitish=SHA, draft=True,
                           immutable=False, assets=[], body="## 0.1.0\n\nFeatures", html_url="https://fixture/release")
-        self.run = dict(id=10, workflow_id=3, head_sha=SHA, head_branch="main",
+        self.run = dict(id=10, run_attempt=2, workflow_id=3, head_sha=SHA, head_branch="main",
                         event="push", status="completed", conclusion="success",
                         repository={"full_name": "euri10/louiselm"}, head_repository={"full_name": "euri10/louiselm"})
         self.pr = dict(number=4, merged=True, merge_commit_sha=SHA, merged_by={"type": "User"},
@@ -82,7 +113,14 @@ class Publication(unittest.TestCase):
                        head={"sha": HEAD, "ref": "release-please--branches--main--components--plugin",
                              "repo": {"full_name": "euri10/louiselm"}},
                        labels=[{"name": "autorelease: tagged"}])
-        self.pr_run = dict(self.run, head_sha=HEAD, event="pull_request")
+        self.pr_run = dict(self.run, id=11, head_sha=HEAD, event="pull_request",
+                           head_branch=self.pr["head"]["ref"], pull_requests=[{"number": 4}])
+        self.pr_runs = [self.pr_run]
+        self.jobs = {
+            run["id"]: [dict(name=name, run_id=run["id"], run_attempt=2, head_sha=run["head_sha"],
+                             status="completed", conclusion="success") for name in release.CHECKS]
+            for run in (self.run, self.pr_run)
+        }
         self.immutable = True
         self.refs = []
         self.version = "0.1.0"
@@ -97,12 +135,16 @@ class Publication(unittest.TestCase):
             self.refs = [{"ref": "refs/tags/" + TAG, "object": {"type": "commit", "sha": SHA}}]
             return copy.deepcopy(self.draft)
         if path == "actions/runs/10": return self.run
+        if path == "actions/runs/11": return self.pr_run
+        for run_id, jobs in self.jobs.items():
+            if path == f"actions/runs/{run_id}/attempts/2/jobs?per_page=100":
+                return dict(total_count=len(jobs), jobs=jobs)
         if path == "actions/workflows/ci.yml": return {"id": 3}
         if path == "immutable-releases": return {"enabled": self.immutable}
         if path == "releases?per_page=100": return [copy.deepcopy(self.draft)]
         if path == f"commits/{SHA}/pulls?per_page=100": return [{"number": 4}]
         if path == "pulls/4": return self.pr
-        if path.startswith("actions/workflows/ci.yml/runs?"): return {"workflow_runs": [self.pr_run]}
+        if path.startswith("actions/workflows/ci.yml/runs?"): return dict(total_count=len(self.pr_runs), workflow_runs=self.pr_runs)
         if path == "git/matching-refs/tags/" + TAG: return self.refs
         if path.startswith("contents/"):
             filename = path.removeprefix("contents/").split("?")[0]
@@ -117,6 +159,88 @@ class Publication(unittest.TestCase):
 
     def publish(self):
         return release.publish(self.api, "euri10/louiselm", 10)
+
+    def fail_job(self, run, name):
+        run["conclusion"] = "failure"
+        next(j for j in self.jobs[run["id"]] if j["name"] == name)["conclusion"] = "failure"
+
+    def test_plugin_accepts_unrelated_failures_on_either_revision(self):
+        for run in (10, 11):
+            self.setUp()
+            self.fail_job(self.run if run == 10 else self.pr_run, "cargo (capture-service)")
+            self.assertEqual(self.publish()[0]["tag"], TAG)
+
+    def test_incomplete_or_wrong_evidence_never_publishes(self):
+        for run_id in (10, 11):
+            for change, reason in [
+                ({"status": "in_progress"}, "required check"),
+                ({"conclusion": "skipped"}, "required check"),
+                ({"conclusion": "cancelled"}, "required check"),
+                ({"conclusion": "failure"}, "required check"),
+                ({"conclusion": "neutral"}, "required check"),
+                ({"head_sha": "c" * 40}, "job identity"),
+                ({"run_attempt": 1}, "job identity"),
+                ({"run_id": 25}, "job identity"),
+                (None, "missing required"),
+            ]:
+                with self.subTest(run=run_id, change=change):
+                    self.setUp()
+                    jobs = self.jobs[run_id]
+                    if change:
+                        jobs[0].update(change)
+                    else:
+                        jobs.pop(0)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.publish()
+                    self.assertFalse(self.writes)
+
+    def test_no_older_green_pr_or_wrong_authority_can_rescue_a_release(self):
+        for change in [
+            {"workflow_id": 55}, {"head_branch": "other"}, {"pull_requests": [{"number": 5}]},
+            {"status": "queued"}, {"conclusion": "cancelled"}, {"event": "push"},
+            {"repository": {"full_name": "other/repo"}}, {"head_repository": {"full_name": "fork/repo"}},
+        ]:
+            with self.subTest(change=change):
+                self.setUp()
+                self.pr_run.update(change)
+                with self.assertRaisesRegex(ValueError, "pull_request CI"):
+                    self.publish()
+                self.assertFalse(self.writes)
+        self.setUp()
+        self.pr_runs.append(dict(self.pr_run, id=12, status="queued"))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.publish()
+        self.assertFalse(self.writes)
+
+    def test_no_partial_job_listing_or_attempt_change(self):
+        for scenario in ("truncated", "rerun"):
+            self.setUp()
+            def api(path, data=None):
+                result = self.api(path, data)
+                if "/attempts/2/jobs" in path:
+                    if scenario == "truncated":
+                        result["total_count"] += 1
+                    else:
+                        self.run["run_attempt"] += 1
+                return result
+            with self.assertRaisesRegex(ValueError, "incomplete|changed"):
+                release.publish(api, "euri10/louiselm", 10)
+            self.assertFalse(self.writes)
+
+    def test_workflow_preflight_checks_only_eligible_source_without_writes(self):
+        for component, allowed in [("plugin", True), ("capture", False)]:
+            self.fail_job(self.run, "cargo (capture-service)")
+            args = ["publish", "--repository", "euri10/louiselm", "--run-id", "10",
+                    "--component", component, "--check-push"]
+            with patch.object(release, "github_api", self.api), patch.object(sys, "argv", args), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                if allowed:
+                    release.main()
+                    self.assertEqual(output.getvalue().strip(), SHA)
+                else:
+                    with self.assertRaisesRegex(ValueError, "required check"):
+                        release.main()
+            self.assertFalse(self.writes)
 
     def test_public_repository_cli_preserves_release_authority(self):
         with patch.object(release, "github_api", self.api), contextlib.redirect_stdout(io.StringIO()) as output:
@@ -148,6 +272,20 @@ class Publication(unittest.TestCase):
         self.assertEqual(len(self.writes), 1)
         self.assertEqual(self.draft, original)
 
+    def test_retry_rechecks_both_revisions_before_sync(self):
+        self.publish()
+        self.fail_job(self.pr_run, "mini.test (nvim stable)")
+        with self.assertRaisesRegex(ValueError, "required check"):
+            self.publish()
+        self.assertEqual(len(self.writes), 1)
+
+    def test_refuse_unexpected_published_identity(self):
+        def api(path, data=None):
+            result = self.api(path, data)
+            return dict(result, target_commitish=HEAD) if data else result
+        with self.assertRaisesRegex(ValueError, "immutable publication"):
+            release.publish(api, "euri10/louiselm", 10)
+
     def test_failures_remain_unpublished(self):
         for mutate in [
             lambda: self.run.update(conclusion="failure"),
@@ -170,6 +308,16 @@ class Publication(unittest.TestCase):
                 self.assertEqual(self.writes, [])
                 self.assertTrue(self.draft["draft"])
 
+    def test_recovery_refuses_ineligible_merge_even_before_draft_creation(self):
+        self.draft["target_commitish"] = "c" * 40
+        self.fail_job(self.pr_run, "mini.test (nvim stable)")
+        with self.assertRaisesRegex(ValueError, "required check"):
+            self.publish()
+        self.assertFalse(self.writes)
+        # A merge for the peer cannot suppress this component's proposals.
+        self.pr["head"]["ref"] = "release-please--branches--main--components--capture"
+        self.assertEqual(self.publish(), [])
+
     def test_newer_unchecked_draft_is_not_published_by_older_ci(self):
         self.draft["target_commitish"] = "c" * 40
         self.publish()
@@ -187,6 +335,7 @@ class CapturePublication(unittest.TestCase):
         self.fixture.setUp()
         self.fixture.draft['tag_name'] = 'capture-v0.1.0'
         self.fixture.pr['head']['ref'] = 'release-please--branches--main--components--capture'
+        self.fixture.pr_run['head_branch'] = self.fixture.pr['head']['ref']
         self.prepared = []
 
     def api(self, path, data=None):
@@ -206,6 +355,20 @@ class CapturePublication(unittest.TestCase):
     def prepare(self, repository, draft, sha, version):
         self.prepared.append((repository, sha, version))
 
+    def test_capture_is_independent_of_lua_lint_but_requires_shared_results(self):
+        for run_id in (10, 11):
+            for name in ("lua-language-server", "cargo (capture-service)", "Broker, Capture and Neovim skill requests"):
+                with self.subTest(run=run_id, name=name):
+                    self.setUp()
+                    self.fixture.fail_job(self.fixture.run if run_id == 10 else self.fixture.pr_run, name)
+                    if name == "lua-language-server":
+                        self.assertEqual(release.publish(self.api, "euri10/louiselm", 10, "capture", self.prepare)[0]["component"], "capture")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "required check"):
+                            release.publish(self.api, "euri10/louiselm", 10, "capture", self.prepare)
+                        self.assertFalse(self.prepared)
+                        self.assertFalse(self.fixture.writes)
+
     def test_capture_requires_approved_exact_source_before_build_or_publication(self):
         self.fixture.pr_run['conclusion'] = 'failure'
         with self.assertRaisesRegex(ValueError, 'pull_request CI'):
@@ -216,6 +379,16 @@ class CapturePublication(unittest.TestCase):
         result = release.publish(self.api, 'euri10/louiselm', 10, component='capture', prepare_assets=self.prepare)
         self.assertEqual(self.prepared, [('euri10/louiselm', SHA, '0.1.0')])
         self.assertEqual(result[0]['component'], 'capture')
+
+    def test_attempt_restarted_during_asset_build_cannot_publish(self):
+        for run_id in (10, 11):
+            self.setUp()
+            def restart(*args):
+                run = self.fixture.run if run_id == 10 else self.fixture.pr_run
+                run["run_attempt"] += 1
+            with self.assertRaisesRegex(ValueError, "changed"):
+                release.publish(self.api, "euri10/louiselm", 10, "capture", restart)
+            self.assertFalse(self.fixture.writes)
 
     def test_incomplete_assets_leave_draft_unpublished(self):
         def fail(*args):

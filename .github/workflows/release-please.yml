@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ci_run_id:
-        description: Successful main-push CI run to retry (never publishes an unchecked SHA)
+        description: Completed main-push CI run to retry (never publishes an unchecked SHA)
         required: true
         type: string
 
@@ -19,27 +19,31 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CI_RUN_ID: ${{ github.event.workflow_run.id || inputs.ci_run_id }}
+  REPOSITORY: ${{ github.repository }}
+
 jobs:
-  release:
-    # Activation is a maintainer operation after reviewing docs/releases.md.
-    if: >-
+  plugin:
+    env:
+      COMPONENT: plugin
+    if: &enabled >-
       vars.PLUGIN_RELEASES_ENABLED == 'true' &&
       github.repository == 'euri10/louiselm' &&
+      github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
+       (github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
-    permissions:
+    permissions: &release-permissions
       contents: write
       actions: read
       pull-requests: read
-    outputs:
-      metadata: ${{ steps.published.outputs.metadata }}
+    outputs: &release-outputs
+      metadata: ${{ steps.published.outputs.metadata || steps.recovered.outputs.metadata }}
       workflow_sha: ${{ steps.source.outputs.sha }}
-    steps:
-      # workflow_run is privileged: run reviewed main code, never PR code or
-      # artifacts from the triggering workflow. Source identity is fetched by SHA.
+    steps: &release-steps
+      # Always run reviewed main code, including on manual retries.
       - uses: actions/checkout@v7
         with:
           ref: main
@@ -49,6 +53,24 @@ jobs:
       - name: Record reviewed workflow source
         id: source
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Require this component's checks before release work
+        id: eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          sha=$(python3 scripts/publish-plugin-release.py --check-push --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --component "$COMPONENT")
+          [[ -z "$TRIGGER_SHA" || "$TRIGGER_SHA" == "$sha" ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check commit classification before making proposals
+        run: python3 scripts/check-release-commits.py
+
+      - name: Install the capture release toolchain
+        if: env.COMPONENT == 'capture'
+        run: rustup toolchain install
 
       - name: Create the release App token for this repository
         id: release-token
@@ -68,93 +90,116 @@ jobs:
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
           permission-administration: read
 
-      - name: Check commit classification before making proposals
-        run: python3 scripts/check-release-commits.py
-
-      - name: Install the capture release toolchain
-        run: |
-          rustup toolchain install
-
-      - name: Recover an already prepared draft before retrying Release Please
-        env:
+      - name: Recover an already prepared draft
+        id: recovered
+        env: &publisher-env
           GH_TOKEN: ${{ github.token }}
           GH_IMMUTABILITY_TOKEN: ${{ steps.immutability-token.outputs.token }}
-          REPOSITORY: ${{ github.repository }}
-          CI_RUN_ID: ${{ github.event.workflow_run.id || inputs.ci_run_id }}
-        run: |
-          python3 scripts/publish-plugin-release.py --repository "$REPOSITORY" --run-id "$CI_RUN_ID"
-          python3 scripts/publish-plugin-release.py --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --component capture
+        run: &publish |
+          set -euo pipefail
+          file="$RUNNER_TEMP/$COMPONENT-release.json"
+          python3 scripts/publish-plugin-release.py --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --component "$COMPONENT" --metadata-file "$file"
+          metadata=$(jq -ce 'if type == "array" then . else error("invalid metadata") end' "$file")
+          if [[ "$metadata" != '[]' ]]; then
+            echo "metadata=$metadata" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Prepare unpublished release drafts
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0; release-please 17.6.0
+      # Use the same locked Release Please API as the offline contract.
+      - uses: actions/setup-node@v7
         with:
-          token: ${{ steps.release-token.outputs.token }}
-          target-branch: main
-          skip-github-pull-request: true
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/checkout@v7
+        with:
+          repository: googleapis/release-please-action
+          ref: 45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0, release-please 17.6.0
+          path: .release-tool
+          persist-credentials: false
+      - run: npm ci --prefix .release-tool --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Prepare only this component's draft at the checked commit
+        env:
+          NODE_PATH: ${{ github.workspace }}/.release-tool/node_modules
+          RELEASE_TOKEN: ${{ steps.release-token.outputs.token }}
+          CHECKED_SHA: ${{ steps.eligible.outputs.sha }}
+        run: node scripts/release-component.cjs draft
 
       - name: Publish only the checked approved commit
         id: published
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_IMMUTABILITY_TOKEN: ${{ steps.immutability-token.outputs.token }}
-          REPOSITORY: ${{ github.repository }}
-          CI_RUN_ID: ${{ github.event.workflow_run.id || inputs.ci_run_id }}
-        run: |
-          set -euo pipefail
-          python3 scripts/publish-plugin-release.py --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --metadata-file "$RUNNER_TEMP/plugin-release.json"
-          python3 scripts/publish-plugin-release.py --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --component capture --metadata-file "$RUNNER_TEMP/capture-release.json"
-          metadata=$(jq -cn --slurpfile plugin "$RUNNER_TEMP/plugin-release.json" --slurpfile capture "$RUNNER_TEMP/capture-release.json" '$plugin[0] + $capture[0]')
-          echo "metadata=$metadata" >> "$GITHUB_OUTPUT"
+        if: steps.recovered.outputs.metadata == ''
+        env: *publisher-env
+        run: *publish
 
-      - name: Wait for outstanding component drafts before proposing another version
+      - name: Wait for outstanding drafts of this component
         id: pending
         env:
           GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           ready=$(gh api --paginate --slurp "repos/$REPOSITORY/releases?per_page=100" |
-            jq '[.[][] | select(.draft and (.tag_name | test("^(plugin|capture)-v")))] | length == 0')
+            jq --arg prefix "$COMPONENT-v" '[.[][] | select(.draft and (.tag_name | startswith($prefix)))] | length == 0')
           echo "ready=$ready" >> "$GITHUB_OUTPUT"
 
-      - name: Propose the next component releases
+      - name: Propose the next release only on checked main
         id: proposals
         if: steps.pending.outputs.ready == 'true'
         continue-on-error: true
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0; release-please 17.6.0
-        with:
-          token: ${{ steps.release-token.outputs.token }}
-          target-branch: main
-          skip-github-release: true
+        env: &proposal-env
+          GH_TOKEN: ${{ github.token }}
+          NODE_PATH: ${{ github.workspace }}/.release-tool/node_modules
+          RELEASE_TOKEN: ${{ steps.release-token.outputs.token }}
+          CHECKED_SHA: ${{ steps.eligible.outputs.sha }}
+        run: &propose |
+          set -euo pipefail
+          head=$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$CHECKED_SHA" ]]; then
+            echo 'Main advanced. Leave proposals to its own CI.'
+            exit 0
+          fi
+          sha=$(python3 scripts/publish-plugin-release.py --check-push --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --component "$COMPONENT")
+          [[ "$sha" == "$CHECKED_SHA" ]]
+          node scripts/release-component.cjs propose
 
-      # The pinned reader does not retry socket closures. Proposals reuse their
-      # component branches; retry once without swallowing a second failure.
-      - name: Retry failed component proposals
+      - name: Retry a failed proposal once
         if: steps.proposals.outcome == 'failure'
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0; release-please 17.6.0
-        with:
-          token: ${{ steps.release-token.outputs.token }}
-          target-branch: main
-          skip-github-release: true
+        env: *proposal-env
+        run: *propose
+
+  capture:
+    env:
+      COMPONENT: capture
+    if: *enabled
+    runs-on: ubuntu-24.04
+    permissions: *release-permissions
+    outputs: *release-outputs
+    steps: *release-steps
 
   gitlab-sync:
     name: GitLab release synchronization
-    needs: release
-    # Publication and proposals can finish independently of this secondary copy.
-    if: ${{ !cancelled() && needs.release.outputs.metadata != '' && needs.release.outputs.metadata != '[]' }}
+    needs: [plugin, capture]
+    if: ${{ !cancelled() && (needs.plugin.outputs.metadata != '' || needs.capture.outputs.metadata != '') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release.outputs.workflow_sha }}
+          ref: ${{ needs.plugin.outputs.workflow_sha || needs.capture.outputs.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Collect only published identities
+        id: records
+        env:
+          PLUGIN_METADATA: ${{ needs.plugin.outputs.metadata || '[]' }}
+          CAPTURE_METADATA: ${{ needs.capture.outputs.metadata || '[]' }}
+        run: |
+          metadata=$(jq -cn --argjson plugin "$PLUGIN_METADATA" --argjson capture "$CAPTURE_METADATA" '$plugin + $capture')
+          echo "metadata=$metadata" >> "$GITHUB_OUTPUT"
+
       - name: Sync only the published commit and tags
         env:
-          RELEASE_METADATA: ${{ needs.release.outputs.metadata }}
+          RELEASE_METADATA: ${{ steps.records.outputs.metadata }}
           GITLAB_SYNC_KEY: ${{ secrets.GITLAB_RELEASE_SYNC_SSH_KEY }}
           GITLAB_SYNC_KNOWN_HOSTS: ${{ vars.GITLAB_RELEASE_SYNC_KNOWN_HOSTS }}
           GIT_TERMINAL_PROMPT: '0'

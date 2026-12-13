@@ -43,9 +43,12 @@ last packaged version, so use a full commit pin when identifying development cod
 
 ## Changes and proposals
 
-One pinned Release Please action (v5.0.0, commit
-`45996ed1f6d02564a971a2fa1b5860e934307cf7`, locked Release Please 17.6.0) prepares
-separate component PRs on `main`. Plugin and capture are configured here.
+Each component job uses Release Please 17.6.0 from the v5.0.0 action lockfile
+at `45996ed1f6d02564a971a2fa1b5860e934307cf7`. In manifest mode the action
+ignores its path input. `scripts/release-component.cjs` calls the same library
+with one manifest path and filters release PRs to that component’s branch.
+This keeps a merged pending Capture PR from suppressing plugin proposals and
+vice versa. Both jobs use the same release manifest and target `main`.
 
 | Change | Plugin release effect |
 | --- | --- |
@@ -126,37 +129,78 @@ procedure does not authorize changing credentials or publishing another release.
 
 The default `GITHUB_TOKEN` suppresses ordinary downstream PR workflows; the
 App installation token avoids that suppression. Publication independently
-checks that a successful CI `pull_request` run exists on the release PR head.
+checks the applicable jobs in CI on the exact `pull_request` head.
 Enabling Actions' ability to approve PRs is not a substitute for that token.
+
+## Component eligibility
+
+The release workflow starts after completed **main-push** CI. Plugin and
+Capture have independent jobs. Each checks eligibility before requesting App
+tokens, recovering drafts or preparing proposals. A refusal fails that job and
+leaves the other job free to proceed. CI still runs every check. Keep branch
+protections and track red jobs separately in `louiselm-j42zy`.
+
+`scripts/release-checks.json` maps every displayed CI job name to its consumers.
+The release contract fixture checks names including the Neovim matrix.
+When changing CI, review the consumers of each moved or renamed test.
+
+| Checks | Releases requiring success |
+| --- | --- |
+| Release contract and public skill privacy | All four |
+| Plugin version, StyLua, LuaLS and stable Neovim | Plugin |
+| Capture assets and standalone Capture Cargo | Capture |
+| Android tests, lint and build | Android |
+| Android phone integration | Android, Capture, plugin |
+| Neovim phone integration | Capture, plugin |
+| Broker provisioning | Capture, trusted tools |
+| Durable skill requests and Neovim observation | Capture, plugin, trusted tools |
+| Skills Cargo, launcher VM, sender guard VM and qualification | Matched trusted-tool bundle |
+
+An empty consumer list marks advisory nightly or separate repository tooling
+and site checks. Android and the matched trusted tools have no publisher here.
+Their future releases still require their own artifact, compatibility and
+signing gates. No workflow token grants signing authority.
 
 ## Publication and retry contract
 
-The workflow runs after successful **main-push** CI. It recovers any prepared
-draft, asks Release Please to prepare unpublished drafts, publishes the checked
-plugin draft, then proposes the next release. Draft preparation never forces a
-Git tag. Publication requires a maintainer-merged plugin release PR, successful
-CI on both its head and exact merge commit, matching VERSION/manifest/Lua/tag,
-release notes, and enabled GitHub immutability. A newer main commit cannot borrow
-an older commit's green run. Privileged workflow code comes from reviewed main,
-never from PR artifacts or PR checkout.
+The publisher checks the CI workflow ID, event, repository, branch and exact
+revision independently on the main push and the maintainer-merged release PR
+head. Each requires one complete set of applicable successful jobs from the
+current attempt. Missing, skipped, cancelled, duplicate, unknown or stale
+evidence cannot authorize release. An aggregate failure must have an observed
+unrelated failure. If a partial rerun omits required checks, rerun the full CI
+workflow for that revision. Inspect ambiguous PR runs before proceeding.
+
+Each job recovers an existing draft before preparing a draft for its checked
+commit. Release Please never forces a tag. Publication requires matching
+version metadata, release notes, an approved release PR and GitHub immutability.
+The publisher rechecks both attempts after asset preparation. Privileged code
+comes from reviewed main. PR artifacts and PR checkout never supply it.
 
 The plugin ships the complete approved Git tree through its immutable tag and
 GitHub's full source archives. It has no compiled asset upload or signing stage.
 No source filtering or runtime build step is used. The tag points to the exact
 remote commit; untracked or dirty local files cannot enter it. A failed gate
-leaves a draft unpublished. Retry the workflow with `ci_run_id` set to the
-successful main-push CI run for that release commit. Recovery happens before
-Release Please so an interrupted draft/label update can be retried. Already
+leaves a draft unpublished. Dispatch on `main` with `ci_run_id` set to the
+completed main-push CI run for that release commit. Both jobs recheck
+eligibility on every dispatch. Recovery runs first so an interrupted draft
+or label update can be retried. Already
 published immutable releases are verified and left untouched; tags are never
 moved and assets are never overwritten. An unexpected tag target fails closed.
-An unchecked newer draft waits for its own successful main CI/retry. Outstanding
-plugin drafts suppress new proposals so an unpublished version cannot become a
-false baseline for the next proposal.
+An unchecked newer draft waits for its own main CI. An outstanding draft
+suppresses new proposals for its component alone. Old runs may recover their
+own release. Only a checked current main can propose the next version.
 
-Component proposals retry once if the pinned action fails, including a closed
-GitHub connection during history scanning. A second failure fails the job;
-successful, skipped or cancelled proposals do not retry. Both attempts retain
-the full history scan and only create/update proposals, never publish releases.
+Component proposals retry once on failure, including a closed connection
+during history scanning. Each attempt rechecks main and component CI and
+retains the full history scan. A second failure fails that job. Successful,
+skipped or cancelled proposals do not retry. Neither attempt publishes.
+
+Hosted acceptance remains open in `louiselm-component-releases-oa0d.7.4`.
+With separate authorization, record exact push and release PR revisions, run
+IDs, job conclusions and observed eligibility for both unrelated and relevant
+failures. Verify retries, visible refusals and the published identities sent
+to synchronization. Leave unobserved cases open. Never break main for a test.
 
 Companion and GitLab-sync slices consume GitHub release metadata:
 `tag_name=plugin-v<version>`, `target_commitish=<full SHA>`, release `id`,
@@ -167,12 +211,13 @@ or rely on GitHub's repository-wide “latest” release for plugin selection.
 
 ## GitLab release synchronization
 
-The release job passes the publisher's `{component, version, tag, sha,
+Each component job passes the publisher's `{component, version, tag, sha,
 release_id}` records to a separate **GitLab release synchronization** job. It
 runs only when publication returned records, including already-published
-releases recovered for that exact CI run. Plugin and capture emit records today;
-the trusted-tool and Android publishers are separate unfinished slices and must
-pass their records through the same output when implemented. The sync accepts
+releases recovered for that exact CI run. A failed peer or later proposal
+failure does not discard published identities. Plugin and Capture emit records today.
+The trusted-tool and Android publishers must pass their records through the
+same output when implemented. The sync accepts
 the component-prefixed `-v0.x.y` format and checks each tag against its record;
 it does not choose a component's name or version. Empty publication results
 skip synchronization.
@@ -208,7 +253,7 @@ destinations. Never force-push or move a release tag to make a retry pass.
 For an interrupted or unavailable GitLab update, inspect its failed job, confirm
 the GitHub release and tag are still immutable, repair only the missing
 credential/host or availability issue, then rerun the release workflow with
-the original successful main-push `ci_run_id`. The publisher verifies the
+the original eligible main-push `ci_run_id`. The publisher verifies the
 existing release before emitting the same metadata; the GitLab job completes
 only missing refs. A dispatch also runs the existing draft/proposal steps, so
 review that scope before dispatching. If publication failed before metadata was
@@ -222,7 +267,7 @@ commits does not preserve their ancestry. Do not resolve a real conflict inside
 the synchronization job.
 
 For hosted acceptance, after a separately authorized release and key setup,
-record the exact GitHub release ID, tag, commit, successful CI run and release
+record the exact GitHub release ID, tag, commit, eligible CI run and release
 workflow run; compare both hosts' raw tag IDs and `main` ancestry, then confirm
 the existing GitLab pipeline behavior. A failed GitLab job is not hosted
 acceptance. Local disposable-repository checks prove no hosted credentials,

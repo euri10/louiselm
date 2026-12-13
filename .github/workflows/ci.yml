@@ -85,16 +85,11 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Check public site configuration and artifact boundaries
-        run: npm run site:test
-      - name: Check version, commit policy and publication refusals
+      - name: Check commit policy and publication refusals
         run: |
-          ./scripts/generate-plugin-version --check
           python3 scripts/check-release-commits.py
           python3 scripts/test-plugin-release.py
           python3 scripts/test-gitlab-release-sync.py
-          python3 scripts/capture_release.py --check
-          python3 scripts/test-capture-release.py
       - name: Test the exact release tool against disposable API history
         run: |
           set -eu
@@ -103,6 +98,39 @@ jobs:
           git -C "$release_tool_dir" checkout --quiet 45996ed1f6d02564a971a2fa1b5860e934307cf7
           npm ci --prefix "$release_tool_dir" --omit=dev --ignore-scripts --no-audit --no-fund
           NODE_PATH="$release_tool_dir/node_modules" node --test scripts/test-release-please.cjs
+
+  public-site:
+    name: Public site configuration and artifact boundaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm run site:test
+
+  plugin-version:
+    name: Plugin version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: ./scripts/generate-plugin-version --check
+
+  capture-release:
+    name: Capture release assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: |
+          python3 scripts/capture_release.py --check
+          python3 scripts/test-capture-release.py
 
   agent-instructions:
     name: Agent instruction budget
@@ -558,6 +586,21 @@ jobs:
             test -s "$run_dir/build/app/reports/tests/testDebugUnitTest/index.html"
           done
 
+  phone-integration:
+    name: Android, Capture and Neovim phone control
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Prepare Android dependencies for offline phone cases
+        working-directory: android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_25_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.0" "build-tools;36.0.0"
+          ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
+            --tests dev.louiselm.capture.ProtocolTest
       - uses: rhysd/action-setup-vim@v1
         with:
           neovim: true
@@ -867,6 +910,24 @@ jobs:
               pair_and_serve_consume_registration_without_granting_authority
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}"
 
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --all-features --locked
+
+  capture-neovim:
+    name: Capture and Neovim phone control
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: capture-service
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install && cargo fetch --locked
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
       - name: Test native phone admission ordering
         working-directory: .
         run: |
@@ -929,13 +990,32 @@ jobs:
             cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
               phone_control::http::tests::https_read_reaches_a_real_headless_session -- --exact --ignored
 
+  skill-requests:
+    name: Broker, Capture and Neovim skill requests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
       - name: Test cross-service durable skill requests and Neovim observation
         run: |
           # This gate also builds skills-core and its embedded Sender guard.
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang linux-libc-dev libbpf-dev libelf-dev
-          python3 ../scripts/test-skill-requests
+          sudo apt-get install -y --no-install-recommends clang linux-libc-dev libbpf-dev libelf-dev sqlite3
+          python3 scripts/test-skill-requests
 
+  broker-attention:
+    name: Broker and Capture provisioning
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: capture-service
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
       - name: Test installed broker Attention provisioning across identities
         run: |
           python3 ../scripts/test-broker-attention-diagnostics.py
@@ -950,11 +1030,6 @@ jobs:
           sudo env LOUISELM_REQUIRE_CAPTURE_SYSTEMD=1 \
             "LOUISELM_TEST_CAPTURE=$PWD/target/debug/louiselm-capture" \
             timeout 120 python3 ../scripts/test-capture-systemd.py
-
-      - name: Documentation
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps --all-features --locked
 
   skills-core:
     name: cargo (skills-core)

@@ -178,7 +178,21 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
   assert.equal(ci.permissions.contents, 'read');
   assert.deepEqual(workflow.on.workflow_run.workflows, ['CI']);
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
-  const steps = workflow.jobs.release.steps;
+  const {plugin, capture} = workflow.jobs;
+  assert.equal(plugin.env.COMPONENT, 'plugin');
+  assert.equal(capture.env.COMPONENT, 'capture');
+  assert.deepEqual(plugin.steps, capture.steps);
+  assert.deepEqual(plugin.outputs, capture.outputs);
+  assert.equal(plugin.if, capture.if);
+  assert.equal(plugin.needs, undefined);
+  assert.equal(capture.needs, undefined);
+  assert.match(plugin.if, /github.ref == 'refs\/heads\/main'/);
+  assert.match(plugin.if, /github.repository == 'euri10\/louiselm'/);
+  assert.match(plugin.if, /workflow_run.event == 'push'/);
+  assert.match(plugin.if, /workflow_run.head_repository.full_name == github.repository/);
+  assert.doesNotMatch(plugin.if, /conclusion == 'success'/);
+  assert.equal(workflow.env.CI_RUN_ID, '${{ github.event.workflow_run.id || inputs.ci_run_id }}');
+  const steps = plugin.steps;
   const token = steps.find(step => step.id === 'release-token');
   assert.equal(token?.uses, 'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1');
   assert.deepEqual(token.with, {
@@ -195,47 +209,54 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
     'private-key': '${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}',
     'permission-administration': 'read',
   });
-  assert.match(workflow.jobs.release.if, /vars\.PLUGIN_RELEASES_ENABLED == 'true'/);
+  assert.match(plugin.if, /vars\.PLUGIN_RELEASES_ENABLED == 'true'/);
   assert.equal(steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref, 'main');
   assert.equal(steps.find(step => step.uses?.startsWith('actions/checkout@')).with['persist-credentials'], false);
-  const actions = steps.filter(step => step.uses?.startsWith('googleapis/release-please-action@'));
+  const tool = steps.find(step => step.with?.repository === 'googleapis/release-please-action');
+  assert.equal(tool.with.ref, pin.split('@')[1]);
+  assert.equal(tool.with['persist-credentials'], false);
+  assert.ok(steps.some(step => step.run?.includes('npm ci') && step.run.includes('--ignore-scripts')));
+  const byId = id => steps.find(step => step.id === id);
+  const check = byId('eligible');
+  assert.ok(steps.indexOf(check) < steps.indexOf(token));
+  assert.match(check.run, /--check-push/);
+  const actions = steps.filter(step => step.run?.includes('node scripts/release-component.cjs'));
   assert.equal(actions.length, 3);
   for (const action of actions) {
-    assert.equal(action.uses, pin);
-    assert.equal(action.with.token, '${{ steps.release-token.outputs.token }}');
+    assert.equal(action.env.RELEASE_TOKEN, '${{ steps.release-token.outputs.token }}');
+    assert.equal(action.env.CHECKED_SHA, '${{ steps.eligible.outputs.sha }}');
     assert.ok(steps.indexOf(token) < steps.indexOf(action));
-    assert.equal(action.with['target-branch'], 'main');
   }
-  assert.equal(actions[0].with['skip-github-pull-request'], true);
-  assert.equal(actions[1].with['skip-github-release'], true);
+  assert.match(actions[0].run, /release-component.cjs draft/);
+  assert.match(actions[1].run, /release-component.cjs propose/);
   assert.equal(actions[1].if, "steps.pending.outputs.ready == 'true'");
   assert.equal(actions[1].id, 'proposals');
   assert.equal(actions[1]['continue-on-error'], true);
-  // Success/skipped/cancelled outcomes skip recovery; failure gets one attempt.
   assert.equal(actions[2].if, "steps.proposals.outcome == 'failure'");
-  assert.deepEqual(actions[2].with, actions[1].with);
-  assert.notEqual(actions[2]['continue-on-error'], true); // Exhaustion fails the job.
-  const publicationSteps = steps.filter(step => step.run?.includes('publish-plugin-release.py'));
-  assert.equal(publicationSteps.length, 2);
-  assert.ok(steps.indexOf(publicationSteps[0]) < steps.indexOf(actions[0]));
-  assert.ok(steps.indexOf(publicationSteps[1]) < steps.indexOf(actions[1]));
-  for (const step of publicationSteps) {
+  assert.equal(actions[2].run, actions[1].run);
+  assert.deepEqual(actions[2].env, actions[1].env);
+  assert.notEqual(actions[2]['continue-on-error'], true);
+  assert.ok(steps.indexOf(byId('recovered')) < steps.indexOf(actions[0]));
+  assert.ok(steps.indexOf(byId('published')) > steps.indexOf(actions[0]));
+  assert.ok(steps.indexOf(byId('published')) < steps.indexOf(actions[1]));
+  for (const step of [byId('recovered'), byId('published')]) {
     assert.ok(steps.indexOf(settingsToken) < steps.indexOf(step));
     assert.equal(step.env.GH_TOKEN, '${{ github.token }}');
     assert.equal(step.env.GH_IMMUTABILITY_TOKEN, '${{ steps.immutability-token.outputs.token }}');
+    assert.match(step.run, /--metadata-file/);
+    assert.match(step.run, /--component "\$COMPONENT"/);
   }
   const sync = workflow.jobs['gitlab-sync'];
-  assert.equal(sync.needs, 'release');
-  assert.match(sync.if, /!cancelled\(\).*needs\.release\.outputs\.metadata/);
+  assert.deepEqual(sync.needs, ['plugin', 'capture']);
+  assert.match(sync.if, /!cancelled\(\).*needs\.plugin\.outputs\.metadata.*needs\.capture\.outputs\.metadata/);
   assert.deepEqual(sync.permissions, {contents: 'read'});
-  assert.equal(sync.steps[0].with.ref, '${{ needs.release.outputs.workflow_sha }}');
+  assert.equal(sync.steps[0].with.ref, '${{ needs.plugin.outputs.workflow_sha || needs.capture.outputs.workflow_sha }}');
   assert.equal(sync.steps[0].with['persist-credentials'], false);
-  assert.equal(workflow.jobs.release.outputs.metadata, '${{ steps.published.outputs.metadata }}');
-  assert.equal(workflow.jobs.release.outputs.workflow_sha, '${{ steps.source.outputs.sha }}');
-  assert.ok(publicationSteps[1].run.includes('--metadata-file'));
+  assert.equal(plugin.outputs.metadata, '${{ steps.published.outputs.metadata || steps.recovered.outputs.metadata }}');
+  assert.equal(plugin.outputs.workflow_sha, '${{ steps.source.outputs.sha }}');
   assert.ok(ci.jobs['plugin-release-contract'].steps.some(step => step.run?.includes('scripts/test-gitlab-release-sync.py')));
-  const syncStep = sync.steps[1];
-  assert.equal(syncStep.env.RELEASE_METADATA, '${{ needs.release.outputs.metadata }}');
+  const syncStep = sync.steps[2];
+  assert.equal(syncStep.env.RELEASE_METADATA, '${{ steps.records.outputs.metadata }}');
   assert.equal(syncStep.env.GITLAB_SYNC_KEY, '${{ secrets.GITLAB_RELEASE_SYNC_SSH_KEY }}');
   assert.equal(syncStep.env.GITLAB_SYNC_KNOWN_HOSTS, '${{ vars.GITLAB_RELEASE_SYNC_KNOWN_HOSTS }}');
   assert.match(syncStep.run, /StrictHostKeyChecking=yes/);
@@ -246,7 +267,7 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
 test('sync workflow reports missing credentials without running Git or exposing the key', () => {
   const yaml = require('js-yaml');
   const workflow = yaml.load(readFileSync('.github/workflows/release-please.yml', 'utf8'));
-  const script = workflow.jobs['gitlab-sync'].steps[1].run;
+  const script = workflow.jobs['gitlab-sync'].steps[2].run;
   for (const [key, knownHosts, message] of [
     ['', '', 'dedicated SSH key'],
     ['private-key-fixture', '', 'verified SSH host key'],
@@ -263,7 +284,7 @@ test('sync workflow reports missing credentials without running Git or exposing 
 test('sync workflow confines and removes its credential files', () => {
   const yaml = require('js-yaml');
   const workflow = yaml.load(readFileSync('.github/workflows/release-please.yml', 'utf8'));
-  const script = workflow.jobs['gitlab-sync'].steps[1].run;
+  const script = workflow.jobs['gitlab-sync'].steps[2].run;
   const directory = mkdtempSync(join(tmpdir(), 'release-credential-'));
   try {
     const stub = `python3() {
@@ -290,7 +311,11 @@ test('sync workflow confines and removes its credential files', () => {
 test('publication step passes both exact metadata files to the sync job', () => {
   const yaml = require('js-yaml');
   const workflow = yaml.load(readFileSync('.github/workflows/release-please.yml', 'utf8'));
-  const script = workflow.jobs.release.steps.find(step => step.id === 'published').run;
+  const publish = workflow.jobs.plugin.steps.find(step => step.id === 'published').run;
+  assert.equal(publish, workflow.jobs.plugin.steps.find(step => step.id === 'recovered').run);
+  const records = workflow.jobs['gitlab-sync'].steps[1];
+  assert.equal(records.env.PLUGIN_METADATA, "${{ needs.plugin.outputs.metadata || '[]' }}");
+  assert.equal(records.env.CAPTURE_METADATA, "${{ needs.capture.outputs.metadata || '[]' }}");
   const directory = mkdtempSync(join(tmpdir(), 'release-metadata-'));
   const plugin = [{component: 'plugin', version: '0.1.0', tag: 'plugin-v0.1.0', sha: 'a'.repeat(40), release_id: 7}];
   const capture = [{component: 'capture', version: '0.2.0', tag: 'capture-v0.2.0', sha: 'a'.repeat(40), release_id: 8}];
@@ -305,14 +330,23 @@ test('publication step passes both exact metadata files to the sync job', () => 
       else printf '%s' "$PLUGIN_METADATA" > "$output"; fi
       echo 'noisy publisher output is not metadata'
     }\n`;
-    const output = join(directory, 'output');
-    const run = spawnSync('bash', ['-e', '-c', stub + script], {
-      encoding: 'utf8', env: {...process.env, RUNNER_TEMP: directory, GITHUB_OUTPUT: output,
-        REPOSITORY: 'fixture', CI_RUN_ID: '10', PLUGIN_METADATA: JSON.stringify(plugin),
-        CAPTURE_METADATA: JSON.stringify(capture)},
-    });
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8').trim().slice('metadata='.length)), [...plugin, ...capture]);
+    for (const [left, right] of [[plugin, capture], [plugin, []], [[], capture], [[], []]]) {
+      const env = {...process.env, RUNNER_TEMP: directory, REPOSITORY: 'fixture', CI_RUN_ID: '10',
+        PLUGIN_METADATA: JSON.stringify(left), CAPTURE_METADATA: JSON.stringify(right)};
+      for (const [component, expected] of [['plugin', left], ['capture', right]]) {
+        const output = join(directory, component + left.length + right.length);
+        const run = spawnSync('bash', ['-e', '-c', stub + publish], {
+          encoding: 'utf8', env: {...env, COMPONENT: component, GITHUB_OUTPUT: output},
+        });
+        assert.equal(run.status, 0, run.stderr);
+        if (!expected.length) assert.equal(existsSync(output), false);
+        else assert.equal(readFileSync(output, 'utf8').trim(), 'metadata=' + JSON.stringify(expected));
+      }
+      const output = join(directory, 'combined' + left.length + right.length);
+      const run = spawnSync('bash', ['-e', '-c', records.run], {encoding: 'utf8', env: {...env, GITHUB_OUTPUT: output}});
+      assert.equal(run.status, 0, run.stderr);
+      assert.deepEqual(JSON.parse(readFileSync(output, 'utf8').trim().slice('metadata='.length)), [...left, ...right]);
+    }
   } finally {
     rmSync(directory, {recursive: true, force: true});
   }
@@ -321,28 +355,170 @@ test('publication step passes both exact metadata files to the sync job', () => 
 test('draft gate executes pagination filtering and fails closed on API errors', () => {
   const yaml = require('js-yaml');
   const workflow = yaml.load(readFileSync('.github/workflows/release-please.yml', 'utf8'));
-  const script = workflow.jobs.release.steps.find(step => step.id === 'pending').run;
+  const script = workflow.jobs.plugin.steps.find(step => step.id === 'pending').run;
   const directory = mkdtempSync(join(tmpdir(), 'release-drafts-'));
   try {
     for (const [pages, expected] of [
       [[[]], 'true'],
-      [[[{draft: false, tag_name: 'plugin-v0.1.0'}, {draft: true, tag_name: 'capture-v0.1.0'}]], 'false'],
+      [[[{draft: false, tag_name: 'plugin-v0.1.0'}, {draft: true, tag_name: 'capture-v0.1.0'}]], 'true'],
       [[[], [{draft: true, tag_name: 'plugin-v0.1.0'}]], 'false'],
     ]) {
       const output = join(directory, expected + '.output');
       const run = spawnSync('bash', ['-e', '-c', 'gh() { printf "%s\\n" "$RELEASE_PAGES"; }\n' + script], {
         encoding: 'utf8',
-        env: {...process.env, REPOSITORY: 'fixture/plugin', RELEASE_PAGES: JSON.stringify(pages), GITHUB_OUTPUT: output},
+        env: {...process.env, REPOSITORY: 'fixture/plugin', COMPONENT: 'plugin', RELEASE_PAGES: JSON.stringify(pages), GITHUB_OUTPUT: output},
       });
       assert.equal(run.status, 0, run.stderr);
       assert.equal(readFileSync(output, 'utf8').trim().split('\n').at(-1), `ready=${expected}`);
     }
     for (const api of ['gh() { return 1; }', 'gh() { printf "invalid JSON"; }']) {
       const run = spawnSync('bash', ['-e', '-c', api + '\n' + script], {
-        encoding: 'utf8', env: {...process.env, REPOSITORY: 'fixture/plugin', GITHUB_OUTPUT: join(directory, 'failure.output')},
+        encoding: 'utf8', env: {...process.env, REPOSITORY: 'fixture/plugin', COMPONENT: 'plugin', GITHUB_OUTPUT: join(directory, 'failure.output')},
       });
       assert.notEqual(run.status, 0);
       assert.equal(existsSync(join(directory, 'failure.output')), false);
+    }
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('CI classifies every displayed check and separates shared interfaces from component builds', () => {
+  const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  for (const id of ['plugin-release-contract', 'public-site', 'plugin-version', 'capture-release']) {
+    assert.equal(jobs[id].steps[0].with?.ref, '${{ github.event.pull_request.head.sha || github.sha }}', id);
+  }
+  const commands = id => jobs[id].steps.map(step => step.run).join('\n');
+  assert.doesNotMatch(commands('capture-service'), /skills-core|test-skill-requests/);
+  assert.match(commands('skill-requests'), /python3 scripts\/test-skill-requests/);
+  assert.match(commands('phone-integration'), /LOUISELM_TEST_ANDROID=1/);
+  assert.match(commands('capture-neovim'), /real_verifier_spec.lua/);
+  assert.match(commands('capture-neovim'), /test-phone-gate-order.py/);
+  assert.match(commands('broker-attention'), /test-broker-attention.py/);
+  assert.match(commands('public-site'), /npm run site:test/);
+  assert.match(commands('capture-release'), /test-capture-release.py/);
+  assert.match(commands('plugin-version'), /generate-plugin-version --check/);
+  assert.deepEqual(jobs.test.strategy.matrix, {neovim: ['stable', 'nightly']});
+  const names = Object.values(jobs).flatMap(job => job.strategy
+    ? job.strategy.matrix.neovim.map(version => job.name.replace('${{ matrix.neovim }}', version))
+    : job.name);
+  const owners = JSON.parse(readFileSync('scripts/release-checks.json'));
+  assert.deepEqual(names.sort(), Object.keys(owners).sort());
+  for (const [id, components] of Object.entries({
+    'capture-service': ['capture'], 'skills-core': ['trusted'], android: ['android'],
+    'skill-requests': ['plugin', 'capture', 'trusted'], 'broker-attention': ['capture', 'trusted'],
+    'phone-integration': ['plugin', 'capture', 'android'], 'capture-neovim': ['plugin', 'capture'],
+    'plugin-release-contract': ['plugin', 'capture', 'android', 'trusted'],
+  })) assert.deepEqual(owners[jobs[id].name], components, id);
+});
+
+test('a pending peer PR cannot suppress a checked proposal or become its draft', async () => {
+  const {runComponent} = require('./release-component.cjs');
+  const sha = 'a'.repeat(40);
+  const candidates = await proposal('fix: shared', ['lua/x.lua', 'capture-service/src/lib.rs']);
+  assert.equal(candidates.length, 2);
+  for (const component of ['plugin', 'capture']) {
+    const branch = 'release-please--branches--main--components--' + component;
+    const writes = [];
+    let main = sha;
+    let merged = candidates.filter(pr => pr.headRefName !== branch);
+    const github = {
+      octokit: {git: {async getRef({ref}) {
+        assert.equal(ref, 'heads/main');
+        return {data: {object: {sha: main}}};
+      }}},
+      repository: {owner: 'fixture', repo: 'plugin'},
+      async getFileJson(path) {
+        return path === 'release-please-config.json' ? config : {'.': '0.4.2', 'capture-service': '0.0.0'};
+      },
+      async getFileContentsOnBranch(path) { return {parsedContent: readFileSync(path, 'utf8')}; },
+      async *releaseIterator() { yield {tagName: 'plugin-v0.4.2', sha: releaseSha}; },
+      async *tagIterator() {},
+      async *mergeCommitIterator() {
+        yield {sha, message: 'fix: shared', files: ['lua/x.lua', 'capture-service/src/lib.rs']};
+        yield {sha: releaseSha, message: 'chore: release plugin', files: ['VERSION']};
+      },
+      async *pullRequestIterator(base, status) {
+        assert.equal(base, 'main');
+        if (status === 'MERGED') for (const pr of merged) yield {
+          number: 4, sha, title: pr.title.toString(), body: pr.body.toString(),
+          headBranchName: pr.headRefName, baseBranchName: 'main', labels: ['autorelease: pending'],
+        };
+      },
+      async createPullRequest(pr) { writes.push(pr.headBranchName); return pr; },
+      async createRelease(release, options) {
+        assert.equal(options.draft, true);
+        assert.notEqual(options.forceTag, true);
+        writes.push(release.tag.toString());
+        return {tagName: release.tag.toString()};
+      },
+      async commentOnIssue() {}, async removeIssueLabels() {}, async addIssueLabels() {},
+    };
+    await runComponent(github, component, 'propose', sha);
+    assert.deepEqual(writes, [branch]);
+    main = releaseSha;
+    await assert.rejects(runComponent(github, component, 'propose', sha), /main advanced/);
+    main = sha;
+    merged = candidates;
+    await runComponent(github, component, 'propose', sha);
+    await runComponent(github, component, 'draft', releaseSha);
+    assert.deepEqual(writes, [branch]);
+    await runComponent(github, component, 'draft', sha);
+    assert.deepEqual(writes, [branch, component === 'plugin' ? 'plugin-v0.4.3' : 'capture-v0.1.0']);
+  }
+});
+
+test('automatic and manual preflight isolate blocked jobs and retries recheck the selected main', () => {
+  const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/release-please.yml', 'utf8'));
+  const directory = mkdtempSync(join(tmpdir(), 'release-preflight-'));
+  const sha = 'a'.repeat(40);
+  // Execute the actual workflow commands against the offline publisher API.
+  const stubs = `python3() {
+    command python3 - "$@" <<'PY'
+import os, runpy, sys
+sys.path.insert(0, "scripts")
+fixture = runpy.run_path("scripts/test-plugin-release.py")
+case = fixture["Publication"]()
+case.setUp()
+case.fail_job(case.run, os.environ["FAIL_JOB"])
+publisher = fixture["release"]
+publisher.github_api = case.api
+sys.argv = sys.argv[1:]
+publisher.main()
+assert not case.writes
+PY
+  }
+  gh() { echo "$MAIN_SHA"; }
+  node() { [[ "$1" == scripts/release-component.cjs && "$2" == propose ]]; echo proposed; }
+`;
+  try {
+    for (const [failure, eligible] of [
+      ['cargo (skills-core)', ['plugin', 'capture']],
+      ['cargo (capture-service)', ['plugin']],
+      ['mini.test (nvim stable)', ['capture']],
+      ['Broker, Capture and Neovim skill requests', []],
+    ]) for (const component of ['plugin', 'capture']) {
+      const job = jobs[component];
+      const check = job.steps.find(step => step.id === 'eligible');
+      const retry = job.steps.at(-1);
+      const output = join(directory, 'output');
+      const env = {...process.env, ...job.env, REPOSITORY: 'euri10/louiselm', CI_RUN_ID: '10',
+        GITHUB_OUTPUT: output, FAIL_JOB: failure, CHECKED_SHA: sha, MAIN_SHA: sha};
+      const execute = (step, overrides) => spawnSync('bash', ['-e', '-c', stubs + step.run], {
+        encoding: 'utf8', env: {...env, ...overrides},
+      });
+      const allowed = eligible.includes(component);
+      for (const TRIGGER_SHA of [sha, '']) {
+        const run = execute(check, {TRIGGER_SHA});
+        assert.equal(run.status === 0, allowed, run.stderr);
+        if (!allowed) assert.match(run.stderr, /required check/);
+        else assert.equal(readFileSync(output, 'utf8').trim().split('\n').at(-1), 'sha=' + sha);
+      }
+      const result = execute(retry);
+      assert.equal(result.status === 0, allowed, result.stderr);
+      assert.equal(result.stdout.includes('proposed'), allowed);
+      assert.equal(execute(retry, {MAIN_SHA: releaseSha}).stdout.includes('proposed'), false);
+      assert.notEqual(execute(check, {TRIGGER_SHA: releaseSha}).status, 0);
     }
   } finally {
     rmSync(directory, {recursive: true, force: true});
