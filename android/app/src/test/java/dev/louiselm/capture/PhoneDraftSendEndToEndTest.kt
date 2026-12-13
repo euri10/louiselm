@@ -247,7 +247,7 @@ class PhoneDraftSendEndToEndTest {
             assertEquals(3, posts)
             assertEquals("", controls2().filterIsInstance<EditText>().single().text.toString())
             assertTrue(controls2().filterIsInstance<TextView>().any {
-                it !is EditText && it.text == "Newer edit after the uncertain Send"
+                it !is EditText && it.text.toString() == "Newer edit after the uncertain Send"
             })
             assertFalse(controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_send) }.isEnabled)
             assertTrue(controls2().filterIsInstance<TextView>().any { it.text == activity2.getString(R.string.phone_send_unknown) })
@@ -282,7 +282,7 @@ class PhoneDraftSendEndToEndTest {
             drain3()
             assertEquals("", controls3().filterIsInstance<EditText>().single().text.toString())
             assertTrue(controls3().filterIsInstance<TextView>().any {
-                it !is EditText && it.text == "Newer edit after the uncertain Send"
+                it !is EditText && it.text.toString() == "Newer edit after the uncertain Send"
             })
             assertFalse(controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_send) }.isEnabled)
             assertEquals(3, posts)

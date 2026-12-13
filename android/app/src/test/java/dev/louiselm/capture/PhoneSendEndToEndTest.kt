@@ -279,7 +279,7 @@ class PhoneSendEndToEndTest {
                         assertTrue(controls().filterIsInstance<TextView>().any {
                             it.text == activity.getString(R.string.phone_submission_heading)
                         })
-                        assertTrue(controls().filterIsInstance<TextView>().any { it !is EditText && it.text == text })
+                        assertTrue(controls().filterIsInstance<TextView>().any { it !is EditText && it.text.toString() == text })
                         assertTrue(editor.isEnabled)
                         assertFalse("unknown outcome must block a repeat", button(R.string.phone_send).isEnabled)
                         assertEquals(pending, original)

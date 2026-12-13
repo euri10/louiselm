@@ -174,12 +174,13 @@ class PhoneQueueEndToEndTest {
             assertEquals(listOf(5, 6, 7, 8), controlActions.map { it.action }.sorted())
             assertEquals(4, controlActions.map { it.operationId }.toSet().size)
             assertTrue(store.pending().all { pending -> controlActions.any { it.operationId == pending.operationId } })
-            val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
+            val period = requireNotNull(activity.authority.period)
+            val actPeriod = requireNotNull(activity.authority.actPeriod)
             val current = background {
                 (client.readSession(period, target, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             val send = background {
-                (client.sendPrompt(period, target, current.revision, "private queued end-to-end Send", store,
+                (client.sendPrompt(actPeriod, target, current.revision, "private queued end-to-end Send", store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(PhoneActionState.QUEUED, requireNotNull(send.record).state)
@@ -195,7 +196,7 @@ class PhoneQueueEndToEndTest {
             }
             assertTrue(requireNotNull(permissionPage.currentPermission).options.isNotEmpty())
             val permission = background {
-                (client.answerQuestion(period, permissionTarget, permissionPage.revision, permissionPage.revision, 1,
+                (client.answerQuestion(actPeriod, permissionTarget, permissionPage.revision, permissionPage.revision, 1,
                     store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(PhoneActionState.ACCEPTED, requireNotNull(permission.record).state)
@@ -208,7 +209,7 @@ class PhoneQueueEndToEndTest {
             val selections = JSONArray()
             questions.forEach { selections.put(JSONObject().put("options", JSONArray().put(1))) }
             val question = background {
-                (client.answerInteraction(period, questionTarget, questionPage.revision, questions.first().seq,
+                (client.answerInteraction(actPeriod, questionTarget, questionPage.revision, questions.first().seq,
                     JSONObject().put("outcome", "accepted").put("selections", selections), store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
@@ -218,7 +219,7 @@ class PhoneQueueEndToEndTest {
             }
             assertTrue(selection.agents.contains("codex"))
             val created = background {
-                (client.createSession(period, target.controllerId, selection.projects.single().id, "codex", store,
+                (client.createSession(actPeriod, target.controllerId, selection.projects.single().id, "codex", store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(PhoneActionState.ACCEPTED, requireNotNull(created.record).state)
@@ -265,7 +266,7 @@ class PhoneQueueEndToEndTest {
             }
             assertEquals(queue, afterControlCleanup.queue)
             val cancelled = background {
-                (client.queueAction(period, target, queue.revision, 5, queued.id, pendingStore = store,
+                (client.queueAction(actPeriod, target, queue.revision, 5, queued.id, pendingStore = store,
                     nowMs = SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(PhoneActionState.COMPLETED, requireNotNull(cancelled.record).state)
@@ -298,7 +299,7 @@ class PhoneQueueEndToEndTest {
             }
             val targetTurn = requireNotNull(stopPage.stopTurnId)
             val keep = background {
-                (client.sendPrompt(period, stopTarget, stopPage.revision, "keep this waiting", store,
+                (client.sendPrompt(actPeriod, stopTarget, stopPage.revision, "keep this waiting", store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(PhoneActionState.QUEUED, requireNotNull(keep.record).state)
@@ -400,7 +401,7 @@ class PhoneQueueEndToEndTest {
             assertEquals(1, stopAndSendPosts)
             assertEquals(1, replacementDispatchPosts)
             val stop = background {
-                (client.stopTurn(period, stopTarget, dispatchPage.revision, replacementTurn, store,
+                (client.stopTurn(actPeriod, stopTarget, dispatchPage.revision, replacementTurn, store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             assertEquals(PhoneActionState.ACCEPTED, requireNotNull(stop.record).state)
@@ -430,13 +431,13 @@ class PhoneQueueEndToEndTest {
             desktop("desktop-permission")
             desktop("desktop-question")
             val stalePermission = background {
-                (client.answerQuestion(period, desktopPermissionTarget, oldPermission.revision, oldPermission.revision,
+                (client.answerQuestion(actPeriod, desktopPermissionTarget, oldPermission.revision, oldPermission.revision,
                     1, store, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             val oldSelections = JSONArray()
             oldQuestions.forEach { oldSelections.put(JSONObject().put("options", JSONArray().put(1))) }
             val staleQuestion = background {
-                (client.answerInteraction(period, desktopQuestionTarget, oldQuestion.revision, oldQuestions.first().seq,
+                (client.answerInteraction(actPeriod, desktopQuestionTarget, oldQuestion.revision, oldQuestions.first().seq,
                     JSONObject().put("outcome", "accepted").put("selections", oldSelections), store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }

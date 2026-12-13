@@ -82,13 +82,21 @@ class PhoneVoiceArchiveEndToEndTest {
             return children(activity.window.decorView)
         }
         fun button(label: String) = views().filterIsInstance<Button>().single { it.isShown && it.text.toString() == label }
+        fun sessionButton(subjectId: String) = views().filterIsInstance<Button>().single {
+            it.isShown && it.contentDescription?.contains(subjectId) == true
+        }
+        fun openVoiceHistory() {
+            button("More tools").performClick()
+            button("Desktop voice history").performClick()
+            drain()
+        }
         try {
             screen.setup()
             drain()
 
             drain()
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
-            views().filterIsInstance<Button>().single { it.isShown && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
+            sessionButton(subject).performClick()
             drain()
             drain()
             val input = views().filterIsInstance<EditText>().single()
@@ -104,8 +112,7 @@ class PhoneVoiceArchiveEndToEndTest {
                 socket.getOutputStream().write((seed.toString() + "\n").toByteArray())
                 assertEquals("ready", socket.getInputStream().bufferedReader().readLine())
             }
-            button("Desktop voice history").performClick()
-            drain()
+            openVoiceHistory()
             views().filterIsInstance<Button>().filter { it.isShown && it.text.toString() == "Review transcript" }.first().performClick()
             drain()
             assertEquals("synthetic archived transcript", store.list(localKey).drafts.single().text)
@@ -113,15 +120,14 @@ class PhoneVoiceArchiveEndToEndTest {
             drain()
             views().filterIsInstance<EditText>().single().setText("locally edited")
             drain()
-            button("Desktop voice history").performClick()
-            drain()
+            openVoiceHistory()
             views().filterIsInstance<Button>().filter { it.isShown && it.text.toString() == "Review transcript" }.elementAt(1).performClick()
             drain()
             assertEquals("locally edited", store.list(localKey).drafts.single().text)
             button("Choose destination Session").performClick()
             drain()
             val other = requireNotNull(System.getenv("LOUISELM_E2E_OTHER_SUBJECT"))
-            views().filterIsInstance<Button>().single { it.isShown && it.text.toString().contains(other) }.performClick()
+            sessionButton(other).performClick()
             drain()
             button("Insert transcript").performClick()
             drain()
@@ -130,8 +136,7 @@ class PhoneVoiceArchiveEndToEndTest {
             assertEquals("synthetic archived transcript", drafts[other]?.text)
             assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("device-local draft") })
 
-            button("Desktop voice history").performClick()
-            drain()
+            openVoiceHistory()
             views().filterIsInstance<Button>().filter { it.isShown && it.text.toString() == "Review transcript" }.last().performClick()
             drain()
             val visible = views().filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString().take(120) }.toList()
@@ -141,7 +146,7 @@ class PhoneVoiceArchiveEndToEndTest {
             assertEquals("locally edited", store.list(localKey).drafts.single { it.source.target.subjectId == subject }.text)
             button("Choose destination Session").performClick()
             drain()
-            views().filterIsInstance<Button>().single { it.isShown && it.text.toString().contains(other) }.performClick()
+            sessionButton(other).performClick()
             drain()
             for (label in listOf("Insert transcript", "Replace draft with transcript")) {
                 button(label).performClick()
