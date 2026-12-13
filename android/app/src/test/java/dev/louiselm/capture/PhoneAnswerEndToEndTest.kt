@@ -17,6 +17,8 @@ import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -221,9 +223,18 @@ class PhoneAnswerEndToEndTest {
             val answer = button("Answer")
             assertTrue(answer.isEnabled)
             if (case == "expired") {
+                assertNotNull(activity.authority.actPeriod)
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
-                assertTrue(visible("Read access expired."))
+                // Read renewal is queued on the paused executor. The old card cannot submit.
+                assertNull(activity.authority.period)
+                assertNull(activity.authority.actPeriod)
                 assertFalse(answer.isEnabled)
+                answer.performClick()
+                repeat(12) { drain() }
+                assertTrue(activity.authority.period?.readOnly == true)
+                assertTrue(visible(question))
+                assertTrue(visible(activity.getString(R.string.phone_read_unlocked)))
+                assertNull(activity.authority.actPeriod)
                 assertEquals(0, answersPosted)
                 return
             }
