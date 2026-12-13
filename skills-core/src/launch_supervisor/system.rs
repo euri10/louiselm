@@ -2952,10 +2952,11 @@ pub(super) fn map_sandbox(error: SandboxError) -> SupervisorError {
         }
         SandboxError::StartupFailed { phase, kind, .. } => SupervisorError::PreparationFailed {
             phase,
-            code: if kind == io::ErrorKind::TimedOut {
-                "timeout"
-            } else {
-                "io"
+            code: match (phase.starts_with("host_"), kind) {
+                (_, io::ErrorKind::TimedOut) => "timeout",
+                (true, io::ErrorKind::InvalidData) => "refused",
+                (true, io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof) => "unavailable",
+                _ => "io",
             },
         },
         SandboxError::Io { source, .. } => SupervisorError::PreparationFailed {

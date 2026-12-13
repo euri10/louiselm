@@ -1928,14 +1928,14 @@ impl BubblewrapBackend {
                     .expect("HostIdentity requires a cgroup before spawning");
                 let observation = match startup_gate.verify(child.id(), cgroup, uid, gid) {
                     Ok(observation) => observation,
-                    Err(error) => {
+                    Err((phase, error)) => {
                         drop(trace);
                         return Err(startup_failed(
                             self.name(),
                             &plan.session_id,
                             &mut child,
                             Some(cgroup),
-                            "host_identity",
+                            phase,
                             error.kind(),
                             &format!("host identity verification failed: {error}"),
                         ));

@@ -23,7 +23,15 @@ T["launcher diagnostics retain only matching closed payload-free categories"] = 
     code = "timeout",
     next_step = "recovery_required",
   })
+  local mismatch = nvim.tbl_extend("force", record, { phase = "host_uid_map", code = "refused" })
+  MiniTest.expect.equality(Launch.decode_failure(message(mismatch), selected), {
+    phase = "host_uid_map",
+    code = "refused",
+    next_step = "recovery_required",
+  })
   for _, changed in ipairs({
+    { phase = "host_private" },
+    { phase = "host_uid_map", code = "spawn_failed" },
     { run_id = "other-run" },
     { session_id = "other-session" },
     { phase = "private process prose" },

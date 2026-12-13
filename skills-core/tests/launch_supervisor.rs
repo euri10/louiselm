@@ -1978,7 +1978,7 @@ fn process_status_values(pid: u32, field: &str) -> Option<Vec<u32>> {
         .ok()
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Independent failure injections and observed effects must be independently selectable in this test double."
@@ -1994,7 +1994,7 @@ struct PlatformBehavior {
     identity_occupied: bool,
     identity_poisoned: bool,
     identity_guard_mismatch: bool,
-    prepare_fails: bool,
+    prepare_failure: Option<SupervisorError>,
     unverified_evidence: bool,
     dispose_fails: bool,
     enable_fails: bool,
@@ -2257,8 +2257,8 @@ impl LaunchPlatform for FakePlatform {
     ) -> Result<Box<dyn PreparedAgent>, SupervisorError> {
         record(&self.events, "platform.prepare");
         lock(&self.state).plan = Some(plan);
-        if self.behavior.prepare_fails {
-            return Err(SupervisorError::SpawnFailed);
+        if let Some(error) = &self.behavior.prepare_failure {
+            return Err(error.clone());
         }
         Ok(Box::new(FakePreparedAgent {
             credentials: self.behavior.agent_credentials.unwrap_or(
@@ -9766,7 +9766,7 @@ fn failed_identity_release_cannot_publish_replayable_cleanup_evidence() {
         |_| {},
         AppendBehavior::Hold,
         PlatformBehavior {
-            prepare_fails: true,
+            prepare_failure: Some(SupervisorError::SpawnFailed),
             identity_release_fails: true,
             ..PlatformBehavior::default()
         },
@@ -9788,7 +9788,7 @@ fn saved_terminal_delivery_failure_does_not_demand_reboot_or_hide_the_original_c
         |_| {},
         AppendBehavior::Reject,
         PlatformBehavior {
-            prepare_fails: true,
+            prepare_failure: Some(SupervisorError::SpawnFailed),
             ..PlatformBehavior::default()
         },
         SUPERVISOR_TIMEOUT,
@@ -9815,7 +9815,7 @@ fn key_cleanup_maintenance_after_terminal_ack_preserves_the_original_startup_cau
         |_| {},
         AppendBehavior::Hold,
         PlatformBehavior {
-            prepare_fails: true,
+            prepare_failure: Some(SupervisorError::SpawnFailed),
             ..PlatformBehavior::default()
         },
         SUPERVISOR_TIMEOUT,
@@ -9849,7 +9849,7 @@ fn startup_proof_storage_or_sealing_failure_keeps_recovery_required_and_original
             |_| {},
             AppendBehavior::Hold,
             PlatformBehavior {
-                prepare_fails: true,
+                prepare_failure: Some(SupervisorError::SpawnFailed),
                 storage_unproven,
                 ..PlatformBehavior::default()
             },
@@ -9929,13 +9929,52 @@ fn terminal_ack_gates_completion_and_saved_bytes_preserve_a_lost_start_ack() {
 }
 
 #[test]
+fn host_identity_refusal_survives_terminal_cleanup_before_agent_start() {
+    let cause = SupervisorError::PreparationFailed {
+        phase: "host_leader_parent",
+        code: "refused",
+    };
+    let setup = setup(
+        true,
+        |_| {},
+        AppendBehavior::Hold,
+        PlatformBehavior {
+            prepare_failure: Some(cause.clone()),
+            ..PlatformBehavior::default()
+        },
+        SUPERVISOR_TIMEOUT,
+    );
+    let (receiver, _) = begin_launch(&setup, CONTROLLER_UID);
+    assert_eq!(
+        receiver.recv_timeout(CALLBACK_TIMEOUT).unwrap().err(),
+        Some(cause)
+    );
+    assert_failed_startup(&setup, 1);
+    let receipts = setup.broker.receipts();
+    assert_eq!(receipts.len(), 1);
+    let terminal = SignedReceipt::parse_canonical(&receipts[0]).unwrap();
+    assert_eq!(terminal.payload.sequence, 0);
+    assert!(matches!(
+        terminal.payload.outcome,
+        ReceiptOutcome::FailedLaunch {
+            agent_execution: louiselm_skills::launch_receipt::AgentExecution::NotStarted,
+            failure,
+            ..
+        } if failure.phase == "host_leader_parent" && failure.code == "refused"
+    ));
+    assert_eq!(event_count(&setup.events, "agent.start"), 0);
+    assert_eq!(event_count(&setup.events, "capability.enable"), 0);
+    assert_eq!(event_count(&setup.events, "identity.release"), 1);
+}
+
+#[test]
 fn spawn_failure_closes_capability_then_releases_identity() {
     let setup = setup(
         true,
         |_| {},
         AppendBehavior::Hold,
         PlatformBehavior {
-            prepare_fails: true,
+            prepare_failure: Some(SupervisorError::SpawnFailed),
             ..PlatformBehavior::default()
         },
         SUPERVISOR_TIMEOUT,

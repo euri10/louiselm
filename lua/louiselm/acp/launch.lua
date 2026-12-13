@@ -13,12 +13,26 @@ local failure_phases = {
   "trace_attach",
   "bootstrap_handoff",
   "namespace_trace",
-  "host_identity",
   "namespace_identity",
   "cgroup_admission",
   "conformance",
   "receipt",
 }
+local host_identity_phases = {
+  "host_identity",
+  "host_cgroup",
+  "host_child_pid",
+  "host_gid_map",
+  "host_leader_credentials",
+  "host_leader_nspid",
+  "host_leader_parent",
+  "host_leader_status",
+  "host_monitor_credentials",
+  "host_monitor_status",
+  "host_supervisor_uid_map",
+  "host_uid_map",
+}
+local host_identity_codes = { "timeout", "io", "refused", "unavailable" }
 local failure_codes = { "timeout", "io", "refused", "unavailable", "spawn_failed", "cleanup_unproven" }
 local failure_next_steps = { "inspect", "recovery_required", "delivery_pending", "key_cleanup_pending" }
 
@@ -49,12 +63,13 @@ function M.decode_failure(message, request)
           return nil
         end
       end
+      local host_identity = nvim.tbl_contains(host_identity_phases, record.phase)
       if
         record.schema ~= "louiselm.launch-failure/2"
         or record.run_id ~= request.run_id
         or record.session_id ~= request.session_id
-        or not nvim.tbl_contains(failure_phases, record.phase)
-        or not nvim.tbl_contains(failure_codes, record.code)
+        or (not host_identity and not nvim.tbl_contains(failure_phases, record.phase))
+        or not nvim.tbl_contains(host_identity and host_identity_codes or failure_codes, record.code)
         or not nvim.tbl_contains(failure_next_steps, record.next_step)
         or (
           record.code == "cleanup_unproven"

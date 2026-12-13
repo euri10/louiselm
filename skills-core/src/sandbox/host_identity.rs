@@ -48,6 +48,9 @@ struct ProcessStatus {
     namespace_pids: Vec<u32>,
 }
 
+// Only the fixed observation name and error kind may cross the launcher boundary.
+type VerificationFailure = (&'static str, io::Error);
+
 impl Gate {
     pub fn new() -> io::Result<Self> {
         let (status, status_child) = UnixStream::pair()?;
@@ -85,24 +88,27 @@ impl Gate {
         cgroup: &Cgroup,
         uid: u32,
         gid: u32,
-    ) -> io::Result<Observation> {
+    ) -> Result<Observation, VerificationFailure> {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
-        let pid = read_child_pid(&self.status, deadline)?;
-        wait_for_cgroup(cgroup, monitor_pid, pid, deadline)?;
+        let pid = read_child_pid(&self.status, deadline).map_err(|e| ("host_child_pid", e))?;
+        wait_for_cgroup(cgroup, monitor_pid, pid, deadline).map_err(|e| ("host_cgroup", e))?;
 
-        let monitor = read_process_status(monitor_pid)?;
-        verify_credentials("Bubblewrap monitor process", &monitor, uid, gid)?;
-        let child = read_process_status(pid)?;
-        verify_credentials("Bubblewrap sandbox leader", &child, uid, gid)?;
+        let monitor = read_process_status(monitor_pid).map_err(|e| ("host_monitor_status", e))?;
+        verify_credentials("Bubblewrap monitor process", &monitor, uid, gid)
+            .map_err(|e| ("host_monitor_credentials", e))?;
+        let child = read_process_status(pid).map_err(|e| ("host_leader_status", e))?;
+        verify_credentials("Bubblewrap sandbox leader", &child, uid, gid)
+            .map_err(|e| ("host_leader_credentials", e))?;
         verify_leader(&child, monitor_pid, pid)?;
-        verify_id_map(pid, "uid_map", uid, deadline)?;
-        verify_id_map(pid, "gid_map", gid, deadline)?;
+        verify_id_map(pid, "uid_map", uid, deadline).map_err(|e| ("host_uid_map", e))?;
+        verify_id_map(pid, "gid_map", gid, deadline).map_err(|e| ("host_gid_map", e))?;
 
         Ok(Observation {
             sandbox_leader_pid: pid,
             uid,
             gid,
-            initial_user_namespace: read_id_map(std::process::id(), "uid_map")?
+            initial_user_namespace: read_id_map(std::process::id(), "uid_map")
+                .map_err(|e| ("host_supervisor_uid_map", e))?
                 == [[0, 0, u32::MAX]],
         })
     }
@@ -114,7 +120,7 @@ impl Gate {
             .and_then(Pid::from_raw)
             .ok_or_else(|| invalid("Bubblewrap reported an invalid child-pid"))?;
         let fd = pidfd_open(process, PidfdFlags::empty())?;
-        verify_leader(&read_process_status(pid)?, monitor_pid, pid)?;
+        verify_leader(&read_process_status(pid)?, monitor_pid, pid).map_err(|(_, e)| e)?;
         // Pin before reading /proc, then require that pinned process to still
         // be alive. A recycled numeric PID cannot validate a dead pidfd.
         if !super::pidfd_events(&fd)?.is_empty() {
@@ -139,18 +145,24 @@ impl Gate {
     }
 }
 
-fn verify_leader(child: &ProcessStatus, monitor_pid: u32, pid: u32) -> io::Result<()> {
+fn verify_leader(
+    child: &ProcessStatus,
+    monitor_pid: u32,
+    pid: u32,
+) -> Result<(), VerificationFailure> {
     if child.parent_pid != monitor_pid {
-        return Err(invalid(
-            "Bubblewrap sandbox leader has an unexpected parent",
+        return Err((
+            "host_leader_parent",
+            invalid("Bubblewrap sandbox leader has an unexpected parent"),
         ));
     }
     if child.namespace_pids.len() < 2
         || child.namespace_pids.first() != Some(&pid)
         || child.namespace_pids.last() != Some(&1)
     {
-        return Err(invalid(
-            "Bubblewrap child-pid is not the host-view PID-namespace leader",
+        return Err((
+            "host_leader_nspid",
+            invalid("Bubblewrap child-pid is not the host-view PID-namespace leader"),
         ));
     }
     Ok(())
@@ -168,9 +180,12 @@ fn wait_for_cgroup(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(invalid(format!(
-                "Bubblewrap processes {monitor_pid}/{child_pid} were not both in the Session cgroup {processes:?}",
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "Bubblewrap processes {monitor_pid}/{child_pid} were not both in the Session cgroup {processes:?}",
+                ),
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -195,9 +210,18 @@ fn read_child_pid(stream: &UnixStream, deadline: Instant) -> io::Result<u32> {
         let mut line = Vec::new();
         let read = (&mut reader)
             .take(limit as u64)
-            .read_until(b'\n', &mut line)?;
+            .read_until(b'\n', &mut line)
+            .map_err(|error| {
+                // Linux reports SO_RCVTIMEO on this blocking socket as EAGAIN.
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    io::Error::new(io::ErrorKind::TimedOut, error)
+                } else {
+                    error
+                }
+            })?;
         if read == 0 {
-            return Err(invalid(
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
                 "Bubblewrap closed status without reporting child-pid",
             ));
         }
@@ -253,9 +277,17 @@ fn verify_id_map(pid: u32, name: &str, id: u32, deadline: Instant) -> io::Result
         }
         let transitional = rows.is_empty() || rows == [[0, id, 1]];
         if !transitional || Instant::now() >= deadline {
-            return Err(invalid(format!(
-                "process {pid} did not reach the assigned namespace-to-host mapping in {name}: {rows:?}",
-            )));
+            let kind = if transitional {
+                io::ErrorKind::TimedOut
+            } else {
+                io::ErrorKind::InvalidData
+            };
+            return Err(io::Error::new(
+                kind,
+                format!(
+                    "process {pid} did not reach the assigned namespace-to-host mapping in {name}: {rows:?}",
+                ),
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -361,6 +393,25 @@ mod tests {
             .expect("known child-pid is accepted");
 
         assert_eq!(pid, 42);
+    }
+
+    #[test]
+    fn silent_status_socket_reports_a_startup_timeout() {
+        let (reader, _writer) = UnixStream::pair().unwrap();
+        let error = read_child_pid(&reader, Instant::now() + Duration::from_millis(40))
+            .expect_err("no child pid arrived");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn missing_cgroup_member_at_deadline_is_a_timeout() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("cgroup.procs"), "11\n").unwrap();
+        let cgroup = Cgroup {
+            path: root.path().to_owned(),
+        };
+        let error = wait_for_cgroup(&cgroup, 11, 12, Instant::now()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

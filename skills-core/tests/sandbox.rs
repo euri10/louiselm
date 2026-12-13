@@ -1012,7 +1012,14 @@ sleep 30
     );
 
     assert!(
-        matches!(error, SandboxError::SpawnFailed { .. }),
+        matches!(
+            error,
+            SandboxError::StartupFailed {
+                phase: "host_leader_parent",
+                kind: std::io::ErrorKind::InvalidData,
+                ..
+            }
+        ),
         "unexpected error: {error}",
     );
     assert!(
@@ -1079,6 +1086,17 @@ exec /usr/bin/bwrap "${args[@]}"
         "namespace-local root is not the assigned inside identity",
     );
 
+    assert!(
+        matches!(
+            error,
+            SandboxError::StartupFailed {
+                phase: "host_uid_map",
+                kind: std::io::ErrorKind::TimedOut,
+                ..
+            }
+        ),
+        "unexpected error: {error}",
+    );
     assert!(
         error
             .to_string()

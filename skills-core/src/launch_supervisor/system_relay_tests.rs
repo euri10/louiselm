@@ -33,6 +33,24 @@ fn sandbox_timeout_keeps_a_payload_free_failure_category() {
 }
 
 #[test]
+fn host_identity_diagnostics_separate_mismatches_from_read_errors() {
+    for (kind, code) in [
+        (io::ErrorKind::InvalidData, "refused"),
+        (io::ErrorKind::NotFound, "unavailable"),
+        (io::ErrorKind::Other, "io"),
+        (io::ErrorKind::TimedOut, "timeout"),
+    ] {
+        let error = map_sandbox(SandboxError::StartupFailed {
+            phase: "host_uid_map",
+            kind,
+            reason: "private process output".into(),
+        });
+        assert_eq!(error.diagnostic_parts(), ("host_uid_map", code));
+        assert!(!error.to_string().contains("private"));
+    }
+}
+
+#[test]
 fn named_startup_failure_keeps_its_phase_and_does_not_hide_unproven_cleanup() {
     let error = map_sandbox(SandboxError::StartupFailed {
         phase: "bootstrap_handoff",

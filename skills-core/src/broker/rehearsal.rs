@@ -667,6 +667,26 @@ impl InstalledBroker {
 fn valid_observation(observation: &Observation) -> bool {
     (!observation.attached || observation.started)
         && observation.failure.as_ref().is_none_or(|failure| {
+            if matches!(
+                failure.phase.as_str(),
+                "host_identity"
+                    | "host_cgroup"
+                    | "host_child_pid"
+                    | "host_gid_map"
+                    | "host_leader_credentials"
+                    | "host_leader_nspid"
+                    | "host_leader_parent"
+                    | "host_leader_status"
+                    | "host_monitor_credentials"
+                    | "host_monitor_status"
+                    | "host_supervisor_uid_map"
+                    | "host_uid_map"
+            ) {
+                return matches!(
+                    failure.code.as_str(),
+                    "timeout" | "io" | "refused" | "unavailable"
+                );
+            }
             matches!(
                 failure.phase.as_str(),
                 "launcher"
@@ -678,7 +698,6 @@ fn valid_observation(observation: &Observation) -> bool {
                     | "trace_attach"
                     | "bootstrap_handoff"
                     | "namespace_trace"
-                    | "host_identity"
                     | "namespace_identity"
                     | "cgroup_admission"
                     | "conformance"
@@ -740,6 +759,21 @@ mod tests {
             }),
         };
         assert!(valid_observation(&observation));
+        observation.failure = Some(LaunchFailure {
+            phase: "host_uid_map".into(),
+            code: "refused".into(),
+        });
+        assert!(valid_observation(&observation));
+        observation.failure = Some(LaunchFailure {
+            phase: "host_uid_map".into(),
+            code: "spawn_failed".into(),
+        });
+        assert!(!valid_observation(&observation));
+        observation.failure = Some(LaunchFailure {
+            phase: "host_private".into(),
+            code: "refused".into(),
+        });
+        assert!(!valid_observation(&observation));
         observation.failure = Some(LaunchFailure {
             phase: "workspace_prepare".into(),
             code: "unavailable".into(),
