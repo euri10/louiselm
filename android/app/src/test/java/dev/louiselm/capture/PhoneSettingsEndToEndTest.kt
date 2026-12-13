@@ -10,6 +10,7 @@ import android.widget.TextView
 import java.net.Socket
 import java.time.Duration
 import java.util.concurrent.ExecutorService
+import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -71,6 +72,12 @@ class PhoneSettingsEndToEndTest {
         }
         try {
             screen.setup()
+            var pendingKey: SecretKeySpec? = null
+            activity.pendingActionsStore = PendingPhoneActionStore(app, key = { create ->
+                check(Looper.myLooper() != Looper.getMainLooper())
+                if (create && pendingKey == null) pendingKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+                pendingKey
+            })
             drain()
 
             repeat(12) { drain() }
@@ -85,19 +92,25 @@ class PhoneSettingsEndToEndTest {
             assertTrue(queueEntry("Desktop active", "Active · dispatched"))
             assertTrue(queueEntry("Desktop first", "1 · Waiting"))
             assertTrue(queueEntry("Desktop second", "2 · Waiting"))
+            assertFalse(visible(activity.getString(R.string.phone_queue_unavailable)))
             assertFalse(visible("PRIVATE QUEUE DRAFT"))
             assertFalse(visible("PRIVATE QUEUE CONTEXT"))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
-            Socket("127.0.0.1", requireNotNull(System.getenv("LOUISELM_E2E_SETTINGS_PORT")).toInt()).use { socket ->
-                socket.soTimeout = 30_000
-                socket.getOutputStream().write("change\n".toByteArray())
-                assertTrue(socket.getInputStream().bufferedReader().readLine() == "acknowledged")
+            executor.execute {
+                check(Looper.myLooper() != Looper.getMainLooper())
+                Socket("127.0.0.1", requireNotNull(System.getenv("LOUISELM_E2E_SETTINGS_PORT")).toInt()).use { socket ->
+                    socket.soTimeout = 30_000
+                    socket.getOutputStream().write("change\n".toByteArray())
+                    assertTrue(socket.getInputStream().bufferedReader().readLine() == "acknowledged")
+                }
             }
+            executor.runAll()
             button(activity.getString(R.string.phone_refresh)).performClick()
             repeat(3) { drain() }
             assertTrue(visible("Waiting instructions are paused until you choose Continue queue."))
             assertTrue(queueEntry("Desktop second", "1 · Paused until Continue queue"))
             assertTrue(queueEntry("Desktop first", "2 · Paused until Continue queue"))
+            assertFalse(visible(activity.getString(R.string.phone_queue_unavailable)))
             assertFalse(visible("Desktop active"))
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
