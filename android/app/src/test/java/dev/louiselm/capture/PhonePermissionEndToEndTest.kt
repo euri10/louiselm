@@ -56,6 +56,9 @@ class PhonePermissionEndToEndTest {
         fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == text }
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == text }
+        fun canTap(label: String) = views(activity.window.decorView).filterIsInstance<Button>().any {
+            it.isShown && it.isEnabled && it.text.contains(label)
+        }
         try {
             screen.setup()
             drain()
@@ -68,7 +71,8 @@ class PhonePermissionEndToEndTest {
             assertTrue(visible("Current permission request: Edit mock file"))
             assertTrue(visible("Offered choice: Allow once"))
             assertTrue(visible("Offered choice: Reject"))
-            assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().contains("Offered choice:") })
+            assertFalse(canTap("Offered choice:"))
+            assertFalse(canTap(activity.getString(R.string.phone_answer)))
             val draft = views(activity.window.decorView).filterIsInstance<EditText>().single()
             draft.setText("Unsent fixture instruction")
             repeat(3) { drain() }
@@ -79,6 +83,8 @@ class PhonePermissionEndToEndTest {
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()
             assertFalse(visible("Current permission request: Edit mock file"))
+            assertFalse(visible("Offered choice: Allow once"))
+            assertFalse(visible("Offered choice: Reject"))
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
 
             repeat(12) { drain() }
@@ -98,6 +104,8 @@ class PhonePermissionEndToEndTest {
             repeat(3) { drain() }
             assertFalse(visible("Current permission request: Edit mock file"))
             assertFalse(visible("Offered choice: Allow once"))
+            assertFalse(visible("Offered choice: Reject"))
+            assertFalse(visible(activity.getString(R.string.phone_answer)))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()

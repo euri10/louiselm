@@ -55,6 +55,9 @@ class PhoneInteractionEndToEndTest {
         fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == text }
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == text }
+        fun canTap(label: String) = views(activity.window.decorView).filterIsInstance<Button>().any {
+            it.isShown && it.isEnabled && it.text.contains(label)
+        }
         fun openSession() {
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
@@ -72,10 +75,14 @@ class PhoneInteractionEndToEndTest {
             assertTrue(visible("Blue QA blue QA preview: blue"))
             assertTrue(visible("Multiple selections offered"))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
-            assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().contains("QA blue") })
+            assertFalse(canTap("QA blue"))
+            assertFalse(canTap(activity.getString(R.string.phone_answer)))
+            assertFalse(canTap(activity.getString(R.string.phone_question_unanswered)))
+            assertFalse(canTap(activity.getString(R.string.phone_question_cancel)))
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()
             assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
+            assertFalse(visible("Blue QA blue QA preview: blue"))
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
 
             repeat(12) { drain() }
@@ -93,6 +100,8 @@ class PhoneInteractionEndToEndTest {
             assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
             assertTrue(visible(question))
             assertTrue(visible("Blue QA blue QA preview: blue"))
+            assertFalse(canTap("QA blue"))
+            assertFalse(visible(activity.getString(R.string.phone_answer)))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
         } finally {
             screen.close()
