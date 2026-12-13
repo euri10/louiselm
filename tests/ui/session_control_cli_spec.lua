@@ -497,13 +497,22 @@ function M.session_control(request)
 end
 return M
 ]])
-  local result = run(directory, { "watch", "qa", "--timeout-ms", "20" })
+  -- The deadline includes worker startup and the first RPC. Allow time for
+  -- the initial snapshot without assuming how many polls fit before expiry.
+  local result = run(directory, { "watch", "qa", "--timeout-ms", "2000" })
   MiniTest.expect.equality(result.code, 1)
   local output = records(result)
-  MiniTest.expect.equality(output[1].phase, "running")
-  MiniTest.expect.equality(output[#output].error, "watch deadline reached; current state unknown; child unchanged")
-  MiniTest.expect.equality(child.lua_get("require('louiselm').requests[1].action"), "inspect")
-  MiniTest.expect.equality(child.lua_get("#require('louiselm').requests"), 1)
+  MiniTest.expect.equality(output[1], { id = "qa", revision = 1, phase = "running" })
+  MiniTest.expect.equality(output[#output], {
+    id = "qa",
+    outcome = "unknown",
+    error = "watch deadline reached; current state unknown; child unchanged",
+  })
+  local requests = child.lua_get("require('louiselm').requests")
+  assert(#requests > 0)
+  for _, request in ipairs(requests) do
+    MiniTest.expect.equality(request, { action = "inspect", id = "qa" })
+  end
 end
 
 T["watch deadline also bounds an editor that delays its RPC reply"] = function()
