@@ -8,8 +8,10 @@ description: Launch a LouiseLM Session for any task or topic in the current Neov
 Derive the Session's brief from the user's task or topic: implementation,
 investigation, planning, writing, review, QA, or another purpose. The task
 determines the deliverable, allowed changes, relevant skills and stopping point.
-For interactive work, have the child open the discussion and wait for the user;
-for autonomous work, have it complete the scoped task and report the result.
+For autonomous work, have the child complete the scoped task and report the result.
+For an interactive grill, have it ask the first question and wait. Give the
+operator the Session name and local ID so they can answer directly in its Chat.
+Send no further prompts. Recovery only reloads a stopped Session.
 
 Use the configured owner's controls through `$NVIM`. Find the installed helper
 once; if the socket, helper or control API is unavailable, report that boundary.
@@ -33,12 +35,12 @@ Create `request.json` with the file-edit tool, adapting this data:
 
 ```json
 {
-  "id": "<own-acp-id>:task-1",
+  "id": "<own-acp-id>:grill",
   "agent": "<configured-agent-name>",
   "cwd": "/path/to/project",
   "name": "<short task or topic name>",
   "options": [],
-  "prompt": "Read AGENTS.md if present. <Task or topic and relevant context>. <Scope and authorized changes>. <Expected deliverable and when to stop or wait for the user>.",
+  "prompt": "Read AGENTS.md if present. Grill me on <topic>. Ask your first question and wait for my answer. Make no changes.",
   "timeout_ms": 300000
 }
 ```
@@ -63,10 +65,10 @@ If labels need resolving, query existing advertisements, narrowing at each step:
 "$control" discover '<configured-agent>' '<local-session-id>' '<option-id>'
 ```
 
-Bare `discover` lists every live Session with its Agent. `availability`
-describes option advertisements, not editor health. Omit the last selector to
-see that Session's options. Discovery never starts a
-child or changes an existing Session. Check its current Model before interpreting
+Bare `discover` lists up to 32 live Sessions with their Agents. Check `truncated`
+before inferring absence. `availability` describes option advertisements, not
+editor health. Omit the last selector to see that Session's options. Discovery
+never starts or changes a Session. Check its current Model before interpreting
 dependent effort choices; fresh child advertisements are validated during launch.
 Unavailable or ambiguous choices require exact user-supplied values, not guesses,
 probe children, changing another Session's options, or UI/source scraping.
@@ -108,8 +110,12 @@ names the existing Session. `needs_resume_mode` lists the Agent's replacement
 choices; use only the operator's explicit choice, under a new operation ID.
 An interrupted active queue entry remains for operator review in Chat.
 
-For several tasks, create one batch manifest and invoke `batch` once. Shared
-fields apply to every child; `tasks` contains 1–16 distinct IDs and briefs:
+Group tasks by Agent, cwd, branch, ordered options, context, parent turn and
+`timeout_ms`. Use one `batch` manifest per 1–16 tasks with identical settings.
+Each task takes a distinct `id`, a `prompt` and optional `name` and `issue`.
+Preserve requested options and deadlines. Here the grill in `request.json` has
+a five-minute first-turn limit. The operator requested unlimited time for the
+coding work in `batch.json`.
 
 ```json
 {
@@ -131,12 +137,14 @@ the owner, and prints one compact JSON line per operation after dispatch or
 failure. Partial results stay attributable to the original IDs.
 
 ```sh
+"$control" start request.json
 "$control" batch batch.json --timeout-ms 60000
 ```
 
-This client deadline only bounds waiting for dispatch; children keep their own
-deadline setting. Reconcile every unknown result by its original ID. A batch
-retry must use the identical manifest; never regenerate IDs to retry.
+The batch timeout limits the wait for dispatch. Child deadlines stay unchanged.
+Reconcile every unknown result by its original ID. Retry a batch only with the
+identical manifest. Never regenerate IDs to retry.
+
 For "next best tasks", follow the project's tracker contract: select ready,
 unclaimed leaves using bounded metadata (IDs, titles, priority, labels and
 dependencies), then inspect only candidates whose scope remains unclear. Leave
@@ -146,18 +154,28 @@ contract into every prompt. Exclude blocked/claimed parents and human-only QA
 or capability-ineligible work; retain reasons when exclusions matter. Do not
 claim children's tasks yourself. Return IDs, phases and confirmed options.
 
+When local commits are authorized, have each coding Session check its work,
+record evidence and commit only its own paths and scoped tracker records.
+Take turns using the shared Git index from the empty-index check through staged
+diff review and commit. Wait and recheck if others have staged work. Preserve
+their edits and staging. Have each child report its SHA and checks. Independently
+verify each commit's diff, attribution and evidence against its task.
+
 ```sh
-"$control" start request.json
 "$control" watch '<operation-id>' --timeout-ms 60000
 "$control" inspect '<operation-id>' --result
 ```
 
-Watch prints changed JSON only and waits at most 60 seconds per call; its local
-timeout does not cancel the child. Set a finite monitoring deadline. `--result`
-adds `result.text` (last 8192 bytes) and `result.truncated`; read it only when
-needed. For a start-only request, verify dispatch and requested settings, then
-return; monitor through completion only when requested. For authorized
-cancellation of owned work:
+For start-only requests, verify dispatch and requested settings, then return.
+When asked to supervise, repeat bounded `watch` calls (at most 60 seconds each)
+until the agreed stopping point. Set a finite monitoring deadline unless the
+operator explicitly requests unlimited supervision. A watch timeout reports
+`unknown` and leaves the child alone.
+
+`watch` prints each observed revision once per call. Text can advance silently.
+When needed, inspect the original operation ID with `--result` for `result.text`
+(up to the last 8192 bytes) and `result.truncated`. Cross-check progress against
+tracker evidence such as Beads comments. For authorized cancellation of owned work:
 
 ```sh
 "$control" cancel '<operation-id>'
@@ -170,9 +188,12 @@ editor" is definite: resend the identical request, which never launches twice.
 After an editor restart, a missing record is uncertainty, not permission to
 recreate the child.
 
-Separate admission, dispatch, permission waits, turn completion and task
-acceptance. `ready`, `completed`, silence or missing state does not prove the
-deliverable was accepted. Report operation/Session/turn IDs, confirmed options,
-outcome and the next required action. Retain children for requested human
-follow-up; clean up only owned work. Ordinary delegation supplies neither
+Separate admission, dispatch, permission waits and turn completion. A launch
+can stay `completed` while the operator continues in later turns. Check live
+status with `discover` by Agent and local Session ID and match the ACP ID.
+Verify task acceptance separately. Never infer it from `ready`, `completed`,
+silence or missing state. Report operation/Session/turn IDs, confirmed options,
+outcome and next action. Tell the operator which Sessions they can close and
+which to retain for follow-up or unfinished work, with reasons. Leave closure
+to them. Clean up only owned work. Ordinary delegation supplies neither
 containment nor a Run budget. Use existing Run supervision for bounded workflows.
