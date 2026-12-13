@@ -320,7 +320,7 @@ fn offline_forget_succeeds_after_receiver_death_with_duplicate_and_paused_neovim
     receiver_process.0.wait().unwrap();
 
     let mut neovim = OwnedChild(
-        Command::new("nvim")
+        Command::new(std::env::var_os("LOUISELM_TEST_NVIM").expect("set LOUISELM_TEST_NVIM"))
             .args([
                 "--headless",
                 "--clean",

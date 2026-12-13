@@ -805,6 +805,11 @@ jobs:
       - name: Test phone host reference candidate
         run: python3 ../scripts/test-phone-host.py
 
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+
       - name: Test phone receiver exclusion in a private network namespace
         run: |
           sudo unshare --net -- /bin/sh -c '
@@ -818,13 +823,14 @@ jobs:
               target=${spec%%:*}
               test_name=${spec#*:}
               setpriv --reuid "$1" --regid "$2" --init-groups \
-                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
-                --test "$target" -- --ignored --exact "$test_name" --list | grep -Fx "$test_name: test"
+                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
+                cargo test --offline --locked --test "$target" -- --ignored --exact "$test_name" --list |
+                grep -Fx "$test_name: test"
               setpriv --reuid "$1" --regid "$2" --init-groups \
-                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" LANG=C.UTF-8 cargo test --offline --locked \
-                --test "$target" -- --ignored --exact "$test_name"
+                env -i "HOME=$3" "PATH=$4" "TMPDIR=$5" "LOUISELM_TEST_NVIM=$6" LANG=C.UTF-8 \
+                cargo test --offline --locked --test "$target" -- --ignored --exact "$test_name"
             done
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}"
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}" "$(command -v nvim)"
 
       - name: Test personal phone approval and durable startup
         run: |
@@ -860,11 +866,6 @@ jobs:
               --test managed_registration_cli -- --ignored --exact \
               pair_and_serve_consume_registration_without_granting_authority
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${RUNNER_TEMP:-/tmp}"
-
-      - uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: stable
 
       - name: Test native phone admission ordering
         working-directory: .
