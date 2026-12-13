@@ -130,7 +130,7 @@ function Capture:run_service(arguments, decode_json, callback)
         complete(callback, result.stdout or "")
         return
       end
-      local decoded_ok, decoded = pcall(nvim.json.decode, result.stdout or "")
+      local decoded_ok, decoded = pcall(nvim.json.decode, result.stdout or "", { luanil = { object = true } })
       if not decoded_ok then
         complete(callback, nil, "capture service returned malformed JSON")
         return

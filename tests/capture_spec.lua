@@ -255,7 +255,7 @@ T["commands"]["register exposes capture workflow commands"] = function()
   MiniTest.expect.equality(commands.LouiselmCaptureRetry ~= nil, true)
 end
 
-T["commands"]["opens inbox when a capture transcript is null"] = function()
+T["commands"]["opens inbox for a pending capture with null transcript and last_error"] = function()
   local runtime = fake_runtime()
   local ok, error_message = pcall(function()
     assert(CaptureCommand.configure({ capture = { enabled = true, service = { "test-capture-service" } } }))
@@ -264,14 +264,33 @@ T["commands"]["opens inbox when a capture transcript is null"] = function()
     local replaced, replace_error = CaptureCommand.configure({ capture = { enabled = false } })
     MiniTest.expect.equality(replaced, false)
     MiniTest.expect.equality(assert(replace_error):find("wait for ingestion", 1, true) ~= nil, true)
+    -- louiselm-capture list from the synthetic recording in louiselm-ylekf, with the data root shortened.
     runtime.processes[1].callback({
       code = 0,
       signal = 0,
       stdout = [=[
       [
         {
-          "record": { "id": "capture-id", "source": "android", "duration_ms": 1 },
-          "state": { "transcription": { "status": "pending" } },
+          "record": {
+            "schema_version": 1,
+            "id": "6c4b717f-eaa4-462c-9743-09d95b7c34da",
+            "source": "neovim",
+            "recorded_at_ms": 1797080000000,
+            "duration_ms": 100,
+            "mime_type": "audio/wav",
+            "bytes": 3244,
+            "sha256": "2976da01e205a110c9fa41d47659e238a5c6d3c3f3137582f2949853faa201dd"
+          },
+          "state": {
+            "schema_version": 1,
+            "transcription": {
+              "status": "pending",
+              "attempts": 0,
+              "last_error": null,
+              "next_attempt_at_ms": null
+            }
+          },
+          "audio_path": "/data/louiselm/captures/6c4b717f-eaa4-462c-9743-09d95b7c34da/audio.wav",
           "transcript": null
         }
       ]
@@ -284,8 +303,9 @@ T["commands"]["opens inbox when a capture transcript is null"] = function()
     MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(0, 0, -1, false), {
       "# LouiseLM capture inbox",
       "",
-      "## capture-id",
-      "- pending · android · 1 ms",
+      "## 6c4b717f-eaa4-462c-9743-09d95b7c34da",
+      "- pending · neovim · 100 ms",
+      "- audio: `/data/louiselm/captures/6c4b717f-eaa4-462c-9743-09d95b7c34da/audio.wav`",
       "",
     })
   end)
