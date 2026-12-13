@@ -596,7 +596,9 @@ jobs:
   phone-integration:
     name: Android, Capture and Neovim phone control
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # 35 serial Gradle runs (17 for Answer alone) project to ~48 minutes
+    # at run 49079684620's pace, before Android setup and Rust compilation.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: Prepare Android dependencies for offline phone cases
