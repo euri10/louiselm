@@ -353,8 +353,15 @@ jobs:
           version: stable
       - name: Run the installed Lua controller gate
         run: |
-          git archive HEAD lua tests/workflow/installed_beads.lua tests/workflow/installed_operator.lua tests/routing/installed_trial.lua scripts/bead-run.lua scripts/bead-rehearse.lua scripts/install-broker-beads.py scripts/install-broker-attention.py scripts/conformance-qa.py scripts/install-qa-runtime.py scripts/fetch-stock-codex-chain |
-            ./scripts/launcher-vm exec tar -x -C /home/vm
+          controller="$RUNNER_TEMP/installed-controller.tar"
+          git archive -o "$controller" HEAD lua tests/workflow/installed_beads.lua tests/workflow/installed_operator.lua \
+            tests/workflow/installed_refresh.lua tests/routing/installed_trial.lua \
+            scripts/bead-run.lua scripts/bead-rehearse.lua \
+            scripts/install-broker-beads.py scripts/install-broker-attention.py scripts/conformance-qa.py \
+            scripts/install-qa-runtime.py scripts/fetch-stock-codex-chain
+          # Case 14 loads the refresh helper asynchronously, after the original worker exits.
+          tar -tf "$controller" tests/workflow/installed_{beads,operator,refresh}.lua
+          ./scripts/launcher-vm exec tar -x -C /home/vm < "$controller"
           ./scripts/launcher-vm exec mkdir /var/tmp/louiselm-controller-source
           git archive HEAD | ./scripts/launcher-vm exec tar -x -C /var/tmp/louiselm-controller-source
           # Build a source-only fixture commit from explicitly named tracked
