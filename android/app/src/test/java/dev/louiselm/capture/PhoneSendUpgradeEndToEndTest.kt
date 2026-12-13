@@ -197,6 +197,8 @@ class PhoneSendUpgradeEndToEndTest {
             select(controls, "Phone Send target"); drain()
             assertEquals(text, controls().filterIsInstance<EditText>().single().text.toString())
             assertEquals(originalBytes, snapshot.readBytes().toList())
+            // The Act period survives Activity recreation and still advertises the old receiver's capabilities.
+            button(activity, controls, R.string.phone_lock).performClick(); drain()
         }
         directory.fileSystem.newWatchService().use { changes ->
             directory.register(changes, StandardWatchEventKinds.ENTRY_CREATE)
@@ -217,11 +219,13 @@ class PhoneSendUpgradeEndToEndTest {
         // phone draft to the explicitly selected new Session.
         var savedText = ""
         screen { activity, drain, controls ->
+            button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_draft_list).performClick(); drain()
             controls().filterIsInstance<Button>().single {
                 it.text.toString().contains(oldController) && it.text.toString().contains(oldOtherSubject)
             }.performClick(); drain()
             assertEquals("ambiguous instruction remains editable", oldText, controls().filterIsInstance<EditText>().single().text.toString())
+            button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_draft_list).performClick(); drain()
             controls().filterIsInstance<Button>().single {
                 it.text.toString().contains(oldController) && it.text.toString().contains(oldSubject)
@@ -293,6 +297,7 @@ class PhoneSendUpgradeEndToEndTest {
         assertTrue("new Send must retain both older identities", after.containsAll(original))
         assertTrue(after.all { it in original || it.operationId == requireNotNull(submittedAction).operationId })
         screen { activity, drain, controls ->
+            button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_draft_list).performClick(); drain()
             controls().filterIsInstance<Button>().single {
                 it.text.toString().contains(oldController) && it.text.toString().contains(oldOtherSubject)
