@@ -24,6 +24,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 
@@ -55,7 +56,10 @@ class PhoneSettingsEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         val executor = PausedExecutorService()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
-        fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
+        fun drain() {
+            executor.runAll()
+            shadowOf(Looper.getMainLooper()).idleFor(ShadowChoreographer.getFrameDelay())
+        }
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == text }
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.isShown && it.text.toString() == text }
@@ -71,6 +75,9 @@ class PhoneSettingsEndToEndTest {
             repeat(3) { drain() }
         }
         try {
+            // An AnimatorSet can keep requesting frames after its target
+            // is collected. Drive one frame per drain instead of auto-advancing through them.
+            ShadowChoreographer.setPaused(true)
             screen.setup()
             var pendingKey: SecretKeySpec? = null
             activity.pendingActionsStore = PendingPhoneActionStore(app, key = { create ->
