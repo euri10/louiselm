@@ -492,6 +492,8 @@ fn run_system_command_with_terminal(
         command.process_group(0);
     }
     let mut child = command.spawn()?;
+    #[cfg(test)]
+    tests::LAST_SPAWNED_PID.set(Some(rustix::process::Pid::from_child(&child)));
     let process_group = deadline.map(|_| rustix::process::Pid::from_child(&child));
     let cleanup_deadline = deadline.unwrap_or_else(|| Instant::now() + COMMAND_CLEANUP_TIMEOUT);
     let execution_deadline = deadline.map(command_execution_deadline);
@@ -3392,34 +3394,31 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
+    // Observe spawn on the runner thread. The deadline can kill a child before its first write.
+    thread_local! {
+        pub(super) static LAST_SPAWNED_PID: std::cell::Cell<Option<rustix::process::Pid>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     #[test]
     fn bounded_system_runner_reaps_a_timed_out_command_before_returning() {
-        let temp = TempDir::new().unwrap();
-        let pid_path = temp.path().join("command.pid");
         let invocation = CommandInvocation {
-            program: PathBuf::from("/bin/sh"),
-            arguments: vec![
-                OsString::from("-c"),
-                OsString::from("printf '%s\\n' \"$$\" > \"$1\"; exec /usr/bin/sleep 60"),
-                OsString::from("louiselm-deadline-test"),
-                pid_path.as_os_str().to_owned(),
-            ],
+            program: PathBuf::from("/usr/bin/sleep"),
+            arguments: vec![OsString::from("60")],
             stdin: Vec::new(),
             current_dir: None,
         };
+        LAST_SPAWNED_PID.set(None);
         let error = BoundedSystemCommandRunner {
             deadline: Instant::now() + Duration::from_millis(100),
         }
         .run(&invocation)
         .expect_err("the bounded runner must terminate a hung command");
-        let pid = fs::read_to_string(&pid_path)
-            .expect("the command records its pid before blocking")
-            .trim()
-            .parse::<i32>()
-            .expect("the command records a numeric pid");
-        let pid = rustix::process::Pid::from_raw(pid).expect("the command records a positive pid");
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "command exceeded its fixed deadline");
+        let pid = LAST_SPAWNED_PID.take().expect("the runner spawned a child");
+        assert!(pid.as_raw_pid() > 0);
         assert_process_group_gone(pid);
         assert_eq!(
             rustix::process::test_kill_process(pid),
