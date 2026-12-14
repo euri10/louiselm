@@ -97,13 +97,25 @@ local function run()
   local finished = false
   local input = assert(nvim.uv.new_pipe(false))
   assert(input:open(0) == 0)
+  -- Rust waits for each report, but a single writeln! can span several pipe reads.
+  local pending = ""
   input:read_start(function(err, data)
     assert(not err, err)
-    if data == nil or data:find("stop", 1, true) then
+    if data == nil then
       finished = true
       return
     end
-    local selected_count, other_count = data:match("^check (%d+) (%d+)")
+    pending = pending .. data
+    if pending:sub(-1) ~= "\n" then
+      return
+    end
+    local command = pending
+    pending = ""
+    if command == "stop\n" then
+      finished = true
+      return
+    end
+    local selected_count, other_count = command:match("^check (%d+) (%d+)\n$")
     local expected = assert(tonumber(selected_count))
     local expected_other = assert(tonumber(other_count))
     nvim.schedule(function()
@@ -136,6 +148,7 @@ local function run()
     "Android fixture did not finish"
   )
   input:close()
+  assert(pending == "", "truncated Voice Send command")
 end
 local ok, failure = pcall(run)
 local chat_ok, chat_error = true, nil
