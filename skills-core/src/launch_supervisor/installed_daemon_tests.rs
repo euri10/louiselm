@@ -459,10 +459,16 @@ fn privileged_activated_daemon_serves_launches_and_restart() {
     );
     let receipts = Path::new(STATE).join("receipts/sessions");
     fs::set_permissions(&receipts, fs::Permissions::from_mode(0o500)).unwrap();
-    assert!(matches!(
-        launch(&paths, &config, root.path(), "failure"),
-        Err(SupervisorError::DurabilityUnavailable)
-    ));
+    let Err(failure) = launch(&paths, &config, root.path(), "failure") else {
+        panic!("read-only receipt storage must refuse launch");
+    };
+    eprintln!("daemon: durability refusal {failure:?}");
+    assert_eq!(
+        failure,
+        SupervisorError::StartupDeliveryPending {
+            failure: Box::new(SupervisorError::DurabilityUnavailable),
+        }
+    );
     fs::set_permissions(&receipts, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(
         !receipts
