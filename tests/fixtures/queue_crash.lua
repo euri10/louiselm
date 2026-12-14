@@ -143,11 +143,19 @@ session:on(function(event)
       end
       assert(session:stop_and_send(event.data.turn_id, "saved replacement", function(replacement_id, replacement_error)
         assert(replacement_id, replacement_error)
-        if replacement_phase == "cancelling" then
-          publish_ready()
-        end
       end))
     end))
+  elseif
+    replacement_phase == "cancelling"
+    and event.type == "queue_changed"
+    and event.data.replacement ~= nil
+    and event.data.replacement.status == "cancelling"
+    and event.data.replacement.cancellation == "requested"
+    and not event.data.pending
+  then
+    -- The reservation callback precedes the Stop and cancellation writes.
+    -- Crash while waiting for the Agent, after those writes have committed.
+    publish_ready()
   elseif
     (replacement_phase == "dispatched" or replacement_phase == "plain_stop")
     and event.type == "queue_changed"
