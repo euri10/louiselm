@@ -40,6 +40,8 @@ local function mock_definition()
   }
 end
 
+local dispose = dofile(root .. "/skills/louiselm-verify-chat/scripts/cleanup.lua")
+
 local function run()
   assert(require("louiselm").setup({ agents = { mock = mock_definition() } }))
   nvim.cmd("LouiselmChat")
@@ -86,14 +88,41 @@ local function run()
 end
 
 local ok, err = pcall(run)
-local cleanup_ok, cleanup_err = pcall(function()
-  Session.dispose_all()
-  Command.configure(nil)
-  Command.register()
-end)
+local live = Session.exit_verdict()[1]
+local client = live and live.session.client
+local failures = {}
 if not ok then
-  error(err)
+  failures[1] = tostring(err)
 end
-assert(cleanup_ok, cleanup_err)
-assert(#Session.exit_verdict() == 0, "verification Session survived cleanup")
-assert(nvim.fn.filereadable(evidence_path) == 1, "cleanup removed evidence")
+
+local function cleanup(check)
+  local success, failure = pcall(check)
+  if not success then
+    failures[#failures + 1] = "cleanup failed: " .. tostring(failure)
+  end
+end
+
+cleanup(function()
+  dispose(Session.dispose_all, 15000)
+end)
+cleanup(function()
+  assert(Command.configure(nil))
+  assert(Command.register())
+end)
+if #Session.exit_verdict() ~= 0 then
+  failures[#failures + 1] = "verification Session survived cleanup"
+end
+-- A failed queue write can leave the Session in error even after the mock exits.
+if ok and not client then
+  failures[#failures + 1] = "mock Agent client unavailable at cleanup"
+elseif client and not nvim.wait(5000, function()
+  return client.transport.exited
+end, 10) then
+  failures[#failures + 1] = "mock Agent exit was not confirmed"
+end
+if ok and nvim.fn.filereadable(evidence_path) ~= 1 then
+  failures[#failures + 1] = "cleanup removed evidence"
+end
+if #failures > 0 then
+  error(table.concat(failures, "\n"))
+end
