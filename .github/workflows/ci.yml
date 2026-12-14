@@ -1101,7 +1101,7 @@ jobs:
 
   skills-core:
     name: cargo (skills-core)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # The bootstrap executes as UID 60000, which cannot traverse the runner's
       # private home. Keep all Cargo artifacts outside the checkout ancestry.
