@@ -10374,19 +10374,19 @@ fn privileged_supervisor_case(ending: PrivilegedEnding) {
         PlatformBehavior::default(),
         PRIVILEGED_TIMEOUT,
     );
-    // Exercise the measured executable itself, not a script whose interpreter
-    // or subsequent exec would name another principal. head exits after one
-    // ACP line while cat remains alive for controller/relay failure cases.
+    // Measure and launch the utility directly under its own name. Multicall
+    // coreutils exits before startup validation if renamed to "agent".
+    // head exits after one ACP line. cat stays alive for the failure cases.
     let (executable, arguments) = if ending == PrivilegedEnding::NaturalExit {
         ("/bin/head", vec!["-n", "1"])
     } else {
         ("/bin/cat", vec![])
     };
-    fs::copy(executable, setup.fixture.path("runtime/bin/agent")).unwrap();
-    write_registry(
-        &setup.fixture.path("registry"),
-        &setup.fixture.path("runtime"),
-    );
+    let runtime = setup.fixture.path("runtime");
+    let relative = executable.strip_prefix('/').unwrap();
+    fs::remove_file(runtime.join("bin/agent")).unwrap();
+    fs::copy(executable, runtime.join(relative)).unwrap();
+    support::write_runtime_registry(&setup.fixture.path("registry"), &runtime, relative);
     write_file(
         &setup.fixture.path("registry/agents.json"),
         &serde_json::json!({
@@ -10448,6 +10448,8 @@ fn privileged_supervisor_case(ending: PrivilegedEnding) {
         .expect("the privileged launch completes")
         .expect("the real Bubblewrap Session launches");
     let agent_pid = session.capability_binding().agent_pid;
+    let agent_exe = fs::read_link(format!("/proc/{agent_pid}/exe")).unwrap();
+    assert_eq!(agent_exe.file_name(), Path::new(executable).file_name());
     let actual_agent =
         observe_sandbox_leader(agent_pid, lock(&observation).as_ref().unwrap().monitor_pid)
             .unwrap();

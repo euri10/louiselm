@@ -322,7 +322,19 @@ pub fn crafted_sk_signature(namespace: &str, flags: u8) -> String {
 
 /// Writes a registry describing one Agent, runtime, and envelope.
 pub fn write_registry(registry_root: &Path, runtime_root: &Path) {
-    let executable = runtime_root.join("bin/agent");
+    write_runtime_registry(registry_root, runtime_root, "bin/agent");
+    write_file(
+        &registry_root.join("agents.json"),
+        r#"{"schema":"louiselm.launch.registry/1","entries":[{"id":"demo","provider":"demo-provider","runtime_id":"demo-runtime","arguments":["--acp"],"environment":{"LOUISELM_SESSION":"1"}}]}"#,
+    );
+    write_file(
+        &registry_root.join("envelopes.json"),
+        r#"{"schema":"louiselm.launch.registry/1","entries":[{"id":"denied","network":"denied","description":"No network at all."}]}"#,
+    );
+}
+
+/// Measures and registers the executable at its runtime-relative path.
+pub fn write_runtime_registry(registry_root: &Path, runtime_root: &Path, executable: &str) {
     let adapter = runtime_root.join("lib/adapter.js");
     let digest = |path: &Path| {
         louiselm_skills::registry::measure_file(path)
@@ -332,21 +344,14 @@ pub fn write_registry(registry_root: &Path, runtime_root: &Path) {
     };
 
     write_file(
-        &registry_root.join("agents.json"),
-        r#"{"schema":"louiselm.launch.registry/1","entries":[{"id":"demo","provider":"demo-provider","runtime_id":"demo-runtime","arguments":["--acp"],"environment":{"LOUISELM_SESSION":"1"}}]}"#,
-    );
-    write_file(
         &registry_root.join("runtimes.json"),
         &format!(
-            r#"{{"schema":"louiselm.launch.registry/1","entries":[{{"id":"demo-runtime","root":{root},"executable":"bin/agent","executable_sha256":"{executable_digest}","adapters":[{{"path":"lib/adapter.js","sha256":"{adapter_digest}"}}],"version":"1.0.0","origin":"test fixture"}}]}}"#,
+            r#"{{"schema":"louiselm.launch.registry/1","entries":[{{"id":"demo-runtime","root":{root},"executable":{path},"executable_sha256":"{executable_digest}","adapters":[{{"path":"lib/adapter.js","sha256":"{adapter_digest}"}}],"version":"1.0.0","origin":"test fixture"}}]}}"#,
             root = serde_json::to_string(&runtime_root.display().to_string())
                 .expect("a path serializes"),
-            executable_digest = digest(&executable),
+            path = serde_json::to_string(executable).expect("a path serializes"),
+            executable_digest = digest(&runtime_root.join(executable)),
             adapter_digest = digest(&adapter),
         ),
-    );
-    write_file(
-        &registry_root.join("envelopes.json"),
-        r#"{"schema":"louiselm.launch.registry/1","entries":[{"id":"denied","network":"denied","description":"No network at all."}]}"#,
     );
 }
