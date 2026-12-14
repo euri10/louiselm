@@ -329,10 +329,18 @@ fn privileged_measured_agent_owns_isolated_tool_lifecycle() {
     )
     .unwrap()
     .plan;
-    assert!(matches!(
-        platform.prepare(&request, plan.clone()),
-        Err(SupervisorError::ResolutionFailed)
-    ));
+    // The public phase code groups several failures. Pin the underlying refusal too.
+    assert_eq!(
+        platform.prepare_workspace(&request, &plan).err(),
+        Some(SupervisorError::ResolutionFailed)
+    );
+    assert_eq!(
+        platform.prepare(&request, plan.clone()).err(),
+        Some(SupervisorError::PreparationFailed {
+            phase: "workspace_prepare",
+            code: "unavailable",
+        })
+    );
     assert!(
         !sessions.join("session").exists(),
         "missing source binding must fail before preparation"
