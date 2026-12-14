@@ -27,6 +27,9 @@ use rustix::fs::{FlockOperation, fcntl_lock};
 )]
 mod phone_evidence;
 
+#[path = "support/socket_fixture.rs"]
+mod socket_fixture;
+
 struct OwnedChild(Child);
 
 impl Drop for OwnedChild {
@@ -58,9 +61,18 @@ fn offline_receiver_lock_child() {
     peer.read_exact(&mut finish).unwrap();
 }
 
+fn assert_cutoff_unavailable(output: &std::process::Output) {
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("revocation unconfirmed: admission cutoff is unavailable"),
+        "{error}"
+    );
+}
+
 #[test]
 fn offline_forget_without_a_provable_cutoff_is_unconfirmed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = socket_fixture::root().unwrap();
     let state = root.path().join("state");
     let pairing = state.join("louiselm/capture/pairing");
     let registry = PairingRegistry::open(&pairing).unwrap();
@@ -77,8 +89,7 @@ fn offline_forget_without_a_provable_cutoff_is_unconfirmed() {
         .args(["revoke-device", &phone.device_id])
         .output()
         .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unconfirmed"));
+    assert_cutoff_unavailable(&output);
     assert_eq!(
         PairingRegistry::open(pairing)
             .unwrap()
@@ -90,7 +101,7 @@ fn offline_forget_without_a_provable_cutoff_is_unconfirmed() {
 
 #[test]
 fn unanswered_live_administration_is_bounded_and_unconfirmed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = socket_fixture::root().unwrap();
     let state = root.path().join("state");
     let workflow = state.join("louiselm/workflow");
     fs::create_dir_all(&workflow).unwrap();
@@ -145,7 +156,7 @@ fn unanswered_live_administration_is_bounded_and_unconfirmed() {
 
 #[test]
 fn offline_forget_refuses_a_live_lock_within_a_bound() {
-    let root = tempfile::tempdir().unwrap();
+    let root = socket_fixture::root().unwrap();
     let state = root.path().join("state");
     let pairing = state.join("louiselm/capture/pairing");
     let registry = PairingRegistry::open(&pairing).unwrap();
@@ -185,8 +196,7 @@ fn offline_forget_refuses_a_live_lock_within_a_bound() {
         exited,
         "offline revoke hung while another process held the lock"
     );
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unconfirmed"));
+    assert_cutoff_unavailable(&output);
     assert_eq!(
         registry.authenticate_device(&phone.credential).unwrap(),
         Some(phone.device_id)
@@ -195,7 +205,7 @@ fn offline_forget_refuses_a_live_lock_within_a_bound() {
 
 #[test]
 fn offline_forget_is_unconfirmed_after_lock_owner_death_with_a_duplicate_open() {
-    let root = tempfile::tempdir().unwrap();
+    let root = socket_fixture::root().unwrap();
     let state = root.path().join("state");
     let pairing = state.join("louiselm/capture/pairing");
     let registry = PairingRegistry::open(&pairing).unwrap();
@@ -252,8 +262,7 @@ fn offline_forget_is_unconfirmed_after_lock_owner_death_with_a_duplicate_open() 
     };
     let output = revoke.wait_with_output().unwrap();
     assert!(exited, "offline revoke hung while the duplicate survived");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unconfirmed"));
+    assert_cutoff_unavailable(&output);
     drop(duplicate);
     let registry = PairingRegistry::open(pairing).unwrap();
     assert_eq!(

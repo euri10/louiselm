@@ -287,7 +287,7 @@ async fn removed_details_remain_readable_only_to_a_currently_authorized_phone() 
 async fn native_fenced_personal_actions_are_readable_after_admin_cleanup() {
     use crate::phone_control::owner_journal::{Begin, Fence, OwnerJournal};
 
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::socket_fixture::root().unwrap();
     let capture = root.path().join("louiselm/capture");
     let tls = capture.join("tls");
     std::fs::create_dir_all(&tls).unwrap();

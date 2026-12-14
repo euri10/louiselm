@@ -1490,11 +1490,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn authenticated_admin_socket_works_with_long_tmpdir() {
+        // Change TMPDIR only in the child. Even its root exceeds Linux's sun_path.
+        let long = tempfile::Builder::new()
+            .prefix(&"x".repeat(108))
+            .tempdir()
+            .expect("long temporary directory");
+        let output = std::process::Command::new(env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "cli::tests::phone_control_admin_uses_the_authenticated_local_socket",
+            ])
+            .env("TMPDIR", long.path())
+            .output()
+            .expect("run admin socket test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[tokio::test]
     async fn phone_control_admin_uses_the_authenticated_local_socket() {
+        use std::os::unix::fs::PermissionsExt;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-        let root = tempfile::tempdir().expect("temporary state");
+        let root = crate::socket_fixture::root().expect("temporary state");
+        let metadata = root.path().metadata().expect("socket directory");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
         let paths = Paths {
             config: root.path().join("config"),
             data: root.path().join("data"),
@@ -1536,6 +1562,7 @@ mod tests {
         .expect("admin response");
         assert_eq!(response["type"], "enrollment_started");
         server.await.expect("server");
+        root.close().expect("remove admin socket and state");
     }
 
     #[test]
@@ -1559,7 +1586,7 @@ mod tests {
     async fn revoke_device_uses_the_live_phone_authority_to_revoke_both() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-        let root = tempfile::tempdir().expect("temporary state");
+        let root = crate::socket_fixture::root().expect("temporary state");
         let paths = Paths {
             config: root.path().join("config"),
             data: root.path().join("data"),

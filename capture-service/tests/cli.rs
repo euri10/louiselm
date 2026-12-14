@@ -18,6 +18,10 @@ use std::os::unix::fs::PermissionsExt;
 
 use louiselm_capture::PairingRegistry;
 
+#[cfg(unix)]
+#[path = "support/socket_fixture.rs"]
+mod socket_fixture;
+
 #[test]
 fn argument_errors_are_redacted_and_do_not_create_storage() {
     for args in [
@@ -898,7 +902,7 @@ fn legacy_project_recovery_cli_sends_the_explicit_desktop_request() {
         os::unix::net::UnixListener,
     };
 
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = socket_fixture::root().unwrap();
     let data = temporary.path().join("data");
     let state = temporary.path().join("state");
     let workflow = state.join("louiselm/workflow");

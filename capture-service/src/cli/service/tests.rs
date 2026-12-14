@@ -35,11 +35,11 @@ fn attention_only() -> Features {
 
 #[tokio::test]
 async fn attention_only_serves_snapshots_without_capture_run_or_delivery_resources() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::socket_fixture::root().unwrap();
     let paths = paths(root.path());
     let socket = paths.attention_socket();
     let prepared = prepare(paths.clone(), attention_only()).unwrap();
-    let server = tokio::spawn(serve_prepared(prepared, attention_only(), None, None));
+    let mut server = tokio::spawn(serve_prepared(prepared, attention_only(), None, None));
     let stream = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(stream) = UnixStream::connect(&socket).await {
@@ -47,7 +47,8 @@ async fn attention_only_serves_snapshots_without_capture_run_or_delivery_resourc
             }
             assert!(
                 !server.is_finished(),
-                "Attention service stopped before readiness"
+                "Attention service stopped before readiness: {:?}",
+                (&mut server).await
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -256,7 +257,7 @@ async fn damaged_phone_grants_leave_capture_and_revocation_available() {
         groups: Vec<String>,
     }
 
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::socket_fixture::root().unwrap();
     let paths = paths(root.path());
     let identity = TlsIdentity::load_or_create(paths.tls()).unwrap();
     let receiver = identity.public_key_sha256();
@@ -330,14 +331,18 @@ async fn damaged_phone_grants_leave_capture_and_revocation_available() {
         .tls_certs_only([reqwest::Certificate::from_pem(&certificate).unwrap()])
         .build()
         .unwrap();
-    let server = tokio::spawn(serve_prepared(prepared, features, None, None));
+    let mut server = tokio::spawn(serve_prepared(prepared, features, None, None));
     let base = format!("https://localhost:{}", address.port());
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if client.get(format!("{base}/v1/health")).send().await.is_ok() {
                 break;
             }
-            assert!(!server.is_finished(), "receiver stopped before readiness");
+            assert!(
+                !server.is_finished(),
+                "receiver stopped before readiness: {:?}",
+                (&mut server).await
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

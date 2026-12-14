@@ -22,6 +22,9 @@ mod prepared_runs;
 mod receiver;
 mod run_socket;
 mod runs;
+#[cfg(test)]
+#[path = "../tests/support/socket_fixture.rs"]
+mod socket_fixture;
 mod store;
 mod time;
 mod transcription;
