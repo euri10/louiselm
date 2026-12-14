@@ -625,7 +625,7 @@ discovery inventory with `scripts/fetch-stock-codex-chain`, then verify them
 offline with `scripts/fetch-stock-codex-chain --check DIRECTORY`. Their hashes
 and immutable modes must match Node 24.16.0, Codex/Code Mode 0.156.1 and
 codex-acp 1.10.0. CI builds native `br` at
-`5830c1e49ae0f38b67fc50382c8481f1ff46a7cf` and imports the tracked full export
+`1dce41f71a1605140cab31d8e34190d7e02911e4` and imports the tracked full export
 into private broker custody. These cases require a full source snapshot, Skills
 off, Brokered networking and an Enforced installation with a passing real
 certificate, never a waiver or PreCutover evidence.

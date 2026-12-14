@@ -246,7 +246,7 @@ jobs:
       - name: Build the qualified native Beads tracker
         run: |
           set -euo pipefail
-          revision=5830c1e49ae0f38b67fc50382c8481f1ff46a7cf
+          revision=1dce41f71a1605140cab31d8e34190d7e02911e4
           git init --quiet "$RUNNER_TEMP/qualified-br"
           git -C "$RUNNER_TEMP/qualified-br" fetch --depth=1 https://github.com/euri10/beads_rust.git "$revision"
           git -C "$RUNNER_TEMP/qualified-br" checkout --quiet --detach FETCH_HEAD
@@ -254,7 +254,7 @@ jobs:
           cd "$RUNNER_TEMP/qualified-br"
           rustup toolchain install nightly-2026-08-31 --profile minimal
           CARGO_BUILD_JOBS=1 cargo build --release --locked --bin br
-          ./target/release/br version | grep -F 5830c1e
+          ./target/release/br version --json | jq -e --arg revision "$revision" '.commit == $revision'
           install -m 755 target/release/br "$RUNNER_TEMP/louiselm-native-br"
       - name: Prepare the pinned guest with build and verifier tools
         run: |
