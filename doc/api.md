@@ -59,15 +59,31 @@ louiselm.SessionControlPhase:
 - `sessions: { agent: string, session_id: string, acp_session_id: string, status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7), options: table<string, boolean|string> }[]` -- At most 32 live Sessions, of the selected Agent when one is given.
 - `truncated: boolean` -- More Sessions exist; select an exact session_id.
 
+### louiselm.SessionControlLive
+
+- `acp_session_id: string?` -- Current ACP identity.
+- `agent: string?` -- Configured Agent.
+- `blockers: { permission: boolean?, question: boolean?, plan_review: boolean?, paused: boolean?, recovery_review: boolean?, uncertain: boolean? }?` -- Current decisions and queue holds only.
+- `current_turn: integer?` -- Latest local attempt ordinal.
+- `identity: string?` -- Unique live Agent/ACP identity. Observation grants no authority.
+- `operation_id: string?` -- Present only when that turn belongs to this operation.
+- `queue: { waiting: integer, active_status: string?, pending: boolean?, replacement: string? }?` -- Current submitted work without payloads.
+- `session_id: string?` -- Current local Session.
+- `state: "active"|"idle"|"unavailable"|"waiting"` -- Current child evidence only. Idle leaves instructions and task acceptance unknown.
+- `status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Current lifecycle, independent of the operation phase.
+- `turn_id: string?` -- Latest accepted attempt, including a later human turn.
+
 ### louiselm.SessionControlSnapshot
 
 - `acp_session_id: string?` -- Persistent Agent-side child identity.
+- `activity: { sequence: integer, kind: ("output"|"tool_finish"|"tool_update")?, age_ms: integer? }?` -- Inspect only. Count and last event of this operation’s turn, with monotonic age at read.
 - `admission: string?` -- Admission settlement, including explicit uncertainty.
 - `buffer: integer?` -- Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
 - `code: ("already_live"|"needs_resume_mode")?` -- Structured resume refusal.
 - `current_turn: integer?` -- Latest observed local attempt ordinal.
 - `error: string?` -- Failure description, at most 1024 bytes.
 - `id: string` -- Operation key, not a Session identity.
+- `live: (louiselm.SessionControlLive)?` -- Fresh on inspect, independent of the frozen receipt.
 - `options: table<string, boolean|string>` -- Confirmed current option values, not an advertised-choice catalog.
 - `phase: "admitting"|"cancelled"|"cancelling"|"completed"|"configuring"...(+4)`
 - `queue: { revision: integer, paused: boolean, uncertain: boolean, recovery_review: boolean?, active: boolean, active_status: string?, waiting: integer, replacement: boolean?, reason: string? }?` -- Payload-free queue state at successful resume.
@@ -75,7 +91,7 @@ louiselm.SessionControlPhase:
 - `resume_permission_modes: louiselm.session.ResumePermissionMode[]?` -- Explicit Agent-advertised choices after a refused load.
 - `revision: integer` -- Monotonic change counter for this operation's compact state.
 - `session_id: string?` -- Local child identity.
-- `status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Latest child state, including the actual state after terminal cleanup.
+- `status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Child status observed by this operation through terminal cleanup.
 - `stop_reason: string?` -- Peer's completed-turn stop reason.
 - `turn_id: string?` -- Stable admission/turn identity; not proof of dispatch.
 

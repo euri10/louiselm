@@ -246,6 +246,7 @@ T["contradictory option ACK refuses dispatch and retains failed operation"] = fu
   MiniTest.expect.equality(children[1].disposed, true)
   MiniTest.expect.equality(next(children[1].listeners), nil)
   MiniTest.expect.equality(#children[1].prompts, 0)
+  state.live, state.activity = nil, nil -- Only inspect adds observations.
   MiniTest.expect.equality(control:request({ action = "cancel", id = req.id }), state)
   assert(control:request(req))
   MiniTest.expect.equality(#children, 1)
@@ -351,6 +352,7 @@ T["a failed uncertain dispatch retains its child for inspection"] = function()
   MiniTest.expect.equality(state.admission, "uncertain")
   MiniTest.expect.equality(state.status, "admitting")
   MiniTest.expect.equality(child.disposed, nil)
+  state.live, state.activity = nil, nil -- Only inspect adds observations.
   MiniTest.expect.equality(control:request({ action = "cancel", id = req.id }), state)
 end
 
@@ -509,6 +511,10 @@ T["an observed completion wins over cancellation before its scheduled delivery"]
   child:emit("chunk", { content = { type = "text", text = "completed result" } })
   child.state.status = "ready"
   child.complete({ stopReason = "end_turn" })
+  -- A human may already have started another turn before scheduled delivery.
+  child.state.current_turn, child.state.turn_id, child.state.status = 2, "human", "prompting"
+  child:emit("admission_settled", { turn_id = "human", result = "dispatched" })
+  child:emit("chunk", { content = { type = "text", text = "other result" } })
   assert(control:request({ action = "cancel", id = "complete-before-cancel" }))
   wait_for(function()
     local phase = assert(control:request({ action = "inspect", id = "complete-before-cancel" })).phase
@@ -517,6 +523,7 @@ T["an observed completion wins over cancellation before its scheduled delivery"]
   local state = assert(control:request({ action = "inspect", id = "complete-before-cancel", result = true }))
   MiniTest.expect.equality(state.phase, "completed")
   MiniTest.expect.equality(state.result, { text = "completed result", truncated = false })
+  MiniTest.expect.equality({ state.current_turn, state.status, state.activity.sequence }, { 1, "ready", 1 })
   MiniTest.expect.equality(child.disposed, nil)
   MiniTest.expect.equality(child.cancelled, nil)
 end
@@ -531,6 +538,8 @@ T["bounded result truncation preserves complete UTF-8 characters"] = function()
   wait_for(function()
     return #children[1].prompts == 1
   end)
+  children[1]:emit("chunk", { content = { type = "text", text = "before dispatch" } })
+  children[1]:emit("admission_settled", { result = "dispatched", turn_id = children[1].state.turn_id })
   local tail = string.rep("x", 8191)
   children[1]:emit("chunk", { content = { type = "text", text = "€" .. tail } })
   children[1].state.status = "ready"
@@ -540,6 +549,7 @@ T["bounded result truncation preserves complete UTF-8 characters"] = function()
   end)
   local state = assert(control:request({ action = "inspect", id = "utf8-result", result = true }))
   MiniTest.expect.equality(state.result, { text = tail, truncated = true })
+  MiniTest.expect.equality(state.activity.sequence, 1)
 end
 
 T["bounded failure truncation preserves complete UTF-8 characters"] = function()
@@ -654,6 +664,7 @@ T["a disposed controller answers known keys read-only and never acts again"] = f
   MiniTest.expect.equality(retired.phase, "cancelled")
   MiniTest.expect.equality(retired.error, Control.REREGISTERED)
   MiniTest.expect.equality(control:knows(req.id), true)
+  retired.live, retired.activity = nil, nil -- Only inspect adds observations.
   MiniTest.expect.equality(control:request(req), retired)
   MiniTest.expect.equality(control:request({ action = "cancel", id = req.id }), retired)
   local value, err = control:request(request("new-after-dispose"))
@@ -749,6 +760,7 @@ T["failed option starts release real Sessions, buffers and handlers on every ret
     assert(state.buffer == nil or not nvim.api.nvim_buf_is_valid(state.buffer))
     MiniTest.expect.equality(require("louiselm.session").exit_verdict(), {})
     MiniTest.expect.equality(assert(plugin.session_control({ action = "discover", agent = "mock" })).sessions, {})
+    state.live, state.activity = nil, nil -- Only inspect adds observations.
     MiniTest.expect.equality(plugin.session_control({ action = "cancel", id = req.id }), state)
     MiniTest.expect.equality(plugin.session_control(req), state)
     if index == 1 then
@@ -919,6 +931,8 @@ T["configured entrypoint runs two real mock children without changing the curren
     local state = assert(plugin.session_control({ action = "inspect", id = req.id, result = true }))
     MiniTest.expect.equality(state.admission, "dispatched")
     MiniTest.expect.equality(state.result.text, req.prompt)
+    -- Separate mock processes deliberately advertise the same mock-session-1.
+    MiniTest.expect.equality(state.live, { state = "unavailable" })
     local lines = nvim.api.nvim_buf_get_lines(state.buffer, 0, -1, false)
     local count = 0
     for _, line in ipairs(lines) do

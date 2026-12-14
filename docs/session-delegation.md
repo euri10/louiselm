@@ -126,13 +126,46 @@ for human follow-up. Later human turns do not reactivate that operation. If a
 different turn takes over a child, a delayed failure, cancellation or operation deadline
 leaves that turn alone and reports the child's current status.
 
-Snapshots contain operation/Session/turn IDs, `revision`, `phase`, latest
-Session `status`, admission result, confirmed options and bounded errors.
-`options` contains confirmed values, not an advertised-choice catalog.
-Watch prints only changed revisions and terminal state. Use `--result` when needed:
-it adds an assistant-text tail and a truncation flag, not tool payloads or the
-complete transcript. A returned turn ID means admission began; `ready` means
-idle; `completed` means the initial turn ended. None certifies task acceptance.
+### Reading progress
+
+Read the operation receipt and the current child separately. The top-level
+`phase`, `revision`, `turn_id`, `status`, admission, confirmed options and
+stop reason describe the operation through settlement. A later human turn
+leaves that receipt and its result intact. Only `inspect --result` adds
+the original assistant text tail (at most 8192 UTF-8 bytes) with `truncated`.
+Treat that text as private.
+
+`inspect` and `watch` also report two observations.
+
+- `live` identifies the current child by `identity` (Agent/ACP),
+  `agent`, `session_id` and `acp_session_id`. Compare its latest `turn_id`
+  and `current_turn` with the receipt. Only a matching turn carries
+  `live.operation_id`. A missing, ambiguous, replaced or retired binding
+  yields only `live.state="unavailable"`.
+- `activity.sequence` counts output chunks and tool updates on the original
+  dispatched turn. `kind` is the latest `output`, `tool_update` or
+  `tool_finish`, and `age_ms` is its monotonic age when read. Repeated
+  updates count. Replay, thoughts, later turns and the passage of time
+  do not count. The observer releases at settlement.
+
+`live.state` distinguishes `active`, `waiting` and `idle`. Check
+`live.status` and `live.blockers` for current permission, question or
+plan review requests and paused, uncertain or recovery-review queues.
+`live.queue` gives the waiting count and pending, active or replacement
+status without instructions. Native idle cannot settle a pending prompt.
+Native work can continue after `end_turn`, and `requires_action` alone
+does not identify a decision. A ready child can have failed its last turn
+or still be awaiting instructions, approval or a dependency. Check the
+child's handback and attributed work separately. Observation grants no
+permission to answer or send another instruction.
+
+Watch samples roughly every 250 ms until the original operation settles
+or the watch deadline expires. It prints the initial snapshot, changes
+to the receipt or live state, and at most one activity-only update per
+five seconds. The terminal snapshot includes the latest activity.
+A deadline reports `unknown` and leaves the child alone. Reinspect within
+a finite budget. Silence proves neither a stall nor completion.
+
 For a failed or timed-out operation, `status` reports the child's actual state
 after attempted cleanup. A cleanup error is reported alongside the failure;
 `disposed` alone does not prove external resources, such as a VM started by the
@@ -316,7 +349,7 @@ containment or remote Provider cancellation.
 
 Design review for **louiselm-6twgs.3**, 2026-11-26.
 
-### What works today
+### Original behavior at design review
 
 The installed package (`20096991`) and checkout (`a1d5465c`) have identical
 helper and controller files. `start`/`batch` launch children, `discover`

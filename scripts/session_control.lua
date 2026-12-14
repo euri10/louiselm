@@ -369,7 +369,7 @@ if action ~= "watch" then
 end
 
 local deadline = nvim.uv.hrtime() / 1000000 + watch_timeout
-local revision
+local previous, last_activity_ms
 while true do
   local remaining = math.ceil(deadline - nvim.uv.hrtime() / 1000000)
   if remaining <= 0 then
@@ -385,9 +385,21 @@ while true do
     emit(snapshot)
     os.exit(1)
   end
-  if snapshot.revision ~= revision then
+  local now = nvim.uv.hrtime() / 1000000
+  local changed = not previous
+    or snapshot.revision ~= previous.revision
+    or not nvim.deep_equal(snapshot.live, previous.live)
+    or terminal[snapshot.phase]
+  local progress = snapshot.activity
+    and previous
+    and previous.activity
+    and snapshot.activity.sequence ~= previous.activity.sequence
+  if changed or (progress and (not last_activity_ms or now - last_activity_ms >= 5000)) then
     emit(snapshot)
-    revision = snapshot.revision
+    previous = snapshot
+    if not changed then
+      last_activity_ms = now
+    end
   end
   if terminal[snapshot.phase] then
     nvim.fn.chanclose(channel)

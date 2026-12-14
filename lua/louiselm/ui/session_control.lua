@@ -12,6 +12,10 @@ local nvim = vim
 ---@field unsubscribe? fun()
 ---@field terminal boolean
 ---@field finishing? boolean Waiting for Session cleanup before publishing a terminal phase.
+---@field subject? string Exact Session incarnation, retained without owning the Session.
+---@field sequence integer
+---@field last_kind? "output"|"tool_update"|"tool_finish"
+---@field last_ns? number
 ---@field output string Bounded assistant text, never included by default.
 ---@field truncated boolean
 ---@field cancel_requested? boolean Cancellation was requested by the operation owner.
@@ -340,7 +344,7 @@ end
 ---@param changes? table
 local function update(op, changes)
   local state = nvim.deepcopy(op.snapshot)
-  if op.session then
+  if op.session and not (op.completion_received and op.admission_result == "dispatched") then
     local child = op.session:inspect()
     state.session_id, state.acp_session_id = child.id, child.acp_session_id
     state.status, state.current_turn = child.status, child.current_turn
@@ -480,18 +484,120 @@ local function scheduled(self, op, callback)
   end)
 end
 
+-- Use only the original registration, incarnation and attached Chat buffer.
+-- A successful lookup identifies the child, never the caller.
+---@param self louiselm.ui.SessionControl
+---@param op louiselm.ui.SessionControlOperation
+---@return louiselm.SessionControlLive?
+local function live_child(self, op)
+  local receipt = op.snapshot
+  if self.disposed or not op.subject or not receipt.session_id or not text(receipt.acp_session_id, 1024) then
+    return
+  end
+  local session = self.api:get_session(receipt.session_id)
+  if not session or session.option_observer_id ~= op.subject or session.acp_session_id ~= receipt.acp_session_id then
+    return
+  end
+  local state = session.state
+  if
+    state.agent ~= op.request.agent
+    or state.id ~= receipt.session_id
+    or state.status == "disposed"
+    or state.status == "disposing"
+    or state.status == "error"
+  then
+    return
+  end
+  local attached = false
+  for view, chat in pairs(session.chat_views or {}) do
+    if
+      not chat.disposed
+      and chat.api == self.api
+      and chat.views[state.id] == view
+      and view.session == session
+      and not view.closing
+      and view.renderer.buffer == receipt.buffer
+      and nvim.api.nvim_buf_is_valid(view.renderer.buffer)
+    then
+      attached = true
+      break
+    end
+  end
+  if not attached then
+    return
+  end
+  local identity = require("louiselm.session").identity(session.acp_session_id)
+  if not identity then
+    return
+  end
+
+  local blockers = nvim.empty_dict()
+  if session.permission_active then
+    blockers.permission = true
+  end
+  for _, entry in ipairs(session.interactions) do
+    if not entry.answered then
+      blockers[entry.data.kind] = true
+    end
+  end
+  local decision = next(blockers) ~= nil
+  local queue = session:queue_inspect()
+  blockers.paused = queue.paused or nil
+  blockers.recovery_review = queue.recovery_review or nil
+  if queue.uncertain or queue.uncertain_proposal then
+    blockers.uncertain = true
+  end
+  local activity = "active"
+  if decision or (state.status == "ready" and next(blockers)) then
+    activity = "waiting"
+  elseif state.status == "ready" then
+    activity = "idle"
+  end
+  return {
+    state = activity,
+    identity = identity,
+    agent = state.agent,
+    session_id = state.id,
+    acp_session_id = session.acp_session_id,
+    status = state.status,
+    current_turn = state.current_turn,
+    turn_id = state.turn_id,
+    operation_id = state.turn_id and state.turn_id == receipt.turn_id and receipt.id or nil,
+    blockers = blockers,
+    queue = {
+      waiting = #queue.entries,
+      pending = queue.pending or nil,
+      active_status = queue.active_status,
+      replacement = queue.replacement and queue.replacement.status,
+    },
+  }
+end
+
+local ACTIVITY = { chunk = "output", tool_call_started = "tool_update", tool_call_finished = "tool_finish" }
+
 ---@param self louiselm.ui.SessionControl
 ---@param op louiselm.ui.SessionControlOperation
 ---@param event louiselm.session.Event
 local function observe(self, op, event)
-  if event.type == "admission_settled" then
-    op.admission_result = event.data.result
-  end
-  scheduled(self, op, function()
+  -- Check ownership at arrival. A queued callback can run after a new turn
+  -- starts, and session/load also emits historical chunks.
+  local kind = ACTIVITY[event.type]
+  if kind then
+    if
+      op.admission_result ~= "dispatched"
+      or not op.snapshot.turn_id
+      or not op.session
+      or op.completion_received
+      or op.session.state.turn_id ~= op.snapshot.turn_id
+    then
+      return
+    end
+    op.sequence = op.sequence + 1
+    op.last_kind, op.last_ns = kind, nvim.uv.hrtime()
     if event.type == "chunk" then
       local content = event.data.content
       if type(content) == "table" and content.type == "text" and type(content.text) == "string" then
-        local combined = op.output .. content.text
+        local combined = #content.text > 8192 and content.text or op.output .. content.text
         op.truncated = op.truncated or #combined > 8192
         local first = math.max(1, #combined - 8191)
         -- A bounded tail must still be valid UTF-8 for JSON and the next reader.
@@ -500,7 +606,20 @@ local function observe(self, op, event)
         end
         op.output = combined:sub(first)
       end
-    elseif event.type == "admission_settled" then
+    end
+    return
+  end
+  if event.type == "thought_chunk" then
+    return
+  end
+  if event.type == "admission_settled" then
+    if op.snapshot.turn_id and event.data.turn_id and event.data.turn_id ~= op.snapshot.turn_id then
+      return
+    end
+    op.admission_result = event.data.result
+  end
+  scheduled(self, op, function()
+    if event.type == "admission_settled" then
       update(op, { admission = event.data.result })
       if event.data.result == "dispatched" then
         update(op, { phase = "running" })
@@ -551,6 +670,11 @@ local function submit(self, op)
   local turn, err = session:prompt(content, function(result, failure)
     -- Record arrival before scheduling: the Session may already be idle while
     -- the UI callback is queued. A later cancel must not dispose that result.
+    -- Freeze the compact child fields before a later turn can replace them.
+    -- Only main-loop settlement below may finish or dispose the operation.
+    if not op.terminal and not op.finishing and op.admission_result == "dispatched" then
+      update(op)
+    end
     op.completion_received = true
     scheduled(self, op, function()
       if failure and op.cancel_requested and op.snapshot.admission == nil then
@@ -627,6 +751,7 @@ local function start(self, op)
     return
   end
   op.session = session
+  op.subject = session.option_observer_id
   op.unsubscribe = session:on(function(event)
     observe(self, op, event)
   end)
@@ -712,6 +837,7 @@ local function resume(self, op)
     return
   end
   op.session = session
+  op.subject = session.option_observer_id
   op.unsubscribe = session:on(function(event)
     observe(self, op, event)
   end)
@@ -773,6 +899,7 @@ function Control:request(request)
         request = nvim.deepcopy(request),
         snapshot = { id = request.id, revision = 1, phase = "starting", options = {} },
         terminal = false,
+        sequence = 0,
         output = "",
         truncated = false,
       }
@@ -827,6 +954,14 @@ function Control:request(request)
     end
   end
   local snapshot = nvim.deepcopy(op.snapshot)
+  if request.action == "inspect" then
+    snapshot.live = live_child(self, op) or { state = "unavailable" }
+    snapshot.activity = {
+      sequence = op.sequence,
+      kind = op.last_kind,
+      age_ms = op.last_ns and math.floor((nvim.uv.hrtime() - op.last_ns) / 1000000),
+    }
+  end
   if request.result then
     snapshot.result = { text = op.output, truncated = op.truncated }
   end

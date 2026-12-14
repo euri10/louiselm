@@ -36,6 +36,19 @@ local Mcp = require("louiselm.mcp")
 ---@field truncated boolean More Sessions exist; select an exact session_id.
 ---@field options? louiselm.session.ConfigOption[] Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.
 
+---@class louiselm.SessionControlLive
+---@field state "active"|"waiting"|"idle"|"unavailable" Current child evidence only. Idle leaves instructions and task acceptance unknown.
+---@field identity? string Unique live Agent/ACP identity. Observation grants no authority.
+---@field agent? string Configured Agent.
+---@field session_id? string Current local Session.
+---@field acp_session_id? string Current ACP identity.
+---@field status? louiselm.session.Status Current lifecycle, independent of the operation phase.
+---@field current_turn? integer Latest local attempt ordinal.
+---@field turn_id? string Latest accepted attempt, including a later human turn.
+---@field operation_id? string Present only when that turn belongs to this operation.
+---@field blockers? {permission?: boolean, question?: boolean, plan_review?: boolean, paused?: boolean, recovery_review?: boolean, uncertain?: boolean} Current decisions and queue holds only.
+---@field queue? {waiting: integer, active_status?: string, pending?: boolean, replacement?: string} Current submitted work without payloads.
+
 ---@class louiselm.SessionControlSnapshot
 ---@field id string Operation key, not a Session identity.
 ---@field revision integer Monotonic change counter for this operation's compact state.
@@ -43,7 +56,7 @@ local Mcp = require("louiselm.mcp")
 ---@field session_id? string Local child identity.
 ---@field acp_session_id? string Persistent Agent-side child identity.
 ---@field turn_id? string Stable admission/turn identity; not proof of dispatch.
----@field status? louiselm.session.Status Latest child state, including the actual state after terminal cleanup.
+---@field status? louiselm.session.Status Child status observed by this operation through terminal cleanup.
 ---@field current_turn? integer Latest observed local attempt ordinal.
 ---@field admission? string Admission settlement, including explicit uncertainty.
 ---@field options table<string, string|boolean> Confirmed current option values, not an advertised-choice catalog.
@@ -53,6 +66,8 @@ local Mcp = require("louiselm.mcp")
 ---@field resume_permission_modes? louiselm.session.ResumePermissionMode[] Explicit Agent-advertised choices after a refused load.
 ---@field queue? {revision: integer, paused: boolean, uncertain: boolean, recovery_review?: boolean, active: boolean, active_status?: string, waiting: integer, replacement?: boolean, reason?: string} Payload-free queue state at successful resume.
 ---@field stop_reason? string Peer's completed-turn stop reason.
+---@field live? louiselm.SessionControlLive Fresh on inspect, independent of the frozen receipt.
+---@field activity? {sequence: integer, kind?: "output"|"tool_update"|"tool_finish", age_ms?: integer} Inspect only. Count and last event of this operation’s turn, with monotonic age at read.
 ---@field result? {text: string, truncated: boolean} Explicitly requested assistant-text tail, at most 8192 bytes.
 
 ---@class louiselm.Module

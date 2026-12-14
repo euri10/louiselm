@@ -346,14 +346,14 @@ end
 ---Visit every live Session of this Neovim process, in registry then creation order.
 ---Disposed and errored Sessions are not live: they answer for no caller and
 ---survive no editor exit.
----@param visit fun(session: louiselm.session.Session, state: louiselm.session.State)
+---Read by reference so polling identity never copies unrelated Session payloads.
+---@param visit fun(session: louiselm.session.Session)
 local function each_live_session(visit)
   for _, registry in ipairs(registries) do
     for _, id in ipairs(registry.order) do
       local session = registry.sessions[id]
-      local state = session and session:inspect() or nil
-      if state ~= nil and state.status ~= "disposed" and state.status ~= "error" then
-        visit(session, state)
+      if session and session.state.status ~= "disposed" and session.state.status ~= "error" then
+        visit(session)
       end
     end
   end
@@ -363,12 +363,13 @@ end
 ---@return louiselm.session.ExitVerdict[] verdict
 function M.exit_verdict()
   local verdict = {}
-  each_live_session(function(session, state)
+  each_live_session(function(session)
+    local state = session.state
     local capabilities = session.client and session.client.agent_capabilities or {}
     verdict[#verdict + 1] = {
       session = session,
       agent = state.agent,
-      acp_session_id = state.acp_session_id,
+      acp_session_id = session.acp_session_id,
       recoverable = capabilities.loadSession == true,
       turn_active = state.status == "admitting"
         or state.status == "preparing"
@@ -398,9 +399,9 @@ function M.identity(acp_session_id)
     return nil, "acp_session_id must be a non-empty string"
   end
   local agents = {}
-  each_live_session(function(_, state)
-    if state.status ~= "disposing" and state.acp_session_id == acp_session_id then
-      agents[#agents + 1] = state.agent
+  each_live_session(function(session)
+    if session.state.status ~= "disposing" and session.acp_session_id == acp_session_id then
+      agents[#agents + 1] = session.state.agent
     end
   end)
   if #agents == 0 then

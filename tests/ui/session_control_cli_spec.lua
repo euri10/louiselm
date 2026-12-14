@@ -5,7 +5,7 @@ local nvim = vim
 local T = MiniTest.new_set()
 local root = nvim.fn.getcwd()
 
-local function server(source)
+local function server(source, teardown)
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory .. "/lua", "p") == 1)
   if source then
@@ -13,6 +13,9 @@ local function server(source)
   end
   local child = MiniTest.new_child_neovim()
   MiniTest.finally(function()
+    if teardown then
+      teardown(child)
+    end
     child.stop()
     nvim.fn.delete(directory, "rf")
   end)
@@ -328,7 +331,7 @@ T["batch resumes three editor-exit Sessions without replay or focus changes"] = 
         provider = "test-service", command = vim.v.progpath,
         env = { LOUISELM_MOCK_MODE = name == "three" and "hold" or "static" },
         args = { "--headless", "--noplugin", "-u", root .. "/tests/mock/init.lua", "-c",
-          "lua require('louiselm.dev.mock_agent').run({replay_user_message='history " .. name .. "'})" },
+          "lua require('louiselm.dev.mock_agent').run({replay_updates={{sessionUpdate='agent_message_chunk',content={type='text',text='PRIVATE replay'}}},replay_user_message='history " .. name .. "'})" },
       }
     end
     return definitions
@@ -391,6 +394,9 @@ T["batch resumes three editor-exit Sessions without replay or focus changes"] = 
     assert(row.session_id and row.acp_session_id and row.buffer)
     local lines = fresh.api.nvim_buf_get_lines(row.buffer, 0, -1, false)
     assert(table.concat(lines, "\n"):find("history " .. agents[row.id], 1, true))
+    local observation = records(run(fresh_directory, { "inspect", row.id, "--result" }))[1]
+    MiniTest.expect.equality(observation.activity.sequence, 0)
+    MiniTest.expect.equality(observation.result.text, "")
     if agents[row.id] == "three" then
       MiniTest.expect.equality(
         { row.queue.active, row.queue.uncertain, row.queue.recovery_review },
@@ -468,6 +474,261 @@ T["a start delayed by a busy editor stays resolvable across re-registration"] = 
   local missing = records(run(directory, { "inspect", "never-sent" }))[1]
   MiniTest.expect.equality(missing.error, NOT_RECEIVED)
   child.lua("require('louiselm.ui.chat.command').register()")
+end
+
+local function progress_server()
+  local child, directory = server(nil, function(editor)
+    editor.lua("require('louiselm.ui.chat.command').register()")
+  end)
+  child.lua(
+    [[
+    local root = ...
+    vim.opt.runtimepath:prepend(root)
+    assert(require("louiselm").setup({ agents = { mock = {
+      provider = "test-service", command = "python3",
+      args = { root .. "/tests/fixtures/session_progress_agent.py" },
+    } } }))
+  ]],
+    { root }
+  )
+  local function inspect(id, result)
+    return child.lua(
+      [[return assert(require("louiselm").session_control(...))]],
+      { { action = "inspect", id = id, result = result } }
+    )
+  end
+  return child, directory, inspect
+end
+
+T["quiet sibling and busy worker survive watch expiry, later turns preserve the launch receipt"] = function()
+  local child, directory, inspect = progress_server()
+  local tasks = { { id = "busy", prompt = "busy" }, { id = "quiet", prompt = "quiet" } }
+  local batch = run(
+    directory,
+    { "batch", "-" },
+    nvim.json.encode({
+      cwd = directory,
+      agent = "mock",
+      timeout_ms = false,
+      tasks = tasks,
+    })
+  )
+  assert(batch.code == 0, batch.stdout)
+  local busy, quiet = inspect("busy"), inspect("quiet")
+  assert(busy.acp_session_id ~= quiet.acp_session_id)
+  child.api.nvim_set_current_buf(quiet.buffer)
+  child.api.nvim_buf_set_lines(quiet.buffer, -2, -1, false, { "> PRIVATE sibling draft" })
+  local windows = child.api.nvim_list_wins()
+  -- Release the burst only after the actual CLI has emitted its first row.
+  local lines = ""
+  local watcher = nvim.system({ root .. "/scripts/session-control", "watch", "busy", "--timeout-ms", "2500" }, {
+    cwd = directory,
+    env = { NVIM = directory .. "/editor.sock" },
+    stdout = function(err, bytes)
+      assert(not err, err)
+      lines = lines .. (bytes or "")
+    end,
+  })
+  assert(nvim.wait(2500, function()
+    return lines:find("\n") ~= nil
+  end))
+  assert(nvim.fn.writefile({}, directory .. "/go") == 0)
+  local watch = watcher:wait(5000)
+  MiniTest.expect.equality(watch.code, 1)
+  watch.stdout = lines
+  local rows = records(watch)
+  MiniTest.expect.equality(rows[#rows].outcome, "unknown")
+  MiniTest.expect.equality(rows[1].activity.sequence, 0)
+  assert(rows[2].activity.sequence > 0)
+  assert(not watch.stdout:find("PRIVATE", 1, true))
+  local progress = inspect("busy")
+  MiniTest.expect.equality(progress.revision, busy.revision)
+  MiniTest.expect.equality(progress.live.state, "active")
+  MiniTest.expect.equality(progress.live.status, "prompting")
+  MiniTest.expect.equality(progress.live.identity, "mock/" .. busy.acp_session_id)
+  MiniTest.expect.equality(progress.live.operation_id, "busy")
+  MiniTest.expect.equality(progress.activity.sequence, 4)
+  MiniTest.expect.equality(progress.activity.kind, "tool_finish")
+  assert(progress.activity.age_ms >= 0)
+  assert(inspect("busy").activity.age_ms >= progress.activity.age_ms)
+  MiniTest.expect.equality(inspect("quiet"), quiet)
+  MiniTest.expect.equality(quiet.live.state, "active")
+  MiniTest.expect.equality(quiet.activity.sequence, 0)
+  MiniTest.expect.equality(child.api.nvim_get_current_buf(), quiet.buffer)
+  MiniTest.expect.equality(child.api.nvim_list_wins(), windows)
+  MiniTest.expect.equality(child.api.nvim_buf_get_lines(quiet.buffer, -2, -1, false), { "> PRIVATE sibling draft" })
+  assert(nvim.fn.writefile({}, directory .. "/finish") == 0)
+  assert(nvim.wait(5000, function()
+    return inspect("busy").phase == "completed" and inspect("quiet").phase == "completed"
+  end))
+  local original = inspect("quiet", true)
+  MiniTest.expect.equality(original.live.state, "idle")
+  MiniTest.expect.equality(original.result.text, "quiet answer")
+  MiniTest.expect.equality(inspect("busy").live.state, "active")
+  MiniTest.expect.equality(inspect("busy").live.status, "running")
+  local turn = child.lua(
+    [[
+    for _, v in ipairs(require("louiselm.session").exit_verdict()) do
+      if v.acp_session_id == ... then return assert(v.session:prompt("human")) end
+    end
+  ]],
+    { quiet.acp_session_id }
+  )
+  assert(turn and turn ~= original.turn_id)
+  assert(nvim.wait(5000, function()
+    local live = inspect("quiet").live
+    return live.turn_id == turn and live.state == "idle"
+  end))
+  local later = inspect("quiet", true)
+  MiniTest.expect.equality(later.live.operation_id, nil)
+  MiniTest.expect.equality(later.live.current_turn, 2)
+  MiniTest.expect.equality(later.activity.sequence, 1)
+  later.live, original.live = nil, nil
+  later.activity.age_ms, original.activity.age_ms = nil, nil
+  MiniTest.expect.equality(later, original)
+  child.lua("require('louiselm.ui.chat.command').register()")
+  MiniTest.expect.equality(inspect("quiet").live, { state = "unavailable" })
+end
+
+T["inspect reports pending decision kinds only until their owner retires them"] = function()
+  local child, directory, inspect = progress_server()
+  for _, kind in ipairs({ "question", "plan_review", "permission", "failure", "fatal" }) do
+    local started = run(
+      directory,
+      { "start", "-" },
+      nvim.json.encode({
+        id = kind,
+        agent = "mock",
+        cwd = directory,
+        prompt = kind,
+        timeout_ms = false,
+      })
+    )
+    assert(started.code == 0, started.stdout)
+    if kind == "failure" or kind == "fatal" then
+      assert(nvim.wait(5000, function()
+        return inspect(kind).phase == "failed"
+      end))
+      MiniTest.expect.equality(inspect(kind).live.state, kind == "failure" and "idle" or "unavailable")
+      MiniTest.expect.equality(inspect(kind).status, kind == "failure" and "ready" or "error")
+    else
+      assert(nvim.wait(5000, function()
+        return inspect(kind).live.state == "waiting"
+      end))
+      local waiting = inspect(kind)
+      MiniTest.expect.equality(waiting.live.blockers, { [kind] = true })
+      local encoded = nvim.json.encode(waiting)
+      assert(not encoded:find("PRIVATE") and not encoded:find("QA") and not encoded:find("call%-"))
+      MiniTest.expect.equality(inspect(kind), waiting)
+      child.lua(
+        [[
+        for _, v in ipairs(require("louiselm.session").exit_verdict()) do
+          if v.acp_session_id == ... then
+            local s = v.session
+            if s.permission_event then
+              assert(s.permission_event.respond({ outcome = { outcome = "selected", optionId = "session" } }))
+            else
+              assert(s.interactions[1].event.respond({ outcome = "cancelled" }))
+            end
+          end
+        end
+      ]],
+        { waiting.acp_session_id }
+      )
+      assert(nvim.wait(5000, function()
+        return inspect(kind).phase == "completed"
+      end))
+      MiniTest.expect.equality(inspect(kind).live.state, "idle")
+      MiniTest.expect.equality(inspect(kind).live.blockers[kind], nil)
+      if kind == "permission" then
+        -- The fixture owner reuses the same mock-only approval in this Session.
+        child.lua(
+          [[
+          for _, v in ipairs(require("louiselm.session").exit_verdict()) do
+            if v.acp_session_id == ... then
+              local asked, done = false, false
+              local detach = v.session:on(function(event)
+                if event.type == "permission_requested" then asked = true end
+              end)
+              assert(v.session:prompt("permission", function(result) done = result ~= nil end))
+              assert(vim.wait(5000, function() return done or asked end))
+              detach()
+              assert(done and not asked)
+            end
+          end
+        ]],
+          { waiting.acp_session_id }
+        )
+        MiniTest.expect.equality(inspect(kind).live.current_turn, 2)
+        MiniTest.expect.equality(inspect(kind).live.state, "idle")
+      end
+    end
+  end
+  child.lua("require('louiselm.ui.chat.command').register()")
+end
+
+T["inspection distinguishes a cancel request from its acknowledgement and preserves paused work"] = function()
+  local child, directory, inspect = progress_server()
+  local started = run(
+    directory,
+    { "start", "-" },
+    nvim.json.encode({
+      id = "cancel",
+      agent = "mock",
+      cwd = directory,
+      prompt = "cancel",
+      timeout_ms = false,
+    })
+  )
+  assert(started.code == 0, started.stdout)
+  assert(nvim.wait(5000, function()
+    return inspect("cancel").admission == "dispatched"
+  end))
+  child.lua([[
+    local session = require("louiselm.session").exit_verdict()[1].session
+    local queued
+    assert(session:enqueue("PRIVATE queued", function(id, err) queued = assert(id, err) end))
+    assert(vim.wait(5000, function() return queued ~= nil end))
+  ]])
+  local pending = records(run(directory, { "cancel", "cancel" }))[1]
+  MiniTest.expect.equality(pending.phase, "cancelling")
+  MiniTest.expect.equality(inspect("cancel").live.status, "cancelling")
+  assert(nvim.fn.writefile({}, directory .. "/ack") == 0)
+  assert(nvim.wait(5000, function()
+    local state = inspect("cancel")
+    return state.phase == "cancelled" and not state.live.queue.pending
+  end))
+  local final = inspect("cancel")
+  MiniTest.expect.equality(final.stop_reason, "cancelled")
+  MiniTest.expect.equality(final.live.blockers.paused, true)
+  MiniTest.expect.equality(final.live.queue.waiting, 1)
+  assert(not nvim.json.encode(final):find("PRIVATE"))
+  MiniTest.expect.equality(inspect("cancel"), final)
+end
+
+T["watch coalesces activity alone and publishes waits and settlement at fixed revision"] = function()
+  local _, directory = server([[
+local calls = 0
+return { session_control = function(request)
+  calls = calls + 1
+  local waiting = calls == 4 or calls == 5
+  return { id = request.id, revision = 2, phase = calls == 7 and "completed" or "running",
+    live = { state = waiting and "waiting" or "active" },
+    activity = { sequence = math.min(calls - 1, 4), age_ms = calls } }
+end }
+]])
+  local watch = run(directory, { "watch", "worker", "--timeout-ms", "5000" })
+  local emitted = {}
+  for _, row in ipairs(records(watch)) do
+    emitted[#emitted + 1] = { row.phase, row.live.state, row.activity.sequence }
+  end
+  MiniTest.expect.equality(emitted, {
+    { "running", "active", 0 },
+    { "running", "active", 1 },
+    { "running", "waiting", 3 },
+    { "running", "active", 4 },
+    { "completed", "active", 4 },
+  })
 end
 
 T["watch emits changed snapshots once then stops at a terminal phase"] = function()
