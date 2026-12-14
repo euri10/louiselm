@@ -6,17 +6,21 @@ local Command = require("louiselm.ui.chat.command")
 local Keymaps = require("louiselm.ui.keymaps")
 local Mcp = require("louiselm.mcp")
 
----@alias louiselm.SessionControlPhase "starting"|"configuring"|"admitting"|"running"|"cancelling"|"completed"|"failed"|"cancelled"|"timed_out"
+---@alias louiselm.SessionControlAction "start"|"resume"|"inspect"|"cancel"|"followup"|"withdraw"
+---@alias louiselm.FollowupDelivery "pending"|"preparing"|"not_sent"|"rejected"|"withdrawn"|"sent"|"uncertain"
+---@alias louiselm.SessionControlPhase "pending"|"starting"|"configuring"|"admitting"|"running"|"cancelling"|"completed"|"failed"|"cancelled"|"timed_out"
 
 ---@class louiselm.SessionControlRequest
----@field action "start"|"resume"|"inspect"|"cancel"
+---@field action louiselm.SessionControlAction
 ---@field id string Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
+---@field target? string Original start operation for a follow-up. Never identifies the caller.
+---@field if_revision? string Exact live coordination revision required for a follow-up.
 ---@field agent? string Configured Agent; required for start and resume.
 ---@field acp_session_id? string Existing Agent-side Session identity; required for resume.
 ---@field cwd? string Absolute working directory; required for start.
 ---@field resume_mode? string Explicit Agent-advertised replacement permissions for resume; never inferred.
 ---@field name? string Child display name, at most 256 bytes on one line.
----@field prompt? string Explicit non-empty task text; required for start, at most 65536 bytes.
+---@field prompt? string Explicit non-empty task text; required for start and followup, at most 65536 bytes.
 ---@field context? {name: string, text: string}[] Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
 ---@field options? {id: string, value: string|boolean}[] Up to 32 ordered advertised choices; Model before dependent effort.
 ---@field parent_turn_id? string Actual parent admission/turn identity; correlation does not grant authority.
@@ -38,6 +42,7 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlLive
 ---@field state "active"|"waiting"|"idle"|"unavailable" Current child evidence only. Idle leaves instructions and task acceptance unknown.
+---@field coordination? {coordinator?: string, issue?: string, revision?: string, proposal?: string, blocker?: string} Ordinary launch only. A revision detects stale review, never authenticates the sender.
 ---@field identity? string Unique live Agent/ACP identity. Observation grants no authority.
 ---@field agent? string Configured Agent.
 ---@field session_id? string Current local Session.
@@ -58,6 +63,7 @@ local Mcp = require("louiselm.mcp")
 ---@field turn_id? string Stable admission/turn identity; not proof of dispatch.
 ---@field status? louiselm.session.Status Child status observed by this operation through terminal cleanup.
 ---@field current_turn? integer Latest observed local attempt ordinal.
+---@field delivery? louiselm.FollowupDelivery Follow-up delivery. Never automatically replay an uncertain send.
 ---@field admission? string Admission settlement, including explicit uncertainty.
 ---@field options table<string, string|boolean> Confirmed current option values, not an advertised-choice catalog.
 ---@field buffer? integer Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
@@ -78,7 +84,7 @@ local M = {}
 
 ---Discover existing choices or create, resume, inspect or cancel a Session through the configured owner.
 ---Call on the main loop; asynchronous work is observed through compact snapshots.
----Exact start and resume retries reuse their operation, also after setup runs again; an unknown key was never received, so resending it is safe.
+---Exact starts and resumes reuse their operation across setup. Follow-up and withdrawal require independent verification unavailable over shared RPC. Never replay a missing follow-up after restart.
 ---Failed or cancelled pre-dispatch children are disposed unless a different turn has taken over; dispatched or uncertain children are retained.
 ---@param request louiselm.SessionControlRequest|louiselm.SessionControlDiscoveryRequest Data-only operation or read-only discovery request.
 ---@return louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil snapshot State, not proof of task acceptance.

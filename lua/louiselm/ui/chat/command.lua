@@ -58,6 +58,11 @@ function M.session_control(request)
   if err then
     return nil, err
   end
+  -- nvim_exec_lua supplies data only. No configured sender or operator proof
+  -- exists on this channel, even for an already-known operation.
+  if request.action == "followup" or request.action == "withdraw" then
+    return nil, "unverified coordinator"
+  end
   if nvim.in_fast_event() then
     return nil, "Session controls require the editor main loop"
   end

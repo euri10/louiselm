@@ -500,6 +500,101 @@ local function progress_server()
   return child, directory, inspect
 end
 
+T["real helper with synthetic owner proof addresses one exact follow-up through mock ACP"] = function()
+  -- Only this disposable module supplies the origin. No request field selects
+  -- it. The configured shared RPC refusal is exercised separately below.
+  local child, directory = server(
+    [[
+local M={}
+function M.setup(root,dir)
+  vim.opt.runtimepath:append(root)
+  local api=assert(require("louiselm.session").new({
+    mock={provider="test",command="python3",args={root.."/tests/fixtures/session_progress_agent.py"},
+      env={LOUISELM_SYNTHETIC_COUNTS=dir}},
+  },nil,{usage_directory=dir.."/usage"}))
+  local chat=assert(require("louiselm.ui.chat").new(api))
+  local parent
+  local owner=require("louiselm.ui.session_control").new(api,function(session)
+    assert(chat:attach(session,{background=true}))
+    return chat:buffer(session.state.id)
+  end,nil,nil,{
+    caller=function()
+      if parent then
+        return {session=parent,valid=function() return true end,issue="demo-1",scope="Report checks"}
+      end
+    end,
+    operator=function() return true end,
+  })
+  function M.session_control(request) return owner:request(request) end
+  function M.bind(id) parent=assert(api:get_session(id)) end
+  function M.approve()
+    local review=assert(owner:review("next"))
+    assert(review.prompt=="Report checks")
+    assert(review.decide("approve_once"))
+  end
+  function M.close()
+    owner:dispose()
+    chat:dispose()
+    assert(api:dispose())
+    local flushed
+    api:flush_recording(function(err) assert(not err) flushed=true end)
+    assert(vim.wait(6000,function() return flushed end))
+  end
+end
+return M
+]],
+    function(editor)
+      editor.lua("require('louiselm').close()")
+    end
+  )
+  child.lua("require('louiselm').setup(...)", { root, directory })
+  local function call(args, body)
+    local result = run(directory, args, body and nvim.json.encode(body))
+    assert(result.code == 0, result.stdout)
+    local rows = records(result)
+    return rows[#rows]
+  end
+  local function launch(id)
+    call({ "start", "-" }, { id = id, cwd = directory, agent = "mock", prompt = "first" })
+    return call({ "watch", id, "--timeout-ms", "5000" })
+  end
+  child.lua("require('louiselm').bind(...)", { launch("parent").session_id })
+  local first = launch("worker")
+  local proposal =
+    { id = "next", target = "worker", if_revision = first.live.coordination.revision, prompt = "Report checks" }
+  MiniTest.expect.equality(call({ "followup", "-" }, proposal).phase, "pending")
+  child.lua("require('louiselm').approve()")
+  local sent = call({ "watch", "next", "--timeout-ms", "5000" })
+  MiniTest.expect.equality(sent.delivery, "sent")
+  MiniTest.expect.equality(sent.acp_session_id, first.acp_session_id)
+  assert(sent.turn_id ~= first.turn_id)
+  MiniTest.expect.equality(call({ "followup", "-" }, proposal).turn_id, sent.turn_id)
+  MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. sent.acp_session_id), 2)
+end
+
+T["shared RPC cannot propose, withdraw or impersonate an operator"] = function()
+  local _, directory, inspect = progress_server()
+  local start = run(
+    directory,
+    { "start", "-" },
+    nvim.json.encode({ id = "unbound", agent = "mock", cwd = directory, prompt = "first" })
+  )
+  assert(start.code == 0, start.stdout)
+  assert(nvim.wait(5000, function()
+    return inspect("unbound").phase == "completed"
+  end))
+  local live = inspect("unbound").live
+  local request = { id = "next", target = "unbound", prompt = "never", if_revision = "forged" }
+  local reply = run(directory, { "followup", "-" }, nvim.json.encode(request))
+  MiniTest.expect.equality(records(reply)[1].error, "unverified coordinator")
+  MiniTest.expect.equality(live.coordination.blocker, "unverified coordinator")
+  request.caller = live.identity
+  reply = run(directory, { "followup", "-" }, nvim.json.encode(request))
+  MiniTest.expect.equality(records(reply)[1].error, "request has unknown field caller")
+  MiniTest.expect.equality(records(run(directory, { "withdraw", "next" }))[1].error, "unverified coordinator")
+  MiniTest.expect.equality(inspect("unbound").live.current_turn, 1)
+end
+
 T["quiet sibling and busy worker survive watch expiry, later turns preserve the launch receipt"] = function()
   local child, directory, inspect = progress_server()
   local tasks = { { id = "busy", prompt = "busy" }, { id = "quiet", prompt = "quiet" } }

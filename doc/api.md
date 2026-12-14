@@ -13,10 +13,36 @@ this appendix documents the public APIs.
 
 ## Configured Session controls
 
+### louiselm.SessionControlAction
+
+```lua
+louiselm.SessionControlAction:
+    | "start"
+    | "resume"
+    | "inspect"
+    | "cancel"
+    | "followup"
+    | "withdraw"
+```
+
+### louiselm.FollowupDelivery
+
+```lua
+louiselm.FollowupDelivery:
+    | "pending"
+    | "preparing"
+    | "not_sent"
+    | "rejected"
+    | "withdrawn"
+    | "sent"
+    | "uncertain"
+```
+
 ### louiselm.SessionControlPhase
 
 ```lua
 louiselm.SessionControlPhase:
+    | "pending"
     | "starting"
     | "configuring"
     | "admitting"
@@ -31,17 +57,19 @@ louiselm.SessionControlPhase:
 ### louiselm.SessionControlRequest
 
 - `acp_session_id: string?` -- Existing Agent-side Session identity; required for resume.
-- `action: "cancel"|"inspect"|"resume"|"start"`
+- `action: "cancel"|"followup"|"inspect"|"resume"|"start"...(+1)`
 - `agent: string?` -- Configured Agent; required for start and resume.
 - `context: { name: string, text: string }[]?` -- Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
 - `cwd: string?` -- Absolute working directory; required for start.
 - `id: string` -- Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
+- `if_revision: string?` -- Exact live coordination revision required for a follow-up.
 - `name: string?` -- Child display name, at most 256 bytes on one line.
 - `options: { id: string, value: boolean|string }[]?` -- Up to 32 ordered advertised choices; Model before dependent effort.
 - `parent_turn_id: string?` -- Actual parent admission/turn identity; correlation does not grant authority.
-- `prompt: string?` -- Explicit non-empty task text; required for start, at most 65536 bytes.
+- `prompt: string?` -- Explicit non-empty task text; required for start and followup, at most 65536 bytes.
 - `result: boolean?` -- Include the bounded assistant-text tail on inspect only.
 - `resume_mode: string?` -- Explicit Agent-advertised replacement permissions for resume; never inferred.
+- `target: string?` -- Original start operation for a follow-up. Never identifies the caller.
 - `timeout_ms: (integer|false)?` -- Whole-operation deadline, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
 
 ### louiselm.SessionControlDiscoveryRequest
@@ -64,6 +92,7 @@ louiselm.SessionControlPhase:
 - `acp_session_id: string?` -- Current ACP identity.
 - `agent: string?` -- Configured Agent.
 - `blockers: { permission: boolean?, question: boolean?, plan_review: boolean?, paused: boolean?, recovery_review: boolean?, uncertain: boolean? }?` -- Current decisions and queue holds only.
+- `coordination: { coordinator: string?, issue: string?, revision: string?, proposal: string?, blocker: string? }?` -- Ordinary launch only. A revision detects stale review, never authenticates the sender.
 - `current_turn: integer?` -- Latest local attempt ordinal.
 - `identity: string?` -- Unique live Agent/ACP identity. Observation grants no authority.
 - `operation_id: string?` -- Present only when that turn belongs to this operation.
@@ -81,11 +110,12 @@ louiselm.SessionControlPhase:
 - `buffer: integer?` -- Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
 - `code: ("already_live"|"needs_resume_mode")?` -- Structured resume refusal.
 - `current_turn: integer?` -- Latest observed local attempt ordinal.
+- `delivery: ("not_sent"|"pending"|"preparing"|"rejected"|"sent"...(+2))?` -- Follow-up delivery. Never automatically replay an uncertain send.
 - `error: string?` -- Failure description, at most 1024 bytes.
 - `id: string` -- Operation key, not a Session identity.
 - `live: (louiselm.SessionControlLive)?` -- Fresh on inspect, independent of the frozen receipt.
 - `options: table<string, boolean|string>` -- Confirmed current option values, not an advertised-choice catalog.
-- `phase: "admitting"|"cancelled"|"cancelling"|"completed"|"configuring"...(+4)`
+- `phase: "admitting"|"cancelled"|"cancelling"|"completed"|"configuring"...(+5)`
 - `queue: { revision: integer, paused: boolean, uncertain: boolean, recovery_review: boolean?, active: boolean, active_status: string?, waiting: integer, replacement: boolean?, reason: string? }?` -- Payload-free queue state at successful resume.
 - `result: { text: string, truncated: boolean }?` -- Explicitly requested assistant-text tail, at most 8192 bytes.
 - `resume_permission_modes: louiselm.session.ResumePermissionMode[]?` -- Explicit Agent-advertised choices after a refused load.
@@ -315,7 +345,7 @@ string|table
 - `permission_queue: louiselm.session.PermissionEntry[]` -- Permission requests waiting for the active one.
 - `permission_store: louiselm.permission.Store` -- Remembered-permission owner.
 - `phone_queue_authorizers: table<table, fun(entry: table, deliver: fun(gate?: table, done?: fun(sent: boolean))):boolean>?` -- Live receiver checks for an admitted phone queue entry.
-- `prompt: fun(self: louiselm.session.Session, prompt: string|table, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string):string?, string?`
+- `prompt: fun(self: louiselm.session.Session, prompt: string|table, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, before_dispatch?: fun(turn_id: string):boolean, string?):string?, string?`
 - `prompt_callback: fun(result: unknown, error?: string)?` -- Current prompt completion callback.
 - `prompt_phone: fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string), identity?: table):string?, string?` -- Admit phone text through the registered one-use gate.
 - `queue: (louiselm.session.Queue)?` -- Session-owned submitted instructions.
@@ -330,7 +360,7 @@ string|table
 - `read_history: fun(self: louiselm.session.Session, request: louiselm.session.HistoryRequest, callback: fun(page?: louiselm.session.HistoryPage, error_code?: string)):fun()`
 - `ready_callback: fun(session?: louiselm.session.Session, error?: string)?` -- Session startup callback.
 - `ready_callback_called: boolean` -- Whether startup callback ran.
-- `recording_turn: { id: string, sequence: integer, finished: boolean, dispatched: boolean }?` -- Active recording identity.
+- `recording_turn: { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response: boolean? }?` -- Active recording identity.
 - `replay_user_open: boolean` -- Consecutive historical user chunks belong to one prompt.
 - `routing_read: fun()?` -- Cancel a pending routing preference read.
 - `schedule: fun(delay_ms: integer, callback: fun())` -- Testable scheduling boundary.

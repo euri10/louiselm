@@ -46,6 +46,11 @@ for line in sys.stdin:
     elif method == "session/prompt":
         assert pending is None and msg["params"]["sessionId"] == session
         task = msg["params"]["prompt"][0]["text"]
+        if directory := os.getenv("LOUISELM_SYNTHETIC_COUNTS"):
+            with (Path(directory) / session).open("a") as counts:
+                print(msg["id"], file=counts)
+            if task == "lose reply":
+                break
         pending = msg["id"]
         if task in ("busy", "quiet"):
             native("idle")

@@ -61,7 +61,8 @@ depends on that missing local transcript entry. Resumed history was not tested.
 
 ## Concrete recipe
 
-Resolve the caller with `require("louiselm.session").identity(own_acp_id)`.
+Resolve your Session for attribution with `require("louiselm.session").identity(own_acp_id)`.
+This lookup cannot authenticate an RPC caller.
 Choose one objective, workspace, configured Agent, permitted effects, deliverable
 and stopping condition. A one-off QA delegation needs one child and one initial
 turn, retained for human follow-up. Keep the operation ID before dispatch.
@@ -293,6 +294,70 @@ only an operator-selected `resume_mode` may replace them. Submit that explicit
 choice under a new operation ID. Review any interrupted active queue entry in
 Chat before dropping or resending it.
 
+### One reviewed follow-up
+
+**The shared editor connection cannot authenticate a coordinator or a human.**
+Ordinary starts, batch launches, observation and human Chat submission still
+work. Inspect a launch and look at `live.coordination.blocker`. On shared RPC
+it says `unverified coordinator`. The helper accepts `followup FILE|-` and
+`withdraw ID` as data, but the configured owner refuses both before creating
+an approval request. There is no setup flag that enables them. A supplied
+ACP identity, operation key, active window, claim or conversational reply
+cannot prove who is acting. Even an editor mapping is callable over RPC.
+The independent verification path remains open in louiselm-0cyww.
+
+For a safe example, run `./scripts/test-lua tests/ui/session_followup_spec.lua`
+in a development checkout with test dependencies. It runs in a disposable
+editor with synthetic verification and a local mock ACP peer. The review
+shows the current names, local numbers and stable identities of both Sessions,
+the issue, previous turn, age at opening, permitted work, exact instruction
+and ordered context. JSON quoting keeps multiline content inside its field.
+LouiseLM's permission policy and advertised Agent options appear separately.
+Upstream settings the Agent does not advertise remain unknown.
+
+In that example the operator can press **A** to approve once and send now,
+**R** to reject the instruction or **q** to leave it pending. The owner
+verifies the decision again. Approval cannot expand scope, change Model,
+effort, YOLO or permission settings, reopen an issue or restore a claim.
+An Agent using automatic Model selection is ineligible because admission
+could change its options. This is separate from automatic permission approval.
+
+A verified launch binds one coordinator to that child, issue and scope.
+Only a verified operator can appoint an existing child, transfer, revoke,
+change scope or hand back after human instruction. Renaming, changing display
+numbers, inactivity and assignment completion do not expire an appointment.
+Losing the original binding requires fresh appointment. Neither the appointment
+nor a pending instruction has a timer.
+
+A proposal uses a new action key, the original launch key and the opaque
+`live.coordination.revision` for the reviewed child. For example, the synthetic
+owner receives the following data.
+
+```json
+{
+  "id": "next",
+  "target": "worker",
+  "if_revision": "<revision from the same live launch>",
+  "prompt": "Report checks",
+  "context": [{"name": "selection", "text": "Only the mock test suite"}]
+}
+```
+
+Only one proposal can be outstanding. Repeat the exact action to read its
+receipt in the same registration. Withdraw before replacing it and use a
+fresh key and review. A draft or Staged context temporarily blocks proposals.
+Discarding input makes fresh review possible. Human submission requires
+explicit handback. Active work, queues, pending decisions and changes during
+preparation prevent dispatch. The controller never interrupts, queues, clears
+input or closes the child to make a follow-up possible.
+
+Inspect or watch the action key separately from the launch. `delivery` can
+be `pending`, `preparing`, `rejected`, `withdrawn`, `not_sent`, `sent` or
+`uncertain`. A local dispatch can still end in uncertainty if the reply is
+lost. A peer refusal proves delivery and can leave the phase `failed`.
+After restart or a missing receipt, reconcile the exact child, turn, recorded
+dispatch and corresponding peer outcome. Never automatically replay.
+
 ### Limits and recovery
 
 | Boundary | Limit or behavior |
@@ -333,7 +398,7 @@ an uncertain start.
 Operation records survive `setup()` re-registration read-only for the life of
 the editor process: an old ID returns its last snapshot and never relaunches.
 An unknown ID therefore means no request with that ID has reached this editor,
-so resending the identical request is safe. After an editor restart the records
+so repeating an identical start or resume in that editor is safe. After an editor restart the records
 are gone; an unknown ID there is not permission to recreate a possibly existing
 child.
 
@@ -372,7 +437,7 @@ dispatch and its matching ACP response before deciding whether to retry.
 Session 25 returned `end_turn` before its receipt write raised `E5560`
 (`louiselm-6twgs.4`).
 
-### Proposed controls
+### Proposed controls at design review
 
 **1. Can the orchestrator send the next message?** Add `followup FILE` to
 `scripts/session-control`. Extend `inspect <launch-id>` with live parent/child

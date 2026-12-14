@@ -1,9 +1,19 @@
+local Coordination = require("louiselm.ui.coordination")
 local Draft = require("louiselm.ui.chat.draft")
 local ResumePermissions = require("louiselm.session.resume_permissions")
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns this controller.
 local nvim = vim
 
 ---@class louiselm.ui.SessionControlOperation
+---@field appointment? louiselm.ui.Appointment
+---@field generation? integer Appointment revision.
+---@field outstanding? string Pending or dispatching follow-up key.
+---@field proof? louiselm.ui.CoordinatorProof
+---@field evidence? table
+---@field previous_count? integer
+---@field conflict? string
+---@field created_ns? number
+---@field launch? louiselm.ui.SessionControlOperation
 ---@field request louiselm.SessionControlRequest Owned exact retry input.
 ---@field snapshot louiselm.SessionControlSnapshot
 ---@field session? louiselm.session.Session
@@ -19,11 +29,15 @@ local nvim = vim
 ---@field output string Bounded assistant text, never included by default.
 ---@field truncated boolean
 ---@field cancel_requested? boolean Cancellation was requested by the operation owner.
+---@field peer_reply? boolean
 ---@field completion_received? boolean Peer completion arrived; scheduled settlement must win a later cancel.
 ---@field completion_error? string Completion error waiting for cancellation admission settlement.
 ---@field admission_result? string Peer settlement observed before scheduled delivery.
 
 ---@class louiselm.ui.SessionControl
+---@field authority? louiselm.ui.CoordinationAuthority
+---@field coordinate fun(self: louiselm.ui.SessionControl, target: string, action: string, coordinator?: louiselm.session.Session, issue?: string, scope?: string): boolean?, string?
+---@field review fun(self: louiselm.ui.SessionControl, id: string): louiselm.ui.FollowupReview?, string?
 ---@field api louiselm.session.Api
 ---@field attach fun(session: louiselm.session.Session): integer?, string?, (fun())?
 ---@field operations table<string, louiselm.ui.SessionControlOperation>
@@ -40,7 +54,7 @@ local M = {}
 -- gone, so "no record" means "not received yet", never "lost". Exact repeats
 -- reuse the record, which makes resending the only safe recovery (louiselm-ungwb).
 M.NOT_RECEIVED =
-  "no operation with this id has reached this editor; nothing was started for it; resend the identical request, which never launches twice"
+  "no operation with this id has reached this editor; only retry identical starts or resumes in the original editor; never replay an uncertain follow-up"
 M.REREGISTERED = "Session controls were registered again; this child stopped with its previous owner"
 local Control = {}
 Control.__index = Control
@@ -128,13 +142,23 @@ function M.validate(value)
   end
   if
     value.action ~= "start"
+    and value.action ~= "followup"
+    and value.action ~= "withdraw"
     and value.action ~= "resume"
     and value.action ~= "inspect"
     and value.action ~= "cancel"
   then
-    return "action must be start, resume, inspect, cancel or discover"
+    return "action must be start, followup, withdraw, resume, inspect, cancel or discover"
   end
   local allowed = value.action == "start" and START_FIELDS
+    or value.action == "followup" and {
+      action = true,
+      id = true,
+      target = true,
+      if_revision = true,
+      prompt = true,
+      context = true,
+    }
     or value.action == "resume" and {
       action = true,
       id = true,
@@ -169,14 +193,19 @@ function M.validate(value)
     end
     return
   end
-  if value.action ~= "start" then
+  if value.action == "followup" then
+    if not text(value.target, 128) or not text(value.if_revision, 128) or value.id == value.target then
+      return "followup requires a distinct launch target and live revision"
+    end
+  elseif value.action == "start" then
+    if not text(value.agent, 128) then
+      return "agent must be a configured Agent name"
+    end
+    if not text(value.cwd, 4096) or value.cwd:sub(1, 1) ~= "/" then
+      return "cwd must be an absolute directory"
+    end
+  else
     return
-  end
-  if not text(value.agent, 128) then
-    return "agent must be a configured Agent name"
-  end
-  if not text(value.cwd, 4096) or value.cwd:sub(1, 1) ~= "/" then
-    return "cwd must be an absolute directory"
   end
   if not text(value.prompt, 65536) or not value.prompt:find("%S") then
     return "prompt must contain text, at most 65536 bytes"
@@ -442,7 +471,24 @@ local function finish(op, phase, err, cleanup, reason)
   if op.terminal or op.finishing then
     return
   end
-  if phase == "failed" and cleanup == nil and before_dispatch(op) then
+  if op.launch then
+    -- A follow-up never owns the child's lifetime, even on failed admission.
+    cleanup = nil
+    if op.launch.outstanding == op.request.id then
+      op.launch.outstanding = nil
+    end
+    op.proof = nil
+    op.evidence = nil
+    local delivery = op.snapshot.delivery
+    if op.admission_result == "uncertain" or (op.admission_result == "dispatched" and not op.peer_reply) then
+      delivery = "uncertain"
+    elseif op.admission_result == "dispatched" then
+      delivery = "sent"
+    elseif delivery ~= "rejected" and delivery ~= "withdrawn" then
+      delivery = "not_sent"
+    end
+    update(op, { delivery = delivery })
+  elseif phase == "failed" and cleanup == nil and before_dispatch(op) then
     cleanup = "discard"
   end
   op.finishing = true
@@ -489,19 +535,19 @@ end
 ---@param self louiselm.ui.SessionControl
 ---@param op louiselm.ui.SessionControlOperation
 ---@return louiselm.SessionControlLive?
+---@return louiselm.session.Session?
 local function live_child(self, op)
   local receipt = op.snapshot
   if self.disposed or not op.subject or not receipt.session_id or not text(receipt.acp_session_id, 1024) then
     return
   end
-  local session = self.api:get_session(receipt.session_id)
-  if not session or session.option_observer_id ~= op.subject or session.acp_session_id ~= receipt.acp_session_id then
+  local session = Coordination.resolve(self, op.subject)
+  if not session or session.acp_session_id ~= receipt.acp_session_id then
     return
   end
   local state = session.state
   if
-    state.agent ~= op.request.agent
-    or state.id ~= receipt.session_id
+    state.agent ~= (op.launch or op).request.agent
     or state.status == "disposed"
     or state.status == "disposing"
     or state.status == "error"
@@ -570,7 +616,8 @@ local function live_child(self, op)
       active_status = queue.active_status,
       replacement = queue.replacement and queue.replacement.status,
     },
-  }
+  },
+    session
 end
 
 local ACTIVITY = { chunk = "output", tool_call_started = "tool_update", tool_call_finished = "tool_finish" }
@@ -581,6 +628,13 @@ local ACTIVITY = { chunk = "output", tool_call_started = "tool_update", tool_cal
 local function observe(self, op, event)
   -- Check ownership at arrival. A queued callback can run after a new turn
   -- starts, and session/load also emits historical chunks.
+  if op.launch and not op.admission_result then
+    if event.type == "permission_requested" or event.type == "interaction_requested" then
+      op.conflict = "pending decision"
+    elseif event.type == "config_options_changed" or event.type == "queue_changed" then
+      op.conflict = "reviewed state changed"
+    end
+  end
   local kind = ACTIVITY[event.type]
   if kind then
     if
@@ -617,6 +671,9 @@ local function observe(self, op, event)
       return
     end
     op.admission_result = event.data.result
+    if op.launch and event.data.result == "dispatched" then
+      update(op, { delivery = "sent" })
+    end
   end
   scheduled(self, op, function()
     if event.type == "admission_settled" then
@@ -647,7 +704,7 @@ local function submit(self, op)
     return
   end
   local state = session:inspect()
-  if state.status ~= "ready" or state.current_turn ~= 0 then
+  if state.status ~= "ready" or (not op.launch and state.current_turn ~= 0) then
     finish(op, "failed", "child is no longer idle and empty")
     return
   end
@@ -659,14 +716,22 @@ local function submit(self, op)
     end
   end
   local draft = Draft.new()
-  if state.skills_policy == "inject" and self.skill_catalog ~= nil then
+  if not op.launch and state.skills_policy == "inject" and self.skill_catalog ~= nil then
     draft:set_catalog(self.skill_catalog)
   end
   for _, item in ipairs(op.request.context or {}) do
     draft:add_context({ label = item.name, text = item.text })
   end
   local content = draft:with_context(op.request.prompt, state.embedded_context)
-  update(op, { phase = "admitting" })
+  local veto
+  if op.launch then
+    veto = function(turn_id)
+      local _, child = live_child(self, op.launch)
+      local blocker = Coordination.check(self, op.launch, op, child, turn_id)
+      return blocker == nil, blocker
+    end
+  end
+  update(op, { phase = "admitting", delivery = op.launch and "preparing" or nil })
   local turn, err = session:prompt(content, function(result, failure)
     -- Record arrival before scheduling: the Session may already be idle while
     -- the UI callback is queued. A later cancel must not dispose that result.
@@ -675,6 +740,8 @@ local function submit(self, op)
     if not op.terminal and not op.finishing and op.admission_result == "dispatched" then
       update(op)
     end
+    local recording = session.recording_turn
+    op.peer_reply = not failure or (recording and recording.id == op.snapshot.turn_id and recording.peer_response)
     op.completion_received = true
     scheduled(self, op, function()
       if failure and op.cancel_requested and op.snapshot.admission == nil then
@@ -691,10 +758,13 @@ local function submit(self, op)
       end
       finish(op, reason == "cancelled" and "cancelled" or "completed")
     end)
-  end, { parent_turn_id = op.request.parent_turn_id })
+  end, { parent_turn_id = op.request.parent_turn_id }, nil, veto)
   if not turn then
     finish(op, "failed", err or "prompt admission failed")
     return
+  end
+  if op.appointment then
+    op.appointment.turn = turn
   end
   update(op, { turn_id = turn })
 end
@@ -856,9 +926,11 @@ end
 ---@param attach fun(session: louiselm.session.Session): integer?, string?, (fun())? Attach without changing focus; return a view-release callback.
 ---@param skill_catalog? string Existing configured injection catalog; never applied to native-policy children.
 ---@param resumed? fun(acp_session_id: string) Publish successful Session recovery.
+---@param authority? louiselm.ui.CoordinationAuthority Independent owner evidence, absent on shared editor RPC.
 ---@return louiselm.ui.SessionControl controller Explicitly disposed by the command registration.
-function M.new(api, attach, skill_catalog, resumed)
+function M.new(api, attach, skill_catalog, resumed, authority)
   return setmetatable({
+    authority = authority,
     api = api,
     attach = attach,
     skill_catalog = skill_catalog,
@@ -867,6 +939,240 @@ function M.new(api, attach, skill_catalog, resumed)
     count = 0,
     disposed = false,
   }, Control)
+end
+
+local function operator(self, action, id, assignment)
+  return not self.disposed and self.authority and self.authority.operator(action, id, assignment) == true
+end
+
+---Apply a separately authenticated operator decision to an original child.
+---Appointment and transfer require an exact live coordinator, issue and scope.
+---@param target string Launch key.
+---@param action "appoint"|"transfer"|"revoke"|"handback"|"rescope"
+---@param coordinator? louiselm.session.Session
+---@param issue? string
+---@param scope? string
+---@return boolean? applied
+---@return string? error_message Unverified, missing or conflicting assignment.
+function Control:coordinate(target, action, coordinator, issue, scope)
+  if
+    not operator(
+      self,
+      action,
+      target,
+      { subject = coordinator and coordinator.option_observer_id, issue = issue, scope = scope }
+    )
+  then
+    return nil, "operator verification required"
+  end
+  local launch = self.operations[target]
+  if not launch or launch.request.action ~= "start" then
+    return nil, "unknown launch"
+  end
+  local _, child = live_child(self, launch)
+  local previous = launch.appointment
+  if action == "revoke" then
+    launch.appointment = nil
+  elseif not child or child.state.broker_session_id or child.state.source ~= "new" or not launch.terminal then
+    return nil, "ordinary child unavailable"
+  elseif action == "handback" then
+    if not previous or child.state.status ~= "ready" then
+      return nil, "idle appointment required"
+    end
+    previous.turn = child.state.turn_id
+  elseif action == "appoint" or action == "transfer" or action == "rescope" then
+    if (action == "appoint") ~= (previous == nil) then
+      return nil, "appointment conflict"
+    end
+    local next_assignment = Coordination.appoint(self, coordinator, issue, scope, child.state.turn_id)
+    if not next_assignment or coordinator == child then
+      return nil, "invalid appointment"
+    end
+    if previous then
+      if action == "rescope" and previous.subject ~= next_assignment.subject then
+        return nil, "transfer required"
+      end
+      if action == "transfer" and (previous.scope ~= scope or previous.issue ~= issue) then
+        return nil, "separate scope decision required"
+      end
+      next_assignment.turn = previous.turn
+    end
+    launch.appointment = next_assignment
+  else
+    return nil, "unknown operator action"
+  end
+  launch.generation = (launch.generation or 0) + 1
+  local op = launch.outstanding and self.operations[launch.outstanding]
+  if op and not op.admission_result then
+    op.conflict = "appointment changed"
+    if op.snapshot.phase == "pending" then
+      finish(op, "failed", op.conflict)
+    end
+  end
+  return true
+end
+
+local function followup(self, request, op)
+  local proof, actor = Coordination.caller(self)
+  if not proof then
+    return nil, "unverified coordinator"
+  end
+  if op then
+    if not op.launch or not op.appointment then
+      return nil, "not a follow-up"
+    end
+    if op.appointment.subject ~= proof.session.option_observer_id then
+      return nil, "different coordinator"
+    end
+    if request.action == "withdraw" then
+      if not op.terminal and op.snapshot.phase ~= "pending" then
+        return nil, "proposal already decided"
+      end
+      if not op.terminal then
+        update(op, { delivery = "withdrawn" })
+        finish(op, "cancelled")
+      end
+    elseif not nvim.deep_equal(request, op.request) then
+      return nil, "operation id already has a different request"
+    end
+    return nvim.deepcopy(op.snapshot)
+  end
+  if self.disposed then
+    return nil, "Session controls are disposed"
+  end
+  if request.action == "withdraw" then
+    return nil, "unknown proposal"
+  end
+  local launch = self.operations[request.target]
+  if not launch or launch.request.action ~= "start" then
+    return nil, "unknown launch"
+  end
+  local a = launch.appointment
+  if not a then
+    return nil, "appointment required"
+  end
+  if a.coordinator ~= actor or a.subject ~= proof.session.option_observer_id then
+    return nil, "different coordinator"
+  end
+  local live, child = live_child(self, launch)
+  if not live or not child then
+    return nil, "child unavailable"
+  end
+  local current, evidence = Coordination.inspect(self, launch, child)
+  if current.blocker then
+    return nil, current.blocker
+  end
+  if current.revision ~= request.if_revision then
+    return nil, "stale revision"
+  end
+  if self.count >= 128 then
+    return nil, "Session control operation limit (128) reached for this editor lifetime"
+  end
+  op = {
+    request = nvim.deepcopy(request),
+    launch = launch,
+    appointment = a,
+    proof = proof,
+    evidence = evidence,
+    snapshot = {
+      id = request.id,
+      revision = 1,
+      phase = "pending",
+      delivery = "pending",
+      options = values(child.state.config_options),
+      session_id = live.session_id,
+      acp_session_id = live.acp_session_id,
+      buffer = launch.snapshot.buffer,
+    },
+    created_ns = nvim.uv.hrtime(),
+    previous_count = live.current_turn,
+    subject = launch.subject,
+    terminal = false,
+    sequence = 0,
+    output = "",
+    truncated = false,
+  }
+  self.operations[request.id] = op
+  self.count = self.count + 1
+  launch.outstanding = request.id
+  return nvim.deepcopy(op.snapshot)
+end
+
+---@class louiselm.ui.FollowupReview
+---@field child {id:string,name:string,identity:string}
+---@field coordinator {id:string,name:string,identity:string}
+---@field issue string
+---@field scope string
+---@field previous_turn string
+---@field previous_count integer
+---@field prompt string
+---@field context table[]
+---@field age_ms integer
+---@field permissions {policy:string,advertised:table}
+---@field decide fun(action:"approve_once"|"reject"): boolean?, string? Recheck the original proposal; no permission survives the decision.
+
+---Read one exact proposal on the independent operator surface. A review is
+---a copy. The decision closure always acts on the original owned instruction.
+---@param id string Proposal key.
+---@return louiselm.ui.FollowupReview? review
+---@return string? error_message Unverified operator or stale proposal.
+function Control:review(id)
+  if not operator(self, "review", id) then
+    return nil, "operator verification required"
+  end
+  local op = self.operations[id]
+  if not op or op.snapshot.phase ~= "pending" then
+    return nil, "no pending proposal"
+  end
+  local launch = op.launch
+  local live, child = live_child(self, launch)
+  local blocker = Coordination.check(self, launch, op, child)
+  if blocker or not live or not child then
+    finish(op, "failed", blocker)
+    return nil, blocker
+  end
+  local a = op.appointment
+  local parent = op.proof.session.state
+  return {
+    child = { id = live.session_id, name = child.state.name, identity = live.identity },
+    coordinator = { id = parent.id, name = parent.name, identity = a.coordinator },
+    issue = a.issue,
+    scope = a.scope,
+    previous_turn = a.turn,
+    previous_count = op.previous_count,
+    prompt = op.request.prompt,
+    context = nvim.deepcopy(op.request.context or {}),
+    age_ms = math.floor((nvim.uv.hrtime() - op.created_ns) / 1000000),
+    permissions = { policy = op.evidence.policy, advertised = values(op.evidence.options) },
+    decide = function(action)
+      if not operator(self, action, id) then
+        return nil, "operator verification required"
+      end
+      if op.snapshot.phase ~= "pending" then
+        return nil, "proposal already decided"
+      end
+      if action == "reject" then
+        update(op, { delivery = "rejected" })
+        finish(op, "cancelled")
+        return true
+      end
+      if action ~= "approve_once" then
+        return nil, "explicit decision required"
+      end
+      local _, current = live_child(self, launch)
+      local err = Coordination.check(self, launch, op, current)
+      if err or not current then
+        finish(op, "failed", err)
+        return nil, err
+      end
+      op.session = current
+      op.unsubscribe = current:on(function(event)
+        observe(self, op, event)
+      end)
+      submit(self, op)
+      return true
+    end,
+  }
 end
 
 ---Apply a validated data request. Exact start or resume retries return the original operation.
@@ -882,6 +1188,12 @@ function Control:request(request)
   end
   ---@cast request louiselm.SessionControlRequest
   local op = self.operations[request.id]
+  if request.action == "followup" or request.action == "withdraw" then
+    return followup(self, request, op)
+  end
+  if op and op.launch and request.action == "cancel" then
+    return nil, "follow-up cancellation requires separate human control"
+  end
   if op and (request.action == "start" or request.action == "resume") and not nvim.deep_equal(op.request, request) then
     return nil, "operation id already has a different request"
   end
@@ -903,6 +1215,12 @@ function Control:request(request)
         output = "",
         truncated = false,
       }
+      if request.action == "start" then
+        local proof = Coordination.caller(self)
+        if proof then
+          op.appointment = Coordination.appoint(self, proof.session, proof.issue, proof.scope)
+        end
+      end
       self.operations[request.id] = op
       self.count = self.count + 1
       local created = op
@@ -955,7 +1273,11 @@ function Control:request(request)
   end
   local snapshot = nvim.deepcopy(op.snapshot)
   if request.action == "inspect" then
-    snapshot.live = live_child(self, op) or { state = "unavailable" }
+    local live, child = live_child(self, op)
+    if live and child and op.request.action == "start" then
+      live.coordination = Coordination.inspect(self, op, child)
+    end
+    snapshot.live = live or { state = "unavailable" }
     snapshot.activity = {
       sequence = op.sequence,
       kind = op.last_kind,
@@ -984,7 +1306,9 @@ function Control:dispose()
   end
   self.disposed = true
   for _, op in pairs(self.operations) do
-    if not op.terminal then
+    if op.launch and not op.terminal then
+      finish(op, "cancelled", "registration retired")
+    elseif not op.terminal then
       local owned = not op.session or owns_current_turn(op, op.session:inspect())
       finish(op, "cancelled", M.REREGISTERED, owned and "retain" or nil)
     elseif op.session then

@@ -119,7 +119,7 @@ local nvim = vim
 ---@field custom_name? string Explicit name supplied during this live Session, taking precedence over a pending restore.
 ---@field prompt_callback? fun(result: unknown, error?: string) Current prompt completion callback.
 ---@field admission? louiselm.session.Admission Admission ownership until a terminal settlement.
----@field recording_turn? { id: string, sequence: integer, finished: boolean, dispatched: boolean } Active recording identity.
+---@field recording_turn? { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response?: boolean } Active recording identity.
 ---@field option_observer_id string Random identity of this live observation stream.
 ---@field option_sequence integer Number of confirmed value transitions observed outside replay.
 ---@field transcript_turn integer Observed replay turns plus locally dispatched prompts, excluding unsent attempts.
@@ -159,7 +159,7 @@ local nvim = vim
 ---@field usage_history fun(self: louiselm.session.Session, callback: louiselm.session.UsageHistoryCallback)
 ---@field option_usage fun(self: louiselm.session.Session, option_id: string, callback: louiselm.session.OptionUsageCallback)
 ---@field set_name fun(self: louiselm.session.Session, name: string): boolean, string? Rename the session.
----@field prompt fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string): string?, string?
+---@field prompt fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, before_dispatch?: fun(turn_id: string): boolean, string?): string?, string?
 ---@field prompt_phone fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string), identity?: table): string?, string? Admit phone text through the registered one-use gate.
 ---@field phone_queue_authorizers? table<table, fun(entry: table, deliver: fun(gate: table?, done?: fun(sent: boolean))): boolean> Live receiver checks for an admitted phone queue entry.
 ---@field answer_phone fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: integer|string, gate: table): string, string? Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
@@ -388,6 +388,7 @@ local function record_observation(self, kind, data)
   turn.sequence = turn.sequence + 1
   if kind == "outcome" then
     turn.finished = true
+    turn.peer_response = data.peer_response == true
   end
   self.state.recording_pending = true
   local observation = {
@@ -2330,7 +2331,8 @@ end
 ---@param prompt table
 ---@param turn_id string
 ---@param provider string
-local function prepare_prompt(self, prompt, turn_id, provider)
+---@param before_dispatch? fun(turn_id: string): boolean, string?
+local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
   local client = self.client
   if client == nil then
     fail(self, "session has no ACP client")
@@ -2421,6 +2423,19 @@ local function prepare_prompt(self, prompt, turn_id, provider)
         )
         return
       end
+      if before_dispatch then
+        local ok, accepted, reason = pcall(before_dispatch, turn_id)
+        if not ok then
+          reason = "dispatch check failed"
+        end
+        if self.state.status ~= "prompting" or self.state.turn_id ~= turn_id then
+          return
+        end
+        if not ok or accepted ~= true then
+          reject_prompt(self, reason or "reviewed instruction changed before dispatch", "cancelled")
+          return
+        end
+      end
       local request_id, request_error = client:prompt(
         { sessionId = self.acp_session_id, prompt = prompt },
         function(result, rpc_error)
@@ -2467,7 +2482,8 @@ end
 ---@param self louiselm.session.Session
 ---@param prompt table
 ---@param turn_id string
-local function configure_auto(self, prompt, turn_id)
+---@param before_dispatch? fun(turn_id: string): boolean, string?
+local function configure_auto(self, prompt, turn_id, before_dispatch)
   local admission = self.admission
   if admission == nil or admission.origin ~= "auto" or admission.id ~= turn_id or self.state.status ~= "admitting" then
     return
@@ -2515,7 +2531,7 @@ local function configure_auto(self, prompt, turn_id)
         return
       end
       if valid then
-        prepare_prompt(self, prompt, turn_id, provider)
+        prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
       else
         reject_prompt(self, "Auto selection changed while preparing; submit the prompt again", "selection_changed")
       end
@@ -2659,7 +2675,7 @@ local function select_auto(self, metadata, callback)
   end)
 end
 
-local function prompt_session(self, prompt, callback, correlation, display_text, phone_gate)
+local function prompt_session(self, prompt, callback, correlation, display_text, phone_gate, before_dispatch)
   if self.disposal_callbacks ~= nil then
     return nil, "session is not ready"
   end
@@ -2763,7 +2779,7 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
   }
   self.admission = admission
   if origin == "manual" then
-    prepare_prompt(self, prompt, turn_id, provider)
+    prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
   else
     -- Reserve the Session before publishing a decision to reentrant listeners.
     self.state.status = "admitting"
@@ -2791,10 +2807,10 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
           if current_provider == nil then
             reject_prompt(self, "agents." .. self.state.agent .. ".provider: " .. current_error, "attribution_changed")
           else
-            prepare_prompt(self, prompt, turn_id, current_provider)
+            prepare_prompt(self, prompt, turn_id, current_provider, before_dispatch)
           end
         else
-          configure_auto(self, prompt, turn_id)
+          configure_auto(self, prompt, turn_id, before_dispatch)
         end
       end)
     end
@@ -2814,10 +2830,14 @@ end
 ---@param callback? fun(result: unknown, error?: string) Called once on completion or failure; suppressed after Disposal.
 ---@param correlation? louiselm.routing.SubmissionMetadata Optional helper ancestry and explicit routing metadata; the parent need not have dispatched.
 ---@param display_text? string Caller-owned visible prompt text, excluding attached context; defaults to a string prompt.
+---@param before_dispatch? fun(turn_id: string): boolean, string? Synchronous read-only veto immediately before transport. Only true permits dispatch.
 ---@return string? turn_id Stable local admission and eventual turn ID, never proof of peer receipt.
 ---@return string? error_message Immediate validation, state, Provider, or random identity error.
-function Session:prompt(prompt, callback, correlation, display_text)
-  return prompt_session(self, prompt, callback, correlation, display_text)
+function Session:prompt(prompt, callback, correlation, display_text, before_dispatch)
+  if before_dispatch ~= nil and type(before_dispatch) ~= "function" then
+    return nil, "before_dispatch must be a function"
+  end
+  return prompt_session(self, prompt, callback, correlation, display_text, nil, before_dispatch)
 end
 
 ---Admit the exact phone text through its one-use registered gate.
