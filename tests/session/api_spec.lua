@@ -1257,6 +1257,18 @@ for _, action in ipairs({ "rename", "dispose" }) do
   end
 end
 
+-- Synthetic frames and order. Feed raw numbers through the ACP decoder since
+-- JSON encoding cannot round-trip NaN or infinities.
+local function non_finite_usage(process)
+  local frame = [[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agent-acp","update":]]
+    .. [[{"sessionUpdate":"usage_update","used":%s,"size":%s,"cost":{"amount":%s,"currency":"USD"}}}}]]
+  for _, number in ipairs({ "NaN", "1e999", "-1e999" }) do
+    process.options.stdout(nil, frame:format(number, 10, 9) .. "\n")
+    process.options.stdout(nil, frame:format(1, number, 9) .. "\n")
+    process.options.stdout(nil, frame:format(1, 10, number) .. "\n")
+  end
+end
+
 T["new"]["persists normalized tokens and cumulative cost evidence from fast callbacks"] = function()
   local directory = nvim.fn.tempname()
   local processes, original_system = fake_processes()
@@ -1279,12 +1291,19 @@ T["new"]["persists normalized tokens and cumulative cost evidence from fast call
     nvim.NIL,
     { amount = 4, currency = "USD" },
   }
+  local updates = {}
+  session:on(function(event)
+    if event.type == "usage_updated" then
+      updates[#updates + 1] = event.data
+    end
+  end)
   local timer = assert(nvim.uv.new_timer())
   timer:start(0, 0, function()
     assert(nvim.in_fast_event())
     for _, value in ipairs(costs) do
       cost(value)
     end
+    non_finite_usage(process)
     -- CamelCase wire fields match the captured DeepSeek prompt-result fixture
     -- cited by louiselm-4tum (session-25790698-4242-41d4-af23-cfe0e512d90c).
     -- Resets/currency changes and this ordering are synthetic boundary coverage.
@@ -1305,6 +1324,14 @@ T["new"]["persists normalized tokens and cumulative cost evidence from fast call
   assert(nvim.wait(6000, function()
     return session:inspect().status == "ready"
   end, 10))
+  local stale = { used = 500, size = 1000, percentage = 50, pressure = "normal", stale = true }
+  MiniTest.expect.equality(#updates, #costs + 9)
+  for index = #costs + 1, #updates do
+    MiniTest.expect.equality(updates[index], { context = stale, cost = costs[#costs] })
+  end
+  MiniTest.expect.equality(session:inspect().context, stale)
+  MiniTest.expect.equality(session:inspect().cost, costs[#costs])
+  MiniTest.expect.equality(session:inspect().recording_error, nil)
   local flushed
   api:flush_recording(function(err)
     assert(err == nil)
@@ -1324,6 +1351,7 @@ T["new"]["persists normalized tokens and cumulative cost evidence from fast call
     { amount = 1, currency = "USD" }
   )
   local recorded_costs = rows("SELECT data FROM turn_events WHERE kind='cost' ORDER BY sequence")
+  MiniTest.expect.equality(#recorded_costs, #costs)
   for index, value in ipairs(costs) do
     MiniTest.expect.equality(nvim.json.decode(recorded_costs[index].data).cost, value)
   end
@@ -3086,8 +3114,10 @@ T["new"]["ignores malformed usage_update telemetry when no context has ever arri
     sessionId = "agent-acp",
     update = { sessionUpdate = "usage_update", used = -1, size = 0 },
   })
+  non_finite_usage(process)
   MiniTest.expect.equality(session:inspect().status, "ready")
   MiniTest.expect.equality(session:inspect().context, nil)
+  MiniTest.expect.equality(session:inspect().cost, nil)
   MiniTest.expect.equality(#events, 0)
 
   api:dispose()

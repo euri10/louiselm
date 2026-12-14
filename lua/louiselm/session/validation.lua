@@ -436,6 +436,10 @@ function M.session_failure(value)
   }
 end
 
+local function finite_nonnegative(value)
+  return type(value) == "number" and value >= 0 and value < math.huge
+end
+
 ---Validate one context/cost usage update.
 ---`used` above `size` is accepted rather than rejected: an over-full window is a
 ---real state agents report, notably on the first mid-turn update after
@@ -449,10 +453,9 @@ end
 function M.usage_update(value)
   if
     type(value) ~= "table"
-    or type(value.used) ~= "number"
-    or type(value.size) ~= "number"
-    or value.used < 0
-    or value.size <= 0
+    or not finite_nonnegative(value.used)
+    or not finite_nonnegative(value.size)
+    or value.size == 0
   then
     return nil, nil, false
   end
@@ -480,8 +483,7 @@ function M.usage_update(value)
   end
   if
     type(value.cost) ~= "table"
-    or type(value.cost.amount) ~= "number"
-    or value.cost.amount < 0
+    or not finite_nonnegative(value.cost.amount)
     or type(value.cost.currency) ~= "string"
     or value.cost.currency:match("^[A-Z][A-Z][A-Z]$") == nil
   then
