@@ -942,6 +942,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends strace sqlite3
+          cargo build --manifest-path capture-service/Cargo.toml --locked --bin louiselm-capture
+          timeout 15s python3 scripts/test-phone-gate-order-diagnostics.py
           python3 scripts/test-phone-gate-order.py
 
       - name: Test pending Send and offline Forget
@@ -964,7 +966,6 @@ jobs:
         working-directory: .
         run: |
           set -eu
-          cargo build --manifest-path capture-service/Cargo.toml --locked --bin louiselm-capture
           ./scripts/install-test-deps
           LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             ./scripts/test-lua tests/phone_control/real_verifier_spec.lua
