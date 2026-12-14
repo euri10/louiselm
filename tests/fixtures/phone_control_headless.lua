@@ -16,6 +16,9 @@ local agent = {
     root .. "/tests/mock/init.lua",
     "-c",
     "lua require('louiselm.dev.mock_agent').run()",
+    -- ChildGuard can kill the controller. EOF then returns from run() into Neovim.
+    "-c",
+    "qa!",
   },
 }
 assert(Louise.setup({
@@ -70,5 +73,13 @@ assert(nvim.wait(300000, function()
   return closed
 end))
 input:close()
+-- Disposal starts shutdown. Let Neovim reap both processes before leaving.
+local first, second = session.client.transport.handle, other.client.transport.handle
 assert(api:dispose())
+assert(
+  nvim.wait(10000, function()
+    return first:is_closing() and second:is_closing()
+  end),
+  "mock Agents did not exit"
+)
 nvim.cmd("qa!")
