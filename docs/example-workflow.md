@@ -58,25 +58,22 @@ not a memory of the planning conversation, is the source of truth.
 This is the stage most likely to be handled by an agent working alone, which is
 exactly why stages 1 and 2 put so much weight on writing the reasoning down.
 
-**Hands off:** commits, and closed issues that reference them.
+**Hands off:** commits, evidence on each issue and a separate list of released
+manual checks. Pending machine verification stays in development.
 
 ### 4. QA review
 
-The maintainer tests by hand, at the keyboard, against what was just committed.
-Not automated tests — those live in the ordinary development cycle and are
-covered by `AGENTS.md`. This is a human driving the actual application looking
-for things that are wrong in ways a test suite was never going to notice.
+The maintainer can try a new interaction as soon as a safe example works,
+while development continues. A later round picks up the remaining decisions.
+The guide rehearses setup and evidence collection and offers 10–60 minutes
+with natural stops. Preparation and each result go straight into Beads so
+another Session can pick up where the tester stopped.
 
-The plan for a round lives in a working file whose path the tester is told, and
-is edited as findings come in — so the round is a document that evolves rather
-than a checklist that is consumed. A round spans hours and several rebuilds;
-steps buried in chat history are unusable by someone who has scrolled away from
-them. A defect found here is filed with the evidence that proves it, before it
-is fixed, because the artifact that proves it — a log line, a payload, a hung
-process — disappears the moment it is fixed.
-
-The tester's reading of a symptom is a lead, not a verdict. The logs decide, and
-pulling them is the writer's job, not the tester's.
+The guide gives exact steps up to the decision and records the first answer
+before explaining. Logs can show what happened. Only the tester can say
+what they understood or whether they want to keep the design. If setup or
+the product fails, the guide records the evidence and moves to an independent
+case. Investigation, repairs and retests happen separately.
 
 Three things the format has had to learn:
 
@@ -98,7 +95,7 @@ Three things the format has had to learn:
   the log's tool-call ids to the prefix ending at the last id that also appears
   in the export before diffing.
 
-**Hands off:** bugs in the graph, and confidence that the committed thing works.
+**Hands off:** evidence, findings and the next check on each unfinished issue.
 
 ### 5. Retrospect
 
@@ -108,12 +105,12 @@ every focused bug into a full grill. It separates what belongs only to this
 issue from what should improve the loop the next time a similar bug appears.
 
 For a focused defect, a one-sentence acceptance lock is often enough design:
-state what the maintainer must see and distinguish it from nearby signals that
+state the observable result and distinguish it from nearby signals that
 could look like success. Then inspect the live view first, trace one affected
 value through every boundary to its presentation, and build the regression from
-the real structural ordering rather than convenient invented state. If the
-exact reproduction remains available, automated gates support the fix but do
-not replace live confirmation.
+the real structural ordering rather than convenient invented state. An agent
+can demonstrate the original failure and complete fix under equivalent
+conditions. Ordinary gates alone leave that proof outstanding.
 
 The retrospective has three destinations:
 

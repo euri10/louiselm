@@ -1,7 +1,7 @@
 # Agent workflow
 
 Required by [AGENTS.md](../AGENTS.md) before tracker mutations, claim decisions,
-or live-instance diagnosis. Read once before applicable work.
+QA transfers or live-instance diagnosis. Read once before applicable work.
 
 ## 2. Work Tracking
 
@@ -211,6 +211,51 @@ maintainer rather than falling back to one.
   never fabricated events or other Sessions' uncommitted evidence
   (`louiselm-t7new`). Neither working export is rewritten. CI runs `--check`
   on both staged/committed files.
+
+### QA transfers
+
+Apply Live acceptance in `docs/agent-testing.md` first. Record preparation,
+proof, missing checks and the exact next step on the issue before release.
+Only the current holder can voluntarily release their own claim. Ending a
+Session, a capability label or a QA request never releases someone else's.
+The liveness and guarded reclaim rules still apply.
+
+Use your verified Session ID as `$actor`. Before each change below inspect
+`br show "$id" --json` including comments and dependencies. Use that reading's
+`updated_at` as `$rev`. Verify the result. On conflict reread and reassess
+ownership. Never force a transfer.
+
+After implementation and automated verification, release work waiting on
+manual QA in one update. Manual `blocked` keeps it out of both `br ready` and
+`br scheduler`. Reserve `manual-qa` for this explicit release.
+
+```sh
+br update "$id" --status blocked --assignee '' --add-label manual-qa \
+  --if-unchanged "$rev" --actor "$actor"
+```
+
+Any Session asked to guide QA can find and claim these issues individually.
+Check the release and take prerequisites first. Skip protected claims.
+
+```sh
+br list --status blocked --label manual-qa --unassigned --limit 5 --json |
+  jq '[.issues[] | {id,title,priority}]'
+# After reviewing the chosen issue and its current revision
+br update "$id" --claim --remove-label manual-qa --if-unchanged "$rev" --actor "$actor"
+```
+
+Save each checkpoint with `br comments add "$id" --message "$result" --actor "$actor"`.
+At a stop, release unfinished manual checks again.
+For repairs or pending machine checks, keep working or explicitly return your
+claim to ordinary selection with
+`br update "$id" --status open --assignee '' --if-unchanged "$rev" --actor "$actor"`.
+Keep real blockers as dependencies.
+
+The claiming guide may close each issue once its own criteria are met. Route
+the lesson and cite the evidence with one Close verdict. Reserve `live:` for
+maintainer confirmation. For independent reproduction cite the reachable
+`consumer:` or regression `gate:` alongside the before/after evidence.
+Use `br close "$id" --reason "$reason" --if-unchanged "$rev" --actor "$actor"`.
 
 ### Live-instance introspection
 

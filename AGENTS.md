@@ -29,10 +29,10 @@ missing/truncated sections, and re-read when the file changes.
 
 | Before doing this | Read |
 | --- | --- |
-| Any tracker mutation, claim/liveness decision, or live-instance diagnosis | [Agent workflow](docs/agent-workflow.md) |
+| Tracker mutations, claims, liveness, QA transfers or live diagnosis | [Agent workflow](docs/agent-workflow.md) |
 | Lua/Neovim implementation, design, review, dependencies, types, or public API docs | [Lua policy](docs/agent-lua.md) |
 | Rust code, manifests, API docs, design, or review in any crate | [Rust policy](docs/agent-rust.md) |
-| Executable changes, test/reliability design or review, gates, or CI monitoring | [Testing and acceptance](docs/agent-testing.md) |
+| Executable changes, test/reliability design or review, QA, acceptance, gates or CI monitoring | [Testing and acceptance](docs/agent-testing.md) |
 | Android work | [Android contract](android/AGENTS.md) |
 
 `./scripts/check-agent-instructions` caps this file at 12,000 bytes in CI,
@@ -73,7 +73,7 @@ Do not stream complete scheduler/ready payloads or parse tool-truncated JSON.
 Limit the combined output of parallel calls too: individual tool budgets do
 not prevent the outer response being truncated.
 
-For a next-task recommendation, get a small ranked shortlist:
+For ordinary development, get a ranked shortlist:
 
 ```sh
 br scheduler --limit 5 --json | jq '[.recommendations[] |
@@ -92,11 +92,10 @@ br ready --limit 5 --json | jq '[.[] | {id,title,priority,labels}]'
 Fetch `br show <id> --json` only for candidates needing detail. A ranked parent
 may hold only blocked children; recommend an open leaf (louiselm-q715b):
 `jq '.[0].dependents[]?|select(.dependency_type=="parent-child" and .status!="closed")'`.
-Widen the limit only when the shortlist cannot answer the request; state that a
-bounded list is a shortlist, not an exhaustive inventory. Graph questions may
-use `bvr --robot-next` or a projected `bvr --robot-triage`. Inspect the
-installed schema/help when a shape is unknown; do not discover it with a raw
-backlog dump. These recipes were checked with br 0.5.12.
+Call bounded results a shortlist. Widen only as needed. For graph questions use
+`bvr --robot-next` or projected `bvr --robot-triage`. Check schema/help for
+unknown shapes. For manual QA use the workflow's separate release and claim
+procedure. Machine checks stay in ordinary work.
 
 ### Project vocabulary
 
@@ -200,9 +199,10 @@ or run destructive Git/filesystem commands without explicit instruction.
   following [testing](docs/agent-testing.md). Report unavailable gates and
   failures in unrelated in-flight files; do not fix another Agent's work.
 - A feature behind optional config needs an unset-case test and verification of
-  the maintainer's effective configuration. For live defects, state acceptance
-  before implementation and keep the issue open until the maintainer confirms
-  the exact reproduction. Automated green gates alone do not close it.
+  the maintainer's effective configuration. Offer early trials of new interactions.
+  State live acceptance before fixing.
+  Require exact proof and any outstanding human judgment on new and open issues.
+  Ordinary gates alone cannot close live defects.
 - Update public docs/types. Regenerate types with config schema changes and the
   API appendix with public LuaCATS changes, in the same change. Generators need
   committed, consumed output and a CI `--check` gate.

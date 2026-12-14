@@ -1,7 +1,8 @@
 # Testing and acceptance
 
-Required by [AGENTS.md](../AGENTS.md) for executable changes, gates and CI monitoring.
-Read once before applicable work. Language policies remain in force.
+Required by [AGENTS.md](../AGENTS.md) for executable changes, testing, QA,
+acceptance, gates and CI monitoring. Read once before applicable work.
+Language policies remain in force.
 
 Credential-free launcher VM gates may run in parallel: inspect
 `systemctl --user list-units 'louiselm-launcher-vm*'`, choose a private disk-backed
@@ -609,15 +610,49 @@ For all tests:
 
 ### Live acceptance
 
-For a defect reproducible in the maintainer's running application, state the
-acceptance in the maintainer's observable terms before implementation. Inspect
-the live instance and trace the affected value end to end, then encode the real
-structural event ordering in a regression without copying sensitive payloads.
+Review new work and outstanding acceptance on open issues criterion by criterion.
+Keep earlier confirmations, exact reproductions and explicit requests. Record
+what each observation proves and what remains open in Beads (louiselm-v7dtu).
 
-Automated gates do not close such a defect while the exact live reproduction is
-available: keep it open until the maintainer confirms the acceptance. A
-diagnostic- or tracking-only commit is not a build to retest; say so explicitly
-and do not sync it as though behavior changed.
+- Offer the maintainer an early, safe working example of each new interaction,
+  even for an agreed design. Ask whether to keep it. Development can continue
+  while they are unavailable. Reuse an acceptance across builds or encounters
+  only after verifying and recording that the experience, meaning and
+  consequences are equivalent. Keep distinct decisions and requested trials.
+- Before fixing a live defect, state observable acceptance. Inspect the live
+  instance within authorization, trace the value end to end and capture the
+  real event order in a regression without sensitive payloads. Independent
+  verification can suffice, even in a separate instance. Reproduce the original
+  failure, then show the complete observable fix under equivalent conditions.
+  Record both builds, state, actions, outcomes and evidence for each path,
+  including required absence of side effects. Ordinary tests alone cannot
+  establish this. Keep missing proof and human judgments open.
+- Automate reusable checks. Leave machine-only verification with agents even
+  when evidence arrives after a Session ends. Check the exact revision, job,
+  step, named tests and any separate installed-path requirements. A later
+  unrelated failure leaves a passing step valid. Track that failure separately
+  and distinguish skipped checks. Reserve a quick one-off for the next round
+  when independent verification would cost disproportionate effort.
+
+Mark diagnostic or tracking commits explicitly and never sync them as builds
+to retest.
+
+### Manual rounds
+
+Follow QA transfers in `docs/agent-workflow.md`. Use the repository's
+`skills/louiselm-qa-review` and template. Save preparation in Beads from the
+start, then each result, evidence and remaining checks as they arrive. Resume
+from the last valid result. Rehearse the build, setup and evidence collection,
+disclose gaps and offer 10–60 minutes with natural stops.
+
+Give precise directions up to the decision. Withhold a control's location
+when testing discovery. Record the first answer verbatim before helping.
+Needing an explanation fails clarity. After revision try a fresh example
+and preserve the original reproduction. On setup or product failure, move
+to the next independent case and handle investigation, fixes and retests
+separately. If the agreed design disappoints, ask the maintainer to choose
+between acceptance with a separate improvement and keeping the issue open
+for design review.
 
 ### Dependency upgrades
 
