@@ -576,7 +576,35 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.0" "build-tools;36.0.0"
-          ./gradlew --no-daemon -PlouiselmFirebase=false test lint lintQa assembleDebug assembleQa
+
+          # Robolectric 4.17 resolves APIs 30, 34, 35 and 37 in the test JVM,
+          # independently of Gradle's dependency cache.
+          mkdir "$RUNNER_TEMP/robolectric"
+          while read -r version sha256; do
+            jar="android-all-instrumented-$version.jar"
+            curl --fail --silent --show-error \
+              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/$jar" \
+              --output "$RUNNER_TEMP/robolectric/$jar"
+            echo "$sha256  $RUNNER_TEMP/robolectric/$jar" | sha256sum --check
+          done <<'EOF'
+          11-robolectric-6757853-i7 7f4accae465a47e75e7591877b98e71fb982a908cffc4ba4b3ca0319cb6a0a10
+          14-robolectric-10818077-i7 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701
+          15-robolectric-13954326-i7 06c4c8602d6db7486266a982bc55834ed6dfebd62a0b88daca204139ecf142cb
+          17-robolectric-15733970-i7 30a15243ba9a6a016361876facc75432f4ec5db0f9e27d4984a4a6b167b432bd
+          EOF
+
+          # Keep Gradle able to resolve lint and assembly dependencies on a cache miss.
+          cat > "$RUNNER_TEMP/robolectric.gradle" <<'EOF'
+          def jars = new File(System.getenv('RUNNER_TEMP'), 'robolectric')
+          allprojects {
+              tasks.withType(Test).configureEach {
+                  systemProperty 'robolectric.dependency.dir', jars.absolutePath
+                  testLogging.events 'passed', 'failed', 'skipped'
+              }
+          }
+          EOF
+          ./gradlew --no-daemon -PlouiselmFirebase=false --init-script "$RUNNER_TEMP/robolectric.gradle" \
+            test lint lintQa assembleDebug assembleQa
           test "$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id \
             app/build/outputs/apk/qa/app-qa.apk)" = "dev.louiselm.capture.qa"
           # Repeated isolated gates must retain distinct caches and reports.
