@@ -145,12 +145,22 @@ class PoolContract(unittest.TestCase):
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2",
                         "-b", str(backing), str(self.source)], check=True)
         self.source.chmod(0o400)
-        before = self.source.stat()
+
+        def source_metadata():
+            info = self.source.lstat()
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid,
+                    info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+        # A read by qemu-img may advance atime. Exercise that case even on fast runs.
+        content = self.source.read_bytes()
+        os.utime(self.source, ns=(0, self.source.stat().st_mtime_ns))
+        before = source_metadata()
         first = self.prepare()
         second = self.prepare("two")
         self.assertEqual(first["base"], second["base"])
         self.assertFalse(self.pool.base.is_symlink())
-        self.assertEqual(self.source.stat(), before)
+        self.assertEqual(self.source.read_bytes(), content)
+        self.assertEqual(source_metadata(), before)
         self.assertEqual(len(list(self.pool.base.parent.glob("*.qcow2"))), 1)
         self.core.assert_not_called()  # no provisioning when a base already exists
         shutil.rmtree(source_cache)
