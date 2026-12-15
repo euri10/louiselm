@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::launch_supervisor::verification_inputs::check_toolchain;
-use std::{os::unix::fs::PermissionsExt, sync::mpsc};
+use std::{os::unix::fs::symlink, process::Command, sync::mpsc};
 
 #[test]
 fn toolchain_check_refuses_missing_or_drifted_installation() {
@@ -17,10 +17,26 @@ fn toolchain_check_refuses_missing_or_drifted_installation() {
         check_toolchain(&program),
         Err(SupervisorError::VerifierToolchainUnavailable)
     );
-    fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // A sibling spawn can retain a script writer until exec (ETXTBSY).
+    // Replace the path with links to executables we never open for writing.
+    let install = |target: &str| {
+        let next = root.path().join("next");
+        symlink(target, &next).unwrap();
+        fs::rename(next, &program).unwrap();
+    };
+
+    // Model the inherited descriptor surviving the original writer.
+    let writer = File::create(&program).unwrap();
+    let inherited = writer.try_clone().unwrap();
+    drop(writer);
+    install("/bin/true");
     assert_eq!(check_toolchain(&program), Ok(()));
-    fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+    drop(inherited);
+
+    install("/bin/false");
+    let status = Command::new(&program).arg("check").status().unwrap();
+    assert_eq!(status.code(), Some(1));
     assert_eq!(
         check_toolchain(&program),
         Err(SupervisorError::VerifierToolchainUnavailable)
