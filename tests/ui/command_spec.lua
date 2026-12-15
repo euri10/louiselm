@@ -1737,6 +1737,77 @@ T["command"]["refreshes upgrade checks when reopening chat or creating another S
   })
   nvim.api.nvim_cmd({ cmd = "LouiselmSessionNew" }, {})
   MiniTest.expect.equality(#callbacks, 3)
+  callbacks[3]({ ok = true, available = true, version = "1.13.1", latest_error = "private stderr\nUpgrade: unsafe" })
+  MiniTest.expect.equality(#notifications, 2)
+  MiniTest.expect.equality(notifications[2], "louiselm: could not check mock: latest-version command failed")
+end
+
+T["command"]["separates failed probes from upgrades and excludes unchecked and current Agents"] = function()
+  local function agent(version, latest, target)
+    return {
+      provider = "test-service",
+      command = "/bin/sh",
+      args = { "-c", version },
+      latest = latest and { command = "/bin/sh", args = { "-c", latest } },
+      upgrade = { "update", target or "unsafe" },
+    }
+  end
+  local current = "echo 2.0.0"
+  local failure = "echo private-diagnostic >&2; exit 137"
+  local missing_version = agent(current, current)
+  missing_version.version = { command = nvim.fn.tempname(), args = {} }
+  local missing_latest = agent(current, current)
+  missing_latest.latest = { command = nvim.fn.tempname(), args = {} }
+  local agents = {
+    alpha = agent("echo 1.0.0", current, "first"),
+    beta = agent("echo 1.1.0", current, "second"),
+    current = agent(current, current),
+    disabled = agent(failure),
+    empty = agent(current, "exit 0"),
+    installed = agent("exit 0", current),
+    killed = agent(failure, current),
+    missing_latest = missing_latest,
+    missing_version = missing_version,
+    partial = agent("echo private-output; " .. failure, current),
+    upstream = agent(current, failure),
+  }
+
+  -- Observe the real notification in a fresh editor, independent of other
+  -- specs' notification handlers. Cancel the picker without starting an Agent.
+  local child = MiniTest.new_child_neovim()
+  MiniTest.finally(child.stop)
+  child.start({ "--noplugin", "-u", "tests/minimal_init.lua" })
+  local message = child.lua(
+    [[
+    assert(require("louiselm.ui.chat.command").configure({ agents = ... }))
+    vim.api.nvim_feedkeys("0\r", "t", false)
+    vim.api.nvim_cmd({ cmd = "LouiselmChat" }, {})
+    local output
+    assert(vim.wait(5000, function()
+      output = vim.api.nvim_exec2("messages", { output = true }).output
+      return output:find("louiselm: alpha is outdated", 1, true) ~= nil
+    end, 5), output)
+    return output
+  ]],
+    { agents }
+  )
+  MiniTest.expect.equality(
+    message,
+    table.concat({
+      "louiselm: alpha is outdated (1.0.0 installed, 2.0.0 upstream)",
+      "  Upgrade: 'update' 'first'",
+      "louiselm: beta is outdated (1.1.0 installed, 2.0.0 upstream)",
+      "  Upgrade: 'update' 'second'",
+      "louiselm: could not check empty: latest-version command returned no output",
+      "louiselm: could not check installed: version command returned no output",
+      "louiselm: could not check killed: version command failed (exit 137)",
+      "louiselm: could not check missing_latest: latest-version executable not found on PATH",
+      "louiselm: could not check missing_version: version executable not found on PATH",
+      "louiselm: could not check partial: version command failed (exit 137)",
+      "louiselm: could not check upstream: latest-version command failed",
+      "Upgrade all: 'update' 'first' && 'update' 'second'",
+    }, "\n")
+  )
 end
 
 T["command"]["groups upgrade guidance after async checks in either completion order"] = function()
@@ -1751,7 +1822,7 @@ T["command"]["groups upgrade guidance after async checks in either completion or
   local spawn_failure = false
   rawset(Agent, "check", function(definition, callback)
     if spawn_failure and definition.command == "beta" then
-      return nil, "process spawn failed"
+      return nil, "process spawn failed: private argv"
     end
     callbacks[definition.command] = callback
   end)
@@ -1768,11 +1839,12 @@ T["command"]["groups upgrade guidance after async checks in either completion or
       "manual",
       "failed",
       "spawn_failure",
+      "unchecked_spawn_failure",
       "disposed",
       "queued_disposal",
     }) do
       callbacks, notifications = {}, {}
-      spawn_failure = scenario == "spawn_failure"
+      spawn_failure = scenario == "spawn_failure" or scenario == "unchecked_spawn_failure"
       local manual = "Local checkout: /work/agent\nUpdate and rebuild it; global npm upgrades do not affect this copy."
       Command.configure({
         agents = {
@@ -1786,6 +1858,7 @@ T["command"]["groups upgrade guidance after async checks in either completion or
             provider = "test-service",
             command = "beta",
             args = {},
+            latest = scenario == "spawn_failure" and { command = "check-beta", args = {} } or nil,
             upgrade = scenario == "manual" and manual
               or (scenario ~= "missing" and { "/path with spaces/updater", "a'b;$(no)" } or nil),
           },
@@ -1838,7 +1911,9 @@ T["command"]["groups upgrade guidance after async checks in either completion or
       else
         local message =
           "louiselm: alpha is outdated (1.0.0 installed, 2.0.0 upstream)\n  Upgrade: 'npm' 'install' '-g' 'alpha@latest'"
-        if scenario ~= "single" and scenario ~= "failed" and not spawn_failure then
+        if scenario == "spawn_failure" then
+          message = message .. "\nlouiselm: could not check beta: could not start version check"
+        elseif scenario ~= "single" and scenario ~= "failed" and not spawn_failure then
           message = message .. "\nlouiselm: beta is outdated (1.0.0 installed, 2.0.0 upstream)\n  "
           if scenario == "manual" then
             message = message

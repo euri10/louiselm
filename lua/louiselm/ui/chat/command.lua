@@ -277,10 +277,35 @@ local function decide_comparison(action, report_path)
   end)
 end
 
----Fire a non-blocking latest-version check for every configured agent and
----warn when the installed version trails it. `Agent.check` starts async
----vim.system() calls and returns immediately, so this never delays chat or
----session creation; one notification arrives after all checks resolve.
+-- Probe errors can contain arbitrary stderr or spawn arguments. Only expose
+-- known diagnostics and the installed-version process's numeric exit status.
+---@param result? louiselm.agent.HealthResult
+---@return string?
+local function staleness_failure(result)
+  if result == nil then
+    return "could not start version check"
+  end
+  if not result.ok then
+    if result.code == 0 then
+      return "version command returned no output"
+    elseif result.code ~= nil then
+      return string.format("version command failed (exit %d)", result.code)
+    elseif result.error == "executable not found on PATH" then
+      return "version executable not found on PATH"
+    end
+    return "version command failed"
+  end
+  if result.latest_error == "executable not found on PATH" then
+    return "latest-version executable not found on PATH"
+  elseif result.latest_error == "latest-version command returned no output" then
+    return "latest-version command returned no output"
+  elseif result.latest_error ~= nil or result.outdated == nil then
+    return "latest-version command failed"
+  end
+end
+
+---Check configured Agents without blocking chat creation. Publish failures
+---and upgrade guidance together once all checks resolve.
 ---@param definitions table<string, louiselm.agent.Definition>
 local function check_agent_staleness(definitions)
   staleness_generation = staleness_generation + 1
@@ -297,7 +322,11 @@ local function check_agent_staleness(definitions)
     local outdated = 0
     for _, name in ipairs(names) do
       local result = results[name]
-      if result ~= nil and result.outdated then
+      -- A nonzero version exit can still supply stdout and set outdated.
+      local failure = definitions[name].latest and staleness_failure(result)
+      if failure then
+        lines[#lines + 1] = string.format("louiselm: could not check %s: %s", name, failure)
+      elseif result ~= nil and result.outdated then
         outdated = outdated + 1
         lines[#lines + 1] = string.format(
           "louiselm: %s is outdated (%s installed, %s upstream)",
