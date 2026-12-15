@@ -46,6 +46,11 @@ M.schema = assert(Schema.define({
         command = { type = "string", description = "Executable to start." },
         provider = Provider.schema.fields.provider,
         mcp_servers = MCP.selection_schema.fields.mcp_servers,
+        share_delegated_process = {
+          type = "boolean",
+          optional = true,
+          description = "Allow compatible ordinary delegated workers to share this Agent's process. Enable only for Agents that support concurrent ACP Sessions and advertise session/close. Off by default.",
+        },
         auto = {
           type = "table",
           optional = true,

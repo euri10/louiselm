@@ -5,6 +5,37 @@ local T = MiniTest.new_set()
 
 T["validate"] = MiniTest.new_set()
 
+T["validate"]["sharing a delegated process requires a per-Agent opt-in"] = function()
+  local agents = {
+    plain = { command = "agent", provider = "test-service" },
+    separate = { command = "agent", provider = "test-service", share_delegated_process = false },
+    shared = { command = "agent", provider = "test-service", share_delegated_process = true },
+  }
+  local Schema = require("louiselm.schema")
+  MiniTest.expect.equality(Schema.validate(require("louiselm.config").schema, { agents = agents }), {})
+  local definitions, errors = Config.normalize(agents)
+  MiniTest.expect.equality(errors, {})
+  assert(definitions)
+  MiniTest.expect.equality(definitions.plain.share_delegated_process, nil)
+  MiniTest.expect.equality(definitions.separate.share_delegated_process, false)
+  MiniTest.expect.equality(definitions.shared.share_delegated_process, true)
+  MiniTest.expect.equality(agents.plain.share_delegated_process, nil)
+end
+
+T["validate"]["setup and headless Agent configuration reject non-boolean delegated process sharing"] = function()
+  local Schema = require("louiselm.schema")
+  local schema = require("louiselm.config").schema
+  for _, value in ipairs({ "false", 1, {} }) do
+    local agents = { worker = { command = "agent", provider = "test-service", share_delegated_process = value } }
+    local definitions, errors = Config.normalize(agents)
+    MiniTest.expect.equality(definitions, nil)
+    for _, issues in ipairs({ errors, Schema.validate(schema, { agents = agents }) }) do
+      MiniTest.expect.equality(issues[1].path, "agents.worker.share_delegated_process")
+      MiniTest.expect.equality(issues[1].type, "wrong_type")
+    end
+  end
+end
+
 T["validate"]["MCP selection distinguishes inheritance from explicit empty overrides"] = function()
   local chosen = { "docs" }
   local definitions, errors = Config.normalize({

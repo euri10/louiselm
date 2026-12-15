@@ -153,10 +153,11 @@ To close a group, pass its local IDs (Tab completes attached Sessions):
 ```
 
 Explicit IDs always produce one confirmation listing the selected Sessions.
-Active Sessions and queued prompts are flagged. Closing stops their Agent
-processes and discards their chat buffers and drafts; resuming a saved
-conversation depends on the Agent's support. An unknown ID refuses the whole
-group. Duplicate IDs close once. Keep or Escape closes nothing.
+Active Sessions and queued prompts are flagged. Closing discards the selected
+chat buffers and drafts. Each dedicated Agent process stops on close. If
+`share_delegated_process` is enabled, a shared process stops when its last
+worker closes. Resuming a saved conversation depends on the Agent's support.
+An unknown ID refuses the whole group. Duplicate IDs close once. Keep or Escape closes nothing.
 
 With Snacks, add this entry to `picker.sources.select.kinds` in your Snacks
 configuration. Tab marks a row and advances; Ctrl-d closes the marked group,

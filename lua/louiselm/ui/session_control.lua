@@ -805,6 +805,7 @@ end
 ---@param op louiselm.ui.SessionControlOperation
 local function start(self, op)
   local session, err = self.api:create_session(op.request.agent, {
+    delegated = true,
     cwd = op.request.cwd,
     name = op.request.name,
   }, function(ready, failure)
@@ -867,6 +868,7 @@ local function resume(self, op)
     end
   end
   local session, err = self.api:load_session(request.agent, request.acp_session_id, {
+    delegated = true,
     cwd = request.cwd,
     resume_mode = request.resume_mode,
   }, function(ready, failure)

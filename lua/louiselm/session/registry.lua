@@ -220,6 +220,7 @@ local function valid_options(value)
   for key in pairs(value) do
     if
       key ~= "cwd"
+      and key ~= "delegated"
       and key ~= "env"
       and key ~= "name"
       and key ~= "on_event"
@@ -246,6 +247,7 @@ local function valid_options(value)
     end
   end
   return (value.cwd == nil or type(value.cwd) == "string")
+    and (value.delegated == nil or type(value.delegated) == "boolean")
     and (value.disable_mcp == nil or type(value.disable_mcp) == "boolean")
     and (value.name == nil or (type(value.name) == "string" and value.name ~= ""))
     and (
@@ -792,6 +794,14 @@ local function start_session(self, agent_name, options, ready_callback, load_id)
     end
   end
   local session_options = {
+    delegated = options.delegated == true
+      and (options.cwd == nil or Validation.discovery_cwd(options.cwd))
+      and options.broker_session_id == nil
+      and options.launch_request == nil
+      and options.selected_content == nil
+      and options.env == nil
+      and options.permission_policy == nil
+      and not options.disable_mcp,
     cwd = options.cwd,
     env = options.env,
     name = options.name,
@@ -815,9 +825,7 @@ local function start_session(self, agent_name, options, ready_callback, load_id)
   publish_session(session, true)
   local started, start_error = session:start()
   if not started then
-    self.sessions[id] = nil
-    table.remove(self.order)
-    publish_session(session, false)
+    self:remove_session(id)
     return nil, start_error
   end
   return session

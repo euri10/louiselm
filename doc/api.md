@@ -276,6 +276,7 @@ string|table
 
 - `broker_session_id: string?` -- Control broker Session ID supplied by the owning controller; absent for unmanaged Sessions.
 - `cwd: string?` -- Working directory for the ACP session.
+- `delegated: boolean?` -- Mark an ordinary worker eligible for the Agent's opt-in process sharing.
 - `disable_mcp: boolean?` -- Suppress LouiseLM-supplied MCP servers, for example during transcript replay. Does not control Agent-native configuration.
 - `env: table<string, string>?` -- Per-Session Agent process environment overrides.
 - `launch_request: (louiselm.acp.LaunchRequest)?` -- Launch through the installed supervisor instead of the configured command.
@@ -368,6 +369,7 @@ string|table
 - `set_config_option: fun(self: louiselm.session.Session, id: string, value: boolean|string, callback?: fun(options?: louiselm.session.ConfigOption[], error?: string)):(string|number)?, string?`
 - `set_config_option_phone: fun(self: louiselm.session.Session, id: string, value: boolean|string, gate?: table, callback: fun(options?: louiselm.session.ConfigOption[], error?: string)):(string|number)?, string?, boolean?` -- Submit a reviewed phone option through its one-use gate.
 - `set_name: fun(self: louiselm.session.Session, name: string):boolean, string?` -- Rename the session.
+- `shared_member: (louiselm.session.SharedMember)?` -- Internal registration for a delegated worker sharing its ACP connection.
 - `start: fun(self: louiselm.session.Session):boolean, string?`
 - `start_progress: integer` -- Progress observed while starting.
 - `start_timeout_ms: integer` -- Startup inactivity-check interval in milliseconds.
@@ -1505,6 +1507,7 @@ louiselm.permission.Lifetime:
 - `mcp_servers: string[]?` -- Ordered MCP catalog names; omission inherits global defaults and an empty list disables LouiseLM-supplied servers.
 - `options: table<string, unknown>?` -- Agent-specific options. `options._meta`, when present, is threaded
 - `provider: string|louiselm.agent.ProviderPrefixes|louiselm.agent.ProviderRoute[]` -- Explicit access/quota service, exact option routes, or literal option prefixes; required before prompting.
+- `share_delegated_process: boolean?` -- Allow compatible ordinary delegated workers to share a process when this Agent supports concurrent ACP Sessions and advertises session/close. Off by default.
 - `skills: (louiselm.agent.SkillConfig)?` -- Effective Agent Skills policy after normalization.
 - `transcript_layout: string?` -- Optional Provenance integration for locating this Agent's historical transcripts on disk; live chat transcripts need no configuration.
 - `upgrade: (string|string[])?` -- Upgrade executable and arguments, or nonblank manual update instructions. Displayed only, never executed by LouiseLM; only argv can join the combined upgrade command.

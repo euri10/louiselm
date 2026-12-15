@@ -715,6 +715,14 @@ agents.<name>.provider.prefixes
     matches are ambiguous even for the same service.
 
 ------------------------------------------------------------------------------
+                         *louiselm-config-agents-name-share-delegated-process*
+agents.<name>.share_delegated_process
+    Type: boolean
+    Description: Allow compatible ordinary delegated workers to share this
+    Agent's process. Enable only for Agents that support concurrent ACP
+    Sessions and advertise session/close. Off by default.
+
+------------------------------------------------------------------------------
 agents.<name>.skills                      *louiselm-config-agents-name-skills*
     Type: table
     Default: {}

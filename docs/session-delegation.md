@@ -127,6 +127,36 @@ for human follow-up. Later human turns do not reactivate that operation. If a
 different turn takes over a child, a delayed failure, cancellation or operation deadline
 leaves that turn alone and reports the child's current status.
 
+### Sharing a Codex process
+
+Each Session starts its own Agent process by default. To try sharing, add
+`share_delegated_process = true` to the existing `agents.codex` entry in
+`setup()`. The setting applies to new workers after setup. It does not merge
+running processes.
+
+Workers started or resumed through Session control can then use one
+`codex-acp` process and its native `codex app-server` for the same configured
+Agent and exact absolute working directory in one registry. Headless callers
+identify workers with `{ delegated = true }` in `create_session` or
+`load_session`. Open the coordinator through Chat to give it a dedicated
+process. Broker-managed and Contained Sessions, selected-content attempts,
+and calls with a per-Session environment or permission policy, disabled MCP
+or a relative working directory keep dedicated processes.
+
+Use this only for trusted workers with the same account and process settings.
+The Agent must support concurrent ACP Sessions. Startup fails if it does not
+advertise `session/close`. Conversations, permission decisions and cancellation
+are addressed separately. A process crash interrupts every worker sharing it.
+
+When a worker hands back its result, verify its latest turn, queue and pending
+decisions before closing it. For example, run
+`:LouiselmSessionClose session-3 session-4` and review the confirmation.
+Closing discards those views and drafts. LouiseLM waits for the Agent to
+acknowledge each individual close while siblings remain. If the Agent fails
+to confirm a close, LouiseLM reports the failure and stops adding workers
+to that process. The last close stops the process. Memory may stay allocated
+until then. A completed turn alone leaves the worker available for follow-up.
+
 ### Reading progress
 
 Read the operation receipt and the current child separately. The top-level

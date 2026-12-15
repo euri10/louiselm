@@ -36,6 +36,7 @@ local MCP = require("louiselm.mcp")
 ---Summarized display trades a small amount of extra streaming latency for a visible reasoning trace.
 ---@field skills? louiselm.agent.SkillConfig Effective Agent Skills policy after normalization.
 ---@field mcp_servers? string[] Ordered MCP catalog names; omission inherits global defaults and an empty list disables LouiseLM-supplied servers.
+---@field share_delegated_process? boolean Allow compatible ordinary delegated workers to share a process when this Agent supports concurrent ACP Sessions and advertises session/close. Off by default.
 ---@field version? louiselm.agent.CommandCheck Optional override for querying the installed version, when `command args... --version` is not the right invocation (e.g. a subcommand-based CLI).
 ---@field latest? louiselm.agent.CommandCheck Optional command that resolves the latest available version.
 ---@field upgrade? string[]|string Upgrade executable and arguments, or nonblank manual update instructions. Displayed only, never executed by LouiseLM; only argv can join the combined upgrade command.
@@ -63,6 +64,7 @@ local allowed_keys = {
   mcp_servers = true,
   options = true,
   provider = true,
+  share_delegated_process = true,
   skills = true,
   transcript_layout = true,
   upgrade = true,
@@ -462,6 +464,18 @@ function M.normalize(definitions, default_skills_policy)
         end
       end
 
+      local share_delegated_process = definition.share_delegated_process
+      if share_delegated_process ~= nil and type(share_delegated_process) ~= "boolean" then
+        add_error(
+          errors,
+          child_path(path, "share_delegated_process"),
+          "wrong_type",
+          "must be a boolean",
+          "boolean",
+          value_type(share_delegated_process)
+        )
+      end
+
       local auto
       if definition.auto ~= nil then
         local auto_path = child_path(path, "auto")
@@ -582,6 +596,7 @@ function M.normalize(definitions, default_skills_policy)
         options = options,
         capabilities = capabilities,
         mcp_servers = mcp_servers,
+        share_delegated_process = share_delegated_process,
         transcript_layout = transcript_layout,
         skills = { policy = effective_skill_policy },
         latest = latest,

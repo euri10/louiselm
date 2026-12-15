@@ -219,6 +219,289 @@ local function start_ready_session(api, processes, name, cwd, agent_capabilities
   return session, process
 end
 
+T["delegated processes"] = MiniTest.new_set()
+
+local function shared_api()
+  return assert(new_api({
+    agent = { provider = "test", command = "agent", share_delegated_process = true },
+    other = { provider = "test", command = "agent", share_delegated_process = true },
+  }))
+end
+
+local function initialize_shared(process)
+  respond(
+    process,
+    1,
+    { protocolVersion = 1, agentCapabilities = { sessionCapabilities = { close = nvim.empty_dict() } } }
+  )
+end
+
+T["delegated processes"]["require explicit delegation, same owner, Agent, workspace and launch policy"] = function()
+  local processes = fake_processes()
+  local api = shared_api()
+  local worker = { delegated = true, cwd = "/one" }
+  local invalid = { delegated = "yes" }
+  assert(not api:create_session("agent", invalid))
+  assert(api:create_session("agent", worker))
+  assert(api:create_session("agent", worker))
+  MiniTest.expect.equality(#processes, 1)
+  assert(shared_api():create_session("agent", worker))
+  assert(api:create_session("other", worker))
+  for _, extra in ipairs({
+    { delegated = false },
+    { cwd = "/two" },
+    { cwd = "." },
+    { cwd = "." },
+    { env = { EXTRA = "1" } },
+    { disable_mcp = true },
+    { permission_policy = Permission.policy() },
+    { broker_session_id = "broker-one" },
+  }) do
+    assert(api:create_session("agent", nvim.tbl_extend("force", worker, extra)))
+  end
+  MiniTest.expect.equality(#processes, 11)
+end
+
+T["delegated processes"]["unsupported close fails every waiter before session creation"] = function()
+  local processes = fake_processes()
+  local api, errors = shared_api(), {}
+  for _ = 1, 2 do
+    assert(api:create_session("agent", { delegated = true }, function(_, err)
+      errors[#errors + 1] = err
+    end))
+  end
+  respond(processes[1], 1, { protocolVersion = 1, agentCapabilities = {} })
+  MiniTest.expect.equality(#errors, 2)
+  assert(errors[1]:find("session/close", 1, true))
+  MiniTest.expect.equality(#processes[1].writes, 1)
+  assert(processes[1].closed)
+end
+
+T["delegated processes"]["disposing during startup closes the late Session and fences acknowledgement"] = function()
+  local processes = fake_processes()
+  local api = shared_api()
+  local first = assert(api:create_session("agent", { delegated = true }))
+  local second = assert(api:create_session("agent", { delegated = true }))
+  local process = processes[1]
+  initialize_shared(process)
+  local completed = 0
+  assert(first:dispose(nil, function(ok, err)
+    assert(ok, err)
+    completed = completed + 1
+  end))
+  MiniTest.expect.equality(first:inspect().status, "disposing")
+  respond(process, 2, { sessionId = "late" })
+  respond(process, 3, { sessionId = "live" })
+  local close = assert(Protocol.decode(process.writes[4]:sub(1, -2)))
+  MiniTest.expect.equality(close.method, "session/close")
+  MiniTest.expect.equality(close.params.sessionId, "late")
+  MiniTest.expect.equality(first:inspect().status, "disposing")
+  respond(process, close.id, nvim.empty_dict())
+  assert(nvim.wait(1000, function()
+    return completed == 1
+  end))
+  MiniTest.expect.equality(first:inspect().status, "disposed")
+  MiniTest.expect.equality(second:inspect().status, "ready")
+  assert(not process.closed)
+  assert(second:dispose())
+  assert(process.closed)
+end
+
+local function worker_pair()
+  local processes = fake_processes()
+  local schedule, advance = fake_clock()
+  local api = shared_api()
+  local a = assert(api:create_session("agent", { delegated = true, schedule = schedule }))
+  local b = assert(api:create_session("agent", { delegated = true, schedule = schedule }))
+  initialize_shared(processes[1])
+  respond(processes[1], 2, { sessionId = "a" })
+  respond(processes[1], 3, { sessionId = "b" })
+  return api, processes, a, b, advance
+end
+
+T["delegated processes"]["reject duplicate loads without dropping a replacement created in the callback"] = function()
+  local api, _, a, b = worker_pair()
+  local replacement
+  local duplicate, err = api:load_session("agent", "a", { delegated = true }, function(_, failure)
+    assert(failure)
+    replacement = assert(api:create_session("agent"))
+  end)
+  assert(not duplicate and err)
+  MiniTest.expect.equality(api:list_sessions(), { a:inspect().id, b:inspect().id, replacement:inspect().id })
+end
+
+T["delegated processes"]["late and unknown requests never reach another Session"] = function()
+  local _, processes, a, b = worker_pair()
+  local process, requests = processes[1], 0
+  b:on(function(event)
+    if event.type == "permission_requested" or event.type == "chunk" then
+      requests = requests + 1
+    end
+  end)
+  assert(a:dispose())
+  for i, id in ipairs({ "a", "missing" }) do
+    notification(process, "session/update", { sessionId = id, update = { sessionUpdate = "agent_message_chunk" } })
+    permission_request(process, id, i + 10, {})
+    local response = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+    MiniTest.expect.equality(response.id, i + 10)
+    MiniTest.expect.equality(response.error.code, -32602)
+  end
+  MiniTest.expect.equality(requests, 0)
+  respond(process, 4, nvim.empty_dict())
+  MiniTest.expect.equality(b:inspect().status, "ready")
+end
+
+for _, response in ipairs({ "timeout", "error", "malformed" }) do
+  T["delegated processes"]["unconfirmed close retires the process for new work: " .. response] = function()
+    local api, processes, a, b, advance = worker_pair()
+    local process, result = processes[1], nil
+    assert(a:dispose(nil, function(ok, err)
+      result = { ok, err }
+    end))
+    if response == "timeout" then
+      advance(5000)
+    elseif response == "error" then
+      respond_error(process, 4, { code = -32000, message = "private content" })
+    else
+      respond(process, 4, { "invalid" })
+    end
+    assert(nvim.wait(1000, function()
+      return result ~= nil
+    end))
+    assert(result)
+    assert(not result[1] and result[2]:find("session/close", 1, true))
+    assert(not result[2]:find("private", 1, true))
+    local ok, err = a:dispose()
+    assert(not ok and err == result[2])
+    MiniTest.expect.equality(b:inspect().status, "ready")
+    assert(not process.closed)
+    assert(api:create_session("agent", { delegated = true }))
+    MiniTest.expect.equality(#processes, 2)
+    assert(b:dispose())
+    assert(process.closed)
+  end
+end
+
+T["delegated processes"]["a late startup reply after the deadline still closes its abandoned worker"] = function()
+  local processes = fake_processes()
+  local schedule, advance = fake_clock()
+  local api = shared_api()
+  local a = assert(api:create_session("agent", { delegated = true, schedule = schedule }))
+  local b = assert(api:create_session("agent", { delegated = true }))
+  local process = processes[1]
+  initialize_shared(process)
+  respond(process, 3, { sessionId = "b" })
+  assert(a:dispose())
+  advance(6000)
+  MiniTest.expect.equality(a:inspect().status, "disposing")
+  advance(20000)
+  MiniTest.expect.equality(a:inspect().status, "disposed")
+  respond(process, 2, { sessionId = "abandoned" })
+  local request = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+  MiniTest.expect.equality(request.method, "session/close")
+  MiniTest.expect.equality(request.params.sessionId, "abandoned")
+  MiniTest.expect.equality(b:inspect().status, "ready")
+end
+
+T["delegated processes"]["a local protocol error closes only the affected Session"] = function()
+  local _, processes, a, b = worker_pair()
+  local process = processes[1]
+  notification(process, "session/update", { sessionId = "a", update = {} })
+  MiniTest.expect.equality(a:inspect().status, "error")
+  local request = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+  MiniTest.expect.equality(request.method, "session/close")
+  MiniTest.expect.equality(request.params.sessionId, "a")
+  respond(process, request.id, nvim.empty_dict())
+  assert(a:dispose())
+  assert(not process.closed)
+  MiniTest.expect.equality(b:inspect().status, "ready")
+end
+
+T["delegated processes"]["registry disposal settles outstanding closes even when the Agent is silent"] = function()
+  local api, processes, a, b = worker_pair()
+  local delivered = 0
+  local function closed(ok, err)
+    assert(ok, err)
+    delivered = delivered + 1
+  end
+  assert(a:dispose(nil, closed))
+  assert(api:dispose(closed))
+  assert(nvim.wait(1000, function()
+    return delivered == 2
+  end))
+  MiniTest.expect.equality(a:inspect().status, "disposed")
+  MiniTest.expect.equality(b:inspect().status, "disposed")
+  assert(processes[1].closed)
+end
+
+T["delegated processes"]["close cancels only its own prompt and permissions and fences pending queue writes"] = function()
+  local _, processes, a, b = worker_pair()
+  local process = processes[1]
+  local completions = 0
+  assert(submit(a, "first", function()
+    completions = completions + 1
+  end))
+  permission_request(process, "a", 9, { "allow", "deny" })
+  permission_request(process, "a", 10, { "allow", "deny" })
+  assert(a:enqueue("waiting", function() end))
+  local result
+  assert(a:dispose(nil, function(ok, err)
+    result = { ok = ok, err = err }
+  end))
+  assert(a.queue and a.queue.stopped)
+  MiniTest.expect.equality(a:inspect().status, "disposing")
+  MiniTest.expect.equality(permission_outcomes(process), {
+    { id = 9, outcome = "cancelled" },
+    { id = 10, outcome = "cancelled" },
+  })
+  local cancel = assert(Protocol.decode(process.writes[5]:sub(1, -2)))
+  MiniTest.expect.equality(cancel.method, "session/cancel")
+  MiniTest.expect.equality(cancel.params.sessionId, "a")
+  local close = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+  MiniTest.expect.equality(close.method, "session/close")
+  respond(process, close.id, nvim.empty_dict())
+  respond(process, 4, { stopReason = "cancelled" })
+  assert(nvim.wait(6000, function()
+    return result ~= nil
+  end))
+  assert(result)
+  assert(result.ok, result.err)
+  MiniTest.expect.equality(completions, 0)
+  MiniTest.expect.equality(b:inspect().status, "ready")
+end
+
+T["delegated processes"]["a lost process fails its workers without forwarding unscoped stderr"] = function()
+  local api, processes, a, b = worker_pair()
+  local coordinator = start_ready_session(api, processes, "agent", "/one")
+  local errors = {}
+  for _, worker in ipairs({ a, b }) do
+    worker:on(function(event)
+      if event.type == "error" then
+        errors[#errors + 1] = event.data.message
+      end
+    end)
+  end
+  processes[1].options.stderr(nil, "private stderr")
+  processes[1].on_exit({ code = 1 })
+  MiniTest.expect.equality(errors, { "agent process exited with code 1", "agent process exited with code 1" })
+  MiniTest.expect.equality(coordinator:inspect().status, "ready")
+  assert(api:create_session("agent", { delegated = true }))
+  MiniTest.expect.equality(#processes, 3)
+end
+
+T["delegated processes"]["duplicate ACP identities stop the ambiguous connection"] = function()
+  local processes = fake_processes()
+  local api = shared_api()
+  local a = assert(api:create_session("agent", { delegated = true }))
+  local b = assert(api:create_session("agent", { delegated = true }))
+  initialize_shared(processes[1])
+  respond(processes[1], 2, { sessionId = "same" })
+  respond(processes[1], 3, { sessionId = "same" })
+  MiniTest.expect.equality(a:inspect().status, "error")
+  MiniTest.expect.equality(b:inspect().status, "error")
+  assert(processes[1].closed)
+end
+
 T["MCP"] = MiniTest.new_set()
 
 local function mcp_config()
@@ -312,7 +595,13 @@ end
 
 T["MCP"]["suppresses MCP for selected-content, explicit replay and contained Sessions"] = function()
   local processes = fake_processes()
-  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { mcp = mcp_config() }))
+  local api = assert(
+    new_api(
+      { agent = { provider = "test", command = "agent", share_delegated_process = true } },
+      nil,
+      { mcp = mcp_config() }
+    )
+  )
   local selected = { version = 1, max_tokens = 100, input_bytes = 1000, output_bytes = 1000, timeout_ms = 1000 }
   for _, options in ipairs({
     { disable_mcp = true },
@@ -338,6 +627,7 @@ T["MCP"]["suppresses MCP for selected-content, explicit replay and contained Ses
       },
     },
   }) do
+    options.delegated = true
     local session = assert(api:create_session("agent", options))
     local process = processes[#processes]
     respond(process, 1, {

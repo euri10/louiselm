@@ -1,4 +1,5 @@
 local Acp = require("louiselm.acp")
+local Shared = require("louiselm.session.shared_process")
 local Interactions = require("louiselm.acp.interactions")
 local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 local PhoneInteractionPayload = require("louiselm.phone_control.interaction_payload")
@@ -75,6 +76,7 @@ local nvim = vim
 ---@field description string Human-readable command description.
 
 ---@class louiselm.session.Options
+---@field delegated? boolean Mark an ordinary worker eligible for the Agent's opt-in process sharing.
 ---@field cwd? string Working directory for the ACP session.
 ---@field env? table<string, string> Per-Session Agent process environment overrides.
 ---@field name? string Explicit persistent display name; loading without one restores the saved name.
@@ -111,6 +113,7 @@ local nvim = vim
 ---@field transcript louiselm.session.Transcript Conversation owned for this Session's lifetime.
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
+---@field shared_member? louiselm.session.SharedMember Internal registration for a delegated worker sharing its ACP connection.
 ---@field attention_stop_verified fun(self: louiselm.session.Session): boolean Whether an unmanaged Session process has exited after Disposal.
 ---@field acp_session_id string? Agent-side session identifier.
 ---@field load_session_id string? Agent-side session identifier to load.
@@ -319,7 +322,7 @@ local function emit(self, event_type, data, respond)
   end
 end
 
-local function retire_permissions(self)
+local function retire_permissions(self, cancel)
   local outstanding = self.permission_queue
   local active = self.permission_active
   self.permission_queue = {}
@@ -332,6 +335,9 @@ local function retire_permissions(self)
   for _, entry in ipairs(outstanding) do
     if not entry.answered then
       entry.answered = true
+      if cancel then
+        entry.respond({ outcome = { outcome = "cancelled" } })
+      end
       request_ids[#request_ids + 1] = entry.data.request_id
     end
   end
@@ -464,9 +470,13 @@ local function fail(self, message, peer_response, safe_startup)
   if interaction_error ~= nil then
     message = message .. "; interaction cleanup failed" .. (private_startup and "" or ": " .. interaction_error)
   end
-  retire_permissions(self)
+  retire_permissions(self, self.shared_member ~= nil)
   local client = self.client
-  if client ~= nil then
+  if self.shared_member then
+    Shared.release(self.shared_member, function(err)
+      self.disposal_local_failure = self.disposal_local_failure or err
+    end)
+  elseif client ~= nil then
     local closed, close_error = client:close()
     if not closed then
       message = message
@@ -1002,33 +1012,6 @@ pump_permissions = function(self)
   end
 end
 
----Answer every outstanding permission request with the ACP cancelled outcome and tell
----consumers which requests they no longer own, so a decision UI can close itself.
----Write failures stay unreported: the caller cancels through the same transport and
----already surfaces its own write error.
----@param self louiselm.session.Session
-local function cancel_permissions(self)
-  local outstanding = self.permission_queue
-  local active = self.permission_active
-  self.permission_queue = {}
-  self.permission_active = nil
-  self.permission_event = nil
-  if active ~= nil then
-    table.insert(outstanding, 1, active)
-  end
-  local request_ids = {}
-  for _, entry in ipairs(outstanding) do
-    if not entry.answered then
-      entry.answered = true
-      entry.respond({ outcome = { outcome = "cancelled" } })
-      request_ids[#request_ids + 1] = entry.data.request_id
-    end
-  end
-  if #request_ids > 0 then
-    emit(self, "permission_cancelled", { request_ids = request_ids })
-  end
-end
-
 ---@param self louiselm.session.Session
 ---@param entry louiselm.session.InteractionEntry
 ---@param result louiselm.session.InteractionResponse
@@ -1177,7 +1160,7 @@ local function save_routing(self, callback)
     { mode = self.state.auto_mode, pair = self.state.manual_pair, recovery = self.state.routing_recovery }
   ---@cast preference louiselm.session.RoutingPreference -- Callers own a routing mode before saving it.
   self.owner.recording:save_routing_preference(self.state.agent, self.acp_session_id, preference, function(err)
-    if self.state.status == "disposed" or self.state.status == "error" then
+    if self.state.status == "disposed" or self.state.status == "disposing" or self.state.status == "error" then
       return
     end
     -- Observation-only saves report storage errors through recording_changed;
@@ -1447,6 +1430,14 @@ local function handle_initialized(self, result, rpc_error)
     fail_local(self, "ACP client disappeared during initialization")
     return
   end
+  local member = self.shared_member
+  if member then
+    local caps = client.agent_capabilities.sessionCapabilities
+    if type(caps) ~= "table" or type(caps.close) ~= "table" or nvim.islist(caps.close) then
+      fail_local(self, "Agent must advertise session/close for share_delegated_process")
+      return
+    end
+  end
   local prompt_capabilities = client.agent_capabilities.promptCapabilities
   for _, server in ipairs(self.mcp_servers) do
     local capabilities = client.agent_capabilities.mcpCapabilities
@@ -1571,6 +1562,9 @@ local function handle_initialized(self, result, rpc_error)
       end)
     end)
   end
+  if member then
+    on_session_ready = Shared.opening(member, on_session_ready)
+  end
   local meta = session_meta(self.definition)
   if self.options.resume_mode ~= nil then
     meta = nvim.deepcopy(meta or {})
@@ -1595,6 +1589,9 @@ local function handle_initialized(self, result, rpc_error)
     request_id, request_error = client:load_session(params, on_session_ready)
   end
   if request_id == nil then
+    if member then
+      member.opening = nil
+    end
     fail(self, "ACP session/" .. method .. " failed: " .. (request_error or "request could not be sent"))
   elseif #self.mcp_servers > 0 and self.state.status ~= "error" and self.state.status ~= "disposed" then
     self.state.mcp.status = "sent"
@@ -1757,7 +1754,7 @@ function Session:start()
     return false, identity_error
   end
   self.option_observer_id = observer_id
-  local client, connect_error = Acp.connect(self.definition, {
+  local options = {
     cwd = self.state.working_dir,
     env = self.options.env,
     launch_request = self.options.launch_request,
@@ -1782,18 +1779,28 @@ function Session:start()
     on_stderr = function(data)
       buffer_stderr(self, data)
     end,
-  })
-  if client == nil then
-    fail(self, connect_error or "could not connect to ACP agent")
-    return false, connect_error
-  end
-  self.client = client
-  local request_id, request_error = client:initialize(nil, function(result, rpc_error)
+  }
+  local function initialized(result, rpc_error)
     handle_initialized(self, result, rpc_error)
-  end)
-  if request_id == nil then
-    fail(self, request_error or "ACP initialize request could not be sent")
-    return false, request_error
+  end
+  if self.options.delegated and self.definition.share_delegated_process then
+    local started, err = Shared.start(self, options, initialized)
+    if not started then
+      fail(self, err or "could not start shared ACP process")
+      return false, err
+    end
+  else
+    local client, connect_error = Acp.connect(self.definition, options)
+    if client == nil then
+      fail(self, connect_error or "could not connect to ACP agent")
+      return false, connect_error
+    end
+    self.client = client
+    local request_id, request_error = client:initialize(nil, initialized)
+    if request_id == nil then
+      fail(self, request_error or "ACP initialize request could not be sent")
+      return false, request_error
+    end
   end
   local progress = self.start_progress
   local function check_startup()
@@ -2996,7 +3003,7 @@ local function cancel_turn(self)
     return false, message
   end
   record_observation(self, "cancel_requested", {})
-  cancel_permissions(self)
+  retire_permissions(self, true)
   local interaction_error = cancel_interactions(self)
   if interaction_error ~= nil then
     fail(self, interaction_error)
@@ -3362,8 +3369,8 @@ function Session:set_auto(enabled, callback)
 end
 
 ---Stop this Session and fence its saved queue before reporting completed Disposal.
----Sessions without a saved queue still dispose immediately. When supplied, the
----callback runs once on the main loop after completion or a durable-fence error.
+---Shared workers await session/close while siblings remain. When supplied, the
+---callback runs once on the main loop after completion or a shutdown error.
 ---A failed queue fence may offer an explicit local release that leaves saved
 ---queue disposition unconfirmed and never reports successful Disposal.
 ---@param self louiselm.session.Session
@@ -3373,12 +3380,13 @@ end
 ---@return string? error_message Invalid input or immediate process close error.
 function Session:dispose(reason, callback)
   if self.state.status == "disposed" then
+    local err = self.disposal_local_failure
     if callback ~= nil then
       nvim.schedule(function()
-        callback(true)
+        callback(err == nil, err)
       end)
     end
-    return true
+    return err == nil, err
   end
   if reason ~= nil and (type(reason) ~= "string" or reason == "" or reason:find("[%z\r\n]")) then
     return false, "disposal reason must be a non-empty single-line string without NUL"
@@ -3406,10 +3414,23 @@ function Session:dispose(reason, callback)
   settle_admission(self, "cancelled", "disposed")
   clear_session_failure(self)
   self.state.disposal_reason = reason
-  set_status(self, needs_fence and "disposing" or "disposed")
+  local member = self.shared_member
+  local cancel = member
+    and (
+      self.state.status == "prompting"
+      or self.state.status == "waiting_permission"
+      or self.state.status == "running"
+    )
+  set_status(self, (needs_fence or member) and "disposing" or "disposed")
+  if cancel and self.client then
+    local sent, err = self.client:cancel({ sessionId = self.acp_session_id })
+    if not sent then
+      self.disposal_local_failure = err or "could not cancel shared ACP Session"
+    end
+  end
   local interaction_error = cancel_interactions(self)
   self.permission_store:clear_session(self.state.id)
-  retire_permissions(self)
+  retire_permissions(self, member ~= nil)
   self.prompt_callback = nil
   if self.routing_read ~= nil then
     self.routing_read()
@@ -3421,7 +3442,7 @@ function Session:dispose(reason, callback)
   end
   local client = self.client
   local closed, close_error = true, nil
-  if client ~= nil then
+  if client ~= nil and not member then
     closed, close_error = client:close()
   end
   if not closed or interaction_error ~= nil then
@@ -3459,20 +3480,50 @@ function Session:dispose(reason, callback)
     set_status(self, "disposed")
     self.emitter:clear()
     self.owner:remove_session(self.state.id)
-    notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
+    if needs_fence then
+      notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
+    else
+      nvim.schedule(function()
+        notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
+      end)
+    end
   end
-  if needs_fence and queue ~= nil then
-    queue:dispose(finish)
-    return true
+  -- Freeze the queue immediately, even while awaiting a remote close.
+  local queue_error
+  local waiting = (needs_fence and 1 or 0) + (member and 1 or 0)
+  local function completed()
+    waiting = waiting - 1
+    if waiting == 0 then
+      if nvim.in_fast_event() then
+        nvim.schedule(function()
+          finish(queue_error)
+        end)
+      else
+        finish(queue_error)
+      end
+    end
   end
   if queue ~= nil then
-    queue:dispose()
+    if needs_fence then
+      queue:dispose(function(err)
+        queue_error = err
+        completed()
+      end)
+    else
+      queue:dispose()
+    end
   end
-  self.emitter:clear()
-  self.owner:remove_session(self.state.id)
-  nvim.schedule(function()
-    notify_callbacks(self.disposal_local_failure == nil, self.disposal_local_failure)
-  end)
+  if member then
+    Shared.release(member, function(err)
+      self.disposal_local_failure = self.disposal_local_failure or err
+      completed()
+    end)
+  elseif not needs_fence then
+    finish()
+  end
+  if needs_fence then
+    return true
+  end
   return self.disposal_local_failure == nil, self.disposal_local_failure
 end
 

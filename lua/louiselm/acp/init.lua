@@ -18,7 +18,8 @@ local nvim = vim
 ---@class louiselm.acp.Client
 ---@field transport louiselm.acp.Transport
 ---@field next_id integer
----@field pending table<string|number, fun(result: unknown, error?: louiselm.acp.JsonRpcError)|false>
+---@field pending table<string|number, { callback?: fun(result: unknown, error?: louiselm.acp.JsonRpcError), session_id?: string }>
+---@field forget_session fun(self: louiselm.acp.Client, session_id: string)
 ---@field initialized boolean
 ---@field agent_capabilities table<string, unknown> Capabilities reported during initialization.
 ---@field options louiselm.acp.ClientOptions
@@ -77,12 +78,13 @@ local function receive_message(client, message)
     return
   end
 
-  local callback = client.pending[message.id]
-  if callback == nil then
+  local pending = client.pending[message.id]
+  if pending == nil then
     return
   end
   client.pending[message.id] = nil
-  if callback == false then
+  local callback = pending.callback
+  if callback == nil then
     return
   end
   if message.error ~= nil then
@@ -143,7 +145,7 @@ function M.connect(definition, options)
   return client
 end
 
----Send a request and invoke its callback exactly once when the response arrives.
+---Send a request and invoke its callback once on response unless the Session was retired.
 ---@param self louiselm.acp.Client
 ---@param method string Method name.
 ---@param params? unknown Method parameters.
@@ -157,17 +159,27 @@ function Client:request(method, params, callback)
     return nil, request_error
   end
   self.next_id = id + 1
-  if callback ~= nil then
-    self.pending[id] = callback
-  else
-    self.pending[id] = false
-  end
+  self.pending[id] = {
+    callback = callback,
+    session_id = type(params) == "table" and params.sessionId or nil,
+  }
   local sent, send_error = self.transport:send(request)
   if not sent then
     self.pending[id] = nil
     return nil, send_error
   end
   return id
+end
+
+---Release pending callbacks for a retired Session on a still-live connection.
+---@param self louiselm.acp.Client
+---@param session_id string
+function Client:forget_session(session_id)
+  for id, pending in pairs(self.pending) do
+    if pending.session_id == session_id then
+      self.pending[id] = nil
+    end
+  end
 end
 
 ---Send a notification without waiting for a response.
