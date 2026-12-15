@@ -11,13 +11,14 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
-    process::{Child, Command, Stdio},
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use fs2::FileExt;
-use louiselm_capture::PairingRegistry;
+use louiselm_capture::{ActionEvidenceKind, DeviceCredential, PairingRegistry, TlsIdentity};
 use rustix::fs::{FlockOperation, fcntl_lock};
 
 #[path = "support/phone_evidence.rs"]
@@ -61,17 +62,17 @@ fn offline_receiver_lock_child() {
     peer.read_exact(&mut finish).unwrap();
 }
 
-fn assert_cutoff_unavailable(output: &std::process::Output) {
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.contains("revocation unconfirmed: admission cutoff is unavailable"),
-        "{error}"
+fn assert_cutoff_unavailable(output: &Output) {
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.as_slice(), b"");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "louiselm-capture: phone revocation unconfirmed: admission cutoff is unavailable"
     );
 }
 
 #[test]
-fn offline_forget_without_a_provable_cutoff_is_unconfirmed() {
+fn offline_forget_without_a_receiver_identity_is_unconfirmed() {
     let root = socket_fixture::root().unwrap();
     let state = root.path().join("state");
     let pairing = state.join("louiselm/capture/pairing");
@@ -154,121 +155,181 @@ fn unanswered_live_administration_is_bounded_and_unconfirmed() {
     drop(peer);
 }
 
-#[test]
-fn offline_forget_refuses_a_live_lock_within_a_bound() {
-    let root = socket_fixture::root().unwrap();
-    let state = root.path().join("state");
-    let pairing = state.join("louiselm/capture/pairing");
-    let registry = PairingRegistry::open(&pairing).unwrap();
-    let offer = registry
-        .issue("https://192.0.2.1:7391", &"a".repeat(64), 1_000, 5_000)
-        .unwrap();
-    let phone = registry.consume(&offer.token, "phone", 2_000).unwrap();
-    let held = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pairing.join("pairing.lock"))
-        .unwrap();
-    held.lock_exclusive().unwrap();
-    let mut revoke = Command::new(env!("CARGO_BIN_EXE_louiselm-capture"))
-        .env("LOUISELM_CAPTURE_DATA_DIR", root.path().join("data"))
-        .env("LOUISELM_CAPTURE_STATE_DIR", &state)
-        .env("LOUISELM_CAPTURE_CONFIG_DIR", &state)
-        .args(["revoke-device", &phone.device_id])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let exited = loop {
-        if revoke.try_wait().unwrap().is_some() {
-            break true;
+struct OfflinePhone {
+    root: tempfile::TempDir,
+    pairing: PathBuf,
+    cutoff: PathBuf,
+    phone: DeviceCredential,
+}
+
+impl OfflinePhone {
+    fn new() -> Self {
+        let root = socket_fixture::root().unwrap();
+        let capture = root.path().join("state/louiselm/capture");
+        let tls = capture.join("tls");
+        let pairing = capture.join("pairing");
+        let identity = TlsIdentity::load_or_create(&tls).unwrap();
+        let receiver = identity.public_key_sha256();
+        let registry = PairingRegistry::open(&pairing).unwrap();
+        let offer = registry
+            .issue("https://192.0.2.1:7391", receiver, 1_000, 5_000)
+            .unwrap();
+        let phone = registry.consume(&offer.token, "phone", 2_000).unwrap();
+        phone_evidence::initialize(
+            &capture.join("phone-control/action-evidence"),
+            &tls.join("phone-action-evidence.json"),
+            receiver,
+            ActionEvidenceKind::Archive,
+        );
+        phone_evidence::initialize_barrier(&tls, receiver);
+        phone_evidence::bind_barrier_to_archive(&tls);
+        Self {
+            root,
+            pairing,
+            cutoff: tls.join("phone-admission-cutoff.json"),
+            phone,
         }
-        if Instant::now() >= deadline {
-            revoke.kill().unwrap();
-            break false;
+    }
+
+    fn revoke(&self) -> Output {
+        let state = self.root.path().join("state");
+        let mut revoke = Command::new(env!("CARGO_BIN_EXE_louiselm-capture"))
+            .env("LOUISELM_CAPTURE_DATA_DIR", self.root.path().join("data"))
+            .env("LOUISELM_CAPTURE_STATE_DIR", &state)
+            .env("LOUISELM_CAPTURE_CONFIG_DIR", &state)
+            .args(["revoke-device", &self.phone.device_id])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while revoke.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                revoke.kill().unwrap();
+                revoke.wait().unwrap();
+                panic!("offline revoke did not finish within its bound");
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let output = revoke.wait_with_output().unwrap();
-    FileExt::unlock(&held).unwrap();
-    assert!(
-        exited,
-        "offline revoke hung while another process held the lock"
-    );
-    assert_cutoff_unavailable(&output);
-    assert_eq!(
-        registry.authenticate_device(&phone.credential).unwrap(),
-        Some(phone.device_id)
-    );
+        revoke.wait_with_output().unwrap()
+    }
+
+    fn authenticated_device(&self) -> Option<String> {
+        PairingRegistry::open(&self.pairing)
+            .unwrap()
+            .authenticate_device(&self.phone.credential)
+            .unwrap()
+    }
+
+    fn assert_revoke_succeeds(&self) {
+        let output = self.revoke();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            self.phone.device_id
+        );
+        assert_eq!(self.authenticated_device(), None);
+    }
+
+    fn cutoff_entries(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(&self.cutoff)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
 }
 
 #[test]
-fn offline_forget_is_unconfirmed_after_lock_owner_death_with_a_duplicate_open() {
-    let root = socket_fixture::root().unwrap();
-    let state = root.path().join("state");
-    let pairing = state.join("louiselm/capture/pairing");
-    let registry = PairingRegistry::open(&pairing).unwrap();
-    let offer = registry
-        .issue("https://192.0.2.1:7391", &"a".repeat(64), 1_000, 5_000)
-        .unwrap();
-    let phone = registry.consume(&offer.token, "phone", 2_000).unwrap();
-    drop(registry);
+#[ignore = "requires a disposable network namespace"]
+fn offline_forget_without_a_provable_cutoff_is_unconfirmed() {
+    let fixture = OfflinePhone::new();
+    let saved = fixture.cutoff.with_extension("saved");
+    fs::rename(&fixture.cutoff, &saved).unwrap();
+    assert_cutoff_unavailable(&fixture.revoke());
+    assert!(!fixture.cutoff.try_exists().unwrap());
+    assert_eq!(
+        fixture.authenticated_device().as_ref(),
+        Some(&fixture.phone.device_id)
+    );
 
-    // The holder acquires both Linux lock types, so the same fixture covers the
-    // old flock and the proposed process-owned record lock. The coordinator's
-    // inherited descriptor stays open after the holder is killed and reaped.
+    // Restore the exact inode bound to the receiver.
+    fs::rename(saved, &fixture.cutoff).unwrap();
+    fixture.assert_revoke_succeeds();
+}
+
+#[test]
+#[ignore = "requires a disposable network namespace"]
+fn offline_forget_refuses_a_live_lock_within_a_bound() {
+    let fixture = OfflinePhone::new();
+    let held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fixture.pairing.join("pairing.lock"))
+        .unwrap();
+    fcntl_lock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let output = fixture.revoke();
+    fcntl_lock(&held, FlockOperation::NonBlockingUnlock).unwrap();
+    assert_cutoff_unavailable(&output);
+
+    // The CLI reports the same error for missing TLS or a missing barrier.
+    // Only the operation inside the cutoff leaves this device's Forget pending.
+    let pending = fixture.cutoff_entries();
+    assert_eq!(pending.len(), 2);
+    let intent = &pending[1]["body"];
+    assert_eq!(intent["type"], "pending");
+    assert_eq!(intent["kind"], "forget");
+    assert_eq!(intent["device_id"], fixture.phone.device_id);
+    let intent_id = intent["intent_id"].as_str().unwrap();
+    assert_eq!(
+        fixture.authenticated_device().as_ref(),
+        Some(&fixture.phone.device_id)
+    );
+
+    fixture.assert_revoke_succeeds();
+    let completed = fixture.cutoff_entries();
+    assert_eq!(completed.len(), 3);
+    assert_eq!(completed[..2], pending);
+    assert_eq!(completed[2]["body"]["type"], "complete");
+    assert_eq!(completed[2]["body"]["intent_id"], intent_id);
+}
+
+#[test]
+#[ignore = "requires a disposable network namespace"]
+fn offline_forget_succeeds_after_lock_owner_death_with_a_duplicate_open() {
+    let fixture = OfflinePhone::new();
+    // Death releases the process-owned record lock. The duplicate keeps
+    // flock alive, so a regression to flock would still block the CLI.
     let duplicate = OpenOptions::new()
         .read(true)
         .write(true)
-        .open(pairing.join("pairing.lock"))
+        .open(fixture.pairing.join("pairing.lock"))
         .unwrap();
-    let mut holder = Command::new("python3")
-        .args([
-            "-c",
-            "import fcntl, signal\nfcntl.flock(0, fcntl.LOCK_EX)\nfcntl.lockf(0, fcntl.LOCK_EX)\nsignal.alarm(30)\nprint('locked', flush=True)\nsignal.pause()",
-        ])
-        .stdin(Stdio::from(duplicate.try_clone().unwrap()))
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut holder = OwnedChild(
+        Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl, signal\nfcntl.flock(0, fcntl.LOCK_EX)\nfcntl.lockf(0, fcntl.LOCK_EX)\nsignal.alarm(30)\nprint('locked', flush=True)\nsignal.pause()",
+            ])
+            .stdin(Stdio::from(duplicate.try_clone().unwrap()))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     let mut ready = String::new();
-    BufReader::new(holder.stdout.take().unwrap())
+    BufReader::new(holder.0.stdout.take().unwrap())
         .read_line(&mut ready)
         .unwrap();
     assert_eq!(ready, "locked\n");
-    holder.kill().unwrap();
-    holder.wait().unwrap();
+    holder.0.kill().unwrap();
+    holder.0.wait().unwrap();
 
-    let mut revoke = Command::new(env!("CARGO_BIN_EXE_louiselm-capture"))
-        .env("LOUISELM_CAPTURE_DATA_DIR", root.path().join("data"))
-        .env("LOUISELM_CAPTURE_STATE_DIR", &state)
-        .env("LOUISELM_CAPTURE_CONFIG_DIR", &state)
-        .args(["revoke-device", &phone.device_id])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let exited = loop {
-        if revoke.try_wait().unwrap().is_some() {
-            break true;
-        }
-        if Instant::now() >= deadline {
-            revoke.kill().unwrap();
-            break false;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let output = revoke.wait_with_output().unwrap();
-    assert!(exited, "offline revoke hung while the duplicate survived");
-    assert_cutoff_unavailable(&output);
-    drop(duplicate);
-    let registry = PairingRegistry::open(pairing).unwrap();
-    assert_eq!(
-        registry.authenticate_device(&phone.credential).unwrap(),
-        Some(phone.device_id)
-    );
+    fixture.assert_revoke_succeeds();
+    FileExt::unlock(&duplicate).unwrap();
 }
 
 #[test]
