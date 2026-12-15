@@ -280,8 +280,16 @@ choice still needs a stoppable turn and no pending replacement. An unknown
 previous result blocks affected sends, even after copying or removing the
 saved copy, clearing the box or typing new text. A stopped/error Session also
 reports that it is not live. **Check previous send** shows only the affected
-instruction’s retained text, a short status and a next step. If history cannot
-settle the result, the screen says **Check this Session on your computer.**
+instruction’s retained text, a short status and a next step. When the phone
+can isolate one missing record, **View send history** on the saved instruction
+opens the same read-only view. **Check previous send** stays beside the reason
+Send is unavailable, even with a long edit.
+
+Missing history tells you neither whether the instruction arrived nor whether
+the Session ended. The phone shows the last known Session state separately
+when it can match the exact Session. If a refresh fails after you’ve seen
+the result for one action, the view keeps that last result labelled. Check
+the original Session on your computer. Do not resend while the result is uncertain.
 Open **Details** for selected context and the exact action records, including
 the linked stop and next-instruction actions. Opening and refreshing history
 use read access.

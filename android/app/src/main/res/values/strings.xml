@@ -111,6 +111,13 @@
     <string name="phone_previous_send_no_text">Saved text is unavailable.</string>
     <string name="phone_previous_send_no_identity">The phone cannot identify this previous send.</string>
     <string name="phone_previous_send_history_unavailable">Send history unavailable.</string>
+    <string name="phone_submission_history">View send history</string>
+    <string name="phone_previous_send_last_result">Last known result\n%1$s</string>
+    <string name="phone_previous_send_check_original">Don’t resend. Check the original Session on your computer.</string>
+    <string name="phone_previous_send_no_record">Send history unavailable. Delivery unknown.</string>
+    <string name="phone_previous_send_live">Session was live when checked.</string>
+    <string name="phone_previous_send_ended">Session wasn’t live when checked.</string>
+    <string name="phone_previous_send_check">Don’t resend. Check this Session on your computer.</string>
     <string name="phone_previous_send_history_denied">Your read access does not cover this action.</string>
     <string name="phone_previous_send_stop_confirmed">Stop confirmed. Send unconfirmed.</string>
     <string name="phone_previous_send_manual">Check this Session on your computer.</string>

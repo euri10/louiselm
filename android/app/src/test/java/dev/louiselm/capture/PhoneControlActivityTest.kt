@@ -3782,7 +3782,7 @@ class PhoneControlActivityTest {
         assertFalse(send.isEnabled)
         assertFalse(send.createAccessibilityNodeInfo().isEnabled)
         assertSame(label, siblings[siblings.indexOf(send) - 1])
-        assertTrue(check.isShown && siblings.indexOf(check) < siblings.indexOf(send))
+        assertSame(check, siblings[siblings.indexOf(send) - 2])
         assertTrue(check.createAccessibilityNodeInfo().isClickable)
         assertEquals(reason, label.createAccessibilityNodeInfo().text.toString())
     }
@@ -3859,7 +3859,7 @@ class PhoneControlActivityTest {
         val collapsed = visibleLabels(root)
         assertWordBudget(collapsed, 24)
         assertEquals(listOf("Previous send", "Saved text is unavailable.", "Send history unavailable.",
-            "Check this Session on your computer.", "Details", "Sessions"), collapsed)
+            "Session wasn’t live when checked.", "Don’t resend. Check this Session on your computer.", "Details", "Sessions"), collapsed)
         assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
         openSendDetails(root)
         assertTrue(visibleLabels(root).any { it.contains(original.operationId) && it.contains("Send history unavailable.") })
@@ -3957,42 +3957,178 @@ class PhoneControlActivityTest {
         assertTrue(cipher.contentEquals(pendingCiphertext()))
     }
 
-    // T0-history-expanded: the phone retained a Stop and send attempt while
-    // exact history was unavailable and the original work remained live.
+    // Pixel louiselm-em4c9 #8125, #8132, #8137. Simulate a missing reply to
+    // retain action 10. The real transport path and viewport at answer time are unknown.
     @Test
+    @Config(sdk = [30, 34, 37], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     fun previousSendWithMissingHistoryShowsRetainedInstructionAndComputerStep() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
         val store = openBusyFixture()
         PhoneScreenFixture.loseReplacementReply = true
         val instruction = "reviewed while live"
         draftInput(R.string.phone_send_hint).setText(instruction)
         button(R.string.phone_draft_add_context).performClick()
         repeat(5) { drainBackground() }
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        val turn = requireNotNull(PhoneScreenFixture.stopTurnId)
+        val scroll = layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        fun bounds(view: View) = Rect().apply {
+            view.getDrawingRect(this)
+            scroll.offsetDescendantRectToMyCoords(view, this)
+        }
+        fun assertInViewport(view: View) {
+            val viewport = Rect(0, scroll.scrollY, scroll.width, scroll.scrollY + scroll.height)
+            assertTrue("${bounds(view)} outside $viewport", viewport.contains(bounds(view)))
+        }
+        // Bring Send just into view before review. No scrolling after submission.
+        val send = button(R.string.phone_send)
+        scroll.scrollTo(0, bounds(send).bottom - scroll.height)
+        assertInViewport(send)
         submitTextAction { chooseReplacement() }
         val original = store.pending().single()
-        val queue = PhoneScreenFixture.sessionQueue
+        assertEquals(10, original.action)
         val cipher = pendingCiphertext()
+        val drafts = durableDraftListing()
         val prompts = PhoneScreenFixture.prompts
         val exact = requireNotNull(PhoneScreenFixture.replacementText)
         assertTrue(exact.contains("private session text"))
         val before = PhoneScreenFixture.evidenceRequests.size
-
-        shownButtonText("Check previous send").performClick()
-        repeat(6) { drainBackground() }
         val root = activity.window.decorView
-        assertEquals(listOf("Previous send", instruction, "Send history unavailable.",
-            "Check this Session on your computer.", "Details", "Sessions"), visibleLabels(root))
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        assertBlockedPreviousSend()
+        val check = shownButtonText("View send history")
+        assertInViewport(shownText(exact))
+        assertInViewport(check)
+        val session = "Session was live when checked."
+        val step = "Don’t resend. Check this Session on your computer."
+        val card = submittedCard(exact)
+        assertEquals(listOf("Previous instruction", "Not sure if it was sent.", exact, "$session\n$step",
+            "View send history", "Copy to box", "Remove saved copy"), visibleLabels(card))
+        assertFalse(send.isEnabled)
+        fun assertFocusOrder(group: View, expected: List<View>) {
+            // The touch-mode focus search skips buttons. Include keyboard targets.
+            val focusable = ArrayList<View>()
+            group.addFocusables(focusable, View.FOCUS_FORWARD, View.FOCUSABLES_ALL)
+            assertEquals(expected, focusable.filter { it is TextView })
+        }
+        assertFocusOrder(card, listOf(shownText(exact), check, shownButtonText("Copy to box"),
+            shownButtonText("Remove saved copy")))
+
+        fun assertControl(button: Button) {
+            val node = button.createAccessibilityNodeInfo()
+            assertTrue(node.isEnabled && node.isClickable && node.isFocusable)
+            assertEquals(button.text.toString(), node.text.toString())
+            assertTrue(button.height >= 48 && button.width >= 48) // mdpi
+            assertInViewport(button)
+        }
+        assertControl(check)
+        check.performClick()
+        repeat(6) { drainBackground() }
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        val expected = listOf("Previous send", instruction, "Send history unavailable. Delivery unknown.",
+            session, step, "Details", "Sessions")
+        assertEquals(expected, visibleLabels(root))
+        assertWordBudget(expected - instruction, 24)
+        assertTrue(shownText("Previous send").createAccessibilityNodeInfo().isHeading)
+        for (label in expected) {
+            val view = shownText(label)
+            assertInViewport(view)
+            assertEquals(label, view.createAccessibilityNodeInfo().text.toString())
+        }
+        val details = shownButtonText("Details")
+        val sessions = shownButtonText("Sessions")
+        assertControl(details)
+        assertControl(sessions)
+        assertFocusOrder(scroll, expected.drop(1).map(::shownText))
         openSendDetails(root)
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
         val expanded = visibleLabels(root)
-        assertTrue(expanded.any { it.contains("Action 10") && it.contains(original.operationId) })
+        val row = "Stop request\nAction 10 · Send history unavailable.\nOperation: ${original.operationId}" +
+            "\nController: ${original.controllerId}\nSession: ${original.subjectId}"
+        assertEquals(row, expanded[expanded.indexOf("Details") + 1])
+        assertEquals(row, shownText(row).createAccessibilityNodeInfo().text.toString())
         assertTrue(exact in expanded)
+        val controls = views(root).filterIsInstance<Button>().filter { it.isShown }.toList()
+        assertEquals(listOf("Details", "Refresh history", "Sessions"), controls.map { it.text.toString() })
+        assertFocusOrder(scroll, expanded.drop(1).map(::shownText))
+        for (label in expanded.dropWhile { it != "Details" }) {
+            val view = shownText(label)
+            scroll.scrollTo(0, bounds(view).top)
+            if (view is Button) assertControl(view) else assertInViewport(view)
+            assertEquals(label, view.createAccessibilityNodeInfo().text.toString())
+        }
         assertEquals(listOf(original to true), PhoneScreenFixture.evidenceRequests.drop(before))
         assertEquals(0, PhoneScreenFixture.actionHistoryReads)
         assertEquals(listOf(original), store.pending())
         assertTrue(cipher.contentEquals(pendingCiphertext()))
+        assertEquals(drafts, durableDraftListing())
+        assertTrue(activity.reconciliation.reviewed.isEmpty())
         assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        assertEquals(turn, PhoneScreenFixture.stopTurnId)
         assertEquals(prompts, PhoneScreenFixture.prompts)
         assertEquals(1, PhoneScreenFixture.replacementCalls)
         assertEquals(0, PhoneScreenFixture.replacementDispatches)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.queueCalls)
+        assertEquals(0, PhoneScreenFixture.stopCalls)
+    }
+
+    @Test
+    fun previousSendCheckStaysBySendWithLongDraftAndMultipleMissingActions() {
+        val store = openBusyFixture()
+        PhoneScreenFixture.loseReplacementReply = true
+        draftInput(R.string.phone_send_hint).setText("first instruction")
+        repeat(5) { drainBackground() }
+        submitTextAction { chooseReplacement() }
+        val original = store.pending().single()
+        val next = "more work\n".repeat(80)
+        draftInput(R.string.phone_send_hint).setText(next)
+        repeat(5) { drainBackground() }
+        assertBlockedPreviousSend()
+        assertTrue(visibleText("View send history"))
+
+        store.reserve(PhoneControlRequest(original.grantId, original.grantRevision, original.periodId,
+            original.receiverIdentity, original.controllerId, original.subjectId,
+            phoneControlSendPayload("another instruction"), "55".repeat(16), 1, true, 3))
+        reconcileTextActions()
+        assertFalse(visibleText("View send history"))
+        assertBlockedPreviousSend()
+        val before = PhoneScreenFixture.evidenceRequests.size
+        shownButtonText("Check previous send").performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(store.pending().map { it to true }.toSet(), PhoneScreenFixture.evidenceRequests.drop(before).toSet())
+        assertTrue(next in durableEditorTexts())
+    }
+
+    @Test
+    fun previousSendMissingRefreshKeepsFocusedDispatchForAnotherSession() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        val store = openTextDraftSession(textDraftIntent())
+        val grant = PhoneScreenFixture.grant
+        val text = "same text in another Session"
+        val operation = "11".repeat(16)
+        store.reserve(PhoneControlRequest(grant.grantId, grant.revision, "77".repeat(16), grant.receiverIdentity,
+            "aa".repeat(16), "cc".repeat(16), phoneControlSendPayload(text), operation, 1, true, 3))
+        reconcileTextActions()
+        draftInput(R.string.phone_send_hint).setText(text)
+        repeat(5) { drainBackground() }
+        assertBlockedPreviousSend()
+        PhoneScreenFixture.evidenceStates[operation] = PhoneActionState.DISPATCHED
+        shownButtonText("Check previous send").performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(visibleText("Sent to Agent. Result not known yet."))
+        openSendDetails(activity.window.decorView)
+        PhoneScreenFixture.evidenceFailures[operation] = PhoneControlOutcome.UNAVAILABLE
+        shownButtonText("Refresh history").performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(visibleText("Send history unavailable."))
+        assertTrue(visibleText("Last known result\nSent to Agent. Result not known yet."))
+        assertFalse(visibleText("Session was live when checked."))
+        assertTrue(visibleLabels(activity.window.decorView).any { it.contains(operation) && it.contains("cc".repeat(16)) })
+        assertNull(activity.reconciliation.evidence[operation])
+        assertEquals(0, PhoneScreenFixture.sendCalls)
     }
 
     @Test
@@ -4035,6 +4171,15 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.sendCalls)
         assertTrue(bytes.contentEquals(pendingCiphertext()))
         assertFalse(PhoneScreenFixture.evidenceReadOnMain)
+
+        PhoneScreenFixture.evidenceFailures[operation] = PhoneControlOutcome.UNAVAILABLE
+        shownButtonText("Refresh history").performClick()
+        repeat(6) { drainBackground() }
+        assertTrue(visibleText("Send history unavailable."))
+        assertTrue(visibleText("Last known result\nNot sent. Earlier attempt cannot run."))
+        assertTrue(activity.reconciliation.reviewed.isEmpty())
+        assertEquals(PhoneActionState.UNKNOWN, activity.reconciliation.evidence[operation]?.state)
+        PhoneScreenFixture.evidenceFailures.clear()
 
         // Do not display a focused history reply queued before screen-off.
         shownButtonText("Refresh history").performClick()

@@ -20,6 +20,10 @@ private data class PreviousSend(
     val actions: List<PendingPhoneAction>,
     val copies: List<PhoneDraft>,
     val hasUntrackedText: Boolean,
+    val sessionStatus: Int?,
+    // A focused read can be newer than passive reconciliation. Keep only the
+    // displayed result for this single selection, never an acting decision.
+    var lastResult: Int? = null,
 )
 
 /** Owns paginated receiver action-history presentation for one Activity. */
@@ -104,6 +108,7 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         previousSend = PreviousSend(
             actions.sortedWith(compareBy(PendingPhoneAction::expectedRevision, PendingPhoneAction::action, PendingPhoneAction::operationId)),
             copies, hasUntrackedText,
+            if (hasUntrackedText) null else actions.singleOrNull()?.let(composer::previousSendSessionStatus),
         )
         previousSendDetails = null
         sessionSelection.clearSelection()
@@ -194,6 +199,8 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         val incomplete = focused.hasUntrackedText || page.records.size != focused.actions.size
         val status = when {
             focused.actions.isEmpty() -> R.string.phone_previous_send_no_identity
+            actions.size == 1 && page.unavailable.isNotEmpty() && focused.lastResult == null && !focused.hasUntrackedText &&
+                activity.reconciliation.evidence[actions.single().operationId] == null -> R.string.phone_previous_send_no_record
             page.unavailable.isNotEmpty() -> R.string.phone_previous_send_history_unavailable
             incomplete || send == null -> R.string.phone_send_unknown
             send.action == 10 && send.state == PhoneActionState.COMPLETED -> R.string.phone_previous_send_stop_confirmed
@@ -203,7 +210,17 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
             it.state in setOf(PhoneActionState.UNKNOWN, PhoneActionState.DETAILS_REMOVED, PhoneActionState.REJECTED)
         }
         addLine(panel, activity.getString(status))
-        addLine(panel, activity.getString(if (needsComputer) R.string.phone_previous_send_manual else R.string.phone_previous_send_refresh))
+        if (page.unavailable.isNotEmpty()) {
+            focused.lastResult?.let {
+                addLine(panel, activity.getString(R.string.phone_previous_send_last_result, activity.getString(it)))
+            }
+            focused.sessionStatus?.let { addLine(panel, activity.getString(it)) }
+            addLine(panel, activity.getString(if (focused.sessionStatus == null) R.string.phone_previous_send_check_original
+                else R.string.phone_previous_send_check))
+        } else {
+            if (!incomplete && actions.size == 1) focused.lastResult = status
+            addLine(panel, activity.getString(if (needsComputer) R.string.phone_previous_send_manual else R.string.phone_previous_send_refresh))
+        }
 
         val details = activity.addDetails(panel, expanded)
         previousSendDetails = details
