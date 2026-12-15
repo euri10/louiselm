@@ -236,7 +236,7 @@ T["shows a recorded result before clearing its exact Attention item"] = function
   MiniTest.expect.equality(#requests, 1)
 end
 
-T["dismisses one or all verified-stopped turns without selecting unknown items"] = function()
+local function dismissal_fixture(uncertain_count)
   local root = nvim.fn.tempname()
   assert(nvim.fn.mkdir(root, "p", 448) == 1)
   local capability_path = nvim.fs.joinpath(root, "operator-capability")
@@ -257,6 +257,12 @@ T["dismisses one or all verified-stopped turns without selecting unknown items"]
     item("stopped-three", "cccccccc-cccc-4ccc-8ccc-cccccccccccc", true),
     item("unknown", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", nil),
   }
+  if uncertain_count then
+    items = {}
+    for index = 1, uncertain_count do
+      items[index] = item("turn-" .. index, ("aaaaaaaa-aaaa-4aaa-8aaa-%012d"):format(index), true)
+    end
+  end
   local generation = 4
   local socket_path = nvim.fs.joinpath(root, "attention.sock")
   local listener = assert(nvim.uv.new_pipe(false))
@@ -267,11 +273,14 @@ T["dismisses one or all verified-stopped turns without selecting unknown items"]
     local stream = assert(nvim.uv.new_pipe(false))
     assert(listener:accept(stream))
     streams[#streams + 1] = stream
-    stream:write(nvim.json.encode({
-      type = "snapshot",
-      service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
-      snapshot = { generation = generation, items = items },
-    }) .. "\n")
+    local function snapshot()
+      stream:write(nvim.json.encode({
+        type = "snapshot",
+        service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
+        snapshot = { generation = generation, items = items },
+      }) .. "\n")
+    end
+    snapshot()
     local buffer = ""
     stream:read_start(function(read_error, data)
       if read_error ~= nil then
@@ -292,8 +301,21 @@ T["dismisses one or all verified-stopped turns without selecting unknown items"]
           end
           buffer = buffer:sub(#line + 2)
           local request = nvim.json.decode(line)
-          if request.type == "clear_stopped" then
+          if request.type == "snapshot" then
+            snapshot()
+          elseif request.type == "clear_stopped" then
             requests[#requests + 1] = request
+            if uncertain_count then
+              items[uncertain_count].stopped = nil
+              generation = generation + 1
+              stream:write(nvim.json.encode({
+                type = "mutation_error",
+                request_id = request.request_id,
+                message = "Attention changed",
+              }) .. "\n")
+              streams[1]:write(nvim.json.encode({ type = "attention_changed", generation = generation }) .. "\n")
+              return
+            end
             items = nvim.tbl_filter(function(current)
               for _, key in ipairs(request.keys) do
                 if key.source_operation_id == current.source_operation_id then
@@ -329,6 +351,13 @@ T["dismisses one or all verified-stopped turns without selecting unknown items"]
   assert(nvim.wait(1000, function()
     return view.snapshot ~= nil
   end))
+  return view, requests, function()
+    MiniTest.expect.equality(fixture_error, nil)
+  end
+end
+
+T["dismisses one or all verified-stopped turns without selecting unknown items"] = function()
+  local view, requests, check = dismissal_fixture()
   local mappings = {}
   for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(view.buffer, "n")) do
     mappings[mapping.lhs] = true
@@ -362,7 +391,22 @@ T["dismisses one or all verified-stopped turns without selecting unknown items"]
   MiniTest.expect.equality(#requests[2].keys, 2)
   MiniTest.expect.equality(#view.snapshot.items, 1)
   MiniTest.expect.equality(view.snapshot.items[1].subject_id, "unknown")
-  MiniTest.expect.equality(fixture_error, nil)
+  check()
+end
+
+for _, count in ipairs({ 4, 51 }) do
+  T["refreshes all " .. count .. " cards when one selected stop becomes unknown"] = function()
+    local view, requests, check = dismissal_fixture(count)
+    nvim.api.nvim_feedkeys("D", "mx!", false)
+    assert(nvim.wait(1000, function()
+      return view.snapshot.generation == 5 and not view.mutating
+    end))
+    MiniTest.expect.equality(#requests, 1)
+    MiniTest.expect.equality(#requests[1].keys, count)
+    MiniTest.expect.equality(#view.snapshot.items, count)
+    MiniTest.expect.equality(view.snapshot.items[count].stopped, nil)
+    check()
+  end
 end
 
 return T

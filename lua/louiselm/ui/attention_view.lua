@@ -270,41 +270,25 @@ local function dismiss_stopped(view, all)
         failed("Attention changed; review it and try again")
         return
       end
-      local next_key = 1
-      local function send_chunk()
-        local chunk = {}
-        for index = next_key, math.min(next_key + 49, #keys) do
-          chunk[#chunk + 1] = keys[index]
+      -- A later chunk could lose its stop proof after an earlier chunk committed.
+      local accepted = connection:clear_stopped(generation, keys, function(updated, mutation_error)
+        connection:dispose()
+        if not active() then
+          return
         end
-        local accepted = connection:clear_stopped(generation, chunk, function(updated, mutation_error)
-          if not active() then
-            connection:dispose()
-            return
-          end
-          if updated == nil or mutation_error ~= nil then
-            connection:dispose()
-            view.writer = nil
-            failed("Attention changed or a Session stop could not be verified; review it and try again")
-            return
-          end
-          generation = updated.generation
-          next_key = next_key + #chunk
-          render(view, updated)
-          if next_key <= #keys then
-            send_chunk()
-          else
-            connection:dispose()
-            view.writer = nil
-            view.mutating = false
-          end
-        end)
-        if not accepted then
-          connection:dispose()
-          view.writer = nil
-          failed("could not dismiss stopped Sessions")
+        view.writer = nil
+        if updated == nil or mutation_error ~= nil then
+          failed("Attention changed or a Session stop could not be verified; review it and try again")
+          return
         end
+        render(view, updated)
+        view.mutating = false
+      end)
+      if not accepted then
+        connection:dispose()
+        view.writer = nil
+        failed("could not dismiss stopped Sessions")
       end
-      send_chunk()
     end, {
       operator_capability = capability,
       on_error = function()

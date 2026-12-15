@@ -155,7 +155,9 @@ internal class PhoneAttentionNavigation(private val activity: PhoneControlActivi
         }, failure = { outcome ->
             activity.busy = false
             attentionDismiss = null
-            activity.showFailure(outcome)
+            // Return to the inbox's onResume refresh without reporting a dismissal or resending.
+            if (outcome == PhoneControlOutcome.STALE_SUBJECT) activity.finish()
+            else activity.showFailure(outcome)
         }) { _, _ ->
             if (!activity.foreground || authority.period !== current || attentionDismiss != dismissal) return@task
             attentionDismiss = null

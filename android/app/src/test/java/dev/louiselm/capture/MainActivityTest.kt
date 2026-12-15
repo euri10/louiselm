@@ -341,6 +341,38 @@ class MainActivityTest {
         shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
+    fun returningFromStaleBulkDismissalRefreshesAllFourCards() {
+        fun publish(generation: Long, stopped: Int) {
+            val items = JSONArray()
+            for (index in 1..4) {
+                items.put(JSONObject().put("subject_kind", "session").put("subject_id", "turn-$index")
+                    .put("kind", "turn_ready").put("reason", "Agent turn is ready")
+                    .put("source_operation_id", "11111111-2222-4333-8444-55555555555$index")
+                    .put("created_at_ms", 123).put("eligible", true).put("stopped", index <= stopped))
+            }
+            activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
+                .putString("payload", JSONObject().put("generation", generation).put("items", items).toString()).commit()
+        }
+        publish(42, 4)
+        button(R.string.attention_retry).performClick()
+        drainStatus()
+        button(R.string.attention_dismiss_all_stopped).performClick()
+        assertEquals(42L, shadowOf(activity).nextStartedActivity.getLongExtra(PhoneControlActivity.ATTENTION_GENERATION, -1))
+        controller.pause()
+        publish(43, 3)
+        controller.resume()
+        drainStatus()
+        val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+        assertEquals(3, labels.count { it == "Dismiss stopped" })
+        for (index in 1..4) assertTrue(labels.any { it.contains("turn-$index") })
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
     fun stoppedAttentionOffersSingleAndBulkActionsWithoutSelectingUnknownCards() {
         fun item(id: String, operation: String, stopped: Boolean) = JSONObject()
             .put("subject_kind", "session").put("subject_id", id).put("kind", "turn_ready")

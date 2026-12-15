@@ -509,7 +509,7 @@ Local Run observer snapshots include `load_session`: null until known, then the
 attached Agent's advertised capability. A true value does not guarantee that
 history is available or that cold recovery is lossless.
 
-The Attention store keeps only current unresolved typed conditions. `attention list`
+The Attention inbox shows current unresolved typed conditions. `attention list`
 prints its bounded snapshot; `attention status` prints generation, unresolved count,
 and fixed-kind counts. `status` includes the same summary and reports a sanitized
 storage error if Attention state cannot be read. The local `attention.sock` accepts
@@ -521,6 +521,20 @@ payloads. It is stored with the condition; subsequent events use the current nam
 Attention and receiver interfaces are revision 2; deploy the editor, receiver and
 Android app together. Stored items without a name remain valid. Paired devices can
 `GET /v1/attention` with their pairing credential; that route is read-only.
+
+Dismissing verified stopped Session turns removes the entire selection in one
+write. If a selected stop becomes uncertain, refresh and review the selection
+again. Capture keeps each dismissed Session ID and source operation UUID in
+`attention.json` indefinitely. Replaying that turn cannot recreate a card or
+trigger delivery. A new turn in the same Session remains eligible. Viewing a
+recorded result as seen does not record a dismissal.
+
+Existing stores load with no prior dismissal identities. Earlier clears cannot
+be reconstructed. Once a dismissal is saved, older Capture versions reject the
+new field. Use the updated editor and Capture together for atomic bulk dismissal.
+The Attention filesystem must support atomic rename exchange for dismissal.
+If the directory sync fails, Capture restores the previous state under the
+store lock before returning the error.
 
 All snapshot consumers reconcile local Run Park conditions against the durable
 Run store, including after editor or receiver restart. Successful resume, disposal, or

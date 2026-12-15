@@ -379,12 +379,81 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
         AttentionKind::PermissionRequired,
     );
-    for item in [&allowed, &allowed_two, &other, &unknown, &permission] {
-        store.upsert(item.clone()).unwrap();
-    }
     let records = attention_root.join("stopped");
     fs::create_dir(&records).unwrap();
     fs::set_permissions(&records, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut four = Vec::new();
+    for index in 1..=4 {
+        let id = uuid::Uuid::from_u128(index).to_string();
+        let item = draft("selection", &id, AttentionKind::TurnReady);
+        store.upsert(item.clone()).unwrap();
+        let path = records.join(format!("{id}.json"));
+        let proof = json!({"version":1,"key":{"subject_kind":"session","subject_id":"selection",
+            "kind":"turn_ready","source_operation_id":id},"agent":"codex","working_dir":project})
+        .to_string();
+        fs::write(&path, &proof).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        four.push((item, path, proof));
+    }
+    let selected = store.snapshot().unwrap();
+    assert_eq!(store.stopped_records(&selected).unwrap().len(), 4);
+    fs::write(&four[3].1, b"{}").unwrap();
+    // Loss between the generation read and scope selection must not shrink the signed bulk request.
+    assert!(store.stopped_records(&selected).is_none());
+    let request = signed_dismiss(&fixture, &grant, &period, selected.generation, 96, None);
+    let (_, refusal) = post(
+        app.clone(),
+        "/v1/phone-control/request",
+        &phone.credential,
+        &request.to_string(),
+    )
+    .await;
+    assert_eq!(refusal["code"], "stale_subject");
+    let refreshed = store.snapshot().unwrap();
+    assert_eq!(refreshed.items.len(), 4);
+    assert_eq!(
+        refreshed.items.iter().filter(|item| item.stopped).count(),
+        3
+    );
+    let request = signed_dismiss(
+        &fixture,
+        &grant,
+        &period,
+        refreshed.generation,
+        97,
+        Some(&four[3].0.source_operation_id),
+    );
+    let (_, refusal) = post(
+        app.clone(),
+        "/v1/phone-control/request",
+        &phone.credential,
+        &request.to_string(),
+    )
+    .await;
+    assert_eq!(refusal["code"], "out_of_scope");
+    assert_eq!(store.snapshot().unwrap(), refreshed);
+    fs::write(&four[3].1, &four[3].2).unwrap();
+    let restored = store.snapshot().unwrap();
+    assert_eq!(restored.items, selected.items);
+    let request = signed_dismiss(&fixture, &grant, &period, restored.generation, 98, None);
+    let (_, result) = post(
+        app.clone(),
+        "/v1/phone-control/request",
+        &phone.credential,
+        &request.to_string(),
+    )
+    .await;
+    assert_eq!(result["dismissed"], 4);
+    let reopened = AttentionStore::new(&attention_root, None).unwrap();
+    let empty = reopened.snapshot().unwrap();
+    assert_eq!(empty.items, [] as [crate::AttentionItem; 0]);
+    for (turn, _, _) in four {
+        assert_eq!(reopened.upsert(turn).unwrap(), empty);
+    }
+
+    for item in [&allowed, &allowed_two, &other, &unknown, &permission] {
+        store.upsert(item.clone()).unwrap();
+    }
     for (item, cwd) in [
         (&allowed, &project),
         (&allowed_two, &project),

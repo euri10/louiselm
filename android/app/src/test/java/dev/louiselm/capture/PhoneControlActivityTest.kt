@@ -156,6 +156,7 @@ private object PhoneScreenFixture {
     val runLiveReads = mutableListOf<Triple<String, Long, Boolean>>()
     val runSessionReads = mutableListOf<PhoneRunSessionTarget>()
     val savedReads = mutableListOf<Triple<String, String, PhoneSavedCursor?>>()
+    var dismissalFailure: PhoneControlOutcome? = null
     val attentionDismissals = mutableListOf<Pair<Long, String?>>()
     val attentionRecordedReads = mutableListOf<Long>()
     val attentionSeen = mutableListOf<Pair<Long, List<PhoneRecordedAttention>>>()
@@ -180,6 +181,7 @@ private object PhoneScreenFixture {
         preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
         runController = PhoneRunController.ABSENT; runLiveFailure = null; runLiveReads.clear(); runSessionReads.clear(); savedReads.clear()
         savedReadOnMain = false; savedFailure = null; savedState = null; attentionDismissals.clear()
+        dismissalFailure = null
         attentionRecordedReads.clear(); attentionSeen.clear()
         actionHistoryReads = 0; moreActionHistory = false; replacementCancellationHistory = false; actionHistoryCursors.clear()
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
@@ -224,6 +226,7 @@ class PhoneScreenClientFixture {
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionDismissed> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.attentionDismissals += generation to operationId
+        PhoneScreenFixture.dismissalFailure?.let { return PhoneControlResult.Failure(it) }
         return PhoneControlResult.Value(PhoneControlReply.AttentionDismissed("88".repeat(16), generation + 1, 1))
     }
     @Implementation(methodName = "status")
@@ -1420,6 +1423,22 @@ class PhoneControlActivityTest {
         openFixtureAccess(act = false)
         assertEquals(listOf(42L to operation), PhoneScreenFixture.attentionDismissals)
         assertTrue(activity.isFinishing)
+    }
+
+    @Test
+    fun staleBulkDismissalReturnsToTheInboxForRefreshWithoutRetryOrSuccess() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.dismissalFailure = PhoneControlOutcome.STALE_SUBJECT
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.ATTENTION, true)
+            .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "all")
+            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
+        controller.close()
+        create(intent)
+        openFixtureAccess(act = false)
+        assertEquals(listOf(42L to null), PhoneScreenFixture.attentionDismissals)
+        assertTrue(activity.isFinishing)
+        assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
     }
 
     @Test

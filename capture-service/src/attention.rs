@@ -286,8 +286,22 @@ struct PersistedAttention {
     schema_version: u8,
     generation: u64,
     items: Vec<AttentionItem>,
+    // Session and operation IDs alone identify a dismissed Session turn_ready.
+    // No expiry: an offline source can replay the turn after any delay.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    dismissed_turns: BTreeSet<(String, String)>,
     #[serde(default)]
     broker_projection: Option<projection::ProjectionCursor>,
+}
+
+impl PersistedAttention {
+    fn dismissed(&self, key: &AttentionKey) -> bool {
+        key.subject_kind == AttentionSubjectKind::Session
+            && key.kind == AttentionKind::TurnReady
+            && self
+                .dismissed_turns
+                .contains(&(key.subject_id.clone(), key.source_operation_id.clone()))
+    }
 }
 
 /// Filesystem-backed owner of unresolved Attention state.
@@ -320,6 +334,7 @@ impl AttentionStore {
                     schema_version: SCHEMA_VERSION,
                     generation: 0,
                     items: Vec::new(),
+                    dismissed_turns: BTreeSet::new(),
                     broker_projection: None,
                 };
                 store.persist(&state).map(|()| state)
@@ -360,7 +375,7 @@ impl AttentionStore {
 
     /// Add or update one condition; repeating identical data is a no-op.
     /// Local Park replays retain the unresolved condition's original creation time.
-    /// Late local Park updates for resolved Runs are also no-ops.
+    /// Late updates for resolved local Parks or dismissed Session turns are no-ops.
     ///
     /// # Errors
     ///
@@ -374,7 +389,8 @@ impl AttentionStore {
         }
         self.with_lock(|store| {
             let mut state = store.load()?;
-            if store.local_park_resolved(&draft.key())? {
+            let key = draft.key();
+            if state.dismissed(&key) || store.local_park_resolved(&key)? {
                 return Ok(snapshot(state));
             }
             let mut item = AttentionItem {
@@ -394,7 +410,6 @@ impl AttentionStore {
                 withdrawal: draft.withdrawal,
                 result_id: draft.result_id,
             };
-            let key = item.key();
             let changed = if let Some(current) =
                 state.items.iter_mut().find(|current| current.key() == key)
             {
@@ -425,6 +440,7 @@ impl AttentionStore {
     }
 
     /// Set delivery eligibility for one condition.
+    /// A delayed timer for a dismissed turn is a no-op.
     ///
     /// # Errors
     ///
@@ -437,6 +453,9 @@ impl AttentionStore {
         validate_key(key)?;
         self.with_lock(|store| {
             let mut state = store.load()?;
+            if state.dismissed(key) {
+                return Ok(snapshot(state));
+            }
             let item = state
                 .items
                 .iter_mut()
@@ -494,7 +513,7 @@ impl AttentionStore {
         self.clear_turns(expected_generation, keys, false, None, None)
     }
 
-    /// Dismiss exact Session turns only while their confirmed stop records remain valid.
+    /// Permanently dismiss exact Session turns only while their stop records remain valid.
     ///
     /// # Errors
     ///
@@ -508,17 +527,14 @@ impl AttentionStore {
         self.clear_turns(expected_generation, keys, true, None, None)
     }
 
-    pub(crate) fn stopped_records(
-        &self,
-    ) -> Result<(AttentionSnapshot, Vec<StopRecord>), AttentionError> {
-        let current = self.snapshot()?;
-        let records = current
+    pub(crate) fn stopped_records(&self, current: &AttentionSnapshot) -> Option<Vec<StopRecord>> {
+        // Never shrink a bulk selection if proof disappears during scope lookup.
+        current
             .items
             .iter()
             .filter(|item| item.stopped)
-            .filter_map(|item| self.stop_record(&item.key()))
-            .collect();
-        Ok((current, records))
+            .map(|item| self.stop_record(&item.key()))
+            .collect()
     }
 
     pub(crate) fn clear_scoped_stopped(
@@ -553,7 +569,12 @@ impl AttentionStore {
         expected_records: Option<&[StopRecord]>,
         evidence_unchanged: Option<&dyn Fn() -> bool>,
     ) -> Result<AttentionSnapshot, AttentionError> {
-        if keys.is_empty() || (expected_records.is_none() && keys.len() > 50) {
+        if require_stopped && keys.is_empty() {
+            return Err(AttentionError::Invalid(
+                "select at least one stopped turn".into(),
+            ));
+        }
+        if !require_stopped && !(1..=50).contains(&keys.len()) {
             return Err(AttentionError::Invalid(
                 "select between 1 and 50 turn_ready items".into(),
             ));
@@ -579,26 +600,22 @@ impl AttentionStore {
                     "Attention changed; refresh the displayed results".into(),
                 ));
             }
-            if keys
+            let current: BTreeMap<_, _> = state
+                .items
                 .iter()
-                .any(|key| !state.items.iter().any(|item| item.key() == *key))
-            {
-                return Err(AttentionError::Invalid(
-                    "displayed turn_ready item is unavailable".into(),
-                ));
-            }
-            if require_stopped
-                && keys.iter().any(|key| {
-                    !state
-                        .items
-                        .iter()
-                        .any(|item| item.key() == *key && item.stopped)
-                        || store.stop_record(key).is_none()
-                })
-            {
-                return Err(AttentionError::Invalid(
-                    "Session stop has not been verified".into(),
-                ));
+                .map(|item| (item.key(), item.stopped))
+                .collect();
+            for key in &selected {
+                let Some(stopped) = current.get(key) else {
+                    return Err(AttentionError::Invalid(
+                        "displayed turn_ready item is unavailable".into(),
+                    ));
+                };
+                if require_stopped && (!stopped || store.stop_record(key).is_none()) {
+                    return Err(AttentionError::Invalid(
+                        "Session stop has not been verified".into(),
+                    ));
+                }
             }
             if expected_records.is_some_and(|records| {
                 records
@@ -615,8 +632,15 @@ impl AttentionStore {
                 ));
             }
             state.items.retain(|item| !selected.contains(&item.key()));
+            if require_stopped {
+                state.dismissed_turns.extend(
+                    selected
+                        .into_iter()
+                        .map(|key| (key.subject_id, key.source_operation_id)),
+                );
+            }
             advance_generation(&mut state)?;
-            store.persist(&state)?;
+            store.write_state(&state, require_stopped)?;
             Ok(snapshot(state))
         })
     }
@@ -705,23 +729,53 @@ impl AttentionStore {
     }
 
     fn persist(&self, state: &PersistedAttention) -> Result<(), AttentionError> {
+        self.write_state(state, false)
+    }
+
+    fn write_state(
+        &self,
+        state: &PersistedAttention,
+        dismissal: bool,
+    ) -> Result<(), AttentionError> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+        // Acquire the directory sync handle before publishing any change.
+        let directory = File::open(&self.root)?;
         let temporary = self.root.join(format!(".attention-{}.tmp", Uuid::new_v4()));
+        let path = self.state_path();
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
         let result = (|| {
-            let file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temporary)?;
             set_private_permissions(&temporary, false)?;
             let mut writer = BufWriter::new(file);
             serde_json::to_writer_pretty(&mut writer, state)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
             writer.get_ref().sync_all()?;
-            fs::rename(&temporary, self.state_path())?;
-            File::open(&self.root)?.sync_all()?;
-            Ok(())
+            if dismissal {
+                // Keep the old image until the dismissal is durable. All readers
+                // take attention.lock, so none can observe a rolled-back clear.
+                renameat_with(CWD, &temporary, CWD, &path, RenameFlags::EXCHANGE)
+                    .map_err(io::Error::from)?;
+            } else {
+                fs::rename(&temporary, &path)?;
+            }
+            Ok::<_, AttentionError>(())
         })();
-        if temporary.exists() {
+        if result.is_ok()
+            && let Err(error) = directory.sync_all()
+        {
+            if dismissal {
+                // Leave the prior image at the temporary name if restoration itself fails.
+                fs::rename(&temporary, &path)?;
+                directory.sync_all()?;
+            }
+            return Err(error.into());
+        }
+        if dismissal || result.is_err() {
+            // Unpublished or superseded private images are never loaded.
             let _ = fs::remove_file(temporary);
         }
         result
@@ -744,8 +798,17 @@ fn validate_state(state: &PersistedAttention) -> Result<(), AttentionError> {
             "Attention schema version is unsupported".to_owned(),
         ));
     }
+    for (session, operation) in &state.dismissed_turns {
+        validate_subject_id(session)?;
+        validate_uuid(operation, "source_operation_id")?;
+    }
     for item in &state.items {
         validate_item(item)?;
+        if state.dismissed(&item.key()) {
+            return Err(AttentionError::Invalid(
+                "dismissed turn is still unresolved".into(),
+            ));
+        }
     }
     let mut sorted = state.items.clone();
     sort_items(&mut sorted);

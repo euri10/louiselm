@@ -128,9 +128,12 @@ impl AttentionStore {
                     "broker projection sequence has a gap".into(),
                 ));
             }
-            apply(&mut state.items, &projection.change);
-            sort_items(&mut state.items);
-            advance_generation(&mut state)?;
+            // Consume a delayed entry in order without waking observers or delivery.
+            if !matches!(&projection.change, ProjectionChange::Upsert { attention } if state.dismissed(&attention.key())) {
+                apply(&mut state.items, &projection.change);
+                sort_items(&mut state.items);
+                advance_generation(&mut state)?;
+            }
             state.broker_projection = Some(ProjectionCursor {
                 sequence: projection.sequence,
                 digest,

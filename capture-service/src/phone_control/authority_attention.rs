@@ -61,10 +61,13 @@ impl Authority {
             grant.require_action_group(request.action)?;
             let target = attention_dismiss_query(request).map_err(refusal)?;
             let store = attention.ok_or(Refusal::Unsupported)?;
-            let (snapshot, records) = store.stopped_records().map_err(|_| Refusal::Unavailable)?;
+            let snapshot = store.snapshot().map_err(|_| Refusal::Unavailable)?;
             if snapshot.generation != request.expected_revision {
                 return Err(Refusal::StaleSubject);
             }
+            let records = store
+                .stopped_records(&snapshot)
+                .ok_or(Refusal::StaleSubject)?;
             let mut selected = Vec::new();
             let mut matches = 0;
             for record in records {
