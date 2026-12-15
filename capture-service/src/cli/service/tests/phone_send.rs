@@ -298,20 +298,26 @@ fn wait_for_file(path: &Path, child: &mut Child, timeout: Duration) {
     }
 }
 
+#[track_caller]
 fn completed_owner_evidence(desktop: &Desktop, phone: &Phone, operation: &str) -> Value {
-    let owner = ActionEvidenceStore::open_bound(
-        desktop
-            .paths
-            .state
-            .join("louiselm/workflow/phone-action-owner"),
-        desktop.paths.tls().join("phone-action-owner.json"),
-        &phone.identity,
-        ActionEvidenceKind::Owner,
-    )
-    .unwrap();
+    let directory = desktop
+        .paths
+        .state
+        .join("louiselm/workflow/phone-action-owner");
+    let guard = desktop.paths.tls().join("phone-action-owner.json");
     let started = std::time::Instant::now();
     loop {
-        let record = owner.lookup(operation).unwrap();
+        // The journal writer needs both exclusive locks to report the next phase.
+        // Drop the store after each lookup, before waiting for that report.
+        let record = ActionEvidenceStore::open_bound(
+            &directory,
+            &guard,
+            &phone.identity,
+            ActionEvidenceKind::Owner,
+        )
+        .unwrap()
+        .lookup(operation)
+        .unwrap();
         if let ActionOutcome::Completed { evidence } = &record.outcome {
             let [
                 ActionOutcome::Accepted { evidence: accepted },
@@ -332,7 +338,8 @@ fn completed_owner_evidence(desktop: &Desktop, phone: &Phone, operation: &str) -
         }
         assert!(
             started.elapsed() < Duration::from_secs(30),
-            "owner completion not durable"
+            "owner completion not durable after {} recorded phases",
+            record.phases.len()
         );
         thread::sleep(Duration::from_millis(25));
     }
