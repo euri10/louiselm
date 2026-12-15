@@ -529,12 +529,22 @@ again. Capture keeps each dismissed Session ID and source operation UUID in
 trigger delivery. A new turn in the same Session remains eligible. Viewing a
 recorded result as seen does not record a dismissal.
 
-Existing stores load with no prior dismissal identities. Earlier clears cannot
-be reconstructed. Once a dismissal is saved, older Capture versions reject the
-new field. Use the updated editor and Capture together for atomic bulk dismissal.
-The Attention filesystem must support atomic rename exchange for dismissal.
-If the directory sync fails, Capture restores the previous state under the
-store lock before returning the error.
+The editor queues private `.pending` files even offline. Capture alone publishes
+permanent proofs under `stopped/`. It acknowledges a handoff after syncing the
+matching proof or confirming an exact prior dismissal. The dismissal write
+includes a SHA-256 digest of the verified record so a conflicting Agent or
+project stays unacknowledged. Capture retains unmatched evidence indefinitely.
+
+After commit, Capture rechecks the selected file under a private name before
+removing it. An interrupted cleanup resumes on the next store load. Cleanup
+failure leaves the dismissal in effect. Earlier key-only decisions still block
+replay but cannot authorize cleanup or acknowledge a handoff. Older Capture
+versions reject the new fields. Use matching editor and Capture builds together.
+
+The Attention filesystem must support hard links, directory sync, no-replace
+rename and atomic rename exchange. If the dismissal directory sync fails,
+Capture restores the previous state under the store lock before returning the
+error.
 
 All snapshot consumers reconcile local Run Park conditions against the durable
 Run store, including after editor or receiver restart. Successful resume, disposal, or

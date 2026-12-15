@@ -26,6 +26,28 @@ fn proof_path(root: &Path, key: &AttentionKey) -> std::path::PathBuf {
     root.join(format!("stopped/{}.json", key.source_operation_id))
 }
 
+fn insert_stopped(root: &Path, store: &AttentionStore, index: u128) -> AttentionKey {
+    let id = uuid::Uuid::from_u128(index).to_string();
+    let item = draft(&id);
+    let key = AttentionKey {
+        subject_id: item.subject_id.clone(),
+        subject_kind: item.subject_kind,
+        kind: item.kind,
+        source_operation_id: id,
+    };
+    store.upsert(item).unwrap();
+    let path = proof_path(root, &key);
+    fs::write(
+        &path,
+        json!({"version":1,"key":key,
+            "agent":"codex","working_dir":"/project"})
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    key
+}
+
 fn stopped_turns(root: &Path, count: u128) -> (AttentionStore, Vec<AttentionKey>) {
     let store = AttentionStore::new(root, None).unwrap();
     let records = root.join("stopped");
@@ -33,24 +55,7 @@ fn stopped_turns(root: &Path, count: u128) -> (AttentionStore, Vec<AttentionKey>
     fs::set_permissions(&records, fs::Permissions::from_mode(0o700)).unwrap();
     let mut keys = Vec::new();
     for index in 1..=count {
-        let id = uuid::Uuid::from_u128(index).to_string();
-        let item = draft(&id);
-        let key = AttentionKey {
-            subject_id: item.subject_id.clone(),
-            subject_kind: item.subject_kind,
-            kind: item.kind,
-            source_operation_id: id,
-        };
-        store.upsert(item).unwrap();
-        let path = proof_path(root, &key);
-        fs::write(
-            &path,
-            json!({"version":1,"key":key,
-            "agent":"codex","working_dir":"/project"})
-            .to_string(),
-        )
-        .unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        let key = insert_stopped(root, &store, index);
         keys.push(key);
     }
     assert!(
@@ -70,16 +75,19 @@ fn dismissed_turns_survive_restart_with_or_without_proof() {
         let root = tempfile::tempdir().unwrap();
         let (store, keys) = stopped_turns(root.path(), count);
         let generation = store.snapshot().unwrap().generation;
+        let stopped = root.path().join("stopped");
+        fs::set_permissions(&stopped, fs::Permissions::from_mode(0o500)).unwrap();
         let cleared = store.clear_stopped(generation, &keys).unwrap();
         assert_eq!(cleared.generation, generation + 1);
         assert_eq!(cleared.items, [] as [AttentionItem; 0]);
         drop(store);
         for remove_proof in [false, true] {
+            if remove_proof {
+                fs::set_permissions(&stopped, fs::Permissions::from_mode(0o700)).unwrap();
+            }
             for key in &keys {
-                if remove_proof {
-                    fs::remove_file(proof_path(root.path(), key)).unwrap();
-                }
                 let store = AttentionStore::new(root.path(), None).unwrap();
+                assert_eq!(proof_path(root.path(), key).exists(), !remove_proof);
                 let replay = draft(&key.source_operation_id);
                 assert_eq!(store.upsert(replay).unwrap(), cleared);
                 assert_eq!(store.set_eligible(key, true).unwrap(), cleared);
@@ -146,9 +154,16 @@ fn dismissed_projection_advances_only_the_cursor_and_never_resubmits_an_alert() 
     };
     let ready = store.set_eligible(&keys[0], true).unwrap();
     assert_eq!(deliver(&store, 3000), [ready.generation]);
+    let proof = proof_path(&path, &keys[0]);
+    let bytes = fs::read(&proof).unwrap();
     let cleared = store.clear_stopped(ready.generation, &keys).unwrap();
+    assert!(!proof.exists());
+    let pending = path.join(format!("{}.pending", keys[0].source_operation_id));
+    fs::write(&pending, bytes).unwrap();
+    fs::set_permissions(&pending, fs::Permissions::from_mode(0o600)).unwrap();
     drop(store);
     let store = AttentionStore::new(&path, None).unwrap();
+    assert!(!pending.exists() && !proof.exists());
     let replay = draft(&keys[0].source_operation_id);
     assert_eq!(store.upsert(replay.clone()).unwrap(), cleared);
     assert_eq!(store.set_eligible(&keys[0], true).unwrap(), cleared);
@@ -228,6 +243,12 @@ fn uncertain_turn_aborts_the_whole_dismissal() {
     assert!(
         matches!(store.clear_stopped(refreshed.generation, &keys[3..]), Err(AttentionError::Invalid(reason)) if reason == "Session stop has not been verified")
     );
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
+    assert!(
+        keys[..3]
+            .iter()
+            .all(|key| proof_path(root.path(), key).is_file())
+    );
     fs::write(path, proof).unwrap();
     assert_eq!(store.snapshot().unwrap().items, current.items);
 }
@@ -285,4 +306,53 @@ fn invalid_or_contradictory_dismissals_fail_closed() {
             matches!(store.snapshot(), Err(AttentionError::Invalid(message)) if message == reason)
         );
     }
+}
+
+#[test]
+fn consumed_stopped_proofs_do_not_accumulate_across_restarts() {
+    let root = tempfile::tempdir().unwrap();
+    stopped_turns(root.path(), 0);
+    let open = || AttentionStore::new(root.path(), None).unwrap();
+    for index in 1..=4 {
+        let store = open();
+        let key = insert_stopped(root.path(), &store, index);
+        let before = store.snapshot().unwrap();
+        assert_eq!(before.items.len(), 1);
+        assert!(before.items[0].stopped);
+        let cleared = store
+            .clear_stopped(before.generation, std::slice::from_ref(&key))
+            .unwrap();
+        assert_eq!(cleared.generation, before.generation + 1);
+        assert_eq!(cleared.items, [] as [AttentionItem; 0]);
+        let reopened = open();
+        assert_eq!(reopened.snapshot().unwrap(), cleared);
+        assert_eq!(
+            reopened.upsert(draft(&key.source_operation_id)).unwrap(),
+            cleared
+        );
+    }
+    let store = open();
+    assert_eq!(store.upsert(draft(FRESH)).unwrap().items.len(), 1);
+    assert_eq!(
+        store.snapshot().unwrap().items[0].source_operation_id,
+        FRESH
+    );
+    assert_eq!(
+        fs::read_dir(root.path().join("stopped")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn cleanup_without_a_dismissal_cannot_remove_a_proof() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, keys) = stopped_turns(root.path(), 1);
+    let path = root.path().join("attention.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["retiring_stops"] = json!({(keys[0].source_operation_id.clone()): vec![0u8;32]});
+    fs::write(&path, state.to_string()).unwrap();
+    assert!(
+        matches!(store.snapshot(), Err(AttentionError::Invalid(reason)) if reason == "missing stop dismissal")
+    );
+    assert!(proof_path(root.path(), &keys[0]).is_file());
 }

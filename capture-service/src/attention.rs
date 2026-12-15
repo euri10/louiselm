@@ -290,6 +290,12 @@ struct PersistedAttention {
     // No expiry: an offline source can replay the turn after any delay.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     dismissed_turns: BTreeSet<(String, String)>,
+    // A delayed handoff must also match the dismissed proof's Agent and project.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    dismissed_proofs: BTreeSet<String>,
+    // Only unfinished cleanup needs the identity of the verified file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retiring_stops: BTreeMap<String, [u8; 32]>,
     #[serde(default)]
     broker_projection: Option<projection::ProjectionCursor>,
 }
@@ -335,6 +341,8 @@ impl AttentionStore {
                     generation: 0,
                     items: Vec::new(),
                     dismissed_turns: BTreeSet::new(),
+                    dismissed_proofs: BTreeSet::new(),
+                    retiring_stops: BTreeMap::new(),
                     broker_projection: None,
                 };
                 store.persist(&state).map(|()| state)
@@ -611,10 +619,17 @@ impl AttentionStore {
                         "displayed turn_ready item is unavailable".into(),
                     ));
                 };
-                if require_stopped && (!stopped || store.stop_record(key).is_none()) {
-                    return Err(AttentionError::Invalid(
-                        "Session stop has not been verified".into(),
-                    ));
+                if require_stopped {
+                    let Some((record, identity)) = store.verified_stop(key).filter(|_| *stopped)
+                    else {
+                        return Err(AttentionError::Invalid(
+                            "Session stop has not been verified".into(),
+                        ));
+                    };
+                    state.dismissed_proofs.insert(record.digest());
+                    state
+                        .retiring_stops
+                        .insert(key.source_operation_id.clone(), identity);
                 }
             }
             if expected_records.is_some_and(|records| {
@@ -641,6 +656,9 @@ impl AttentionStore {
             }
             advance_generation(&mut state)?;
             store.write_state(&state, require_stopped)?;
+            if require_stopped {
+                store.retire_stops(&mut state);
+            }
             Ok(snapshot(state))
         })
     }
@@ -797,6 +815,24 @@ fn validate_state(state: &PersistedAttention) -> Result<(), AttentionError> {
         return Err(AttentionError::Invalid(
             "Attention schema version is unsupported".to_owned(),
         ));
+    }
+    if state.dismissed_proofs.len() > state.dismissed_turns.len()
+        || state.dismissed_proofs.iter().any(|digest| {
+            digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    {
+        return Err(AttentionError::Invalid(
+            "invalid dismissed proof digest".into(),
+        ));
+    }
+    for operation in state.retiring_stops.keys() {
+        validate_uuid(operation, "source_operation_id")?;
+        if !state.dismissed_turns.iter().any(|(_, id)| id == operation) {
+            return Err(AttentionError::Invalid("missing stop dismissal".into()));
+        }
     }
     for (session, operation) in &state.dismissed_turns {
         validate_subject_id(session)?;
