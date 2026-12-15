@@ -3,7 +3,7 @@ local MiniTest = require("mini.test")
 local nvim = vim
 local T = MiniTest.new_set()
 
-T["editor exit retains an unread turn and publishes proof after stopping its Session"] = function()
+local function exit_with_unread_turn(offline)
   local root = nvim.fn.tempname()
   local workflow = nvim.fs.joinpath(root, "louiselm", "workflow")
   assert(nvim.fn.mkdir(workflow, "p", 448) == 1)
@@ -54,6 +54,10 @@ T["editor exit retains an unread turn and publishes proof after stopping its Ses
             }) .. "\n")
           end
           if message.type == "upsert" then
+            if offline then
+              listener:close()
+              stream:close()
+            end
             assert(nvim.fn.writefile({ "upserted" }, ack) == 0)
           end
         end
@@ -131,11 +135,23 @@ vim.cmd('qa!')
     end
   end
   assert(upsert ~= nil)
-  local proof = nvim.fs.joinpath(workflow, "attention", "stopped", upsert.source_operation_id .. ".json")
+  local attention = nvim.fs.joinpath(workflow, "attention")
+  assert(nvim.uv.fs_lstat(nvim.fs.joinpath(attention, "stopped")) == nil, "editor wrote permanent proof")
+  local proof = nvim.fs.joinpath(attention, upsert.source_operation_id .. ".pending")
+  MiniTest.expect.equality(nvim.fn.getfperm(attention), "rwx------")
+  MiniTest.expect.equality(nvim.fn.getfperm(proof), "rw-------")
   local record = nvim.json.decode(table.concat(nvim.fn.readfile(proof), "\n"))
   MiniTest.expect.equality(record.key.subject_id, upsert.subject_id)
   MiniTest.expect.equality(record.key.source_operation_id, upsert.source_operation_id)
   MiniTest.expect.equality(fixture_error, nil)
+end
+
+T["editor exit retains an unread turn and queues proof after stopping its Session"] = function()
+  exit_with_unread_turn(false)
+end
+
+T["editor exit leaves a private handoff when Capture goes offline"] = function()
+  exit_with_unread_turn(true)
 end
 
 return T

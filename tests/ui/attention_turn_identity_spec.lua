@@ -150,7 +150,7 @@ T["editor exit retains unread turns and records only successful stops"] = functi
   local attention = assert(Attention.new({
     socket_path = socket_path,
     capability_path = capability_path,
-    stopped_root = nvim.fs.joinpath(root, "stopped"),
+    state_root = root,
     paste_dispatcher = paste,
     schedule = function() end,
   }))
@@ -195,7 +195,8 @@ T["editor exit retains unread turns and records only successful stops"] = functi
     end,
   }
   attention:begin_exit()
-  local proof_path = nvim.fs.joinpath(root, "stopped", upsert.source_operation_id .. ".json")
+  local directory = nvim.fs.joinpath(root, "louiselm", "workflow", "attention")
+  local proof_path = nvim.fs.joinpath(directory, upsert.source_operation_id .. ".pending")
   assert(not attention:end_exit({ { session = session } }, false))
   assert(nvim.uv.fs_lstat(proof_path) == nil)
   assert(not attention:end_exit({ { session = session } }, true))
@@ -205,6 +206,12 @@ T["editor exit retains unread turns and records only successful stops"] = functi
   assert(not attention:end_exit({ { session = session } }, true))
   assert(nvim.uv.fs_lstat(proof_path) == nil)
   process_exited = true
+  assert(nvim.fn.mkdir(directory, "p", 448) == 1)
+  assert(nvim.uv.fs_chmod(directory, 493))
+  local saved, err = attention:end_exit({ { session = session } }, true)
+  MiniTest.expect.equality({ saved, err }, { false, "Session stop directory is not private" })
+  assert(nvim.uv.fs_lstat(proof_path) == nil)
+  assert(nvim.uv.fs_chmod(directory, 448))
   assert(attention:end_exit({ { session = session } }, true))
   nvim.wait(20)
   local clears = 0
@@ -220,6 +227,10 @@ T["editor exit retains unread turns and records only successful stops"] = functi
   MiniTest.expect.equality(proof.key.source_operation_id, upsert.source_operation_id)
   MiniTest.expect.equality(proof.agent, state.agent)
   MiniTest.expect.equality(proof.working_dir, root)
+  state.agent = "replacement"
+  local replaced, failure = attention:end_exit({ { session = session } }, true)
+  assert(not replaced and failure and failure:match("EEXIST"))
+  MiniTest.expect.equality(nvim.json.decode(table.concat(nvim.fn.readfile(proof_path), "\n")), proof)
 end
 
 return T

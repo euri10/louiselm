@@ -10,7 +10,7 @@ local PrivateFile = require("louiselm.private_file")
 ---@class louiselm.ui.AttentionOptions
 ---@field socket_path? string Local Attention socket path.
 ---@field capability_path? string Operator capability path.
----@field stopped_root? string Private directory for confirmed exit records.
+---@field state_root? string State directory shared with Capture.
 ---@field schedule? fun(delay_ms: integer, callback: fun()) Testable scheduling boundary.
 ---@field now_ms? fun(): integer Testable epoch clock.
 ---@field on_error? fun(message: string) Operator-visible transport failure.
@@ -19,7 +19,7 @@ local PrivateFile = require("louiselm.private_file")
 ---@class louiselm.ui.Attention
 ---@field socket_path string
 ---@field capability_path string
----@field stopped_root string
+---@field state_root string
 ---@field exiting boolean
 ---@field schedule fun(delay_ms: integer, callback: fun())
 ---@field now_ms fun(): integer
@@ -309,12 +309,12 @@ function M.new(options)
   then
     return nil, "Attention requires a shared paste dispatcher"
   end
-  local root = capture_state_root()
+  local root = options.state_root or capture_state_root()
   local workflow = nvim.fs.joinpath(root, "louiselm", "workflow")
   local attention = setmetatable({
     socket_path = options.socket_path or nvim.fs.joinpath(workflow, "attention.sock"),
     capability_path = options.capability_path or nvim.fs.joinpath(workflow, "operator-capability"),
-    stopped_root = options.stopped_root or nvim.fs.joinpath(workflow, "attention", "stopped"),
+    state_root = root,
     exiting = false,
     schedule = options.schedule or function(delay_ms, callback)
       nvim.defer_fn(callback, delay_ms)
@@ -616,7 +616,21 @@ function Attention:begin_exit()
   self.exiting = true
 end
 
----Publish proof only for exact turns whose Session has successfully stopped.
+local function sync_directory(path)
+  local fd, open_error = nvim.uv.fs_open(path, "r", 0)
+  if fd == nil then
+    return false, "could not open Session stop directory: " .. tostring(open_error)
+  end
+  local synced, sync_error = nvim.uv.fs_fsync(fd)
+  local closed, close_error = nvim.uv.fs_close(fd)
+  if not synced or not closed then
+    return false, "could not sync Session stop directory: " .. tostring(sync_error or close_error)
+  end
+  return true
+end
+
+---Queue verified exits even when Capture is offline. Only Capture acknowledges
+---a handoff by removing it after syncing its permanent copy.
 ---@param self louiselm.ui.Attention
 ---@param sessions table[] Exit verdicts captured before abandonment.
 ---@param stopped boolean Whether abandonment completed without an immediate error.
@@ -645,17 +659,41 @@ function Attention:end_exit(sessions, stopped)
       end
     end
   end
-  if #pending > 0 then
-    local verified = nvim.wait(1000, function()
-      for _, item in ipairs(pending) do
-        if not item.session:attention_stop_verified() then
-          return false
-        end
+  if #pending == 0 then
+    return true
+  end
+  local verified = nvim.wait(1000, function()
+    for _, item in ipairs(pending) do
+      if not item.session:attention_stop_verified() then
+        return false
       end
-      return true
-    end, 10)
-    if not verified then
-      return false, "Session process exit was not confirmed"
+    end
+    return true
+  end, 10)
+  if not verified then
+    return false, "Session process exit was not confirmed"
+  end
+  local plugin = nvim.fs.joinpath(self.state_root, "louiselm")
+  local workflow = nvim.fs.joinpath(plugin, "workflow")
+  local root = nvim.fs.joinpath(workflow, "attention")
+  local created, create_error = pcall(nvim.fn.mkdir, root, "p", 448)
+  if not created then
+    return false, "could not create Session stop directory: " .. tostring(create_error)
+  end
+  local directory = nvim.uv.fs_lstat(root)
+  if
+    not directory
+    or directory.type ~= "directory"
+    or directory.uid ~= nvim.uv.getuid()
+    or directory.mode % 64 ~= 0
+  then
+    return false, "Session stop directory is not private"
+  end
+  -- Offline exit may be the first writer of the whole workflow tree.
+  for _, parent in ipairs({ workflow, plugin, self.state_root }) do
+    local synced, sync_error = sync_directory(parent)
+    if not synced then
+      return false, sync_error
     end
   end
   for _, item in ipairs(pending) do
@@ -664,30 +702,15 @@ function Attention:end_exit(sessions, stopped)
     if cwd == nil or type(state.agent) ~= "string" or state.agent == "" or #state.agent > 256 then
       return false, "Session stop has no valid project or Agent identity"
     end
-    if nvim.fn.mkdir(self.stopped_root, "p", 448) == 0 and nvim.fn.isdirectory(self.stopped_root) ~= 1 then
-      return false, "could not create Session stop record directory"
-    end
-    local directory = nvim.uv.fs_lstat(self.stopped_root)
-    if directory == nil or directory.type ~= "directory" then
-      return false, "Session stop record directory is invalid"
-    end
-    local path = nvim.fs.joinpath(self.stopped_root, key.source_operation_id .. ".json")
-    if nvim.uv.fs_lstat(path) ~= nil then
-      return false, "Session stop record already exists"
-    end
+    local path = nvim.fs.joinpath(root, key.source_operation_id .. ".pending")
     local record = nvim.json.encode({ version = 1, key = key, agent = state.agent, working_dir = cwd })
-    local written, err = PrivateFile.write(nvim.uv, path, record, "Session stop record", "publish")
+    local written, err = PrivateFile.write(nvim.uv, path, record, "Session stop handoff", "create")
     if not written then
       return false, err
     end
-    local fd, open_error = nvim.uv.fs_open(self.stopped_root, "r", 0)
-    if fd == nil then
-      return false, "could not open Session stop record directory: " .. tostring(open_error)
-    end
-    local synced, sync_error = nvim.uv.fs_fsync(fd)
-    local closed, close_error = nvim.uv.fs_close(fd)
-    if not synced or not closed then
-      return false, "could not sync Session stop record directory: " .. tostring(sync_error or close_error)
+    local synced, sync_error = sync_directory(root)
+    if not synced then
+      return false, sync_error
     end
   end
   return true

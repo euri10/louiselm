@@ -6,7 +6,7 @@ local M = {}
 ---@param path string Destination path.
 ---@param content string Encoded file bytes.
 ---@param name string File description used in returned errors.
----@param rename_action "replace"|"publish" Caller-specific publication error wording.
+---@param rename_action "replace"|"publish"|"create" Use create for an immutable, exclusive destination.
 ---@return boolean written
 ---@return string? error_message Failed filesystem operation and its detail.
 function M.write(uv, path, content, name, rename_action)
@@ -31,6 +31,18 @@ function M.write(uv, path, content, name, rename_action)
   if not closed then
     uv.fs_unlink(temporary)
     return false, "could not close " .. name .. ": " .. tostring(close_error)
+  end
+  if rename_action == "create" then
+    -- A second publisher must never replace a file awaiting receipt.
+    local linked, link_error = uv.fs_link(temporary, path)
+    local removed, unlink_error = uv.fs_unlink(temporary)
+    if not linked then
+      return false, "could not create " .. name .. ": " .. tostring(link_error)
+    end
+    if not removed then
+      return false, "could not unlink temporary " .. name .. ": " .. tostring(unlink_error)
+    end
+    return true, nil
   end
   local renamed, rename_error = uv.fs_rename(temporary, path)
   if not renamed then
