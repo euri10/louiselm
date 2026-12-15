@@ -65,6 +65,30 @@ local function publish_ready()
     end
   end)
 end
+
+-- Leave a DELETE journal hot when the parent kills the editor's process group.
+-- Spill the changed queue page before signalling, without racing COMMIT.
+local function interrupt_write(path)
+  local output = ""
+  local writer = nvim.system({ "sqlite3", "-batch", "-bail", "-init", "/dev/null", path }, {
+    stdin = true,
+    stdout = function(err, data)
+      assert(err == nil, err)
+      output = output .. (data or "")
+      if output:find("spilled", 1, true) then
+        nvim.schedule(publish_ready)
+      end
+    end,
+  })
+  writer:write([[
+PRAGMA cache_size=1;
+BEGIN IMMEDIATE;
+UPDATE queues SET revision=revision+1, payload='uncommitted';
+INSERT INTO phone_outbox(payload) VALUES(hex(zeroblob(131072)));
+.print spilled
+]])
+end
+
 session:on(function(event)
   if
     replacement_phase == "drained"
@@ -123,9 +147,20 @@ session:on(function(event)
         end
         assert(session:stop(event.data.turn_id))
         return
-      elseif replacement_phase == "cancelling" then
+      elseif replacement_phase == "cancelling" or replacement_phase:match("^interrupt_") then
         session.client.cancel = function()
           return true
+        end
+      end
+      if replacement_phase:match("^interrupt_") then
+        local store = session.owner.queue_store
+        local save = store.save
+        store.save = function(owner, queue_id, revision, snapshot, callback)
+          if replacement_phase == "interrupt_" .. snapshot.state.revision then
+            interrupt_write(owner.path)
+          else
+            save(owner, queue_id, revision, snapshot, callback)
+          end
         end
       elseif replacement_phase == "admitting" then
         local store = session.owner.queue_store

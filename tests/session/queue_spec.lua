@@ -2148,6 +2148,52 @@ T["crash never replays reserved or possibly dispatched replacements"] = function
   end
 end
 
+local function interrupted_queue(revision)
+  local directory = nvim.fn.tempname() .. " #?%"
+  local acp_id = crash_editor(directory, false, false, "interrupt_" .. revision)
+  local database = directory .. "/queues/queues.sqlite3"
+  local probe = nvim
+    .system({ "sqlite3", "-readonly", "-init", "/dev/null", database, "SELECT revision FROM queues;" }, { text = true })
+    :wait()
+  assert(probe.code ~= 0 and probe.stderr:find("(8)", 1, true), "expected a hot rollback journal")
+  return directory, acp_id, database .. "-journal"
+end
+
+for revision = 3, 5 do
+  T["Resume rolls back interrupted queue revision " .. revision .. " without replay"] = function()
+    local directory, acp_id, journal = interrupted_queue(revision)
+    local _, restored = fixture(directory, acp_id)
+    local queue = restored:queue_inspect()
+    MiniTest.expect.equality({ queue.paused, queue.uncertain }, { true, true })
+    MiniTest.expect.equality({ restored:queue_continue(queue.revision, function() end) }, { false, queue.reason })
+    nvim.wait(50)
+    MiniTest.expect.equality(restored:inspect().current_turn, 0)
+    MiniTest.expect.equality({ queue.revision, #queue.entries, queue.reason }, {
+      revision - 1,
+      1,
+      "saved queue has unresolved turn outcomes",
+    })
+    MiniTest.expect.equality(queue.entries[1].prompt, "saved for review")
+    MiniTest.expect.equality(queue.replacement.entry.prompt, "saved replacement")
+    MiniTest.expect.equality(queue.entries[1].display_text, "saved for review")
+    MiniTest.expect.equality(queue.replacement.entry.display_text, "saved replacement")
+    MiniTest.expect.equality({ queue.replacement.status, queue.replacement.cancellation }, { "unsent", "unknown" })
+    MiniTest.expect.equality(nvim.uv.fs_lstat(journal), nil)
+  end
+end
+
+T["Resume refuses a nonprivate hot journal before rollback"] = function()
+  local directory, acp_id, journal = interrupted_queue(3)
+  assert(nvim.uv.fs_chmod(journal, 420))
+  local _, restored = fixture(directory, acp_id)
+  local queue = restored:queue_inspect()
+  MiniTest.expect.equality(queue.reason, "saved queue storage is unavailable or not private")
+  MiniTest.expect.equality({ queue.paused, queue.uncertain, #queue.entries }, { true, true, 0 })
+  MiniTest.expect.equality(restored:queue_continue(queue.revision, function() end), false)
+  MiniTest.expect.equality(restored:inspect().current_turn, 0)
+  assert(nvim.uv.fs_lstat(journal))
+end
+
 T["two desktop views keep private drafts when replacements compete"] = function()
   local api, session = fixture(nil, nil, "hold")
   local dispatched = {}

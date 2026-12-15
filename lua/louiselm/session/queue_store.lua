@@ -82,9 +82,10 @@ local function mkdir_private(path, callback)
 end
 
 local function private_store(self, create, callback)
+  local journal = false
   local function finish(ok)
     nvim.schedule(function()
-      callback(ok)
+      callback(ok, journal)
     end)
   end
   local function private_file(stat)
@@ -102,6 +103,9 @@ local function private_store(self, create, callback)
     end
     nvim.uv.fs_lstat(self.path .. suffixes[index], function(err, stat)
       if (err == nil and private_file(stat)) or has_code(err, "ENOENT") then
+        if suffixes[index] == "-journal" then
+          journal = err == nil
+        end
         sidecars(index + 1)
       else
         finish(false)
@@ -693,7 +697,7 @@ function Store:load(agent, acp_id, cwd, callback)
       end)
       return
     end
-    local function read_saved(decisions)
+    local function read_saved(decisions, journal)
       local reviewed = "'[]'"
       if decisions then
         -- A reviewed turn stays resolved even when its queue has since closed.
@@ -721,17 +725,18 @@ function Store:load(agent, acp_id, cwd, callback)
         .. " AS reviewed FROM queues WHERE "
         .. subject
         .. "; COMMIT;"
-      local started, process = pcall(nvim.system, {
-        "sqlite3",
-        "-readonly",
-        "-batch",
-        "-bail",
-        "-json",
-        "-nofollow",
-        "-init",
-        "/dev/null",
-        self.path,
-      }, { cwd = self.directory, env = {}, text = true, stdin = sql, timeout = 5000 }, function(result)
+      -- SQLite needs write access to roll back a hot journal. Never create
+      -- a missing database or interpret path bytes as URI parameters.
+      local command = { "sqlite3", "-batch", "-bail", "-json", "-nofollow", "-init", "/dev/null" }
+      if journal then
+        local path = self.path:gsub("[%%?#]", { ["%"] = "%25", ["?"] = "%3F", ["#"] = "%23" })
+        command[#command + 1] = "file:" .. path .. "?mode=rw"
+      else
+        command[#command + 1] = "-readonly"
+        command[#command + 1] = self.path
+      end
+      local options = { cwd = self.directory, env = {}, text = true, stdin = sql, timeout = 5000 }
+      local started, process = pcall(nvim.system, command, options, function(result)
         nvim.schedule(function()
           if result.code ~= 0 then
             callback(nil, "saved queue storage could not be read")
@@ -745,7 +750,7 @@ function Store:load(agent, acp_id, cwd, callback)
           -- The decision table is created on the first operator choice.
           -- If present, read both queues and decisions in one snapshot.
           if not decisions and rows[1] and rows[1].has_decisions == 1 then
-            read_saved(true)
+            read_saved(true, false)
             return
           end
           local records, reviewed_ids = {}, {}
@@ -792,12 +797,12 @@ function Store:load(agent, acp_id, cwd, callback)
         callback(nil, "saved queue storage is unavailable")
       end
     end
-    private_store(self, false, function(private)
+    private_store(self, false, function(private, journal)
       if not private then
         callback(nil, "saved queue storage is unavailable or not private")
         return
       end
-      read_saved(false)
+      read_saved(false, journal)
     end)
   end)
 end
