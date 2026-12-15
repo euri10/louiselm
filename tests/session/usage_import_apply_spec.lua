@@ -177,9 +177,46 @@ T["confirmed preview is atomic, idempotent and visible to shared readers"] = fun
   eq(summaries[1].turns, 1)
 end
 
+-- Rendezvous at COMMIT and BEGIN IMMEDIATE. Only the commit competes with the
+-- second writer's busy timeout, even if preparing the first batch stalls.
+local function bound_overlap(store)
+  assert(nvim.fn.mkdir(store.directory, "p", 448) == 1)
+  eq(nvim.system({ "mkfifo", store.directory .. "/commit_gate" }):wait().code, 0)
+  local wrapper = store.directory .. "/sqlite3"
+  -- The first CLI sends a dot command through the FIFO. Only the second CLI
+  -- can consume it and write the marker. Keep both transaction bodies intact.
+  local script = [[#!/bin/sh
+set -eu
+PATH=${PATH#*:}
+if [ "$PWD/sqlite3" != "$0" ]; then exec sqlite3 "$@"; fi
+if mkdir first 2>/dev/null; then
+  sed '/^COMMIT;$/i\
+.once commit_gate\
+.print ".output overlapped"' > first.sql
+  exec sqlite3 "$@" < first.sql
+else
+  sed '/^BEGIN IMMEDIATE;$/i\
+.read commit_gate\
+.print ready' > second.sql
+  exec sqlite3 "$@" < second.sql
+fi]]
+  assert(nvim.fn.writefile(nvim.split(script, "\n"), wrapper) == 0)
+  assert(nvim.fn.setfperm(wrapper, "rwx------") == 1)
+  local path = nvim.env.PATH
+  MiniTest.finally(function()
+    nvim.env.PATH = path
+  end)
+  nvim.env.PATH = store.directory .. ":" .. path
+  return function()
+    nvim.env.PATH = path
+    eq(nvim.fn.readfile(store.directory .. "/overlapped"), { "ready" })
+  end
+end
+
 T["concurrent retries serialize to one batch"] = function()
   local selection, store = setup()
   local confirmation = declaration(assert(preview(selection)))
+  local check_overlap = bound_overlap(store)
   local reports, failures = {}, {}
   for index = 1, 2 do
     Import.apply(store, selection, confirmation, function(report, err)
@@ -191,7 +228,10 @@ T["concurrent retries serialize to one batch"] = function()
     return failures[1] ~= nil and failures[2] ~= nil
   end, 10))
   eq(failures, { false, false })
+  check_overlap()
   eq(reports[1].batch_id, reports[2].batch_id)
+  eq(sql(store, "SELECT id FROM import_batches"), { { id = reports[1].batch_id } })
+  eq(math.max(reports[1].counts.admitted, reports[2].counts.admitted), 2)
   eq(reports[1].counts.admitted + reports[2].counts.admitted, 2)
   eq(reports[1].counts.existing + reports[2].counts.existing, 2)
   eq(assert(query(store, {})).summary.turns, 2)
