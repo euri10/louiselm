@@ -252,35 +252,36 @@ class PhoneSendUpgradeEndToEndTest {
             }
             assertEquals(text, submitted.text)
             val reference = PhoneSubmittedDraft(drafts.id(submitted.source), requireNotNull(drafts.revision(submitted, key)))
-            send.performClick(); drain()
+            // Apply the Send receipt, leaving the first history read queued.
+            send.performClick()
+            (activity.networkExecutor as PausedExecutorService).runAll()
+            shadowOf(Looper.getMainLooper()).idle()
             val action = requireNotNull(submittedAction)
             assertEquals("the Send owns the exact reviewed draft revision", reference, action.draft)
-            val evidence = ReflectionHelpers.getField<Map<String, PhoneActionRecord>>(activity.reconciliation, "actionEvidence")[action.operationId]
-            val retired = pendingStore().pending().none { it.operationId == action.operationId }
-            if (retired) {
-                val client = ReflectionHelpers.getField<PhoneControlClient>(activity, "client")
-                val period = ReflectionHelpers.getField<PhoneControlPeriod>(activity.authority, "period")
-                val worker = Executors.newSingleThreadExecutor()
-                val history = try {
-                    worker.submit<PhoneControlResult<PhoneActionRecord>> {
-                        client.readActionHistory(period, action, SystemClock.elapsedRealtime()) { true }
-                    }.get(30, TimeUnit.SECONDS)
-                } finally {
-                    worker.shutdownNow()
-                }
-                assertEquals(PhoneActionState.COMPLETED, (history as PhoneControlResult.Value).value.state)
-            }
-            if (retired ||
-                evidence?.state == PhoneActionState.COMPLETED && evidence.completedEvidence.isNotEmpty()) {
-                assertEquals("completed draft is consumed", "", input.text.toString())
-                assertFalse(drafts.list(key).drafts.any { it.source == submitted.source })
-            } else {
-                assertEquals("unconfirmed Send retains its draft", text, input.text.toString())
-                assertTrue("unconfirmed Send remains editable", input.isEnabled)
-                assertEquals(submitted, drafts.list(key).drafts.single { it.source == submitted.source })
-            }
+            assertEquals(original + action, pendingStore().pending())
+            val accepted = activity.reconciliation.evidence.getValue(action.operationId)
+            assertEquals(PhoneActionState.ACCEPTED, accepted.state)
+            assertTrue(accepted.completedEvidence.isEmpty())
+
+            // The read-only card owns the submission. The editor is for the next instruction.
+            val retained = drafts.list(key)
+            assertTrue(retained.damaged.isEmpty())
+            assertFalse(retained.drafts.any { it.source == submitted.source })
+            val copy = submitted.copy(submitted = PhoneDraftSubmission(reference.revision, text))
+            assertEquals(mapOf(reference to copy), retained.submissions)
+            val card = button(activity, controls, R.string.phone_submission_put_back).parent as ViewGroup
+            val body = views(card).filterIsInstance<TextView>().single { it.isShown && it.text.toString() == text }
+            assertFalse(body is EditText)
+            assertTrue(hasText(activity, controls, R.string.phone_submission_accepted))
+            assertEquals("", input.text.toString())
+            assertTrue("the next instruction remains editable", input.isEnabled)
+            assertEquals(1, posted)
+
             val newerText = "A newer phone edit"
             input.setText(newerText); drain()
+            val newer = drafts.list(key).drafts.single { it.source == submitted.source }
+            assertEquals(newerText, newer.text)
+            val newerRevision = requireNotNull(drafts.revision(newer, key))
             for (attempt in 1..12) {
                 button(activity, controls, R.string.phone_refresh).performClick(); drain()
                 if (controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_agent_message, text) }) break
@@ -288,8 +289,18 @@ class PhoneSendUpgradeEndToEndTest {
             assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_user_message, text) })
             assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_agent_message, text) })
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11)); drain()
+            val completed = activity.reconciliation.evidence.getValue(action.operationId)
+            assertEquals(PhoneActionState.COMPLETED, completed.state)
+            assertEquals(accepted.acceptedEvidence, completed.acceptedEvidence)
+            assertTrue(completed.completedEvidence.isNotEmpty())
+            assertEquals(completed.completedEvidence, completed.evidence)
+            assertFalse(hasText(activity, controls, R.string.phone_submission_heading))
+            val settled = drafts.list(key)
+            assertTrue(settled.damaged.isEmpty())
+            assertTrue("completion consumes the submitted copy", settled.submissions.isEmpty())
             assertEquals("a newer edit survives reconciliation", newerText, input.text.toString())
-            assertEquals(newerText, drafts.list(key).drafts.single { it.source == submitted.source }.text)
+            assertEquals(newer, settled.drafts.single { it.source == submitted.source })
+            assertEquals(newerRevision, settled.revisions[reference.id])
             assertEquals("reconciliation must not resend", 1, posted)
         }
         assertEquals(1, posted)
