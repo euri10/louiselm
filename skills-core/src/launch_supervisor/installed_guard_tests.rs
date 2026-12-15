@@ -37,7 +37,7 @@ use openssl::{
 };
 use std::{
     io::{Read, Write},
-    net::{IpAddr, SocketAddr, TcpListener},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
 };
 
 const LIVE_OPENAI_KEY: &str = "/root/louiselm-live-openai.key";
@@ -251,13 +251,31 @@ fn serve_provider_upstream(listener: &TcpListener, acceptor: &SslAcceptor, stock
     }
 }
 
+// Linux resets unaccepted connections when the listener closes. Queue one
+// before teardown so another listener reusing the port cannot affect the probe.
+fn pending_connection(port: u16) -> TcpStream {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&address, Duration::from_secs(5)).unwrap()
+}
+
+fn assert_listener_released(pending: &mut TcpStream) {
+    pending
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(
+        pending.read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::ConnectionReset,
+        "dropping the upstream listener must reset its pending connection"
+    );
+}
+
 #[test]
 fn prepared_provider_listener_is_released_without_start() {
     let root = tempfile::tempdir().unwrap();
     let (port, start) = prepare_provider_upstream(root.path(), false);
+    let mut pending = pending_connection(port);
     drop(start);
-    TcpListener::bind(("127.0.0.1", port))
-        .expect("abandoning fixture setup must not retain its upstream listener");
+    assert_listener_released(&mut pending);
 }
 
 #[test]
@@ -265,13 +283,13 @@ fn started_provider_without_ready_releases_its_listener_on_cancel() {
     let root = tempfile::tempdir().unwrap();
     let (port, start) = prepare_provider_upstream(root.path(), false);
     let (ready, wait_ready) = mpsc::channel();
+    let mut pending = pending_connection(port);
     let worker = start(wait_ready);
     drop(ready);
     worker
         .join()
         .expect("cancelled setup must not expire an upstream request");
-    TcpListener::bind(("127.0.0.1", port))
-        .expect("cancelled setup must release the prepared upstream listener");
+    assert_listener_released(&mut pending);
 }
 
 pub(super) fn stock_response(first: bool) -> Vec<u8> {
