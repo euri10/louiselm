@@ -519,6 +519,17 @@ T["render"]["truncates an overlong title in the caption but keeps it whole in th
   MiniTest.expect.equality(markdown:find(long_title, 1, true) ~= nil, true)
 end
 
+T["render"]["displays NUL in full and compact captions without altering the payload"] = function()
+  local prefix = ("x"):rep(118)
+  local title = prefix .. string.char(0) .. "界tail"
+  local entries = { { kind = "tool_call", id = "tool-1", raw = { title = title, status = "completed" } } }
+  local caption = "<sub>**" .. prefix .. "␀界…** — completed</sub>"
+  local full = Transcript.render(entries, state())
+  MiniTest.expect.equality(full:find(caption, 1, true) ~= nil, true)
+  MiniTest.expect.equality(Transcript.render_compact(entries, state()):find(caption, 1, true) ~= nil, true)
+  MiniTest.expect.equality(entries[1].raw.title, title)
+end
+
 T["render"]["truncates on character boundaries, not bytes"] = function()
   local markdown = Transcript.render({
     {

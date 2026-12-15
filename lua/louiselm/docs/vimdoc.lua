@@ -459,7 +459,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "With Markdown highlighting enabled, tool rows start with four spaces so Markdown treats commands as literal code. Yanking a whole row includes those spaces. Tool rows show the first 100 characters of a long title followed by an ellipsis. Use :LouiselmInspectTool on a row to see the full payload. For a single completed tool, za also reveals the full title. Transcript exports retain full titles.",
+        "With Markdown highlighting enabled, tool rows start with four spaces so Markdown treats commands as literal code. Yanking a whole row includes those spaces. Tool rows show the first 100 characters of a long title followed by an ellipsis. Chat and transcript captions display embedded NUL bytes as ␀. Use :LouiselmInspectTool on a row to see the full payload. For a single completed tool, za also reveals the full title. Transcript exports retain full titles.",
         context
       )
       append_prose(

@@ -100,6 +100,26 @@ T["long standalone completed tool folds its full title"] = function()
   MiniTest.expect.equality(lines[7], "  " .. replacement)
 end
 
+T["replay displays NUL in tool previews and folds without changing the original title"] = function()
+  local owner = new_buffer()
+  local prefix = ("x"):rep(98)
+  local title = prefix .. string.char(0) .. "界tail"
+  local data = { toolCallId = "nul", title = title, status = "completed" }
+  owner:render({ type = "tool_call_finished", session_id = "buffer-test", data = data })
+  -- The following statusless update reuses the cached title.
+  owner:render({ type = "tool_call_started", session_id = "buffer-test", data = { toolCallId = "nul" } })
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "[tool] nul: " .. prefix .. "␀界… (started)")
+  owner:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "nul", status = "completed" },
+  })
+  owner:render({ type = "chunk", session_id = "buffer-test", data = { text = "next" } })
+  MiniTest.expect.equality(nvim.fn.foldclosedend(6), 7)
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[7], "  " .. prefix .. "␀界tail")
+  MiniTest.expect.equality(data.title, title)
+end
+
 T["za on a standalone short tool does not raise a fold error"] = function()
   local owner = new_buffer()
   owner:render({

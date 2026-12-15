@@ -104,7 +104,8 @@ local TOOL_TITLE_CHARS = 100
 ---@param value string
 ---@return string line
 local function single_line(value)
-  return (value:gsub("[\r\n]", " "))
+  -- Vimscript sees a string containing NUL as a Blob, even past the preview limit.
+  return (value:gsub("[\r\n]", " "):gsub("%z", "␀"))
 end
 
 ---@param value unknown

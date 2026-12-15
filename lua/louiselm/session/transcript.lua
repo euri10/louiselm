@@ -285,7 +285,8 @@ end
 ---@param value string
 ---@return string collapsed
 local function single_line(value)
-  local collapsed = (value:gsub("%s*[\r\n]+%s*", " "))
+  -- Keep captions safe for Vimscript character counting without changing the payload.
+  local collapsed = value:gsub("%s*[\r\n]+%s*", " "):gsub("%z", "␀")
   local without_leading = (collapsed:gsub("^%s+", ""))
   return (without_leading:gsub("%s+$", ""))
 end
