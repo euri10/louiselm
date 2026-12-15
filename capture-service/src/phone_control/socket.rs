@@ -3703,38 +3703,47 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[test]
+    fn socket_lock_is_explicitly_released_with_a_cloned_descriptor_open() -> std::io::Result<()> {
+        crate::phone_control::isolated_socket_rebind(check_socket_rebind())
+    }
+
     #[expect(
         clippy::used_underscore_binding,
         reason = "The test retains the socket lock descriptor to prove explicit unlock."
     )]
-    async fn socket_lock_is_explicitly_released_with_a_cloned_descriptor_open() {
+    async fn check_socket_rebind() {
+        use std::os::fd::AsFd;
+
         let root = tempfile::tempdir().unwrap();
         let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
         let authority =
             Arc::new(Authority::open(&root.path().join("grants/state"), &"01".repeat(32)).unwrap());
         let path = root.path().join("operator.sock");
         let capability = root.path().join("operator-capability");
-        let first = super::AdminSocket::bind(
-            &path,
-            &capability,
-            authority.clone(),
-            pairing.clone(),
-            Arc::new(super::ControllerRegistry::test_admin()),
-        )
-        .await
-        .unwrap();
+        let bind = || {
+            super::AdminSocket::bind(
+                &path,
+                &capability,
+                authority.clone(),
+                pairing.clone(),
+                Arc::new(super::ControllerRegistry::test_admin()),
+            )
+        };
+        let first = bind().await.unwrap();
         let cloned = first.socket._lock.0.try_clone().unwrap();
+        // Model the two descriptors inherited by a child before exec.
+        let listener = first.socket.listener.as_fd().try_clone_to_owned().unwrap();
         drop(first);
-        let second = super::AdminSocket::bind(
-            &path,
-            &capability,
-            authority,
-            pairing,
-            Arc::new(super::ControllerRegistry::test_admin()),
-        )
-        .await
-        .unwrap();
+        let error = bind()
+            .await
+            .err()
+            .expect("duplicate keeps the listener live");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(error.to_string(), "phone-control socket is live");
+
+        drop(listener);
+        let second = bind().await.unwrap();
         drop(second);
         drop(cloned);
     }

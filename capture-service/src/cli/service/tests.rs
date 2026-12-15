@@ -240,12 +240,16 @@ async fn phone_control_routes_exist_only_after_explicit_opt_in() {
     );
 }
 
-#[tokio::test]
+#[test]
+fn damaged_phone_grants_leave_capture_and_revocation_available() -> std::io::Result<()> {
+    crate::phone_control::isolated_socket_rebind(check_damaged_grant_recovery())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One service lifecycle covers corrupt grants, capture, revocation and explicit recovery."
 )]
-async fn damaged_phone_grants_leave_capture_and_revocation_available() {
+async fn check_damaged_grant_recovery() {
     use serde::Serialize;
     use serde_json::json;
     use sha2::{Digest, Sha256};

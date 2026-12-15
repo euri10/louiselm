@@ -252,6 +252,34 @@ impl Sockets {
     }
 }
 
+// A parallel test can fork while our listener is open. Until exec, its child
+// keeps the socket live even after we drop the last local descriptor. Give
+// each immediate-rebind test its own process without serializing the suite.
+#[cfg(test)]
+pub(crate) fn isolated_socket_rebind(test: impl Future<Output = ()>) -> io::Result<()> {
+    let thread = std::thread::current();
+    let name = thread
+        .name()
+        .ok_or_else(|| io::Error::other("unnamed test"))?;
+    if std::env::args_os().skip(1).eq(["--exact", name]) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(test);
+        return Ok(());
+    }
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", name])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
 pub(crate) const MAX_FRAME: usize = 262_144;
 const MAX_INTEGER: u64 = 9_007_199_254_740_991;
 const DOMAIN: &[u8] = b"louiselm-phone-control\0";
