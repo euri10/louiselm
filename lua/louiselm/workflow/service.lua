@@ -204,7 +204,15 @@ function M.admit(record, callback, system)
     end)
   end)
   if not started then
-    return false, "could not start Run admission command: " .. tostring(spawn_error)
+    -- vim.system embeds the libuv error and command details in the exception.
+    local code = type(spawn_error) == "string" and spawn_error:match("%f[%u](E%u+):")
+    if code == "ENOENT" then
+      return false, "Run admission failed: louiselm-capture not found. Check Neovim's PATH."
+    end
+    if code == "EACCES" then
+      return false, "Run admission failed: cannot execute louiselm-capture. Check execute permissions."
+    end
+    return false, "Run admission failed: could not start louiselm-capture. Check the installation."
   end
   return true
 end

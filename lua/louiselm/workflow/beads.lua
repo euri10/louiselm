@@ -296,6 +296,37 @@ local function response(self, callback)
   end
 end
 
+local OPERATIONS = {
+  run = "Run authorization",
+  dispatch = "Run dispatch",
+  session = "child Session authorization",
+  provider_status = "Provider status check",
+  bead_failure = "Bead failure comment",
+}
+
+-- Match InspectError::canonical_bytes and exit_code together. Never display CLI output.
+local OPERATOR_ERRORS = {
+  [2] = { "invalid_request", "check_request", "Check the request." },
+  [3] = { "broker_unavailable", "check_broker_service", "Check the broker service." },
+  [4] = { "authentication_refused", "use_configured_operator", "Use the configured operator." },
+  [5] = { "unknown_session", "check_session_id", "Check the Session ID." },
+  [6] = { "status_unavailable", "retry_inspection", "Inspect broker state again." },
+}
+
+local function authorization_error(kind, result)
+  local message = "Control broker " .. OPERATIONS[kind] .. " failed"
+  local diagnostic = OPERATOR_ERRORS[result.code]
+  if diagnostic then
+    local code, action, advice = diagnostic[1], diagnostic[2], diagnostic[3]
+    local expected =
+      string.format('{"schema":"louiselm.operator-error/1","error":"%s","next_action":"%s"}', code, action)
+    if result.stderr == expected then
+      return message .. " (" .. code .. "). " .. advice
+    end
+  end
+  return message .. ". Inspect broker state."
+end
+
 ---@param self louiselm.workflow.BeadExecutor
 ---@param request table
 ---@param callback fun(receipt: table)
@@ -306,12 +337,7 @@ local function authorize(self, request, callback)
   end
   local done = response(self, function(result)
     if result.code ~= 0 then
-      return finish(
-        self,
-        false,
-        request.kind == "bead_failure" and "Control broker refused Bead failure comment"
-          or "Control broker refused Run authorization"
-      )
+      return finish(self, false, authorization_error(request.kind, result))
     end
     local decoded, value = pcall(nvim.json.decode, result.stdout)
     if decoded and type(value) == "table" then

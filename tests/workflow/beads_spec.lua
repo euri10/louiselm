@@ -199,6 +199,11 @@ local function fixture()
         end
       elseif argv[2] == "run" then
         local input = nvim.json.decode(options.stdin)
+        if input.kind == f.refuse and (input.kind ~= "session" or #f.workers > 0) then
+          f.refusals = (f.refusals or 0) + 1
+          later(done, f.refusal)
+          return { kill = function() end }
+        end
         if input.kind == "provider_status" then
           response = f.provider_status
             or {
@@ -324,6 +329,160 @@ end
 
 local function wait(predicate)
   MiniTest.expect.equality(nvim.wait(2000, predicate, 1), true)
+end
+
+local function operator_view(f)
+  f.runner = assert(require("louiselm.workflow.beads").new(f.options))
+  MiniTest.finally(function()
+    f.runner:dispose()
+  end)
+  local buffer = assert(require("louiselm.ui.bead_run").open(f.runner))
+  MiniTest.finally(function()
+    if nvim.api.nvim_buf_is_valid(buffer) then
+      nvim.api.nvim_buf_delete(buffer, { force = true })
+    end
+  end)
+  return buffer
+end
+
+local function stopped_view(f, buffer)
+  wait(function()
+    return f.runner.status == "disposed"
+  end)
+  return nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+end
+
+for _, case in ipairs({
+  { "missing", "louiselm-capture not found. Check Neovim's PATH." },
+  { "unexecutable", "cannot execute louiselm-capture. Check execute permissions." },
+}) do
+  T["Run view identifies the " .. case[1] .. " admission client"] = function()
+    local f = fixture()
+    local directory = nvim.fn.tempname()
+    assert(nvim.fn.mkdir(directory) == 1)
+    MiniTest.finally(function()
+      nvim.fn.delete(directory, "rf")
+    end)
+    if case[1] == "unexecutable" then
+      local client = directory .. "/louiselm-capture"
+      assert(nvim.fn.writefile({}, client) == 0)
+      assert(nvim.fn.setfperm(client, "rw-------") == 1)
+    end
+    local system = f.options.system
+    f.options.system = function(argv, options, done)
+      if argv[1] == "louiselm-capture" then
+        options.env = { PATH = directory }
+        options.clear_env = true
+        return nvim.system(argv, options, done)
+      end
+      return system(argv, options, done)
+    end
+    local buffer = operator_view(f)
+    local lines = stopped_view(f, buffer)
+    MiniTest.expect.equality(table.concat(lines, "\n"):find(directory, 1, true), nil)
+    MiniTest.expect.equality(lines[1], "Run stopped: Run admission failed: " .. case[2])
+    MiniTest.expect.equality(f.prepared, {})
+    MiniTest.expect.equality(f.workers, {})
+  end
+end
+
+-- Canonical CLI bytes from InspectError::canonical_bytes (skills-core/src/broker/operator.rs).
+local function diagnostic(code, action)
+  return string.format('{"schema":"louiselm.operator-error/1","error":"%s","next_action":"%s"}', code, action)
+end
+
+for _, case in ipairs({
+  { "run", "Run authorization", 2, "invalid_request", "check_request", "Check the request." },
+  { "dispatch", "Run dispatch", 3, "broker_unavailable", "check_broker_service", "Check the broker service." },
+  {
+    "session",
+    "child Session authorization",
+    4,
+    "authentication_refused",
+    "use_configured_operator",
+    "Use the configured operator.",
+  },
+  { "provider_status", "Provider status check", 5, "unknown_session", "check_session_id", "Check the Session ID." },
+  {
+    "bead_failure",
+    "Bead failure comment",
+    6,
+    "status_unavailable",
+    "retry_inspection",
+    "Inspect broker state again.",
+  },
+}) do
+  local kind, operation, exit = case[1], case[2], case[3]
+  local code, action, advice = case[4], case[5], case[6]
+  T["Run view identifies failed " .. kind .. " without retry"] = function()
+    local f = fixture()
+    if kind == "dispatch" then
+      f.options.envelope.expires_at_ms = 0
+      f.options.draft = {
+        schema = "louiselm.broker.run-draft/1",
+        envelope = nvim.deepcopy(f.options.envelope),
+        execution = { kind = "duration", duration_ms = 1800000 },
+      }
+    end
+    -- Reproduce the observed failed-worker count before a later refusal.
+    -- The historical UI did not establish which later operation failed.
+    f.refuse = kind
+    f.refusal = { code = exit, stderr = diagnostic(code, action), stdout = "private" }
+    local buffer = operator_view(f)
+    if kind == "provider_status" or kind == "bead_failure" or kind == "session" then
+      wait(function()
+        return f.workers[1] and f.workers[1].complete
+      end)
+      f.workers[1].complete("private worker failure")
+      if kind ~= "provider_status" then
+        wait(function()
+          return f.verify_done ~= nil
+        end)
+        later(f.verify_done, false)
+      end
+    end
+    local lines = stopped_view(f, buffer)
+    MiniTest.expect.equality(
+      lines[1],
+      "Run stopped: Control broker " .. operation .. " failed (" .. code .. "). " .. advice
+    )
+    MiniTest.expect.equality(table.concat(lines, "\n"):find("private", 1, true), nil)
+    MiniTest.expect.equality(f.refusals, 1)
+    MiniTest.expect.equality(#f.verifiers, 0)
+    if kind == "session" or kind == "bead_failure" then
+      MiniTest.expect.equality(lines[2], "Accepted: 0 | Rejected: 0 | Failed: 1")
+      MiniTest.expect.equality(
+        f.runner.summary.failed[1].comment_status,
+        kind == "session" and "confirmed" or "unconfirmed"
+      )
+    end
+    if kind == "run" or kind == "dispatch" then
+      MiniTest.expect.equality(#f.workers, 0)
+    else
+      MiniTest.expect.equality(#f.workers, 1)
+      MiniTest.expect.equality(f.workers[1].disposed, 1)
+    end
+  end
+end
+
+T["untrusted broker diagnostics cannot supply operator advice"] = function()
+  for _, stderr in ipairs({
+    "private",
+    diagnostic("private", "check_request"),
+    diagnostic("invalid_request", "private"),
+    diagnostic("broker_unavailable", "check_broker_service"),
+    diagnostic("invalid_request", "check_request") .. string.rep("x", 4096),
+  }) do
+    local f = fixture()
+    f.refuse = "run"
+    f.refusal = { code = 2, stderr = stderr, stdout = "private" }
+    f:start()
+    wait(function()
+      return f.finished == 1
+    end)
+    MiniTest.expect.equality(f.error, "Control broker Run authorization failed. Inspect broker state.")
+    MiniTest.expect.equality(f.prepared, {})
+  end
 end
 
 T["prepared owner admission follows broker authorization before Session attachment"] = function()
@@ -725,16 +884,7 @@ T["operator view closes real saved review without discarding it"] = function()
   local f = fixture()
   f.options.worktree = { path = "/run-worktree", journal_parent = "/journal", head = string.rep("a", 40) }
   f.options.on_promotion = require("louiselm.ui.run_promotion").prompt
-  f.runner = assert(require("louiselm.workflow.beads").new(f.options))
-  MiniTest.finally(function()
-    f.runner:dispose()
-  end)
-  local buffer = assert(require("louiselm.ui.bead_run").open(f.runner))
-  MiniTest.finally(function()
-    if nvim.api.nvim_buf_is_valid(buffer) then
-      nvim.api.nvim_buf_delete(buffer, { force = true })
-    end
-  end)
+  local buffer = operator_view(f)
   wait(function()
     return f.workers[1] and f.workers[1].complete
   end)

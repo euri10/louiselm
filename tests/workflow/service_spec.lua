@@ -62,6 +62,18 @@ T["starts the constrained Run admission command"] = function()
   MiniTest.expect.equality(callback, { "run-token", nil })
 end
 
+T["unknown admission spawn errors disclose no exception text and never complete"] = function()
+  local calls = 0
+  local started, err = Service.admit({ id = "run", generated_work_max = 1, park_ttl_ms = 1 }, function()
+    calls = calls + 1
+  end, function()
+    error("private arguments and environment")
+  end)
+  MiniTest.expect.equality(started, false)
+  MiniTest.expect.equality(err, "Run admission failed: could not start louiselm-capture. Check the installation.")
+  MiniTest.expect.equality(calls, 0)
+end
+
 T["admits an exact prepared registration through the owner boundary"] = function()
   local id = "11111111-1111-4111-8111-111111111111"
   local registration = string.rep("2", 32)
