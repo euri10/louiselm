@@ -87,7 +87,7 @@ cleanup() {
   if [[ -n $interrupted_archive ]]; then
     rm -r -- "$interrupted_archive"
   fi
-  rm -f -- "$test_dir/bin/systemctl" "$test_dir/bin/ssh" "$test_dir/bin/udevadm" "$test_dir/ssh-args" \
+  rm -f -- "$test_dir/poweroff" "$test_dir/bin/systemctl" "$test_dir/bin/ssh" "$test_dir/bin/udevadm" "$test_dir/ssh-args" \
     "$test_dir/bin/prepare-provision" "$test_dir/bin/scp" "$test_dir/bin/qemu-img" \
     "$test_dir/prepare-commands" "$test_dir/prepare-archive" "$test_dir/prepare-argv" \
     "$test_dir/hold" "$test_dir/kvm" "$test_dir/other cache/louiselm-launcher-vm/control.lock" \
@@ -120,9 +120,14 @@ trap cleanup EXIT
 mkdir -m 700 -p "$test_dir/bin" "$test_dir/cache/louiselm-launcher-vm"
 cat >"$test_dir/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
+if [[ -n ${VM_TEST_DISPOSE:-} && -f $VM_TEST_DISPOSE ]]; then
+  VM_TEST_ACTIVE=0
+  VM_TEST_LOAD=${VM_TEST_AFTER_POWEROFF:-not-found}
+fi
 case $2 in
   is-active) [[ ${VM_TEST_ACTIVE:-0} == 1 ]] ;;
   is-failed) exit 1 ;;
+  stop) echo stop >>"${VM_TEST_DISPOSE:?}"; exit 47 ;;
   show)
     if [[ $* == *MainPID* ]]; then echo "${VM_TEST_PID:-0}"
     else echo "${VM_TEST_LOAD:-not-found}"; fi
@@ -132,6 +137,18 @@ esac
 MOCK
 cat >"$test_dir/bin/ssh" <<'MOCK'
 #!/usr/bin/env bash
+if [[ ${@: -1} == 'cancel-fixture ' ]]; then
+  trap 'echo cancelling; read -r -t 40 reply && [[ $reply == release ]] || exit 99; exit 143' TERM
+  kill -TERM "$$"
+fi
+if [[ -n ${VM_TEST_DISPOSE:-} && ${@: -1} == 'sudo -n poweroff ' ]]; then
+  if flock -n "$XDG_CACHE_HOME/louiselm-launcher-vm/control.lock" true; then
+    echo unlocked >>"$VM_TEST_DISPOSE"
+    exit 1
+  fi
+  echo poweroff >>"$VM_TEST_DISPOSE"
+  exit 0
+fi
 if [[ -n ${VM_TEST_PREPARE_LOG:-} ]]; then
   guest_command=${@: -1}
   printf '%s\n' "$guest_command" >>"$VM_TEST_PREPARE_LOG"
@@ -366,9 +383,60 @@ if message=$(VM_TEST_PID=0 bash "$vm" exec true 2>&1); then
 fi
 grep -Fq 'cannot identify running VM' <<<"$message" || { echo "wrong identity refusal: $message" >&2; exit 1; }
 [[ ! -e $test_dir/ssh-args ]] || { echo 'unidentifiable VM reached SSH' >&2; exit 1; }
-# Long-lived tunnels must not reserve the mutation lock or expose the LAN.
+
+# louiselm-i3k30: model one possible overlap. The hosted lock holder is unknown.
+# Use the actual disposal arguments, never evaluate workflow shell as test code.
+read -r -a dispose_args < <(awk '
+  /- name: Dispose the guest$/ { disposal=1; next }
+  disposal && /^      - |^  [^ ]/ { exit 1 }
+  disposal && $1 == "./scripts/launcher-vm" && $2 == "stop" { $1=""; print; exit }
+' "$script_dir/../.github/workflows/ci.yml")
+dispose() { timeout 20 bash "$vm" "${dispose_args[@]}"; }
+wait_message='launcher-vm: waiting up to 10s for the VM command lock'
+export VM_TEST_DISPOSE="$test_dir/poweroff"
+coproc CANCEL { bash "$vm" exec cancel-fixture; }
+cancel_pid=$CANCEL_PID
+exec 6>&"${CANCEL[1]}"
+read -r -t 10 event <&"${CANCEL[0]}"
+[[ $event == cancelling ]]
+result=0
+message=$(timeout 5 bash "$vm" stop 2>&1) || result=$?
+[[ $result == 1 && $message == 'launcher-vm: another VM command is running' ]]
+dispose 2>&1 | {
+  read -r event
+  [[ $event == "$wait_message" ]] || {
+    echo "expected disposal to wait during cancellation, got: $event" >&2; exit 1
+  }
+  [[ ! -e $VM_TEST_DISPOSE ]]
+  echo release >&6
+  cat
+}
+exec 6>&-
+result=0
+wait "$cancel_pid" || result=$?
+[[ $result == 143 && $(<"$VM_TEST_DISPOSE") == poweroff ]]
+dispose
+[[ $(<"$VM_TEST_DISPOSE") == poweroff ]]
+rm -- "$VM_TEST_DISPOSE"
+result=0
+message=$(XDG_CACHE_HOME="$test_dir/other cache" dispose 2>&1) || result=$?
+[[ $result == 1 && $message == *'running VM belongs to a different cache'* ]]
+[[ ! -e $VM_TEST_DISPOSE && ! -e $VM_TEST_SSH_ARGS ]]
+result=0
+VM_TEST_AFTER_POWEROFF=loaded dispose || result=$?
+[[ $result == 47 && $(<"$VM_TEST_DISPOSE") == $'poweroff\nstop' ]]
+rm -- "$VM_TEST_DISPOSE"
+
+# Sustained contention must fail without a shutdown attempt.
 exec 8>"$test_dir/cache/louiselm-launcher-vm/control.lock"
 flock -n 8
+result=0
+message=$(dispose 2>&1) || result=$?
+[[ $result == 1 && $message == "$wait_message"$'\nlauncher-vm: could not acquire the VM command lock within 10s' ]]
+[[ ! -e $VM_TEST_DISPOSE && ! -e $VM_TEST_SSH_ARGS ]]
+unset VM_TEST_DISPOSE
+
+# Long-lived tunnels must not reserve the mutation lock or expose the LAN.
 set +e
 bash "$vm" forward 043219 >/dev/null 2>&1
 result=$?

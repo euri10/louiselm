@@ -525,7 +525,7 @@ jobs:
         if: always()
         run: |
           if [ -d "${XDG_CACHE_HOME:-$HOME/.cache}/louiselm-launcher-vm" ]; then
-            ./scripts/launcher-vm stop
+            ./scripts/launcher-vm stop --wait-for-lock
           fi
 
   coordination-snapshot:

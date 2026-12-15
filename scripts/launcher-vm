@@ -4,7 +4,7 @@ umask 077
 
 die() { echo "launcher-vm: $*" >&2; exit 1; }
 usage() {
-  echo 'Usage: launcher-vm {plan|start} [--yubikey BUS:ADDR|--provider-egress] | {prepare|status|logs|stop|terminal|forward PORT|reset --discard|exec COMMAND...|put FILE GUEST_PATH|get GUEST_PATH FILE}'
+  echo 'Usage: launcher-vm {plan|start} [--yubikey BUS:ADDR|--provider-egress] | {prepare|status|logs|stop [--wait-for-lock]|terminal|forward PORT|reset --discard|exec COMMAND...|put FILE GUEST_PATH|get GUEST_PATH FILE}'
   echo '       launcher-vm --slot {plan|prepare [--base EXISTING_BASE]|start|status|logs|stop|cleanup [--gone]|exec COMMAND...|put FILE GUEST_PATH|get GUEST_PATH FILE}'
 }
 if [[ ${1:-} == --slot ]]; then
@@ -38,7 +38,10 @@ case $action in
       fi
     fi
     ;;
-  prepare|status|logs|stop|terminal) [[ $# == 0 ]] || { usage >&2; exit 64; } ;;
+  stop)
+    [[ $# == 0 || ( -z $slot_state && $# == 1 && $1 == --wait-for-lock ) ]] || { usage >&2; exit 64; }
+    ;;
+  prepare|status|logs|terminal) [[ $# == 0 ]] || { usage >&2; exit 64; } ;;
   forward)
     [[ $# == 1 && $1 =~ ^[1-9][0-9]{3,4}$ ]] || { usage >&2; exit 64; }
     browser_port=$1
@@ -140,7 +143,12 @@ fi
 [[ -d $state && $(stat -c '%u:%a' -- "$state") == "$UID:700" ]] || die 'prepare a private, owned VM directory first'
 if [[ $action != status && $action != logs && $action != terminal && $action != forward ]]; then
   exec 9>"$state/control.lock"
-  flock -n 9 || die 'another VM command is running'
+  # CI disposal can overlap a cancelled exec still releasing this descriptor.
+  flock -n 9 || {
+    [[ $? == 1 && $action == stop && ${1:-} == --wait-for-lock ]] || die 'another VM command is running'
+    echo 'launcher-vm: waiting up to 10s for the VM command lock' >&2
+    flock -w 10 9 || die 'could not acquire the VM command lock within 10s'
+  }
 fi
 ssh_options=(-F /dev/null -i "$state/client-key" -o IdentitiesOnly=yes -o IdentityAgent=none
   -o ForwardAgent=no -o BatchMode=yes -o StrictHostKeyChecking=yes
