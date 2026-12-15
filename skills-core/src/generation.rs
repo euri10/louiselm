@@ -76,6 +76,9 @@ pub struct GenerationPayload {
     /// Optional broker operation whose exact request this Admission resolves.
     /// Covered by the signature; never grants launch or supply authority.
     pub approval_operation: Option<String>,
+    /// Sole requested profile when the other members were carried forward.
+    /// Distinguishes this request from an explicit same-scope batch.
+    pub profile_update: Option<String>,
 }
 
 impl GenerationPayload {
@@ -110,6 +113,7 @@ impl GenerationPayload {
             member_root,
             members,
             approval_operation: None,
+            profile_update: None,
         }
     }
 

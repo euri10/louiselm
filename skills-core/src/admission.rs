@@ -4,7 +4,9 @@
 //! commit preserve the prior Generation, with recovery required after an
 //! interrupted write:
 //!
-//! 1. **Recompute.** Every member's Dossier is rebuilt from stored bytes. A
+//! 1. **Recompute.** Each requested Dossier is rebuilt from stored bytes.
+//!    A linked profile-only update retains verified Skill members and their
+//!    original review evidence unchanged under the same policy. A
 //!    package that no longer verifies, or that Inspection calls unreviewable,
 //!    stops the ceremony before anything is signed. Nothing a caller supplies
 //!    — digest, root, or Dossier — is accepted as authority.
@@ -27,8 +29,8 @@ pub(crate) mod mirror;
 mod transaction;
 mod verification;
 mod withdrawals;
-pub(crate) use linked::has_linked_record;
 pub(crate) use linked::verified_generation;
+pub(crate) use linked::verify_linked_with;
 pub use linked::{admit_linked, linked_generation_members, verify_linked};
 pub use verification::verify_record;
 pub(crate) use withdrawals::supply_withdrawal_alerts;
@@ -340,8 +342,18 @@ fn admit_inner(
     let locked = transaction::lock(store)?;
     let mut trust = locked.load()?.ok_or(TrustError::NotBootstrapped)?;
     let signing_key = trust.admission_key()?.clone();
-    let previous = current_unlocked(store)?;
+    let mut previous = current_unlocked(store)?;
     verification::admission_predecessor(store, previous.as_ref(), &trust, transition)?;
+    let replay = operation
+        .map(|id| linked::find(store, id))
+        .transpose()?
+        .flatten();
+    if let Some(record) = &replay {
+        // Rebuild the exact signed payload against its original base, even
+        // after activation or a subsequent change of active supply.
+        verify_record(store, record, &trust)?;
+        previous = linked::predecessor(store, record)?;
+    }
     let sequence = match &previous {
         None => 1,
         Some(record) => record
@@ -351,12 +363,20 @@ fn admit_inner(
             .ok_or_else(|| AdmissionError::Chain("Generation sequence exhausted".to_owned()))?,
     };
 
-    // Focus is recomputed here from local evidence, exactly as the Dossier
-    // view shows it; what it relied on is signed with the member.
-    let admitted = admitted_unlocked(store)?;
-    let focus = FocusContext::load_with(store, Some(&trust), &admitted, request.admitted_at_ms)?;
+    // Current Endorsements frame new reviews only. Recovery must preserve
+    // the evidence that actually framed the original signed review.
+    let focus = if replay.is_none() {
+        let admitted = admitted_unlocked(store)?;
+        Some(FocusContext::load_with(
+            store,
+            Some(&trust),
+            &admitted,
+            request.admitted_at_ms,
+        )?)
+    } else {
+        None
+    };
     let mut members = Vec::with_capacity(request.members.len());
-    let mut has_profile = false;
     let mut profile_digest = None;
     for AdmissionMember {
         package: digest,
@@ -374,52 +394,74 @@ fn admit_inner(
         let package = store.open_package(digest, policy)?;
         let mut review = DossierRequest::new(digest).with_review_depth(*depth);
         let is_profile = PackageKind::of(&package.manifest) == PackageKind::OperatorProfile;
-        let mut replay = false;
         let base = if is_profile {
-            let (base, found) =
-                profile_review_base(store, policy, previous.as_ref(), operation, &trust)?;
-            replay = found;
-            if operation.is_some()
-                && !replay
-                && let Some(current) = previous.as_ref()
-            {
-                preserve_linked_skills(store, policy, current, request)?;
-            }
-            base
+            profile_in_generation(store, policy, previous.as_ref())?
         } else {
             None
         };
         if let Some(base) = &base {
             review = review.against(base);
         }
-        let dossier = Dossier::build(store, policy, &review)?;
+        let mut dossier = Dossier::build(store, policy, &review)?;
         refuse_unreviewable(digest, &dossier)?;
         if dossier.inspection.package_kind == PackageKind::OperatorProfile {
-            check_profile(
-                digest,
-                agents,
-                request.configured_agents.as_deref(),
-                has_profile,
-            )?;
-            has_profile = true;
+            let profile_only = operation.is_some() && request.members.len() == 1;
+            if operation.is_some()
+                && let Some(current) = &previous
+            {
+                linked::check_base(current, &trust)?;
+                if profile_only {
+                    if current.payload.policy_digest != policy.digest().to_string() {
+                        return Err(AdmissionError::ProfileWouldChangeSkills);
+                    }
+                    members.extend(linked::skills(current, base.as_ref()).cloned());
+                } else {
+                    preserve_linked_skills(current, base.as_ref(), request)?;
+                }
+            }
+            dossier.base_generation = previous.as_ref().map(|record| record.generation.clone());
+            // A recovered signature must match the request verbatim. Today's
+            // registry can neither widen that request nor invalidate the receipt.
+            if profile_digest.is_some() {
+                return Err(AdmissionError::ProfileTwice);
+            }
+            if replay.is_none() {
+                check_profile_scope(digest, agents, request.configured_agents.as_deref())?;
+            }
             profile_digest = Some(digest.to_string());
-            if !replay || reviewed_profile.is_some() {
+            if replay.is_none() || reviewed_profile.is_some() {
                 let expected = reviewed_profile.ok_or(AdmissionError::ProfileReviewRequired)?;
                 if *expected != dossier.portable_digest() {
                     return Err(AdmissionError::ProfileReviewChanged);
                 }
             }
         }
+        let package_digest = digest.to_string();
+        let relied_on = if let Some(focus) = &focus {
+            focus.evaluate(store, policy, digest, None)?.relied_on
+        } else {
+            let signed = replay
+                .as_ref()
+                .and_then(|record| {
+                    record
+                        .payload
+                        .members
+                        .iter()
+                        .find(|m| m.package_digest == package_digest)
+                })
+                .ok_or_else(|| AdmissionError::Chain("linked Admission request changed".into()))?;
+            signed.relied_on.clone()
+        };
         members.push(Member {
-            package_digest: digest.to_string(),
+            package_digest,
             dossier_digest: dossier.portable_digest().to_string(),
             review_depth: depth.name().to_owned(),
             agents: agents.clone(),
-            relied_on: focus.evaluate(store, policy, digest, None)?.relied_on,
+            relied_on,
         });
     }
 
-    if reviewed_profile.is_some() && !has_profile {
+    if reviewed_profile.is_some() && profile_digest.is_none() {
         return Err(AdmissionError::Chain(
             "profile Dossier digest supplied without a profile".into(),
         ));
@@ -428,17 +470,19 @@ fn admit_inner(
     let mut payload = GenerationPayload::new(
         &trust.trust_domain,
         sequence,
-        previous.as_ref().map(|record| record.digest().to_string()),
+        previous.map(|record| record.generation),
         &policy.digest().to_string(),
         members,
     );
     payload.approval_operation = operation.map(str::to_owned);
-    if let Some(record) = linked::recover(store, &payload, &locked, &mut trust)? {
-        mirror_after_admission(
-            &record,
-            mirror::prepare(store, &record, profile_digest.as_deref())
-                .and_then(|()| mirror::finish(store, policy, &record)),
-        )?;
+    if operation.is_some() && request.members.len() == 1 && payload.members.len() > 1 {
+        payload.profile_update.clone_from(&profile_digest);
+    }
+    if let Some(record) = replay {
+        linked::recover(store, &record, &payload, &locked, &mut trust)?;
+        // Only finish this Admission's interrupted mirror write. Preparing it
+        // again would replace a later Admission or a pending operator edit.
+        mirror_after_admission(&record, mirror::finish(store, policy, &record))?;
         return Ok(record);
     }
 
@@ -640,7 +684,14 @@ pub(crate) fn locked_current(
 pub(crate) fn locked_current_profile(
     store: &Store,
     policy: &Policy,
-) -> Result<(crate::trust::persistence::LockedTrust, Option<Digest>), AdmissionError> {
+) -> Result<
+    (
+        crate::trust::persistence::LockedTrust,
+        Option<Digest>,
+        Option<String>,
+    ),
+    AdmissionError,
+> {
     let locked = transaction::lock(store)?;
     let record = current_unlocked(store)?;
     if let Some(record) = &record {
@@ -651,39 +702,7 @@ pub(crate) fn locked_current_profile(
         verification::admission_predecessor(store, Some(record), &trust, transition.as_ref())?;
     }
     let profile = profile_in_generation(store, policy, record.as_ref())?;
-    Ok((locked, profile))
-}
-
-fn profile_review_base(
-    store: &Store,
-    policy: &Policy,
-    previous: Option<&GenerationRecord>,
-    operation: Option<&str>,
-    trust: &TrustStore,
-) -> Result<(Option<Digest>, bool), AdmissionError> {
-    // Retrying a signed ceremony uses its original predecessor, even after
-    // the new Generation becomes current.
-    if let Some(record) = operation
-        .map(|id| linked::find(store, id))
-        .transpose()?
-        .flatten()
-    {
-        verify_record(store, &record, trust)?;
-        let predecessor = record
-            .payload
-            .predecessor
-            .as_deref()
-            .map(Digest::parse)
-            .transpose()?
-            .map(|digest| load_unlocked(store, &digest))
-            .transpose()?;
-        Ok((
-            profile_in_generation(store, policy, predecessor.as_ref())?,
-            true,
-        ))
-    } else {
-        Ok((profile_in_generation(store, policy, previous)?, false))
-    }
+    Ok((locked, profile, record.map(|r| r.generation)))
 }
 
 fn profile_in_generation(
@@ -714,17 +733,12 @@ fn profile_in_generation(
 }
 
 fn preserve_linked_skills(
-    store: &Store,
-    policy: &Policy,
     current: &GenerationRecord,
+    profile: Option<&Digest>,
     request: &AdmissionRequest<'_>,
 ) -> Result<(), AdmissionError> {
-    for member in &current.payload.members {
+    for member in linked::skills(current, profile) {
         let digest = Digest::parse(&member.package_digest)?;
-        let package = store.open_package(&digest, policy)?;
-        if PackageKind::of(&package.manifest) != PackageKind::Skill {
-            continue;
-        }
         let preserved = request.members.iter().any(|candidate| {
             let mut agents = candidate.agents.clone();
             agents.sort();
@@ -764,16 +778,12 @@ fn refuse_unreviewable(digest: &Digest, dossier: &Dossier) -> Result<(), Admissi
     Ok(())
 }
 
-/// One Operator profile per Generation, scoped to every configured Agent.
-fn check_profile(
+/// The Operator profile must reach every configured Agent.
+fn check_profile_scope(
     digest: &Digest,
     agents: &[String],
     configured: Option<&[String]>,
-    already_has_profile: bool,
 ) -> Result<(), AdmissionError> {
-    if already_has_profile {
-        return Err(AdmissionError::ProfileTwice);
-    }
     let configured = configured.ok_or_else(|| AdmissionError::ProfileScopeUnknown {
         package: digest.to_string(),
     })?;

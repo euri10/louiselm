@@ -175,9 +175,11 @@ pub fn reviewed_profile(
     if let Some(base) = base {
         request = request.against(base);
     }
-    Dossier::build(store, &Policy::embedded(), &request)
+    let mut dossier = Dossier::build(store, &Policy::embedded(), &request).unwrap();
+    dossier.base_generation = louiselm_skills::admission::current(store)
         .unwrap()
-        .portable_digest()
+        .map(|r| r.generation);
+    dossier.portable_digest()
 }
 
 /// A software SSH key generated for a test, used to make real signatures.

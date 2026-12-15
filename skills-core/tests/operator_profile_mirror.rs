@@ -449,17 +449,41 @@ fn linked_admission_recovery_does_not_overwrite_an_unchanged_profile_edit() {
     .unwrap();
     assert_eq!(fs::read(&mirror).unwrap(), FIRST.as_bytes());
     write_file(&mirror, "an edit awaiting Admission");
-    let recovered = admission::admit_linked(
-        &world.fixture.store(),
-        &Policy::embedded(),
-        &linked_request(&member, &RefuseSigning),
-        operation,
-        None,
-        &|| Err(admission::AdmissionError::SigningReservation),
-    )
-    .unwrap();
-    assert_eq!(recovered.generation, first.generation);
+    let retry = || {
+        admission::admit_linked(
+            &world.fixture.store(),
+            &Policy::embedded(),
+            &linked_request(&member, &RefuseSigning),
+            operation,
+            None,
+            &|| Err(admission::AdmissionError::SigningReservation),
+        )
+        .unwrap()
+    };
+    assert_eq!(retry().generation, first.generation);
     assert_eq!(fs::read(&mirror).unwrap(), b"an edit awaiting Admission");
+    assert_eq!(world.mirror_status()["state"], "drift");
+
+    // An interrupted write for this exact Admission is still repairable.
+    let path = world
+        .fixture
+        .store_root()
+        .join("operator-profile-mirror.json");
+    let mut pending: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pending["pending"] = json!(true);
+    fs::write(&path, serde_json::to_vec(&pending).unwrap()).unwrap();
+    fs::remove_file(&mirror).unwrap();
+    assert_eq!(retry().generation, first.generation);
+    assert_eq!(fs::read(&mirror).unwrap(), FIRST.as_bytes());
+    assert_eq!(world.mirror_status()["state"], "current");
+
+    let second = world.capture("second", "PROFILE.md", SECOND);
+    let newer = world.admit(&[&second]).unwrap();
+    assert_eq!(fs::read(&mirror).unwrap(), SECOND.as_bytes());
+    write_file(&mirror, "newer local edit");
+    assert_eq!(retry().generation, first.generation);
+    assert_eq!(fs::read(&mirror).unwrap(), b"newer local edit");
+    assert_eq!(world.mirror_status()["generation"], newer.generation);
     assert_eq!(world.mirror_status()["state"], "drift");
 }
 

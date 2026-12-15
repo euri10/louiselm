@@ -595,13 +595,31 @@ fn fixture_for(
     allow_supply: bool,
     uid: u32,
 ) -> (BrokerService, BrokerSession, SeqpacketChannel) {
+    fixture_for_agents(
+        root,
+        permitted,
+        allow_run,
+        allow_supply,
+        uid,
+        vec!["codex".into()],
+    )
+}
+
+fn fixture_for_agents(
+    root: &Path,
+    permitted: bool,
+    allow_run: bool,
+    allow_supply: bool,
+    uid: u32,
+    agents: Vec<String>,
+) -> (BrokerService, BrokerSession, SeqpacketChannel) {
     let socket = root.join("broker.sock");
     let mut request = request("skill-session");
     request.run_id = "12345678-1234-4234-8234-123456789abc".into();
     let mut approval = grant(&request);
     approval.controller_uid = uid;
-    approval.skill_requests = permitted.then(|| ApprovedSkillRequests {
-        agents: vec!["codex".into()],
+    approval.skill_requests = permitted.then_some(ApprovedSkillRequests {
+        agents,
         allow_run,
         allow_supply,
         expires_at_ms: 60000,
@@ -1058,7 +1076,13 @@ fn installed_linked_admission_server() {
         (service, fs::read_to_string(root.join("operation")).unwrap())
     } else {
         let supply = std::env::var_os("LOUISELM_ADMISSION_SUPPLY").is_some();
-        let (service, mut session, peer) = fixture_for(&root, true, false, supply, uid);
+        let agents = if std::env::var_os("LOUISELM_ADMISSION_MIXED").is_some() {
+            vec!["codex".into(), "opencode".into()]
+        } else {
+            vec!["codex".into()]
+        };
+        let (service, mut session, peer) =
+            fixture_for_agents(&root, true, false, supply, uid, agents.clone());
         let mut message = query(session.authorization());
         let source_packages: Vec<String> = std::env::var("LOUISELM_ADMISSION_SOURCES").map_or_else(
             |_| Vec::new(),
@@ -1082,6 +1106,7 @@ fn installed_linked_admission_server() {
             unreachable!()
         };
         request.request_id = "batch-target".into();
+        request.agents = agents;
         request.packages = match std::env::var("LOUISELM_ADMISSION_PACKAGES") {
             Ok(packages) => serde_json::from_str(&packages).unwrap(),
             Err(_) => vec![std::env::var("LOUISELM_ADMISSION_PACKAGE").unwrap()],

@@ -1234,11 +1234,13 @@ louiselm-skills generation admit --store /var/lib/louiselm-skills \
   --skill-request OPERATION_UUID --robot-json
 ```
 
-Members and literal Agent scope must exactly match the request. The initial linked
+The supplied `--member` values and literal Agent scopes must exactly match the request. The linked
 path uses the embedded policy; caller-selected policy or trust roots cannot expand
 it. The operation UUID is covered by the Generation signature. Repeating the same
 linked ceremony recovers those signed bytes and completes uncertain registration
-without signing again; changing its members or review depth refuses.
+without signing again. Changing its members or review depth fails. A retry
+retains the original Endorsement evidence and can finish a pending mirror
+write only for that same Admission.
 
 For an Operator profile, review its Dossier before Admission and pass the actual
 configured Agent registry using `--registry DIR`; the profile must reach every
@@ -1247,11 +1249,20 @@ Agent in that registry. Pass the Dossier's `review_digest` as
 is refused under the Admission lock; review it again before signing. A retry of
 an already signed ceremony does not require this digest. The Dossier must use
 the ceremony's review depth and policy, with no optional Assessment selection.
-A request is the complete new Generation, not an automatic merge: all requested
-packages currently share one Agent scope. A profile request
-is refused if it would remove an existing Skill or change that Skill's Agent
-scope. It therefore cannot preserve an existing Skill whose scope differs; the
-mixed-scope design is tracked by `louiselm-d6fv.15.10` and `louiselm-d6fv.15.11`.
+The Dossier binds the reviewed Generation as well as the profile diff. Review
+again if the Generation changes, even when the profile bytes stay the same.
+
+For a request containing only an Operator profile, supply just that profile.
+Admission carries forward every Skill from the verified active Generation
+under the same policy, preserving its exact package, literal Agent list and
+review evidence. The broker independently checks the signed predecessor,
+replacement Dossier and full successor membership. Retrying uses the original
+signed predecessor. A newly configured Agent outside a pending request's scope
+requires a separately authorized replacement and review.
+
+Other requests still specify the complete Generation with one Agent scope for
+all requested packages. An explicit profile-plus-Skills batch must preserve
+each existing Skill and its scope.
 
 Immediately before a new linked signature, trusted Admission asks the broker to
 durably reserve that single attempt. The reservation and terminal decisions use

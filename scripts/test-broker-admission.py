@@ -119,7 +119,7 @@ class LinkedAdmission(unittest.TestCase):
                 as_user(broker, "test", "-r", store / "packages" / subsequent / "files/SKILL.md")
                 as_user(broker, "test", "!", "-w", store / "packages" / subsequent)
 
-                def start(calls, packages=None, supply=False, source_packages=None, cancel_source=False):
+                def start(calls, packages=None, supply=False, source_packages=None, cancel_source=False, mixed=False):
                     env = {"PATH": "/usr/bin:/bin", "HOME": str(state), "LOUISELM_ADMISSION_STATE": str(state),
                            "LOUISELM_ADMISSION_OPERATOR": str(operator.pw_uid), "LOUISELM_ADMISSION_PACKAGE": package,
                            "LOUISELM_ADMISSION_CALLS": str(calls)}
@@ -129,6 +129,8 @@ class LinkedAdmission(unittest.TestCase):
                         env["LOUISELM_ADMISSION_SUPPLY"] = "1"
                     if source_packages is not None:
                         env["LOUISELM_ADMISSION_SOURCES"] = json.dumps(source_packages)
+                    if mixed:
+                        env["LOUISELM_ADMISSION_MIXED"] = "1"
                     if cancel_source:
                         env["LOUISELM_ADMISSION_CANCEL_SOURCE"] = "1"
                     child = subprocess.Popen(["setpriv", "--reuid", str(broker.pw_uid), "--regid", str(broker.pw_gid),
@@ -349,6 +351,61 @@ class LinkedAdmission(unittest.TestCase):
                 as_user(broker, "test", "!", "-w", store / "quarantine.json")
                 reconcile_withdrawal("clear")
                 self.assertEqual((store / "pins.jsonl").read_bytes(), pins, "read-only projection never activates supply")
+                self.phase("prepare active mixed-scope profile and skill")
+                store = root / "mixed-store"
+                store.mkdir(mode=0o700)
+                os.chown(store, operator.pw_uid, operator.pw_gid)
+                cli("trust", "bootstrap", "--primary", private / "primary.pub", "--release", private / "release.pub")
+                registry_agents(["codex", "opencode"])
+                package = cli("package", candidate)["digest"]
+                old = cli("package", profile)["digest"]
+                review = cli("dossier", old, "--review-depth", "read")["review_digest"]
+                base = cli("generation", "admit", "--member", package + ":read=codex",
+                           "--member", old + ":read=codex,opencode", "--key", private / "primary",
+                           "--registry", registry, "--reviewed-profile-dossier", review)
+                remote = private / "mixed.git"
+                as_user(operator, "git", "init", "--bare", "--quiet", remote)
+                cli("generation", "witness", base["generation"], "--remote", remote)
+                cli("generation", "activate", base["generation"])
+                pins = (store / "pins.jsonl").read_bytes()
+                provenance = store / "provenance.json"
+                value = json.loads(provenance.read_bytes())
+                value.update(trusted=True, created_by_release="software-key-fixture")
+                provenance.write_text(json.dumps(value))
+                source_config.unlink()
+                command(sys.executable, str(installer), "--store", str(store))
+                (profile / "PROFILE.md").write_text("---\ntype: louiselm/operator-profile\n---\nReplacement.\n")
+                replacement = cli("package", profile)["digest"]
+                state = root / "mixed-state"
+                state.mkdir(mode=0o700)
+                os.chown(state, broker.pw_uid, broker.pw_gid)
+                server = start(1, [replacement], supply=True, mixed=True)
+                operation = (state / "operation").read_text()
+                review = cli("dossier", replacement, "--review-depth", "read")
+                self.assertEqual(review["base_generation"], base["generation"])
+                args = ["--member", replacement + ":read=codex,opencode", "--registry", registry,
+                        "--skill-request", operation]
+                with self.assertRaisesRegex(RuntimeError, "must exactly match"):
+                    cli("generation", "admit", *args, "--member", package + ":read=codex",
+                        "--key", private / "primary", "--reviewed-profile-dossier", review["review_digest"])
+                self.assertEqual(server.wait(timeout=10), 0)
+                self.phase("sign profile alone and reconcile carried skill after broker restart")
+                server = start(2)
+                result = cli("generation", "admit", *args, "--key", private / "primary",
+                             "--reviewed-profile-dossier", review["review_digest"])
+                self.assertEqual(server.wait(timeout=10), 0)
+                server = start(3)
+                retry = cli("generation", "admit", *args, "--key", private / "missing-key")
+                self.assertEqual(server.wait(timeout=10), 0)
+                self.assertEqual(retry["broker_status"]["outcome"], "approved")
+                self.assertEqual(retry["broker_status"]["packages"], [replacement])
+                self.assertEqual(retry["admission"], result["admission"])
+                payload = result["admission"]["payload"]
+                self.assertEqual(payload["predecessor"], base["generation"])
+                self.assertEqual(len(payload["members"]), 2)
+                self.assertIn(next(m for m in base["payload"]["members"] if m["package_digest"] == package),
+                              payload["members"])
+                self.assertEqual((store / "pins.jsonl").read_bytes(), pins)
             finally:
                 self.phase("cleanup broker")
                 if server is not None and server.poll() is None:

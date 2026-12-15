@@ -222,3 +222,78 @@ fn a_generation_2_record_is_refused() {
         "{error:?}"
     );
 }
+
+#[test]
+fn signed_profile_batch_retry_preserves_original_reliance_after_endorsement() {
+    let world = World::new();
+    let store = world.fixture.store();
+    let skill = world.capture();
+    let candidate = world.fixture.candidate("profile");
+    write_file(
+        &candidate.join("PROFILE.md"),
+        "---\ntype: louiselm/operator-profile\n---\nPrivate fixture.\n",
+    );
+    let profile = world.fixture.capture(&candidate).unwrap().0.digest;
+    let reviewed = support::reviewed_profile(&store, &profile, None);
+    let signer = SshKeygenSigner::new(world.primary.private_key_path());
+    let request = AdmissionRequest {
+        members: [profile, skill.clone()]
+            .into_iter()
+            .map(|package| AdmissionMember {
+                package,
+                depth: ReviewDepth::Read,
+                agents: vec!["claude".into()],
+            })
+            .collect(),
+        signer: &signer,
+        admitted_at_ms: NOW,
+        configured_agents: Some(vec!["claude".into()]),
+    };
+    let operation = "12345678-1234-4234-8234-123456789abc";
+    let first = admission::admit_linked(
+        &store,
+        &Policy::embedded(),
+        &request,
+        operation,
+        Some(&reviewed),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert!(
+        first
+            .payload
+            .members
+            .iter()
+            .all(|member| member.relied_on.is_empty())
+    );
+    let endorsement = world.endorse(&skill);
+    let retry = admission::admit_linked(
+        &store,
+        &Policy::embedded(),
+        &request,
+        operation,
+        None,
+        &|| Err(AdmissionError::SigningReservation),
+    )
+    .unwrap();
+    assert_eq!(retry, first);
+    let fresh = admission::admit_linked(
+        &store,
+        &Policy::embedded(),
+        &request,
+        "12345678-1234-4234-8234-123456789abd",
+        Some(&reviewed),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        fresh
+            .payload
+            .members
+            .iter()
+            .find(|m| m.package_digest == skill.to_string())
+            .unwrap()
+            .relied_on,
+        [endorsement.to_string()]
+    );
+}

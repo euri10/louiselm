@@ -199,6 +199,9 @@ pub struct Dossier {
     pub executables: Vec<String>,
     /// Diff against the package this one would replace, when one was named.
     pub diff: Option<PackageDiff>,
+    /// Exact Generation reviewed for a profile replacement, even if its diff is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_generation: Option<String>,
     /// Local Supply lineage for the package.
     pub lineage: SupplyLineage,
     /// Whether a current Assessment exists.
@@ -221,6 +224,20 @@ impl Dossier {
         policy: &Policy,
         request: &DossierRequest<'_>,
     ) -> Result<Self, DossierError> {
+        let mut dossier = Self::build_portable(store, policy, request)?;
+        if let Some(lineage) = store.lineage(request.digest)? {
+            dossier.lineage = lineage;
+            dossier.next_actions = dossier.derive_next_actions();
+        }
+        Ok(dossier)
+    }
+
+    // The broker can read immutable packages, never private capture history.
+    pub(crate) fn build_portable(
+        store: &Store,
+        policy: &Policy,
+        request: &DossierRequest<'_>,
+    ) -> Result<Self, DossierError> {
         let package = store.open_package(request.digest, policy)?;
         let report = store.verify(request.digest, policy)?;
         let inspection = Inspection::run(&package, policy)?;
@@ -234,10 +251,6 @@ impl Dossier {
             }
             None => None,
         };
-        let lineage = store
-            .lineage(request.digest)?
-            .unwrap_or_else(|| SupplyLineage::new(&request.digest.to_string()));
-
         let (assessment_state, assessment) = match &request.assessment_key {
             None => (AssessmentState::Absent, None),
             Some((model, prompt_version)) => {
@@ -287,7 +300,8 @@ impl Dossier {
                 .collect(),
             inspection,
             diff,
-            lineage,
+            base_generation: None,
+            lineage: SupplyLineage::new(&request.digest.to_string()),
             assessment_state,
             assessment,
             review_depth: request.review_depth,
@@ -317,6 +331,15 @@ impl Dossier {
         let mut value = serde_json::to_value(self).expect("a dossier is always serializable");
         if let Some(object) = value.as_object_mut() {
             object.remove("lineage");
+            // Profile evidence must be reproducible by the read-only broker.
+            // Keep local capture warnings in the review UI only.
+            if self.inspection.package_kind == PackageKind::OperatorProfile
+                && let Some(actions) = object
+                    .get_mut("next_actions")
+                    .and_then(serde_json::Value::as_array_mut)
+            {
+                actions.retain(|action| action["id"] != "review_external_sources");
+            }
         }
         serde_json::to_vec(&value).expect("a dossier value is always serializable")
     }

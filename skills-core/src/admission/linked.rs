@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     Digest, Policy,
-    trust::{TrustError, persistence::LockedTrust},
+    dossier::{Dossier, DossierRequest, ReviewDepth},
+    generation::{GenerationState, Member},
+    inspect::PackageKind,
+    trust::{TrustError, TrustStore, persistence::LockedTrust},
 };
 use std::{fs, path::Path};
 
@@ -14,7 +17,9 @@ use std::{fs, path::Path};
 /// terminal outcomes, and must not grant a second attempt after an uncertain reply.
 /// Existing signed evidence is recovered without calling the reservation callback.
 /// New profile Admissions require the operator-reviewed Dossier digest; an
-/// already signed retry may omit it.
+/// already signed retry may omit it. A sole Operator profile request carries
+/// the verified predecessor's Skill members unchanged. Explicit batches supply
+/// their entire membership and must preserve existing Skills and scopes.
 /// # Errors
 /// Refuses stale review, unavailable reservation, signing and persistence failures.
 pub fn admit_linked(
@@ -54,6 +59,20 @@ pub fn verify_linked(
     packages: &[String],
     agents: &[String],
 ) -> Result<Option<String>, AdmissionError> {
+    verify_linked_with(store, policy, domain, operation, packages, agents, &|_| {
+        Ok(())
+    })
+}
+
+pub(crate) fn verify_linked_with(
+    store: &Store,
+    policy: &Policy,
+    domain: &str,
+    operation: &str,
+    packages: &[String],
+    agents: &[String],
+    check_tree: &dyn Fn(&Digest) -> Result<(), AdmissionError>,
+) -> Result<Option<String>, AdmissionError> {
     if !crate::broker::attention::canonical_uuid(operation)
         || !(crate::skill_request::SkillRequest {
             request_id: "admission".into(),
@@ -83,59 +102,159 @@ pub fn verify_linked(
         ));
     }
     let Some(record) = find(store, operation)? else {
+        locked.confirm()?;
         return Ok(None);
     };
     verify_record(store, &record, &trust)?;
-    if record.schema != crate::generation::RECORD_SCHEMA
-        || !trust.approved_admissions.contains(&record.generation)
-        || record.payload.policy_digest != policy.digest().to_string()
-        || record.payload.member_digests() != packages
-        || record
-            .payload
-            .members
-            .iter()
-            .any(|member| member.agents != agents)
+    let payload = &record.payload;
+    if !trust.approved_admissions.contains(&record.generation)
+        || payload.policy_digest != policy.digest().to_string()
     {
-        return Err(AdmissionError::Chain(
-            "Admission approval or scope mismatch".into(),
-        ));
+        return Err(mismatch());
     }
-    for package in packages {
-        let report = store.verify(&Digest::parse(package)?, policy)?;
-        if !report.is_intact() {
+    let mut profile = None;
+    for member in &payload.members {
+        let digest = Digest::parse(&member.package_digest)?;
+        check_tree(&digest)?;
+        if !store.verify(&digest, policy)?.is_intact() {
             return Err(AdmissionError::Chain(
                 "Admission package bytes changed".into(),
             ));
         }
+        if PackageKind::of(&store.open_package(&digest, policy)?.manifest)
+            == PackageKind::OperatorProfile
+            && profile.replace(member).is_some()
+        {
+            return Err(AdmissionError::ProfileTwice);
+        }
+    }
+
+    let profile_only = profile.is_some_and(|member| {
+        packages == std::slice::from_ref(&member.package_digest) && member.agents == agents
+    });
+    if !profile_only
+        && (payload.profile_update.is_some()
+            || payload.member_digests() != packages
+            || payload.members.iter().any(|member| member.agents != agents))
+    {
+        return Err(mismatch());
+    }
+    if let Some(member) = profile {
+        let base = predecessor(store, &record)?;
+        if let Some(base) = &base {
+            check_base(base, &trust)?;
+            for prior in &base.payload.members {
+                check_tree(&Digest::parse(&prior.package_digest)?)?;
+            }
+        }
+        verify_profile_update(store, policy, &record, member, base.as_ref(), profile_only)?;
     }
     confirm_record(store, &record)?;
     locked.confirm()?;
     Ok(Some(record.generation))
 }
 
-pub(crate) fn has_linked_record(
+fn mismatch() -> AdmissionError {
+    AdmissionError::Chain("Admission approval or scope mismatch".into())
+}
+
+// verify_record has already authenticated this exact link and the full chain.
+pub(super) fn predecessor(
     store: &Store,
-    domain: &str,
-    operation: &str,
-) -> Result<bool, AdmissionError> {
-    let locked = LockedTrust::read_only(store)?;
-    if store
-        .root()
-        .join("activation.pending.json")
-        .try_exists()
-        .map_err(|source| io_error(store.root(), source))?
+    record: &GenerationRecord,
+) -> Result<Option<GenerationRecord>, AdmissionError> {
+    record
+        .payload
+        .predecessor
+        .as_deref()
+        .map(|id| super::load_unlocked(store, &Digest::parse(id)?))
+        .transpose()
+}
+
+pub(super) fn check_base(
+    base: &GenerationRecord,
+    trust: &TrustStore,
+) -> Result<(), AdmissionError> {
+    if !matches!(
+        base.state,
+        GenerationState::Current | GenerationState::Superseded
+    ) || base.witness.is_none()
+        || base.payload.schema != crate::generation::GENERATION_SCHEMA
+        || !trust.approved_admissions.contains(&base.generation)
     {
-        return Err(AdmissionError::Chain("activation recovery required".into()));
-    }
-    let trust = locked.load()?.ok_or(TrustError::NotBootstrapped)?;
-    if trust.trust_domain != domain {
         return Err(AdmissionError::Chain(
-            "Admission trust domain mismatch".into(),
+            "unverified profile update predecessor".into(),
         ));
     }
-    let found = find(store, operation)?.is_some();
-    locked.confirm()?;
-    Ok(found)
+    Ok(())
+}
+
+// profile_in_generation has verified every package and identified the sole profile.
+pub(super) fn skills<'a>(
+    base: &'a GenerationRecord,
+    profile: Option<&Digest>,
+) -> impl Iterator<Item = &'a Member> + use<'a> {
+    let profile = profile.map(ToString::to_string);
+    base.payload
+        .members
+        .iter()
+        .filter(move |m| Some(&m.package_digest) != profile.as_ref())
+}
+
+fn verify_profile_update(
+    store: &Store,
+    policy: &Policy,
+    record: &GenerationRecord,
+    member: &Member,
+    base: Option<&GenerationRecord>,
+    profile_only: bool,
+) -> Result<(), AdmissionError> {
+    let old = super::profile_in_generation(store, policy, base)?;
+    let digest = Digest::parse(&member.package_digest)?;
+    let depth = ReviewDepth::parse(&member.review_depth).ok_or_else(mismatch)?;
+    let mut review = DossierRequest::new(&digest).with_review_depth(depth);
+    if let Some(old) = &old {
+        review = review.against(old);
+    }
+    let mut dossier = Dossier::build_portable(store, policy, &review)?;
+    dossier
+        .base_generation
+        .clone_from(&record.payload.predecessor);
+    if !dossier.reviewable() || member.dossier_digest != dossier.portable_digest().to_string() {
+        return Err(AdmissionError::ProfileReviewChanged);
+    }
+    let payload = &record.payload;
+    let carried = base.into_iter().flat_map(|base| skills(base, old.as_ref()));
+    if !profile_only {
+        // Explicit batches re-review every requested member. They may add a
+        // Skill, but must preserve each prior package and its literal scope.
+        for prior in carried {
+            if !payload
+                .members
+                .iter()
+                .any(|m| m.package_digest == prior.package_digest && m.agents == prior.agents)
+            {
+                return Err(AdmissionError::ProfileWouldChangeSkills);
+            }
+        }
+        return Ok(());
+    }
+    let expected = (payload.members.len() > 1).then_some(&member.package_digest);
+    if base.is_some_and(|base| base.payload.policy_digest != payload.policy_digest)
+        || payload.profile_update.as_ref() != expected
+        || !payload
+            .members
+            .windows(2)
+            .all(|pair| pair[0].package_digest < pair[1].package_digest)
+        || !payload
+            .members
+            .iter()
+            .filter(|m| m.package_digest != member.package_digest)
+            .eq(carried)
+    {
+        return Err(AdmissionError::ProfileWouldChangeSkills);
+    }
+    Ok(())
 }
 
 /// Reads the verified package members of one stored Generation without writing.
@@ -220,30 +339,22 @@ pub(super) fn find(
 
 pub(super) fn recover(
     store: &Store,
+    record: &GenerationRecord,
     payload: &crate::generation::GenerationPayload,
     locked: &LockedTrust,
     trust: &mut crate::trust::TrustStore,
-) -> Result<Option<GenerationRecord>, AdmissionError> {
-    let Some(operation) = &payload.approval_operation else {
-        return Ok(None);
-    };
-    let Some(record) = find(store, operation)? else {
-        return Ok(None);
-    };
-    verify_record(store, &record, trust)?;
-    if record.payload.members != payload.members
-        || record.payload.policy_digest != payload.policy_digest
-    {
+) -> Result<(), AdmissionError> {
+    if &record.payload != payload {
         return Err(AdmissionError::Chain(
             "linked Admission request changed".into(),
         ));
     }
     // Only the skills tool repairs registration; the broker merely confirms
     // durability of complete evidence through its read-only descriptors.
-    confirm_record(store, &record)?;
+    confirm_record(store, record)?;
     trust.approved_admissions.insert(record.generation.clone());
     locked.write(trust)?;
-    Ok(Some(record))
+    Ok(())
 }
 
 pub(super) fn confirm_record(

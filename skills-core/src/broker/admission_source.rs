@@ -159,27 +159,23 @@ impl AdmissionSource {
         let store = self.trusted_store()?;
         // A request may refer to unavailable candidate bytes. Their absence
         // cannot prevent rejection when no linked signed record exists.
-        if !admission::has_linked_record(&store, &self.trust_domain, operation)
-            .map_err(BrokerError::AdmissionEvidence)?
-        {
-            return Ok(None);
-        }
-        self.check(&self.store.join("packages"), true)?;
-        for package in &request.packages {
-            let digest = crate::Digest::parse(package).map_err(|_| BrokerError::InvalidGrant)?;
-            let mut remaining = 65536;
-            self.check_tree(
-                &self.store.join("packages").join(digest.directory_name()),
-                &mut remaining,
-            )?;
-        }
-        admission::verify_linked(
+        admission::verify_linked_with(
             &store,
             &Policy::embedded(),
             &self.trust_domain,
             operation,
             &request.packages,
             &request.agents,
+            &|digest| {
+                let packages = self.store.join("packages");
+                self.check(&packages, true)
+                    .and_then(|()| {
+                        self.check_tree(&packages.join(digest.directory_name()), &mut 65536)
+                    })
+                    .map_err(|_| {
+                        admission::AdmissionError::Chain("unsafe Admission package evidence".into())
+                    })
+            },
         )
         .map_err(BrokerError::AdmissionEvidence)
     }

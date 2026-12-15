@@ -412,6 +412,12 @@ fn closed_versioned_decoding_does_not_invent_fields_or_accept_ambiguity() {
             .payload
             .replacen('{', r#"{"trust_domain":"duplicate","#, 1),
         history.payload.replacen('{', r#"{"unknown":true,"#, 1),
+        history
+            .payload
+            .replacen('{', r#"{"profile_update":"unavailable","#, 1),
+        history
+            .payload
+            .replacen('{', r#"{"profile_update":null,"#, 1),
         history.payload.replace(
             r#""agents":["codex"]"#,
             r#""agents":["codex"],"relied_on":[]"#,

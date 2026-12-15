@@ -50,6 +50,13 @@ struct Fields<M> {
     member_root: String,
     members: Vec<M>,
     approval_operation: Option<String>,
+    #[serde(default, deserialize_with = "present_profile")]
+    profile_update: Option<String>,
+}
+
+// An explicit null must not disappear during canonical re-encoding.
+fn present_profile<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -64,6 +71,9 @@ enum WirePayload {
 impl<'de> Deserialize<'de> for GenerationPayload {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         match WirePayload::deserialize(deserializer)? {
+            WirePayload::Historical(fields) if fields.profile_update.is_some() => Err(
+                serde::de::Error::custom("historical payload cannot carry a profile update"),
+            ),
             WirePayload::Historical(fields) => Ok(fields.into_payload(HISTORICAL_SCHEMA)),
             WirePayload::Current(fields) => Ok(fields.into_payload(GENERATION_SCHEMA)),
         }
@@ -82,6 +92,7 @@ impl<M: Into<Member>> Fields<M> {
             member_root: self.member_root,
             members: self.members.into_iter().map(Into::into).collect(),
             approval_operation: self.approval_operation,
+            profile_update: self.profile_update,
         }
     }
 }
@@ -91,7 +102,8 @@ impl Serialize for GenerationPayload {
         // Field order is part of the signed protocol, for both versions.
         let mut state = serializer.serialize_struct(
             "GenerationPayload",
-            8 + usize::from(self.approval_operation.is_some()),
+            8 + usize::from(self.approval_operation.is_some())
+                + usize::from(self.profile_update.is_some()),
         )?;
         state.serialize_field("schema", &self.schema)?;
         state.serialize_field("trust_domain", &self.trust_domain)?;
@@ -107,6 +119,9 @@ impl Serialize for GenerationPayload {
         }
         if let Some(operation) = &self.approval_operation {
             state.serialize_field("approval_operation", operation)?;
+        }
+        if let Some(profile) = &self.profile_update {
+            state.serialize_field("profile_update", profile)?;
         }
         state.end()
     }

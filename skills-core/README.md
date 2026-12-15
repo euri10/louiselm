@@ -205,8 +205,17 @@ current profile. Admission recomputes the same profile Dossier and binds its
 digest into the signed Generation. For a new standalone or linked profile
 Admission, pass the `review_digest` reported by that Dossier as
 `--reviewed-profile-dossier`; review depth and policy must match the ceremony,
-and optional Assessment selection must be omitted. A changed profile or Dossier
-requires fresh review. Retrying an already signed linked ceremony uses its
+and optional Assessment selection must be omitted. The Dossier includes
+`base_generation` when a Generation is active. A changed Generation or Dossier
+requires fresh review, even for an identical profile diff.
+
+For a linked request containing only a profile, pass just that profile as
+`--member` and name the configured registry. Admission retains every existing
+Skill with its original package, Agent scope and review evidence under the
+same policy. When Skills are carried forward, the signed `profile_update`
+field names the sole requested profile. Explicit multi-package requests
+still require the full member list and one shared Agent scope.
+Retrying an already signed linked ceremony uses its
 original predecessor and does not require the flag. Review output contains
 private profile content and paths and is not an Attention or push payload.
 

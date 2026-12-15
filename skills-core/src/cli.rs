@@ -723,24 +723,25 @@ fn dossier(options: &Options) -> Result<i32, CliError> {
     let store = options.store()?;
     let requested_base = options.against.as_deref().map(Digest::parse).transpose()?;
     let package = store.open_package(&digest, &policy)?;
-    let (locked, base) = if crate::inspect::PackageKind::of(&package.manifest)
+    let (locked, base, generation) = if crate::inspect::PackageKind::of(&package.manifest)
         == crate::inspect::PackageKind::OperatorProfile
     {
-        let (locked, current) = admission::locked_current_profile(&store, &policy)?;
+        let (locked, current, generation) = admission::locked_current_profile(&store, &policy)?;
         if requested_base.is_some() && requested_base != current {
             return Err(CliError::Invalid(
                 "profile Dossier base must be the current admitted profile".into(),
             ));
         }
-        (Some(locked), current)
+        (Some(locked), current, generation)
     } else {
-        (None, requested_base)
+        (None, requested_base, None)
     };
-    let dossier = Dossier::build(
+    let mut dossier = Dossier::build(
         &store,
         &policy,
         &options.dossier_request(&digest, base.as_ref()),
     )?;
+    dossier.base_generation = generation;
     drop(locked);
     let review_digest = (dossier.inspection.package_kind
         == crate::inspect::PackageKind::OperatorProfile)
@@ -769,6 +770,9 @@ fn dossier(options: &Options) -> Result<i32, CliError> {
     } else {
         print!("{}", render::human(&dossier));
         if let Some(digest) = &review_digest {
+            if let Some(base) = &dossier.base_generation {
+                println!("Base Generation: {base}");
+            }
             println!("Profile review digest: {digest}");
         }
         print!("{}", render::focus(&focus));
