@@ -7,7 +7,8 @@ use louiselm_skills::{
     },
     launch_protocol::{COMMAND_SCHEMA, CommandMessage, CommandOperation, LifecycleAction},
     skill_request::{
-        ApprovedSkillRequests, SkillRequest, SkillRequestOutcome, SkillRequestStatus, SkillSubject,
+        ApprovedSkillRequests, ProfileCandidate, SkillRequest, SkillRequestOutcome,
+        SkillRequestStatus, SkillSubject,
     },
 };
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ fn query(auth: &LaunchAuthorization) -> CommandMessage {
         run_id: auth.run_id.clone(),
         envelope_revision: auth.envelope_revision,
         operation: CommandOperation::SkillRequest {
+            profile: None,
             request: SkillRequest {
                 request_id: "stable-request".into(),
                 subject: SkillSubject::Session,
@@ -258,12 +260,15 @@ fn paused_profile_ordering(case: ProfileCase, winner: RaceWinner, decision: Skil
                 .unwrap()
                 .0
                 .digest;
-            let CommandOperation::SkillRequest { request } = &mut message.operation else {
+            let CommandOperation::SkillRequest { request, profile } = &mut message.operation else {
                 unreachable!()
             };
             request.request_id = format!("source-{index}");
             request.subject = SkillSubject::Supply;
             request.packages = vec![source_package.to_string()];
+            *profile = Some(ProfileCandidate(
+                fs::read_to_string(candidate.join("PROFILE.md")).unwrap(),
+            ));
             let operation =
                 accepted(exchange(&service, &mut session, &peer, &message, true)).operation_id;
             source_operations.push(operation.clone());
@@ -271,13 +276,25 @@ fn paused_profile_ordering(case: ProfileCase, winner: RaceWinner, decision: Skil
         }
         source_operations.sort();
     }
-    let CommandOperation::SkillRequest { request } = &mut message.operation else {
+    let CommandOperation::SkillRequest {
+        request,
+        profile: candidate,
+    } = &mut message.operation
+    else {
         unreachable!()
     };
     request.request_id = "batch-target".into();
     request.subject = SkillSubject::Supply;
     request.packages = packages.iter().map(ToString::to_string).collect();
+    *candidate = Some(ProfileCandidate(
+        "---\ntype: louiselm/operator-profile\n---\nPrivate fixture.\n".into(),
+    ));
     let pending = accepted(exchange(&service, &mut session, &peer, &message, true));
+    let copies = root.path().join("authorizations/skill-requests/profiles");
+    assert!(copies.join(&pending.operation_id).exists());
+    for operation in &source_operations {
+        assert!(copies.join(operation).exists());
+    }
     assert_eq!(
         service
             .skill_request_control(uid, &pending.operation_id, None)
@@ -404,6 +421,7 @@ fn paused_profile_ordering(case: ProfileCase, winner: RaceWinner, decision: Skil
     if signing_first {
         assert_eq!(settled.outcome, SkillRequestOutcome::Pending);
         if fail_signer {
+            assert!(copies.join(&pending.operation_id).exists());
             assert!(
                 matches!(result, Err(admission::AdmissionError::Signer(SignerError::Failed(message))) if message == "fixture signer failed")
             );
@@ -495,6 +513,10 @@ fn paused_profile_ordering(case: ProfileCase, winner: RaceWinner, decision: Skil
             broker
                 .reconcile_skill_admissions(None, Some(&source), verify_fixture_signature)
                 .unwrap();
+            assert!(!copies.join(&pending.operation_id).exists());
+            for operation in &source_operations {
+                assert!(!copies.join(operation).exists());
+            }
             let approved = broker
                 .skill_request_control(uid, &pending.operation_id, None)
                 .unwrap();
@@ -748,7 +770,7 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
         broker_uid: uid + 1,
     };
     let mut message = query(session.authorization());
-    let CommandOperation::SkillRequest { request } = &mut message.operation else {
+    let CommandOperation::SkillRequest { request, .. } = &mut message.operation else {
         unreachable!()
     };
     request.packages = packages.iter().map(ToString::to_string).collect();
@@ -867,7 +889,7 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
         SkillRequestOutcome::Rejected,
         SkillRequestOutcome::Cancelled,
     ] {
-        let CommandOperation::SkillRequest { request } = &mut message.operation else {
+        let CommandOperation::SkillRequest { request, .. } = &mut message.operation else {
             unreachable!()
         };
         request.request_id = format!("request-{outcome:?}");
@@ -921,7 +943,7 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
         service.receipts().stored_bytes("skill-session").unwrap(),
         launch_history
     );
-    let CommandOperation::SkillRequest { request } = &mut message.operation else {
+    let CommandOperation::SkillRequest { request, .. } = &mut message.operation else {
         unreachable!()
     };
     request.request_id = "disposed-request".into();
@@ -1053,7 +1075,7 @@ pub(super) fn protect_fixture_directories(root: &Path) {
 fn installed_linked_admission_server() {
     use louiselm_skills::broker::{
         admission_source::AdmissionSource,
-        operator::{InspectError, OperatorServer, SOCKET},
+        operator::{InspectError, OperatorServer, SOCKET, SkillAction, SkillReply},
     };
     let root = PathBuf::from(std::env::var_os("LOUISELM_ADMISSION_STATE").unwrap());
     let uid: u32 = std::env::var("LOUISELM_ADMISSION_OPERATOR")
@@ -1090,7 +1112,7 @@ fn installed_linked_admission_server() {
         );
         let mut sources = Vec::new();
         for (index, package) in source_packages.iter().enumerate() {
-            let CommandOperation::SkillRequest { request } = &mut message.operation else {
+            let CommandOperation::SkillRequest { request, .. } = &mut message.operation else {
                 unreachable!()
             };
             request.request_id = format!("source-{index}");
@@ -1102,7 +1124,7 @@ fn installed_linked_admission_server() {
         }
         sources.sort();
         fs::write(root.join("sources"), serde_json::to_vec(&sources).unwrap()).unwrap();
-        let CommandOperation::SkillRequest { request } = &mut message.operation else {
+        let CommandOperation::SkillRequest { request, profile } = &mut message.operation else {
             unreachable!()
         };
         request.request_id = "batch-target".into();
@@ -1113,6 +1135,11 @@ fn installed_linked_admission_server() {
         };
         if supply {
             request.subject = SkillSubject::Supply;
+        }
+        if std::env::var_os("LOUISELM_ADMISSION_MIXED").is_some() {
+            *profile = Some(ProfileCandidate(
+                "---\ntype: louiselm/operator-profile\n---\nReplacement.\n".into(),
+            ));
         }
         let accepted = accepted(exchange(&service, &mut session, &peer, &message, true));
         fs::write(root.join("operation"), &accepted.operation_id).unwrap();
@@ -1166,18 +1193,28 @@ fn installed_linked_admission_server() {
                 |id, outcome, sources| {
                     let source = AdmissionSource::installed().unwrap();
                     let result = match outcome {
-                        Some(SkillRequestOutcome::Pending) => service.reserve_skill_signing(
+                        SkillAction::Profile => {
+                            return service
+                                .skill_profile(uid, id)
+                                .map(SkillReply::Profile)
+                                .map_err(|_| InspectError::StatusUnavailable);
+                        }
+                        SkillAction::Reserve => service.reserve_skill_signing(
                             uid,
                             id,
                             sources,
                             source.as_ref().unwrap(),
                         ),
-                        Some(SkillRequestOutcome::Approved) => {
+                        SkillAction::InspectSigning => {
                             service.inspect_skill_signing(uid, id, sources)
                         }
-                        _ => service.skill_request_control(uid, id, outcome),
+                        SkillAction::Control(outcome) => {
+                            service.skill_request_control(uid, id, outcome)
+                        }
                     };
-                    result.map_err(|_| InspectError::StatusUnavailable)
+                    result
+                        .map(SkillReply::Status)
+                        .map_err(|_| InspectError::StatusUnavailable)
                 },
                 |_, _| Err(InspectError::StatusUnavailable),
                 |_, _| Err(InspectError::StatusUnavailable),
@@ -1197,28 +1234,33 @@ fn cross_service_requests() {
         &fs::read(std::env::var_os("LOUISELM_REQUEST_ENDPOINT").unwrap()).unwrap(),
     )
     .unwrap();
+    let proposal =
+        ProfileCandidate("---\ntype: louiselm/operator-profile\n---\nPrivate canary.\n".into());
     let phase = std::env::var("LOUISELM_REQUEST_PHASE").unwrap();
     let service = if phase == "accept" {
         let (service, mut session, peer) = fixture_for(&root, true, true, true, CONTROLLER_UID);
         let mut message = query(session.authorization());
         let session_request = accepted(exchange(&service, &mut session, &peer, &message, true));
-        let CommandOperation::SkillRequest { request } = &mut message.operation else {
+        let CommandOperation::SkillRequest { request, profile } = &mut message.operation else {
             unreachable!()
         };
         request.subject = SkillSubject::Supply;
         request.request_id = "supply-batch".into();
         request
             .packages
-            .push(Digest::of(b"second-package").to_string());
+            .push(proposal.package().unwrap().to_string());
+        *profile = Some(proposal.clone());
         request.packages.sort();
         let supply_request = accepted(exchange(&service, &mut session, &peer, &message, true));
+        fs::write(root.join("supply-id"), &supply_request.operation_id).unwrap();
         assert_eq!(
             accepted(exchange(&service, &mut session, &peer, &message, true)),
             supply_request
         );
-        let CommandOperation::SkillRequest { request } = &mut message.operation else {
+        let CommandOperation::SkillRequest { request, profile } = &mut message.operation else {
             unreachable!()
         };
+        *profile = None;
         request.subject = SkillSubject::Run;
         request.request_id = "run-request".into();
         let current = lifecycle::status(session.authorization());
@@ -1278,6 +1320,12 @@ fn cross_service_requests() {
     service
         .reconcile_skill_requests(Some(&endpoint), verify_fixture_signature)
         .unwrap();
+    let operation = fs::read_to_string(root.join("supply-id")).unwrap();
+    let pending = service.skill_profile(CONTROLLER_UID, &operation).unwrap();
+    assert_eq!(pending.profile, proposal);
+    assert_eq!(pending.status.outcome, SkillRequestOutcome::Pending);
+    let audit = serde_json::to_string(&service.audit().unwrap()).unwrap();
+    assert!(!audit.contains("canary") && !audit.contains("profiles/"));
     let outbox = Outbox::open(&root.join("authorizations/attention-outbox")).unwrap();
     while outbox.deliver_next(&endpoint).unwrap() {}
 }
@@ -1331,17 +1379,17 @@ fn broker_permission_is_explicit_and_subject_revision_scope_are_not_client_autho
         let mut stale = original.clone();
         stale.envelope_revision += 1;
         let mut scope = original.clone();
-        let CommandOperation::SkillRequest { request } = &mut scope.operation else {
+        let CommandOperation::SkillRequest { request, .. } = &mut scope.operation else {
             unreachable!()
         };
         request.agents = vec!["other".into()];
         let mut run = original.clone();
-        let CommandOperation::SkillRequest { request } = &mut run.operation else {
+        let CommandOperation::SkillRequest { request, .. } = &mut run.operation else {
             unreachable!()
         };
         request.subject = SkillSubject::Run;
         let mut supply = original.clone();
-        let CommandOperation::SkillRequest { request } = &mut supply.operation else {
+        let CommandOperation::SkillRequest { request, .. } = &mut supply.operation else {
             unreachable!()
         };
         request.subject = SkillSubject::Supply;
@@ -1380,7 +1428,7 @@ fn durable_operator_result_replays_without_admission_or_receipt_changes() {
         first
     );
     let mut conflict = message.clone();
-    let CommandOperation::SkillRequest { request } = &mut conflict.operation else {
+    let CommandOperation::SkillRequest { request, .. } = &mut conflict.operation else {
         unreachable!()
     };
     request.packages = vec![Digest::of(b"changed").to_string()];

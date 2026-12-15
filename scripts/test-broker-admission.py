@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Private-VM gate for the real linked CLI, durable broker and read-only UID boundary."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -95,6 +96,8 @@ class LinkedAdmission(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "not configured"):
                     cli("generation", "admit", "--member", package + ":read=codex", "--key", private / "primary",
                         "--skill-request", "12345678-1234-4234-8234-123456789abc")
+                with self.assertRaisesRegex(RuntimeError, "not configured"):
+                    cli("dossier", package, "--skill-request", "12345678-1234-4234-8234-123456789abc")
                 provenance = store / "provenance.json"
                 value = json.loads(provenance.read_bytes())
                 value.update(trusted=True, created_by_release="software-key-fixture")
@@ -374,14 +377,40 @@ class LinkedAdmission(unittest.TestCase):
                 provenance.write_text(json.dumps(value))
                 source_config.unlink()
                 command(sys.executable, str(installer), "--store", str(store))
-                (profile / "PROFILE.md").write_text("---\ntype: louiselm/operator-profile\n---\nReplacement.\n")
-                replacement = cli("package", profile)["digest"]
+                # Independently compute the wire identity without seeding the operator store.
+                proposal = b"---\ntype: louiselm/operator-profile\n---\nReplacement.\n"
+                manifest = {"schema": "louiselm.skills.manifest/1", "entries": [
+                    {"path": "PROFILE.md", "executable": False, "size": len(proposal),
+                     "sha256": hashlib.sha256(proposal).hexdigest()}]}
+                replacement = "sha256:" + hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest()
+                packaged = store / "packages" / replacement.replace(":", "-", 1) / "files/PROFILE.md"
+                self.assertFalse(packaged.exists())
                 state = root / "mixed-state"
                 state.mkdir(mode=0o700)
                 os.chown(state, broker.pw_uid, broker.pw_gid)
                 server = start(1, [replacement], supply=True, mixed=True)
                 operation = (state / "operation").read_text()
-                review = cli("dossier", replacement, "--review-depth", "read")
+                self.phase("retrieve private profile after origin disconnect and broker restart")
+                copy = state / "authorizations/skill-requests/profiles" / operation
+                self.assertTrue(copy.read_bytes() == proposal)
+                as_user(operator, "test", "!", "-r", copy)
+                trusted = provenance.read_bytes()
+                value["trusted"] = False
+                provenance.write_text(json.dumps(value))
+                with self.assertRaisesRegex(RuntimeError, "trusted operator store"):
+                    cli("dossier", replacement, "--skill-request", operation)
+                provenance.write_bytes(trusted)
+                with self.assertRaisesRegex(RuntimeError, "profile candidate"):
+                    cli("dossier", old, "--skill-request", operation)
+                self.assertEqual(server.wait(timeout=10), 0)
+                self.assertFalse(packaged.exists())
+                server = start(2)
+                review = cli("dossier", replacement, "--skill-request", operation, "--review-depth", "read")
+                self.assertTrue(packaged.read_bytes() == proposal)
+                as_user(broker, "test", "!", "-w", packaged)
+                self.assertEqual(review["review_digest"], cli("dossier", replacement, "--review-depth", "read")["review_digest"])
+                self.assertEqual((store / "pins.jsonl").read_bytes(), pins)
+                self.assertTrue(copy.exists())
                 self.assertEqual(review["base_generation"], base["generation"])
                 args = ["--member", replacement + ":read=codex,opencode", "--registry", registry,
                         "--skill-request", operation]
@@ -398,6 +427,8 @@ class LinkedAdmission(unittest.TestCase):
                 retry = cli("generation", "admit", *args, "--key", private / "missing-key")
                 self.assertEqual(server.wait(timeout=10), 0)
                 self.assertEqual(retry["broker_status"]["outcome"], "approved")
+                self.assertFalse(copy.exists())
+                self.assertTrue(packaged.read_bytes() == proposal)
                 self.assertEqual(retry["broker_status"]["packages"], [replacement])
                 self.assertEqual(retry["admission"], result["admission"])
                 payload = result["admission"]["payload"]

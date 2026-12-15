@@ -427,6 +427,17 @@ impl InstalledBroker {
         Ok(delivered)
     }
 
+    /// Retrieves a private pending profile for its authenticated operator.
+    /// # Errors
+    /// Refuses foreign, ended, missing or mismatched candidates.
+    pub fn skill_profile(
+        &self,
+        operator_uid: u32,
+        operation_id: &str,
+    ) -> Result<crate::skill_request::PendingProfile, BrokerError> {
+        self.service.skill_profile(operator_uid, operation_id)
+    }
+
     /// Reads or settles an exact request for the authenticated operator.
     /// # Errors
     /// Refuses foreign scope, conflicting terminal decisions or unavailable storage.

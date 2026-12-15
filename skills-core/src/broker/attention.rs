@@ -1,7 +1,7 @@
 //! Durable, ordered Attention projection; delivery never grants authority.
 
 use super::{
-    BrokerError, corrupt, is_record_identifier, lock, read_record, sync_directory, write_new_record,
+    BrokerError, corrupt, is_record_identifier, lock, publish_record, read_record, sync_directory,
 };
 
 #[path = "attention_transport.rs"]
@@ -338,7 +338,7 @@ impl Outbox {
             mutation_id: mutation_id.into(),
             change,
         };
-        write_new_record(&self.path("entries", sequence), &entry)?;
+        publish_record(&self.root, &self.path("entries", sequence), &entry)?;
         Ok(entry)
     }
 
@@ -359,7 +359,7 @@ impl Outbox {
         if pending.sequence != sequence || pending.digest() != digest {
             return Err(BrokerError::InvalidGrant);
         }
-        write_new_record(&self.path("acks", sequence), &digest)
+        publish_record(&self.root, &self.path("acks", sequence), &digest)
     }
 
     fn pending(&self) -> Result<Option<Projection>, BrokerError> {

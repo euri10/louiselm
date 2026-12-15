@@ -749,6 +749,7 @@ fn skill_relay_preserves_retry_identity_and_drops_late_or_wrong_kind_replies() {
     let query = harness.owner.command_message(
         "outer-id",
         CommandOperation::SkillRequest {
+            profile: None,
             request: SkillRequest {
                 request_id: "durable-id".into(),
                 subject: SkillSubject::Session,

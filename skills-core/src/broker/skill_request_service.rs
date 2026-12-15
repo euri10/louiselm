@@ -22,10 +22,10 @@ impl BrokerService {
     where
         F: FnMut(&str, &[u8], &str) -> bool,
     {
+        let clock = std::time::Instant::now();
         query.validate()?;
         self.require_trusted_history(session, verify)?;
-        let clock = std::time::Instant::now();
-        let CommandOperation::SkillRequest { request } = &query.operation else {
+        let CommandOperation::SkillRequest { request, profile } = &query.operation else {
             return Err(BrokerError::InvalidGrant);
         };
         let accepted = (|| {
@@ -72,6 +72,7 @@ impl BrokerService {
             self.skill_requests.accept(
                 &binding,
                 request,
+                profile.as_ref(),
                 approved.skill_requests.as_ref(),
                 current,
                 &self.attention,
@@ -91,6 +92,17 @@ impl BrokerService {
             ..query.clone()
         };
         send(session.channel(), reply.canonical_bytes())
+    }
+
+    /// Retrieves a private pending profile for its authenticated operator.
+    /// # Errors
+    /// Refuses foreign, ended, missing or mismatched candidates.
+    pub fn skill_profile(
+        &self,
+        operator_uid: u32,
+        operation_id: &str,
+    ) -> Result<crate::skill_request::PendingProfile, BrokerError> {
+        self.skill_requests.profile(operator_uid, operation_id)
     }
 
     /// Reads or settles one durable request for its authenticated operator.

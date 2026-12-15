@@ -414,6 +414,44 @@ fn installed_broker_worker() {
     };
     let root = PathBuf::from(root);
     let broker = Arc::new(InstalledBroker::bind(&paths(&root), &root.join("state")).unwrap());
+    if root.join("review-operation").exists() {
+        let operator = crate::launcher_install::public_runtime_config(&paths(&root))
+            .unwrap()
+            .operator_uid;
+        let id = fs::read_to_string(root.join("review-operation")).unwrap();
+        assert_eq!(
+            broker.inspect("session").unwrap().unwrap().state,
+            crate::launch_receipt::SessionState::Terminal
+        );
+        assert!(matches!(
+            broker.skill_profile(AGENT_UID, &id),
+            Err(crate::broker::BrokerError::ControllerMismatch)
+        ));
+        let crate::skill_request::PendingProfile { status, profile } =
+            broker.skill_profile(operator, &id).unwrap();
+        assert_eq!(status.session_id, "session");
+        assert_eq!(status.run_id, "run");
+        assert_eq!(
+            status.outcome,
+            crate::skill_request::SkillRequestOutcome::Pending
+        );
+        assert_eq!(profile, fixture_profile());
+        broker
+            .skill_request_control(
+                operator,
+                &id,
+                Some(crate::skill_request::SkillRequestOutcome::Rejected),
+            )
+            .unwrap();
+        assert!(
+            !root
+                .join("state/authorizations/skill-requests/profiles")
+                .join(&id)
+                .exists()
+        );
+        println!("PROFILE_REVIEWED_AFTER_RESTART");
+        return;
+    }
     if root.join("saved-delivery").exists() {
         failed_launch_delivery::broker_worker(&root, &broker);
         return;
@@ -940,6 +978,11 @@ fn installed_effects(
         &mut broker_process.0,
         &lines,
     );
+    let review = if !controller_loss && count_test.is_none() && !credential_custody {
+        submit_profile(&mut input, &mut output, skills_off)
+    } else {
+        None
+    };
     input.write_all(&[0x1e]).unwrap();
     input.write_all(&command.canonical_bytes()).unwrap();
     input.write_all(b"\n").unwrap();
@@ -1000,6 +1043,17 @@ fn installed_effects(
         );
     }
     assert!(broker_process.0.wait().unwrap().success());
+    if let Some(operation) = review {
+        assert!(config.broker_socket_path.starts_with(root.path()));
+        fs::remove_file(&config.broker_socket_path).unwrap();
+        fs::write(root.path().join("review-operation"), operation).unwrap();
+        let (mut restarted, lines) = self::broker_process(root.path(), None);
+        marker(&lines, "PROFILE_REVIEWED_AFTER_RESTART");
+        assert!(restarted.0.wait().unwrap().success());
+        eprintln!(
+            "Contained profile retained after terminal receipt, reviewed after restart and cleared"
+        );
+    }
     if skills_off {
         assert!(!sessions.join("session/instruction-mask/current").exists());
         assert_eq!(
@@ -1014,6 +1068,55 @@ fn installed_effects(
         .unwrap()
         .release()
         .unwrap();
+}
+
+fn fixture_profile() -> crate::skill_request::ProfileCandidate {
+    crate::skill_request::ProfileCandidate(
+        "---\ntype: louiselm/operator-profile\n---\nPrivate fixture.\n".into(),
+    )
+}
+
+fn submit_profile(
+    input: &mut impl Write,
+    output: &mut impl BufRead,
+    skills_off: bool,
+) -> Option<String> {
+    use crate::skill_request::{SkillRequest, SkillSubject};
+    let mut submit = |agent: &str| {
+        let profile = fixture_profile();
+        let query = CommandMessage {
+            schema: crate::launch_protocol::COMMAND_SCHEMA.into(),
+            protocol_version: PROTOCOL_VERSION,
+            request_id: "proposal".into(),
+            session_id: "session".into(),
+            run_id: "run".into(),
+            envelope_revision: 1,
+            operation: CommandOperation::SkillRequest {
+                request: SkillRequest {
+                    request_id: "candidate".into(),
+                    subject: SkillSubject::Supply,
+                    packages: vec![profile.package().unwrap().to_string()],
+                    agents: vec![agent.into()],
+                },
+                profile: Some(profile),
+            },
+        };
+        exchange(input, output, &query.canonical_bytes()).operation
+    };
+    let refused = CommandOperation::SkillRequestRefused {
+        error: crate::launch_protocol::ErrorCode::InvalidRequest,
+    };
+    assert_eq!(submit("foreign"), refused);
+    if skills_off {
+        assert_eq!(submit("agent"), refused);
+        return None;
+    }
+    let accepted = submit("agent");
+    assert_eq!(submit("agent"), accepted);
+    let CommandOperation::SkillRequestResult { status } = accepted else {
+        panic!("authorized profile must be acknowledged")
+    };
+    Some(status.operation_id)
 }
 
 fn assert_command_count(

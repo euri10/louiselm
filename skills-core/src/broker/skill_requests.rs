@@ -8,13 +8,15 @@ use super::{BrokerError, corrupt, lock, read_record, sync_directory, write_new_r
 use crate::{
     Digest,
     skill_request::{
-        ApprovedSkillRequests, SkillRequest, SkillRequestOutcome, SkillRequestStatus, SkillSubject,
+        ApprovedSkillRequests, PendingProfile, ProfileCandidate, SkillRequest, SkillRequestOutcome,
+        SkillRequestStatus, SkillSubject,
     },
 };
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -35,6 +37,8 @@ pub(super) struct Record {
     pub request: SkillRequest,
     pub operation_id: String,
     pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_digest: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -78,6 +82,10 @@ impl Record {
 
     fn valid(&self) -> bool {
         self.request.valid()
+            && self.profile_digest.as_ref().is_none_or(|digest| {
+                self.request.subject == SkillSubject::Supply
+                    && self.request.packages.contains(digest)
+            })
             && self.created_at_ms > 0
             && self.binding.controller_uid != 0
             && super::is_record_identifier(&self.binding.session_id)
@@ -105,6 +113,19 @@ impl SkillRequests {
         ] {
             fs::create_dir_all(root.join(directory)).map_err(BrokerError::Storage)?;
         }
+        let profiles = root.join("profiles");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&profiles)
+            .map_err(BrokerError::Storage)?;
+        let metadata = fs::symlink_metadata(&profiles).map_err(BrokerError::Storage)?;
+        if !metadata.is_dir()
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o777 != 0o700
+        {
+            return Err(corrupt("invalid private profile directory"));
+        }
         sync_directory(root)?;
         if let Some(parent) = root.parent() {
             sync_directory(parent)?;
@@ -119,20 +140,45 @@ impl SkillRequests {
         &self,
         binding: &Binding,
         request: &SkillRequest,
+        profile: Option<&ProfileCandidate>,
         permission: Option<&ApprovedSkillRequests>,
         now_ms: u64,
         outbox: &Outbox,
     ) -> Result<SkillRequestStatus, BrokerError> {
-        if !permission.is_some_and(|approval| approval.permits(request, now_ms)) {
-            return Err(BrokerError::InvalidGrant);
-        }
+        let clock = std::time::Instant::now();
         let _guard = lock(&self.writing);
+        let current = || {
+            now_ms.saturating_add(u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX))
+        };
+        let grant = permission
+            .filter(|grant| grant.permits(request, current()))
+            .ok_or(BrokerError::InvalidGrant)?;
+        let profile_digest = profile
+            .map(|value| {
+                value
+                    .requested_package(request)
+                    .ok_or(BrokerError::InvalidGrant)
+            })
+            .transpose()?;
         let path = self.request_path(&binding.session_id, &request.request_id);
         if let Some(record) = read_record::<Record>(&path)? {
-            if !record.valid() || record.binding != *binding || record.request != *request {
+            if !record.valid()
+                || record.binding != *binding
+                || record.request != *request
+                || record.profile_digest != profile_digest
+            {
                 return Err(BrokerError::RequestMismatch);
             }
             sync_file(&path)?;
+            if let Some(expected) = profile
+                && self.result(&record)?.outcome == SkillRequestOutcome::Pending
+                && self.read_profile(&record)? != *expected
+            {
+                return Err(BrokerError::RequestMismatch);
+            }
+            if !grant.valid(current()) {
+                return Err(BrokerError::InvalidGrant);
+            }
             self.project(&record, outbox)?;
             return self.result(&record);
         }
@@ -141,6 +187,7 @@ impl SkillRequests {
             request: request.clone(),
             operation_id: operation_uuid()?,
             created_at_ms: now_ms,
+            profile_digest,
         };
         if !record.valid()
             || self.ended(&AttentionSubject::Session(binding.session_id.clone()))?
@@ -159,7 +206,24 @@ impl SkillRequests {
                 return Err(BrokerError::InvalidGrant);
             }
         }
-        write_new_record(&path, &record)?;
+        // Until the request is published, a crashed write is only an orphan.
+        if let Some(profile) = profile {
+            let directory = self.root.join("profiles");
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(directory.join(&record.operation_id))
+                .map_err(BrokerError::Storage)?;
+            file.write_all(profile.0.as_bytes())
+                .and_then(|()| file.sync_all())
+                .map_err(BrokerError::Storage)?;
+            sync_directory(&directory)?;
+        }
+        if !grant.valid(current()) {
+            return Err(BrokerError::InvalidGrant);
+        }
+        super::publish_record(&self.root, &path, &record)?;
         self.project(&record, outbox)?;
         self.result(&record)
     }
@@ -210,6 +274,9 @@ impl SkillRequests {
         {
             return Err(BrokerError::RequestMismatch);
         }
+        if record.profile_digest.is_some() {
+            self.read_profile(&record)?;
+        }
         if let Some(source) = admission_source {
             if source.operator_uid != operator_uid {
                 return Err(BrokerError::ControllerMismatch);
@@ -230,6 +297,9 @@ impl SkillRequests {
             {
                 return Err(BrokerError::RequestMismatch);
             }
+            if source.profile_digest.is_some() {
+                self.read_profile(&source)?;
+            }
             if let Some(admission_source) = admission_source
                 && admission_source
                     .verify(&source.operation_id, &source.request)?
@@ -240,19 +310,65 @@ impl SkillRequests {
         }
         // Publish the complete source set atomically. A lost reply or uncertain
         // directory sync cannot authorize a second attempt after restart.
-        let bytes = serde_json::to_vec(&reservation).map_err(|_| BrokerError::InvalidGrant)?;
-        let mut temporary =
-            tempfile::NamedTempFile::new_in(&self.root).map_err(BrokerError::Storage)?;
-        temporary.write_all(&bytes).map_err(BrokerError::Storage)?;
-        temporary
-            .as_file()
-            .sync_all()
-            .map_err(BrokerError::Storage)?;
-        temporary
-            .persist_noclobber(self.signing_path(&record.operation_id))
-            .map_err(|error| BrokerError::Storage(error.error))?;
-        sync_directory(&self.root.join("signing"))?;
+        super::publish_record(
+            &self.root,
+            &self.signing_path(&record.operation_id),
+            &reservation,
+        )?;
         self.result(&record)
+    }
+
+    pub(super) fn profile(
+        &self,
+        operator_uid: u32,
+        operation_id: &str,
+    ) -> Result<PendingProfile, BrokerError> {
+        let _guard = lock(&self.writing);
+        let record = self.record(operation_id)?;
+        if operator_uid != record.binding.controller_uid {
+            return Err(BrokerError::ControllerMismatch);
+        }
+        let status = self.result(&record)?;
+        if status.outcome != SkillRequestOutcome::Pending {
+            return Err(BrokerError::RequestMismatch);
+        }
+        Ok(PendingProfile {
+            status,
+            profile: self.read_profile(&record)?,
+        })
+    }
+
+    fn read_profile(&self, record: &Record) -> Result<ProfileCandidate, BrokerError> {
+        use rustix::fs::OFlags;
+        let expected = record
+            .profile_digest
+            .as_ref()
+            .ok_or(BrokerError::RequestMismatch)?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed())
+            .open(self.root.join("profiles").join(&record.operation_id))
+            .map_err(BrokerError::Storage)?;
+        let metadata = file.metadata().map_err(BrokerError::Storage)?;
+        if !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o777 != 0o600
+        {
+            return Err(BrokerError::RequestMismatch);
+        }
+        let mut text = String::new();
+        file.take(crate::inspect::MAX_PROFILE_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(BrokerError::Storage)?;
+        let candidate = ProfileCandidate(text);
+        if candidate
+            .package()
+            .is_none_or(|digest| digest.to_string() != *expected)
+        {
+            return Err(BrokerError::RequestMismatch);
+        }
+        Ok(candidate)
     }
 
     pub(super) fn inspect_signing(
@@ -323,6 +439,9 @@ impl SkillRequests {
         if entries.len() > 4096 {
             return Err(corrupt("skill request bound exceeded"));
         }
+        // A broker can exit after publishing a complete request but before
+        // syncing its name. Confirm the scanned entries before replay or use.
+        sync_directory(&self.root.join("requests"))?;
         entries
             .into_iter()
             .map(|entry| {
@@ -437,7 +556,7 @@ impl SkillRequests {
         match read_record::<String>(&path)? {
             Some(prior) if prior == generation => sync_file(&path)?,
             Some(_) => return Err(BrokerError::RequestMismatch),
-            None => write_new_record(&path, &generation)?,
+            None => super::publish_record(&self.root, &path, &generation)?,
         }
         self.finish_record(record, outcome)
     }
@@ -509,16 +628,25 @@ impl SkillRequests {
             }
             return sync_file(&path);
         }
-        write_new_record(&path, &outcome)
+        super::publish_record(&self.root, &path, &outcome)
     }
 
     fn project(&self, record: &Record, outbox: &Outbox) -> Result<(), BrokerError> {
+        let terminal = self.result(record)?.outcome != SkillRequestOutcome::Pending;
+        if terminal && record.profile_digest.is_some() {
+            let directory = self.root.join("profiles");
+            match fs::remove_file(directory.join(&record.operation_id)) {
+                Ok(()) => sync_directory(&directory)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(BrokerError::Storage(error)),
+            }
+        }
         // Immutable intent precedes either projection; replay always preserves ordering.
         outbox.enqueue(
             &format!("skill-pending-{}", record.operation_id),
             ProjectionChange::Upsert(record.condition()),
         )?;
-        if self.result(record)?.outcome != SkillRequestOutcome::Pending {
+        if terminal {
             outbox.enqueue(
                 &format!("skill-finished-{}", record.operation_id),
                 ProjectionChange::Clear(record.condition()),
@@ -587,7 +715,22 @@ impl SkillRequests {
 
     pub(super) fn reconcile(&self, outbox: &Outbox) -> Result<(), BrokerError> {
         let _guard = lock(&self.writing);
-        for record in self.records()? {
+        let records = self.records()?;
+        let directory = self.root.join("profiles");
+        let retained: std::collections::BTreeSet<_> = records
+            .iter()
+            .filter(|record| record.profile_digest.is_some())
+            .map(|record| directory.join(&record.operation_id))
+            .collect();
+        // A crash before atomic request publication leaves no binding or intent.
+        for entry in fs::read_dir(&directory).map_err(BrokerError::Storage)? {
+            let path = entry.map_err(BrokerError::Storage)?.path();
+            if !retained.contains(&path) {
+                fs::remove_file(path).map_err(BrokerError::Storage)?;
+            }
+        }
+        sync_directory(&directory)?;
+        for record in records {
             if let AttentionSubject::Run(id) = record.subject() {
                 let observed: Option<RunLifecycle> = read_record(&self.run_path(&id))?;
                 if observed.is_some_and(|fact| {

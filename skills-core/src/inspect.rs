@@ -756,7 +756,7 @@ struct ProfileMetadata {
     kind: Option<serde_json::Value>,
 }
 
-fn profile_type(text: &str) -> Result<(), String> {
+pub(crate) fn profile_type(text: &str) -> Result<(), String> {
     let fields: ProfileMetadata =
         parse_frontmatter(frontmatter_block(text, PROFILE_FILE)?, PROFILE_FILE)?;
     match fields.kind.as_ref().and_then(serde_json::Value::as_str) {

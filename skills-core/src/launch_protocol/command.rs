@@ -101,6 +101,9 @@ pub enum CommandOperation {
     SkillRequest {
         /// Immutable content and stable retry identity, not Admission authority.
         request: crate::skill_request::SkillRequest,
+        /// Optional exact Operator profile for one requested Supply package.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<crate::skill_request::ProfileCandidate>,
     },
     /// Broker persisted the exact request and its projection intent.
     SkillRequestResult {
@@ -309,8 +312,12 @@ impl CommandMessage {
                     }
                 }
             }
-            CommandOperation::SkillRequest { request } => {
-                if !request.valid() {
+            CommandOperation::SkillRequest { request, profile } => {
+                if !request.valid()
+                    || profile
+                        .as_ref()
+                        .is_some_and(|value| value.requested_package(request).is_none())
+                {
                     return Err(invalid());
                 }
             }

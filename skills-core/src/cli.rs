@@ -258,10 +258,11 @@ fn validate_admission_options(command: &str, options: &Options) -> Result<(), Cl
         ));
     }
     if options.skill_request.is_some()
+        && command != "dossier"
         && (command != "generation" || options.subject("generation")? != "admit")
     {
         return Err(CliError::Invalid(
-            "--skill-request requires generation admit".into(),
+            "--skill-request requires dossier or generation admit".into(),
         ));
     }
     if options.reviewed_profile_dossier.is_some()
@@ -722,6 +723,9 @@ fn dossier(options: &Options) -> Result<i32, CliError> {
     let policy = options.policy()?;
     let store = options.store()?;
     let requested_base = options.against.as_deref().map(Digest::parse).transpose()?;
+    if let Some(operation) = &options.skill_request {
+        linked_admission::package_profile(&store, &policy, operation, &digest)?;
+    }
     let package = store.open_package(&digest, &policy)?;
     let (locked, base, generation) = if crate::inspect::PackageKind::of(&package.manifest)
         == crate::inspect::PackageKind::OperatorProfile

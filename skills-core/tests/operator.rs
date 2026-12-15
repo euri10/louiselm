@@ -323,7 +323,7 @@ fn malformed_subject_is_rejected_before_connecting() {
 #[test]
 fn skill_decisions_use_the_same_authenticated_operator_endpoint() {
     use louiselm_skills::{
-        broker::operator::skill_request,
+        broker::operator::{SkillAction, SkillReply, skill_request},
         skill_request::{SkillRequestOutcome, SkillRequestStatus},
     };
     let root = private_root();
@@ -368,9 +368,9 @@ fn skill_decisions_use_the_same_authenticated_operator_endpoint() {
                     |_| panic!("not conformance inspection"),
                     |operation, outcome, sources| {
                         assert_eq!(operation, id);
-                        assert_eq!(outcome, expected);
+                        assert_eq!(outcome, SkillAction::Control(expected));
                         assert_eq!(sources, &[] as &[String]);
-                        Ok(SkillRequestStatus {
+                        Ok(SkillReply::Status(SkillRequestStatus {
                             request_id: "request".into(),
                             operation_id: operation.into(),
                             subject: louiselm_skills::skill_request::SkillSubject::Session,
@@ -384,7 +384,7 @@ fn skill_decisions_use_the_same_authenticated_operator_endpoint() {
                                 SkillRequestOutcome::Approved | SkillRequestOutcome::Superseded
                             )
                             .then(|| louiselm_skills::Digest::of(b"result").to_string()),
-                        })
+                        }))
                     },
                     |_, _| panic!("unexpected Beads control"),
                     |_, _| panic!("unexpected retention control"),
@@ -606,5 +606,63 @@ fn slow_peer_cannot_extend_the_clients_total_deadline() {
         Err(InspectError::BrokerUnavailable)
     );
     assert!(start.elapsed() < Duration::from_secs(2));
+    worker.join().unwrap();
+}
+
+#[test]
+fn private_profile_reply_must_match_the_pending_operation_and_expected_package() {
+    use louiselm_skills::{broker::operator::skill_profile, skill_request::ProfileCandidate};
+    use std::{io::Write, os::unix::net::UnixListener};
+    let root = private_root();
+    let path = root.path().join("operator.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let id = "12345678-1234-4234-8234-123456789abc";
+    let profile = ProfileCandidate("---\ntype: louiselm/operator-profile\n---\nPrivate.\n".into());
+    let digest = profile.package().unwrap();
+    let reply = serde_json::json!({"status":{
+        "request_id":"request","operation_id":id,"subject":"supply","session_id":"session",
+        "run_id":"run","outcome":"pending","packages":[digest.to_string()],"agents":["agent"],"admission":null
+    },"profile":profile});
+    let worker = thread::spawn(move || {
+        for case in ["operation", "subject", "outcome", "bytes", "extra", "valid"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(&19u32.to_be_bytes()).unwrap();
+            stream.write_all(b"louiselm.operator/1").unwrap();
+            let request: serde_json::Value =
+                serde_json::from_slice(&read_frame(&mut stream)).unwrap();
+            assert_eq!(
+                request,
+                serde_json::json!({"schema":"louiselm.operator-skill-profile/1","operation_id":id})
+            );
+            let mut response = reply.clone();
+            match case {
+                "operation" => {
+                    response["status"]["operation_id"] =
+                        "12345678-1234-4234-8234-123456789abd".into();
+                }
+                "subject" => response["status"]["subject"] = "session".into(),
+                "outcome" => response["status"]["outcome"] = "cancelled".into(),
+                "bytes" => {
+                    response["profile"] =
+                        "---\ntype: louiselm/operator-profile\n---\nChanged.\n".into();
+                }
+                "extra" => response["path"] = "/foreign".into(),
+                _ => {}
+            }
+            let bytes = serde_json::to_vec(&response).unwrap();
+            stream
+                .write_all(&u32::try_from(bytes.len()).unwrap().to_be_bytes())
+                .unwrap();
+            stream.write_all(&bytes).unwrap();
+        }
+    });
+    for _ in 0..5 {
+        assert_eq!(
+            skill_profile(&path, uid, id, &digest),
+            Err(InspectError::StatusUnavailable)
+        );
+    }
+    assert_eq!(skill_profile(&path, uid, id, &digest).unwrap(), profile);
     worker.join().unwrap();
 }

@@ -1112,6 +1112,31 @@ supplies neither an approval nor a foreign subject ID. Operator inspection
 returns the explicit scope and originating Session and Run IDs from the protected
 request record, even after the origin ends.
 
+A Supply `skill_request` may include an optional `profile` string beside
+`request`. Send the exact UTF-8 text of `PROFILE.md`, including frontmatter
+declaring `type: louiselm/operator-profile`, up to 8192 bytes. Include its
+canonical single-file, non-executable manifest digest in `request.packages`.
+The channel accepts no candidate path. Omit `profile` for digest-only requests.
+An attachment conveys no authority for any additional package or Agent.
+The measured test Agent exercises this transport. Vendor integration is separate.
+
+The broker syncs the private untrusted bytes under the operation UUID before
+publishing the request. The record binds their package digest to the authenticated
+origin, operator and exact request. Pending retries require identical bytes,
+including line endings. A retry cannot add or drop an attachment. Only the
+authenticated operator can retrieve it via `louiselm.operator-skill-profile/1`
+with `operation_id`. Review it with `louiselm-skills dossier PROFILE_DIGEST
+--skill-request OPERATION_UUID --store /var/lib/louiselm-skills --review-depth read`.
+The installed operator tool checks the digest and packages the candidate under
+the embedded policy. The broker has no write access to this store.
+
+Restart replays pending projection intent and removes unpublished copies.
+Rejection, cancellation, independently verified approval and signed batch
+supersession remove the broker copy after the durable outcome. Restart retries
+interrupted cleanup. An uncertain signing attempt retains pending bytes.
+Terminal retries return metadata without recreating the copy. Cleanup neither
+erases media securely nor removes packages from the operator store.
+
 Before a successful reply, the broker persists exact content, a random stable
 operation UUID and the existing outbox's `skill_approval_pending` intent with
 fixed `admission_required` code. Packages, Agent names and prose never enter that

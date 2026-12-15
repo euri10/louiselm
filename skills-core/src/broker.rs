@@ -255,6 +255,22 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, BrokerError> {
     }
 }
 
+// Only complete records may become visible to recovery. Temporary metadata
+// stays outside the directories scanned as authoritative records.
+fn publish_record(staging: &Path, path: &Path, record: &impl Serialize) -> Result<(), BrokerError> {
+    let bytes = serde_json::to_vec(record).map_err(|_| BrokerError::InvalidGrant)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(staging).map_err(BrokerError::Storage)?;
+    temporary.write_all(&bytes).map_err(BrokerError::Storage)?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(BrokerError::Storage)?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| BrokerError::Storage(error.error))?;
+    sync_directory(path.parent().ok_or(BrokerError::InvalidGrant)?)
+}
+
 /// Writes one durable record that must not already exist.
 ///
 /// The bytes and their directory entry are both durable before this returns,

@@ -98,7 +98,7 @@ Place options after the concrete operation, for example
 package <candidate-dir> [--captured-at MS]
 verify <digest>
 inspect <digest>
-dossier <digest> [--against DIGEST] [--review-depth DEPTH]
+dossier <digest> [--against DIGEST] [--review-depth DEPTH] [--skill-request OPERATION_UUID]
                  [--assessment-model M --assessment-prompt P]
 list
 policy [--digest]
@@ -197,6 +197,22 @@ be checked before signing or writing output. The public-skills check also refuse
 `PROFILE.md` files and the `louiselm/operator-profile` marker, including YAML-encoded
 declarations in renamed files. That check uses the existing Neovim and `lyaml`
 runtime and reports paths without printing profile content.
+
+For a pending Supply request carrying an Operator profile, inspect the operation
+with `louiselm-control skill-request inspect OPERATION_UUID --json`. Use the
+profile package digest from the request and the installed operator store.
+
+```sh
+louiselm-skills dossier PROFILE_DIGEST --skill-request OPERATION_UUID \
+  --store /var/lib/louiselm-skills --review-depth read
+```
+
+This private review requires the configured broker Admission source. The tool
+authenticates the broker, checks the exact pending operation and profile bytes,
+and packages them in the operator store before building the current Dossier.
+It never falls back to a previously packaged copy on retrieval failure. For
+digest-only requests, use the ordinary Dossier command on a known package.
+Review leaves the request pending. Signing is a separate operator action.
 
 `dossier PROFILE_DIGEST` selects the verified current Operator profile as its
 diff base. With no current profile it shows the proposed lines as additions;

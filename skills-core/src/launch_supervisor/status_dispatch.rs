@@ -201,7 +201,7 @@ fn matching_reply(pending: &PendingStatus, reply: &CommandMessage) -> bool {
                     )
         }),
         (
-            CommandOperation::SkillRequest { request },
+            CommandOperation::SkillRequest { request, .. },
             CommandOperation::SkillRequestResult { status },
         ) => {
             request.request_id == status.request_id

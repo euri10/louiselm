@@ -72,12 +72,28 @@ fn supply_permission_is_explicit_and_independent_of_run_permission() {
     let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
     for permission in [None, Some(&missing)] {
         assert!(matches!(
-            store.accept(&binding(), &request, permission, 1000, &outbox),
+            store.accept(&binding(), &request, None, permission, 1000, &outbox),
             Err(BrokerError::InvalidGrant)
         ));
     }
     assert!(store.records().unwrap().is_empty());
     assert!(outbox.next().unwrap().is_none());
+}
+
+fn end_origin(store: &SkillRequests, outbox: &Outbox) {
+    store
+        .end_subject(&AttentionSubject::Session(binding().session_id), outbox)
+        .unwrap();
+    store
+        .observe_run(
+            &RunLifecycle {
+                run_id: binding().run_id,
+                revision: 1,
+                state: RunState::Disposed,
+            },
+            outbox,
+        )
+        .unwrap();
 }
 
 #[test]
@@ -91,6 +107,7 @@ fn supply_batch_outlives_origin_and_restarts_until_explicit_outcome() {
         .accept(
             &binding(),
             &request,
+            None,
             Some(&supply_permission()),
             1000,
             &outbox,
@@ -108,19 +125,7 @@ fn supply_batch_outlives_origin_and_restarts_until_explicit_outcome() {
     outbox
         .acknowledge(pending.sequence, &pending.digest())
         .unwrap();
-    store
-        .end_subject(&AttentionSubject::Session(binding().session_id), &outbox)
-        .unwrap();
-    store
-        .observe_run(
-            &RunLifecycle {
-                run_id: binding().run_id,
-                revision: 1,
-                state: RunState::Disposed,
-            },
-            &outbox,
-        )
-        .unwrap();
+    end_origin(&store, &outbox);
     drop(store);
     let store = SkillRequests::open(&path).unwrap();
     store.reconcile(&outbox).unwrap();
@@ -134,6 +139,7 @@ fn supply_batch_outlives_origin_and_restarts_until_explicit_outcome() {
             .accept(
                 &binding(),
                 &request,
+                None,
                 Some(&supply_permission()),
                 1001,
                 &outbox
@@ -144,7 +150,14 @@ fn supply_batch_outlives_origin_and_restarts_until_explicit_outcome() {
     let mut late = request.clone();
     late.request_id = "late-supply".into();
     assert!(matches!(
-        store.accept(&binding(), &late, Some(&supply_permission()), 1001, &outbox),
+        store.accept(
+            &binding(),
+            &late,
+            None,
+            Some(&supply_permission()),
+            1001,
+            &outbox
+        ),
         Err(BrokerError::InvalidGrant)
     ));
     assert!(matches!(
@@ -209,7 +222,7 @@ fn subject_end_is_ordered_with_one_or_many_requested_packages() {
                         .unwrap();
                 }
                 let pending = store
-                    .accept(&binding(), &item, Some(&permission()), 1000, &outbox)
+                    .accept(&binding(), &item, None, Some(&permission()), 1000, &outbox)
                     .unwrap();
                 if signing_first {
                     store
@@ -259,7 +272,14 @@ fn uncertain_reservation_bytes_never_authorize_signing_or_cancellation() {
     let store = SkillRequests::open(&path).unwrap();
     let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
     let pending = store
-        .accept(&binding(), &request(), Some(&permission()), 1000, &outbox)
+        .accept(
+            &binding(),
+            &request(),
+            None,
+            Some(&permission()),
+            1000,
+            &outbox,
+        )
         .unwrap();
     // Corrupt evidence never authorizes a retry or terminal decision.
     fs::write(
@@ -296,7 +316,14 @@ fn an_unpublished_reservation_cannot_block_a_terminal_decision() {
     let store = SkillRequests::open(&path).unwrap();
     let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
     let pending = store
-        .accept(&binding(), &request(), Some(&permission()), 1000, &outbox)
+        .accept(
+            &binding(),
+            &request(),
+            None,
+            Some(&permission()),
+            1000,
+            &outbox,
+        )
         .unwrap();
     // A crash before publication may leave its private staging file behind.
     fs::write(path.join(".orphaned-reservation-fixture"), b"{").unwrap();
@@ -331,6 +358,7 @@ fn a_source_decision_and_a_batch_signing_reservation_are_atomic() {
             .accept(
                 &binding(),
                 &supply_request(),
+                None,
                 Some(&supply_permission()),
                 1000,
                 &outbox,
@@ -342,6 +370,7 @@ fn a_source_decision_and_a_batch_signing_reservation_are_atomic() {
             .accept(
                 &binding(),
                 &batch,
+                None,
                 Some(&supply_permission()),
                 1000,
                 &outbox,
@@ -405,6 +434,7 @@ fn batch_reservation_refuses_foreign_duplicate_and_non_supply_sources() {
         .accept(
             &binding(),
             &supply_request(),
+            None,
             Some(&supply_permission()),
             1000,
             &outbox,
@@ -416,6 +446,7 @@ fn batch_reservation_refuses_foreign_duplicate_and_non_supply_sources() {
         .accept(
             &binding(),
             &target_request,
+            None,
             Some(&supply_permission()),
             1000,
             &outbox,
@@ -428,6 +459,7 @@ fn batch_reservation_refuses_foreign_duplicate_and_non_supply_sources() {
         .accept(
             &foreign_binding,
             &supply_request(),
+            None,
             Some(&supply_permission()),
             1000,
             &outbox,
@@ -439,6 +471,7 @@ fn batch_reservation_refuses_foreign_duplicate_and_non_supply_sources() {
         .accept(
             &binding(),
             &session_request,
+            None,
             Some(&permission()),
             1000,
             &outbox,
@@ -480,6 +513,7 @@ fn concurrent_supply_retries_create_one_request_and_one_projection() {
                         .accept(
                             &binding(),
                             &supply_request(),
+                            None,
                             Some(&supply_permission()),
                             1000,
                             &outbox,
@@ -550,12 +584,26 @@ fn retry_restart_and_terminal_outcomes_preserve_exact_operation() {
     let store = SkillRequests::open(&root.path().join("requests")).unwrap();
     let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
     let accepted = store
-        .accept(&binding(), &request(), Some(&permission()), 1000, &outbox)
+        .accept(
+            &binding(),
+            &request(),
+            None,
+            Some(&permission()),
+            1000,
+            &outbox,
+        )
         .unwrap();
     assert_eq!(accepted.outcome, SkillRequestOutcome::Pending);
     assert_eq!(
         store
-            .accept(&binding(), &request(), Some(&permission()), 1001, &outbox)
+            .accept(
+                &binding(),
+                &request(),
+                None,
+                Some(&permission()),
+                1001,
+                &outbox
+            )
             .unwrap(),
         accepted
     );
@@ -563,7 +611,14 @@ fn retry_restart_and_terminal_outcomes_preserve_exact_operation() {
     conflict.packages = vec![crate::Digest::of(b"changed").to_string()];
     assert!(
         store
-            .accept(&binding(), &conflict, Some(&permission()), 1001, &outbox)
+            .accept(
+                &binding(),
+                &conflict,
+                None,
+                Some(&permission()),
+                1001,
+                &outbox
+            )
             .is_err()
     );
     drop(store);
@@ -579,7 +634,14 @@ fn retry_restart_and_terminal_outcomes_preserve_exact_operation() {
     assert_eq!(cancelled.outcome, SkillRequestOutcome::Cancelled);
     assert_eq!(
         store
-            .accept(&binding(), &request(), Some(&permission()), 1002, &outbox)
+            .accept(
+                &binding(),
+                &request(),
+                None,
+                Some(&permission()),
+                1002,
+                &outbox
+            )
             .unwrap(),
         cancelled
     );
@@ -607,7 +669,7 @@ fn retry_restart_and_terminal_outcomes_preserve_exact_operation() {
     again.request_id = "request-2".into();
     assert_ne!(
         store
-            .accept(&binding(), &again, Some(&permission()), 1003, &outbox)
+            .accept(&binding(), &again, None, Some(&permission()), 1003, &outbox)
             .unwrap()
             .operation_id,
         accepted.operation_id
@@ -621,28 +683,42 @@ fn permission_scope_expiry_and_subject_end_never_expand_authority() {
     let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
     assert!(
         store
-            .accept(&binding(), &request(), None, 1000, &outbox)
+            .accept(&binding(), &request(), None, None, 1000, &outbox)
             .is_err()
     );
     assert!(
         store
-            .accept(&binding(), &request(), Some(&permission()), 5000, &outbox)
+            .accept(
+                &binding(),
+                &request(),
+                None,
+                Some(&permission()),
+                5000,
+                &outbox
+            )
             .is_err()
     );
     let mut wrong = request();
     wrong.agents = vec!["other".into()];
     assert!(
         store
-            .accept(&binding(), &wrong, Some(&permission()), 1000, &outbox)
+            .accept(&binding(), &wrong, None, Some(&permission()), 1000, &outbox)
             .is_err()
     );
     let pending = store
-        .accept(&binding(), &request(), Some(&permission()), 1000, &outbox)
+        .accept(
+            &binding(),
+            &request(),
+            None,
+            Some(&permission()),
+            1000,
+            &outbox,
+        )
         .unwrap();
     let mut other = binding();
     other.session_id = "session-2".into();
     let other_request = store
-        .accept(&other, &request(), Some(&permission()), 1000, &outbox)
+        .accept(&other, &request(), None, Some(&permission()), 1000, &outbox)
         .unwrap();
     store
         .end_subject(&AttentionSubject::Session("session-1".into()), &outbox)
@@ -659,7 +735,7 @@ fn permission_scope_expiry_and_subject_end_never_expand_authority() {
     late.request_id = "late".into();
     assert!(
         store
-            .accept(&binding(), &late, Some(&permission()), 1001, &outbox)
+            .accept(&binding(), &late, None, Some(&permission()), 1001, &outbox)
             .is_err()
     );
 }
@@ -673,7 +749,14 @@ fn run_observations_are_monotonic_and_park_retains_pending_requests() {
     request.subject = SkillSubject::Run;
     assert!(
         store
-            .accept(&binding(), &request, Some(&permission()), 1000, &outbox)
+            .accept(
+                &binding(),
+                &request,
+                None,
+                Some(&permission()),
+                1000,
+                &outbox
+            )
             .is_err()
     );
     let mut observation = RunLifecycle {
@@ -683,7 +766,14 @@ fn run_observations_are_monotonic_and_park_retains_pending_requests() {
     };
     store.observe_run(&observation, &outbox).unwrap();
     let pending = store
-        .accept(&binding(), &request, Some(&permission()), 1000, &outbox)
+        .accept(
+            &binding(),
+            &request,
+            None,
+            Some(&permission()),
+            1000,
+            &outbox,
+        )
         .unwrap();
     observation.revision = 2;
     observation.state = RunState::Disposed;
@@ -708,6 +798,7 @@ fn recovery_completes_projection_and_terminal_fact_crash_windows() {
     let mut run_request = request();
     run_request.subject = SkillSubject::Run;
     let record = Record {
+        profile_digest: None,
         binding: binding(),
         request: run_request.clone(),
         operation_id: operation_uuid().unwrap(),
@@ -751,7 +842,14 @@ fn recovery_completes_projection_and_terminal_fact_crash_windows() {
     assert!(outbox.next().unwrap().is_none());
     assert_eq!(
         store
-            .accept(&binding(), &run_request, Some(&permission()), 2000, &outbox)
+            .accept(
+                &binding(),
+                &run_request,
+                None,
+                Some(&permission()),
+                2000,
+                &outbox
+            )
             .unwrap()
             .outcome,
         SkillRequestOutcome::Cancelled
@@ -759,7 +857,378 @@ fn recovery_completes_projection_and_terminal_fact_crash_windows() {
     run_request.request_id = "new-late-request".into();
     assert!(
         store
-            .accept(&binding(), &run_request, Some(&permission()), 2000, &outbox)
+            .accept(
+                &binding(),
+                &run_request,
+                None,
+                Some(&permission()),
+                2000,
+                &outbox
+            )
             .is_err()
+    );
+}
+
+#[test]
+fn profile_submission_is_a_private_bounded_skill_request() {
+    use crate::launch_protocol::CommandOperation;
+    let text = "---\ntype: louiselm/operator-profile\n---\nPrivate canary.\n";
+    let manifest = crate::Manifest::new(
+        vec![crate::ManifestEntry {
+            path: "PROFILE.md".into(),
+            executable: false,
+            size: text.len() as u64,
+            sha256: Digest::of(text.as_bytes()).hex().into(),
+        }],
+        false,
+    )
+    .unwrap();
+    let mut request = supply_request();
+    request.packages = vec![manifest.digest().to_string()];
+    let wire = serde_json::json!({"kind":"skill_request","request":request,"profile":text});
+    let operation: CommandOperation = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&operation).unwrap(), wire);
+    assert!(!format!("{operation:?}").contains("canary"));
+}
+
+fn candidate(text: &str) -> ProfileCandidate {
+    ProfileCandidate(format!(
+        "---\ntype: louiselm/operator-profile\n---\n{text}\n"
+    ))
+}
+
+#[test]
+fn pending_profile_is_private_exact_and_outlives_origin() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("store");
+    let store = SkillRequests::open(&path).unwrap();
+    let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
+    let profile = candidate("private-canary");
+    let mut request = supply_request();
+    request.packages = vec![profile.package().unwrap().to_string()];
+    let submit = |value, permission: &ApprovedSkillRequests, now| {
+        store.accept(&binding(), &request, value, Some(permission), now, &outbox)
+    };
+    let grant = supply_permission();
+    for (permission, now) in [
+        (permission(), 1000),
+        (grant.clone(), 5000),
+        (
+            ApprovedSkillRequests {
+                agents: vec!["other".into()],
+                ..grant.clone()
+            },
+            1000,
+        ),
+    ] {
+        assert!(matches!(
+            submit(Some(&profile), &permission, now),
+            Err(BrokerError::InvalidGrant)
+        ));
+    }
+    let changed = candidate("changed");
+    assert!(matches!(
+        submit(Some(&changed), &grant, 1000),
+        Err(BrokerError::InvalidGrant)
+    ));
+    assert!(store.records().unwrap().is_empty());
+    assert!(outbox.next().unwrap().is_none());
+    let first = submit(Some(&profile), &grant, 1000).unwrap();
+    let id = &first.operation_id;
+    assert_eq!(submit(Some(&profile), &grant, 1001).unwrap(), first);
+    assert!(matches!(
+        submit(None, &grant, 1001),
+        Err(BrokerError::RequestMismatch)
+    ));
+    assert!(matches!(
+        submit(Some(&profile), &grant, 5000),
+        Err(BrokerError::InvalidGrant)
+    ));
+    assert!(matches!(
+        store.profile(2000, id),
+        Err(BrokerError::ControllerMismatch)
+    ));
+    let file = path.join("profiles").join(id);
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(path.join("profiles"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let wire = outbox.next().unwrap().unwrap().wire().to_string();
+    for surface in [
+        wire,
+        serde_json::to_string(&first).unwrap(),
+        serde_json::to_string(&store.records().unwrap()).unwrap(),
+    ] {
+        assert!(!surface.contains("canary") && !surface.contains("profiles/"));
+    }
+    end_origin(&store, &outbox);
+    drop(store);
+    let store = SkillRequests::open(&path).unwrap();
+    store.reconcile(&outbox).unwrap();
+    let retrieved = store.profile(1000, id).unwrap();
+    assert_eq!(retrieved.profile, profile);
+    assert_eq!(retrieved.status, first);
+    store.reserve_signing(1000, id, &[], None).unwrap();
+    assert_eq!(
+        store
+            .finish(1000, id, SkillRequestOutcome::Cancelled, &outbox)
+            .unwrap(),
+        first
+    );
+    assert!(file.exists());
+}
+
+#[test]
+fn interrupted_candidate_publication_and_cleanup_replay() {
+    for outcome in [
+        SkillRequestOutcome::Cancelled,
+        SkillRequestOutcome::Rejected,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store");
+        let store = SkillRequests::open(&path).unwrap();
+        let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
+        let profile = candidate("canary");
+        let mut request = supply_request();
+        request.packages = vec![profile.package().unwrap().to_string()];
+        let grant = supply_permission();
+        let first = store
+            .accept(
+                &binding(),
+                &request,
+                Some(&profile),
+                Some(&grant),
+                1000,
+                &outbox,
+            )
+            .unwrap();
+        let id = &first.operation_id;
+        let file = path.join("profiles").join(id);
+        let orphan = path.join("profiles").join(operation_uuid().unwrap());
+        fs::copy(&file, &orphan).unwrap();
+        drop(store);
+        // Fresh outbox models loss between durable request and projection.
+        let empty = Outbox::open(&root.path().join("empty")).unwrap();
+        let store = SkillRequests::open(&path).unwrap();
+        store.reconcile(&empty).unwrap();
+        assert!(!orphan.exists());
+        assert_eq!(
+            empty.next().unwrap().unwrap().wire()["change"]["attention"]["source_operation_id"],
+            *id
+        );
+        assert!(file.exists());
+        assert_eq!(
+            store.finish(1000, id, outcome, &empty).unwrap().outcome,
+            outcome
+        );
+        assert!(!file.exists());
+        // Restore the exact crash window after terminal sync, before unlink.
+        fs::write(&file, profile.0.as_bytes()).unwrap();
+        drop(store);
+        let store = SkillRequests::open(&path).unwrap();
+        store.reconcile(&empty).unwrap();
+        assert!(!file.exists());
+        assert!(matches!(
+            store.profile(1000, id),
+            Err(BrokerError::RequestMismatch)
+        ));
+        assert_eq!(
+            store
+                .accept(
+                    &binding(),
+                    &request,
+                    Some(&profile),
+                    Some(&grant),
+                    1001,
+                    &empty
+                )
+                .unwrap()
+                .outcome,
+            outcome
+        );
+        assert!(!file.exists());
+    }
+}
+
+#[test]
+fn unavailable_or_replaced_profiles_fail_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("store");
+    let store = SkillRequests::open(&path).unwrap();
+    let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
+    let profile = candidate("review");
+    let changed = candidate("changed");
+    let mut request = supply_request();
+    request.packages = vec![profile.package().unwrap().to_string()];
+    let grant = supply_permission();
+    let submit = || {
+        store.accept(
+            &binding(),
+            &request,
+            Some(&profile),
+            Some(&grant),
+            1000,
+            &outbox,
+        )
+    };
+    let id = &submit().unwrap().operation_id;
+    let file = path.join("profiles").join(id);
+    fs::write(&file, vec![b'x'; crate::inspect::MAX_PROFILE_BYTES + 1]).unwrap();
+    assert!(matches!(
+        store.profile(1000, id),
+        Err(BrokerError::RequestMismatch)
+    ));
+    fs::write(&file, changed.0.as_bytes()).unwrap();
+    assert!(matches!(
+        store.reserve_signing(1000, id, &[], None),
+        Err(BrokerError::RequestMismatch)
+    ));
+    assert!(matches!(
+        store.profile(1000, id),
+        Err(BrokerError::RequestMismatch)
+    ));
+    assert!(matches!(submit(), Err(BrokerError::RequestMismatch)));
+    fs::remove_file(&file).unwrap();
+    assert!(matches!(
+        store.profile(1000, id),
+        Err(BrokerError::Storage(_))
+    ));
+    assert!(matches!(submit(), Err(BrokerError::Storage(_))));
+    std::os::unix::fs::symlink("/dev/null", &file).unwrap();
+    assert!(matches!(
+        store.profile(1000, id),
+        Err(BrokerError::Storage(_))
+    ));
+}
+
+#[test]
+fn profile_wire_enforces_type_size_scope_and_digest() {
+    use crate::launch_protocol::{COMMAND_SCHEMA, CommandMessage, CommandOperation, ErrorCode};
+    let mut profile = candidate("é");
+    profile
+        .0
+        .push_str(&"x".repeat(crate::inspect::MAX_PROFILE_BYTES - profile.0.len()));
+    let mut request = supply_request();
+    request.packages = vec![profile.package().unwrap().to_string()];
+    let message = |request, profile| CommandMessage {
+        schema: COMMAND_SCHEMA.into(),
+        protocol_version: crate::launch::PROTOCOL_VERSION,
+        request_id: "relay".into(),
+        session_id: binding().session_id,
+        run_id: binding().run_id,
+        envelope_revision: 1,
+        operation: CommandOperation::SkillRequest {
+            request,
+            profile: Some(profile),
+        },
+    };
+    let exact = message(request.clone(), profile.clone());
+    exact.validate().unwrap();
+    let mut wire = serde_json::to_value(&exact).unwrap();
+    wire["operation"]["path"] = serde_json::json!("/foreign");
+    assert!(serde_json::from_value::<CommandMessage>(wire).is_err());
+    let mut large = profile.clone();
+    large.0.push('!');
+    for bad in [
+        large,
+        candidate("different"),
+        ProfileCandidate("---\ntype: other\n---\n".into()),
+        candidate("bad\0"),
+    ] {
+        assert_eq!(
+            message(request.clone(), bad).validate().unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+    for subject in [SkillSubject::Session, SkillSubject::Run] {
+        request.subject = subject;
+        assert_eq!(
+            message(request.clone(), profile.clone())
+                .validate()
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+    }
+}
+
+#[test]
+fn interrupted_profile_projection_can_be_replayed() {
+    const CHILD: &str = "LOUISELM_TEST_PROFILE_PROJECTION";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let path = PathBuf::from(root);
+        let store = SkillRequests::open(&path.join("store")).unwrap();
+        let outbox = Outbox::open(&path.join("outbox")).unwrap();
+        let result = match outbox.next().unwrap() {
+            None => store.reconcile(&outbox),
+            Some(entry) => outbox.acknowledge(entry.sequence, &entry.digest()),
+        };
+        assert!(matches!(result, Err(BrokerError::Storage(error))
+            if error.kind() == std::io::ErrorKind::FileTooLarge));
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("store");
+    let store = SkillRequests::open(&path).unwrap();
+    let accepted = Outbox::open(&root.path().join("first")).unwrap();
+    let profile = candidate("interruption");
+    let mut request = supply_request();
+    request.packages = vec![profile.package().unwrap().to_string()];
+    let status = store
+        .accept(
+            &binding(),
+            &request,
+            Some(&profile),
+            Some(&supply_permission()),
+            1000,
+            &accepted,
+        )
+        .unwrap();
+    drop(store);
+    // Rebuild a missing projection with an actual write failure after file creation.
+    let interrupt = || {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"trap '' XFSZ; ulimit -f 0; exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "broker::skill_requests::tests::interrupted_profile_projection_can_be_replayed",
+            ])
+            .env_clear()
+            .env(CHILD, root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    };
+    interrupt();
+    let store = SkillRequests::open(&path).unwrap();
+    let outbox = Outbox::open(&root.path().join("outbox")).unwrap();
+    store.reconcile(&outbox).unwrap();
+    let entry = outbox.next().unwrap().unwrap();
+    assert_eq!(
+        entry.wire()["change"]["attention"]["source_operation_id"],
+        status.operation_id
+    );
+    interrupt();
+    assert_eq!(outbox.next().unwrap().unwrap().digest(), entry.digest());
+    outbox.acknowledge(entry.sequence, &entry.digest()).unwrap();
+    assert!(outbox.next().unwrap().is_none());
+    assert_eq!(
+        store.profile(1000, &status.operation_id).unwrap().profile,
+        profile
     );
 }

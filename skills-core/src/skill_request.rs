@@ -15,6 +15,56 @@ pub enum SkillSubject {
     Supply,
 }
 
+/// Exact UTF-8 PROFILE.md on the private request and operator channels only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProfileCandidate(pub String);
+
+impl std::fmt::Debug for ProfileCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProfileCandidate([private])")
+    }
+}
+
+impl ProfileCandidate {
+    /// Computes the canonical non-executable single-file package identity.
+    /// Returns None for malformed or oversized Operator profiles.
+    #[must_use]
+    pub fn package(&self) -> Option<Digest> {
+        if self.0.len() > crate::inspect::MAX_PROFILE_BYTES
+            || self.0.contains('\0')
+            || crate::inspect::profile_type(&self.0).is_err()
+        {
+            return None;
+        }
+        let entry = crate::ManifestEntry {
+            path: crate::inspect::PROFILE_FILE.into(),
+            executable: false,
+            size: self.0.len() as u64,
+            sha256: Digest::of(self.0.as_bytes()).hex().into(),
+        };
+        Some(crate::Manifest::new(vec![entry], false).ok()?.digest())
+    }
+
+    pub(crate) fn requested_package(&self, request: &SkillRequest) -> Option<String> {
+        if request.subject != SkillSubject::Supply {
+            return None;
+        }
+        let digest = self.package()?.to_string();
+        request.packages.contains(&digest).then_some(digest)
+    }
+}
+
+/// Operator-only response. Ordinary status and Attention never include the profile.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingProfile {
+    /// Metadata from the same locked lookup as the candidate.
+    pub status: SkillRequestStatus,
+    /// Exact untrusted bytes to package for review.
+    pub profile: ProfileCandidate,
+}
+
 /// Immutable request content. No paths, prose or caller-selected subject IDs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

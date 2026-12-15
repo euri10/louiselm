@@ -38,6 +38,71 @@ fn installed_source(store: &Store, policy: &Policy) -> Result<AdmissionSource, C
     Ok(source)
 }
 
+/// Import only the authenticated pending bytes. Dossier construction then uses
+/// the ordinary verified store and current Generation, with no signing request.
+pub(super) fn package_profile(
+    store: &Store,
+    policy: &Policy,
+    operation: &str,
+    digest: &crate::Digest,
+) -> Result<(), CliError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let source = installed_source(store, policy)?;
+    let provenance = store.existing_provenance()?;
+    let staging = store.root().join("staging");
+    let untrusted =
+        || CliError::Invalid("profile review requires the trusted operator store".into());
+    if !provenance.trusted || provenance.created_by_release.is_none() {
+        return Err(untrusted());
+    }
+    for path in [
+        store.root(),
+        &staging,
+        &store.root().join("packages"),
+        &store.root().join("lineage"),
+    ] {
+        let metadata = path.symlink_metadata().map_err(|_| untrusted())?;
+        if !metadata.is_dir()
+            || metadata.uid() != source.operator_uid
+            || metadata.mode() & 0o022 != 0
+        {
+            return Err(untrusted());
+        }
+    }
+    let candidate = operator::skill_profile(
+        Path::new(operator::SOCKET),
+        source.broker_uid,
+        operation,
+        digest,
+    )
+    .map_err(|_| CliError::Invalid("pending profile candidate unavailable or mismatched".into()))?;
+    let failure = || CliError::Invalid("could not package exact profile candidate".into());
+    let input = tempfile::tempdir_in(&staging).map_err(|_| failure())?;
+    std::fs::write(
+        input.path().join(crate::inspect::PROFILE_FILE),
+        candidate.0.as_bytes(),
+    )
+    .map_err(|_| failure())?;
+    let output = tempfile::tempdir_in(&staging).map_err(|_| failure())?;
+    let staged =
+        crate::capture::stage(input.path(), output.path(), policy).map_err(|_| failure())?;
+    if staged.digest != *digest {
+        return Err(failure());
+    }
+    let (package, _) = store
+        .publish(staged, now_ms(), policy)
+        .map_err(|_| failure())?;
+    if package
+        .read(crate::inspect::PROFILE_FILE)
+        .map_err(|_| failure())?
+        != candidate.0.as_bytes()
+    {
+        return Err(failure());
+    }
+    Ok(())
+}
+
 fn matches_request(
     members: &[crate::admission::AdmissionMember],
     pending: &SkillRequestStatus,

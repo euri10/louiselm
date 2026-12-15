@@ -20,7 +20,9 @@ use crate::broker::{
 };
 use crate::launch_protocol::SessionStatus;
 use crate::launch_protocol::{LifecycleRequest, VerificationRequest};
-use crate::skill_request::{SkillRequestOutcome, SkillRequestStatus};
+use crate::skill_request::{
+    PendingProfile, ProfileCandidate, SkillRequestOutcome, SkillRequestStatus,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -148,6 +150,8 @@ enum Request {
         operation_id: String,
         outcome: Option<SkillRequestOutcome>,
     },
+    #[serde(rename = "louiselm.operator-skill-profile/1")]
+    Profile { operation_id: String },
     #[serde(rename = "louiselm.operator-skill-signing/1")]
     SkillSigning {
         operation_id: String,
@@ -1005,6 +1009,70 @@ pub fn inspect_conformance(
     Ok(evidence)
 }
 
+/// Authenticated action dispatched only after validating the closed wire record.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SkillAction {
+    /// Metadata lookup or explicit negative decision.
+    Control(Option<SkillRequestOutcome>),
+    /// Request the pending private candidate.
+    Profile,
+    /// Order signing before later decisions.
+    Reserve,
+    /// Check the exact reservation without changing it.
+    InspectSigning,
+}
+
+/// Separate private reply from metadata, including on the operator channel.
+pub enum SkillReply {
+    /// Ordinary requests carry only status.
+    Status(SkillRequestStatus),
+    /// Returned only for an explicit candidate request.
+    Profile(PendingProfile),
+}
+
+impl SkillReply {
+    fn status_bytes(self) -> Result<Vec<u8>, InspectError> {
+        let Self::Status(status) = self else {
+            return Err(InspectError::StatusUnavailable);
+        };
+        serde_json::to_vec(&status).map_err(|_| InspectError::StatusUnavailable)
+    }
+}
+
+/// Fetches a pending Operator profile from the authenticated local broker.
+/// # Errors
+/// Refuses a foreign broker, wrong operation, missing or changed content.
+pub fn skill_profile(
+    path: &Path,
+    broker_uid: u32,
+    operation_id: &str,
+    digest: &Digest,
+) -> Result<ProfileCandidate, InspectError> {
+    if !super::attention::canonical_uuid(operation_id) {
+        return Err(InspectError::InvalidRequest);
+    }
+    let bytes = exchange(
+        path,
+        broker_uid,
+        &Request::Profile {
+            operation_id: operation_id.into(),
+        },
+        TIMEOUT,
+    )?;
+    let PendingProfile { status, profile } =
+        serde_json::from_slice(&bytes).map_err(|_| InspectError::StatusUnavailable)?;
+    if !status.valid()
+        || status.operation_id != operation_id
+        || status.outcome != SkillRequestOutcome::Pending
+        || status.subject != crate::skill_request::SkillSubject::Supply
+        || !status.packages.contains(&digest.to_string())
+        || profile.package().as_ref() != Some(digest)
+    {
+        return Err(InspectError::StatusUnavailable);
+    }
+    Ok(profile)
+}
+
 /// Inspects, rejects or cancels one durable request through the operator endpoint.
 /// Retries name the same operation; no decision grants Admission or Resume.
 /// # Errors
@@ -1301,11 +1369,7 @@ impl OperatorServer {
         ) -> Result<super::DependencyInspection, InspectError>,
         lookup: impl FnOnce(&str, Instant) -> Result<SessionStatus, InspectError>,
         conformance: impl FnOnce(&str) -> Result<ConformanceInspection, InspectError>,
-        skill: impl FnOnce(
-            &str,
-            Option<SkillRequestOutcome>,
-            &[String],
-        ) -> Result<SkillRequestStatus, InspectError>,
+        skill: impl FnOnce(&str, SkillAction, &[String]) -> Result<SkillReply, InspectError>,
         beads: impl FnOnce(&str, Option<&BeadsControlDecision>) -> Result<BeadsInspection, InspectError>,
         retention: impl FnOnce(
             &str,
@@ -1428,8 +1492,18 @@ impl OperatorServer {
                     {
                         return Err(InspectError::InvalidRequest);
                     }
-                    serde_json::to_vec(&skill(&operation_id, outcome, &[])?)
-                        .map_err(|_| InspectError::StatusUnavailable)
+                    skill(&operation_id, SkillAction::Control(outcome), &[])?.status_bytes()
+                }
+                Request::Profile { operation_id } => {
+                    if !super::attention::canonical_uuid(&operation_id) {
+                        return Err(InspectError::InvalidRequest);
+                    }
+                    let SkillReply::Profile(pending) =
+                        skill(&operation_id, SkillAction::Profile, &[])?
+                    else {
+                        return Err(InspectError::StatusUnavailable);
+                    };
+                    serde_json::to_vec(&pending).map_err(|_| InspectError::StatusUnavailable)
                 }
                 Request::SkillSigning {
                     operation_id,
@@ -1440,12 +1514,11 @@ impl OperatorServer {
                         return Err(InspectError::InvalidRequest);
                     }
                     let action = if inspect {
-                        SkillRequestOutcome::Approved
+                        SkillAction::InspectSigning
                     } else {
-                        SkillRequestOutcome::Pending
+                        SkillAction::Reserve
                     };
-                    serde_json::to_vec(&skill(&operation_id, Some(action), &sources)?)
-                        .map_err(|_| InspectError::StatusUnavailable)
+                    skill(&operation_id, action, &sources)?.status_bytes()
                 }
             }
         })();

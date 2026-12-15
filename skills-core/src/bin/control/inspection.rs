@@ -12,7 +12,7 @@ use louiselm_skills::{
     broker::{
         BrokerError, BrokerSession, InstalledBroker,
         lifecycle::LifecycleCaller,
-        operator::{self, InspectError, OperatorServer},
+        operator::{self, InspectError, OperatorServer, SkillAction, SkillReply},
     },
     launch_protocol::{LifecycleRequest, ProtocolError, SessionStatus},
     launch_receipt::SignedReceipt,
@@ -491,17 +491,28 @@ impl Queries {
                                 .map_err(|_| InspectError::StatusUnavailable)?
                                 .ok_or(InspectError::UnknownSession)
                         },
-                        |id, outcome, sources| {
-                            let result = match outcome {
-                                Some(
-                                    louiselm_skills::skill_request::SkillRequestOutcome::Pending,
-                                ) => broker.reserve_skill_signing(owner.operator_uid, id, sources),
-                                Some(
-                                    louiselm_skills::skill_request::SkillRequestOutcome::Approved,
-                                ) => broker.inspect_skill_signing(owner.operator_uid, id, sources),
-                                _ => broker.skill_request_control(owner.operator_uid, id, outcome),
+                        |id, action, sources| {
+                            let uid = owner.operator_uid;
+                            let result = match action {
+                                SkillAction::Profile => {
+                                    return broker
+                                        .skill_profile(uid, id)
+                                        .map(SkillReply::Profile)
+                                        .map_err(|_| InspectError::StatusUnavailable);
+                                }
+                                SkillAction::Reserve => {
+                                    broker.reserve_skill_signing(uid, id, sources)
+                                }
+                                SkillAction::InspectSigning => {
+                                    broker.inspect_skill_signing(uid, id, sources)
+                                }
+                                SkillAction::Control(outcome) => {
+                                    broker.skill_request_control(uid, id, outcome)
+                                }
                             };
-                            result.map_err(|_| InspectError::StatusUnavailable)
+                            result
+                                .map(SkillReply::Status)
+                                .map_err(|_| InspectError::StatusUnavailable)
                         },
                         |id, decision| {
                             broker
