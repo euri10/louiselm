@@ -3,18 +3,26 @@ local MiniTest = require("mini.test")
 local nvim = vim
 local T = MiniTest.new_set()
 
+local function exercise(fixture, mode)
+  local result = nvim
+    .system({
+      "/usr/bin/python3",
+      "-I",
+      "tests/phone_control/fixture_lifetime.py",
+      nvim.v.progpath,
+      mode,
+      fixture,
+    })
+    :wait()
+  assert(result.code == 0, result.stderr)
+end
+
 for _, mode in ipairs({ "stop", "eof", "kill" }) do
   T["phone controller releases both mocks and inherited lock on " .. mode] = function()
-    local result = nvim
-      .system({
-        "/usr/bin/python3",
-        "-I",
-        "tests/phone_control/fixture_lifetime.py",
-        nvim.v.progpath,
-        mode,
-      })
-      :wait()
-    assert(result.code == 0, result.stderr)
+    exercise("phone_control_headless.lua", mode)
+  end
+  T["recording controller releases its mock and inherited lock on " .. mode] = function()
+    exercise("phone_voice_headless.lua", mode)
   end
 end
 

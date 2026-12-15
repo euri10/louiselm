@@ -17,7 +17,7 @@ def children(pid):
     return [int(p) for p in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
 
 
-def running_mocks(controller, lock):
+def running_mocks(controller, lock, expected):
     mocks = []
     for pid in children(controller.pid):
         proc = Path(f"/proc/{pid}")
@@ -28,7 +28,7 @@ def running_mocks(controller, lock):
         if b"louiselm.dev.mock_agent" in command:
             assert any(fd.resolve() == lock for fd in (proc / "fd").iterdir())
             mocks.append(pid)
-    assert len(mocks) == 2, mocks
+    assert len(mocks) == expected, mocks
     with lock.open() as contender:
         try:
             fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -40,7 +40,7 @@ def running_mocks(controller, lock):
 
 
 def check_exit(mode, mocks, lock):
-    # On orderly disposal the controller itself must have waited for both.
+    # On orderly disposal the controller itself must have waited for every mock.
     adopted = set(children(os.getpid()))
     assert adopted.intersection(mocks) == (set(mocks) if mode == "kill" else set()), adopted
     # A final sqlite3 recording helper can also inherit the descriptor.
@@ -57,8 +57,9 @@ def check_exit(mode, mocks, lock):
         fcntl.flock(next_test, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def exercise(nvim, mode, home):
+def exercise(nvim, mode, fixture, home):
     root = Path.cwd()
+    recording = fixture == "phone_voice_headless.lua"
     workflow = home / "louiselm/workflow"
     workflow.mkdir(parents=True)
     (workflow / "operator-capability").write_text("00112233-4455-6677-8899-aabbccddeeff")
@@ -71,7 +72,7 @@ def exercise(nvim, mode, home):
             fcntl.flock(inherited, fcntl.LOCK_EX)
             controller = subprocess.Popen(
                 [nvim, "--headless", "--noplugin", "-u", "NONE", "-l",
-                 root / "tests/fixtures/phone_control_headless.lua"],
+                 root / "tests/fixtures" / fixture],
                 start_new_session=True, pass_fds=(inherited.fileno(),),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 env=dict(HOME=home, PATH="/usr/bin:/bin", LANG="C.UTF-8",
@@ -85,14 +86,28 @@ def exercise(nvim, mode, home):
                 peer.sendall(b'{"v":1,"type":"attached","controller_id":"11111111111111111111111111111111"}\n')
                 assert select.select([controller.stdout], [], [], 15)[0], "no controller report"
                 report = json.loads(controller.stdout.readline())
-                assert report["subject_id"] != report["other_subject_id"]
-                mocks = running_mocks(controller, lock)
+                assert report["subject_id"]
+                if not recording:
+                    assert report["subject_id"] != report["other_subject_id"]
+                mocks = running_mocks(controller, lock, 1 if recording else 2)
+                # Hold the recording mock through disposal so a fast exit cannot
+                # mask a controller that quits without waiting for it.
+                hold_mock = recording and mode != "kill"
+                if hold_mock:
+                    os.kill(mocks[0], signal.SIGSTOP)
                 if mode == "kill":
-                    # The archived voice ChildGuard kills on success and on unwind.
+                    # ChildGuard kills the controller on unwind.
                     controller.kill()
                 elif mode == "stop":
                     controller.stdin.write(b"stop\n")
                 controller.stdin.close()
+                if hold_mock:
+                    try:
+                        controller.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        os.kill(mocks[0], signal.SIGCONT)
+                    else:
+                        raise AssertionError("controller exited with its recording mock stopped")
                 assert controller.wait(timeout=10) == (-signal.SIGKILL if mode == "kill" else 0)
 
                 check_exit(mode, mocks, lock)
@@ -109,4 +124,4 @@ def exercise(nvim, mode, home):
 PR_SET_CHILD_SUBREAPER = 36
 assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
 with tempfile.TemporaryDirectory() as directory:
-    exercise(sys.argv[1], sys.argv[2], Path(directory))
+    exercise(sys.argv[1], sys.argv[2], sys.argv[3], Path(directory))

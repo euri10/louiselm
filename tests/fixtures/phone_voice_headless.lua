@@ -16,6 +16,9 @@ local agent = {
     root .. "/tests/mock/init.lua",
     "-c",
     "lua require('louiselm.dev.mock_agent').run()",
+    -- If ChildGuard kills the controller, run() returns on stdin EOF.
+    "-c",
+    "qa!",
   },
 }
 assert(Louise.setup({
@@ -43,8 +46,16 @@ assert(nvim.wait(300000, function()
   return closed
 end))
 input:close()
-for _, entry in ipairs(session.transcript:snapshot()) do
+local transcript = session.transcript:snapshot()
+local mock = session.client.transport.handle
+assert(api:dispose())
+assert(
+  nvim.wait(10000, function()
+    return mock:is_closing()
+  end),
+  "recording mock did not exit"
+)
+for _, entry in ipairs(transcript) do
   assert(entry.kind ~= "user", "voice activity submitted a Session prompt")
 end
-assert(api:dispose())
 nvim.cmd("qa!")
