@@ -73,6 +73,11 @@ fn hold_lock(fixture: &Fixture) -> File {
     file
 }
 
+fn release_lock(lock: File) {
+    flock(&lock, FlockOperation::Unlock).expect("release storage lock");
+    drop(lock);
+}
+
 fn bootstrap(fixture: &Fixture) -> (TrustStore, SshKey) {
     let primary = SshKey::generate(fixture, "primary");
     let recovery = SshKey::generate(fixture, "recovery");
@@ -106,8 +111,12 @@ fn another_process_holding_the_lock_refuses_bootstrap_and_reset() {
     let lock_inode = lock.metadata().expect("lock metadata").ino();
     assert_refused(&run(&fixture, &arguments), "busy");
     assert!(!fixture.path("store/trust/roles.json").exists());
-    drop(lock);
-    assert!(run(&fixture, &arguments).status.success());
+    // A concurrent fork can retain the same open file description until exec.
+    let inherited = lock.try_clone().expect("retain the lock descriptor");
+    release_lock(lock);
+    let output = run(&fixture, &arguments);
+    assert!(output.status.success(), "{output:?}");
+    drop(inherited);
 
     let original = fs::read(fixture.path("store/trust/roles.json")).expect("enrollment");
     let lock = hold_lock(&fixture);
@@ -116,7 +125,7 @@ fn another_process_holding_the_lock_refuses_bootstrap_and_reset() {
         fs::read(fixture.path("store/trust/roles.json")).expect("unchanged enrollment"),
         original
     );
-    drop(lock);
+    release_lock(lock);
     assert!(
         run(&fixture, &["trust", "reset", "--confirm"])
             .status
@@ -148,7 +157,7 @@ fn rotation_is_locked_atomic_and_cannot_replay() {
         Err(RecoveryError::Trust(TrustError::Busy(_)))
     ));
     assert_eq!(fs::read(&path).expect("enrollment"), original);
-    drop(lock);
+    release_lock(lock);
     support::apply_key_change(&fixture.store(), &change, &signature, &replacement, 2)
         .expect("rotation succeeds");
 
