@@ -477,9 +477,12 @@ class PhoneControlActivity : Activity() {
         workspaceTools.visibility = if (!unlocked || workspaceToolsExpanded) View.VISIBLE else View.GONE
         workspaceToolsButton.visibility = if (unlocked) View.VISIBLE else View.GONE
         workspaceToolsButton.isEnabled = !busy
-        workspaceToolsButton.setText(if (workspaceToolsExpanded) R.string.phone_tools_less else R.string.phone_tools_more)
-        workspaceToolsButton.contentDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_hide else R.string.phone_tools_show)
-        workspaceToolsButton.stateDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
+        val label = getString(if (workspaceToolsExpanded) R.string.phone_tools_less else R.string.phone_tools_more)
+        if (workspaceToolsButton.text != label) {
+            workspaceToolsButton.text = label
+            workspaceToolsButton.contentDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_hide else R.string.phone_tools_show)
+            workspaceToolsButton.stateDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
+        }
     }
 
     internal fun render(message: Int? = null, preserveStatus: Boolean = false) {

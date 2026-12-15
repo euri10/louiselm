@@ -86,6 +86,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     var draftSource: PhoneOfflineSource? = null
         private set
     private var draftContextOffset = 0
+    private data class DisplayedContext(
+        val key: Pair<String, PhoneControlTarget>, val selections: List<PhoneDraftSelection>,
+        val offset: Int, val detached: Boolean, val discarding: Boolean,
+    )
+    private var displayedContext: DisplayedContext? = null
     private val draftSources = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneOfflineSource>()
     private val draftContexts = mutableMapOf<Pair<String, PhoneControlTarget>, List<PhoneDraftSelection>>()
     private val savedDrafts = mutableMapOf<Pair<String, PhoneControlTarget>, PhoneDraft>()
@@ -322,7 +327,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     R.string.phone_draft_limit -> sendNotice.takeIf { s.isNullOrEmpty() }
                     else -> null
                 }
-                activity.render()
+                activity.render(preserveStatus = true)
             }
         })
         addToColumn(composerPanel)
@@ -342,7 +347,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftDiscardButton.isEnabled = !activity.busy && !voice.recording && !voice.voicePreparing && !voice.voiceSaving
         draftDestinationButton.visibility = if (showComposer && showingDrafts && selectedDraft != null && (unlocked || activity.canOpenSessions())) View.VISIBLE else View.GONE
         draftDestinationButton.isEnabled = !activity.busy && saved && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null
-        renderDraftContext()
+        renderDraftContext(currentDraftKey)
         val related = relatedPendingActions()
         val sends = related.filter { it.action == 3 }
         // Action 10 records cancellation; action 11 independently records the
@@ -878,7 +883,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     R.string.phone_draft_limit
                 } else R.string.phone_draft_save_failed
                 saveNextDraft()
-                if (activity.foreground) activity.render()
+                if (activity.foreground) activity.render(preserveStatus = true)
             }
         }
     }
@@ -1000,18 +1005,23 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         activity.render()
     }
 
-    private fun renderDraftContext() {
-        draftContextView.removeAllViews()
-        val receiver = draftReceiver ?: return
-        val target = draftTarget ?: return
-        val key = receiver to target
-        if (offline.showingOffline || showingDrafts || authority.period == null || sessionScreen.sessionPage == null || destinationDraft != null) {
-            draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_detached) })
+    private fun renderDraftContext(key: Pair<String, PhoneControlTarget>?) {
+        if (key == null) {
+            displayedContext = null
+            draftContextView.removeAllViews()
+            return
         }
-        draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_copy_notice) })
         val selections = draftContexts[key].orEmpty()
         val lastOffset = ((selections.size - 1).coerceAtLeast(0) / DRAFT_CONTEXT_PAGE_SIZE) * DRAFT_CONTEXT_PAGE_SIZE
         draftContextOffset = minOf(draftContextOffset, lastOffset)
+        val detached = offline.showingOffline || showingDrafts || authority.period == null ||
+            sessionScreen.sessionPage == null || destinationDraft != null
+        val context = DisplayedContext(key, selections, draftContextOffset, detached, discardingDraft == key)
+        if (displayedContext == context) return
+        displayedContext = context
+        draftContextView.removeAllViews()
+        if (detached) draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_detached) })
+        draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_copy_notice) })
         val end = minOf(draftContextOffset + DRAFT_CONTEXT_PAGE_SIZE, selections.size)
         if (selections.isNotEmpty()) draftContextView.addView(TextView(activity).apply {
             text = activity.getString(R.string.phone_draft_context_range, draftContextOffset + 1, end, selections.size)
@@ -1024,7 +1034,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             })
             draftContextView.addView(Button(activity).apply {
                 text = activity.getString(R.string.phone_draft_remove_context)
-                isEnabled = discardingDraft != key
+                isEnabled = !context.discarding
                 setOnClickListener {
                     draftContexts[key] = draftContexts[key].orEmpty().filterIndexed { number, _ -> number != index }
                     if (draftContextOffset >= draftContexts[key].orEmpty().size && draftContextOffset > 0) draftContextOffset -= DRAFT_CONTEXT_PAGE_SIZE
@@ -1139,7 +1149,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         changingDraft = true
         sendInput.text.clear()
         changingDraft = false
-        draftContextView.removeAllViews()
+        renderDraftContext(null)
     }
 
     fun selectDraft() {

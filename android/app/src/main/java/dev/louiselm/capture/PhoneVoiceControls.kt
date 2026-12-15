@@ -121,7 +121,8 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         val eligibleVoice = voiceEligible()
         val showVoiceControls = activity.foreground && (showComposer || voiceRecorder != null)
         voicePanel.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
-        voiceButton.text = activity.getString(if (voiceRecorder != null) R.string.phone_voice_stop else R.string.phone_voice_start)
+        val label = activity.getString(if (voiceRecorder != null) R.string.phone_voice_stop else R.string.phone_voice_start)
+        if (voiceButton.text != label) voiceButton.text = label
         voiceButton.isEnabled = voiceRecorder != null || (eligibleVoice && !activity.busy && !voicePreparing && !voiceSaving &&
             composer.writesSettled)
     }

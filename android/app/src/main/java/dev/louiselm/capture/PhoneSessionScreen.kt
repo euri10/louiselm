@@ -266,7 +266,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
     }
 
-    fun readTarget(older: Boolean = false, interaction: Boolean = !restoringHistory) {
+    fun readTarget(older: Boolean = false, interaction: Boolean = !restoringHistory, restart: Boolean = false) {
         val current = authority.period ?: return
         val requested = target ?: return
         val linked = runReview.linkedRunSession
@@ -286,8 +286,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val previous = sessionPage
         val restoring = lockedHistory
         val before = if (older) previous?.nextBefore ?: 0 else 0
-        val rebuild = !older && !interaction && !historyChanged
-        val hadGap = historyChanged
+        val hadGap = historyChanged || restart
+        val rebuild = !older && !interaction && !hadGap
         if (older && before == 0L) return
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
@@ -355,8 +355,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }, { outcome ->
             if (!activity.foreground || (!interaction && !stillViewingTarget())) return@task
             if (older && outcome == PhoneControlOutcome.STALE_SUBJECT) {
-                historyChanged = true
-                readTarget(interaction = false)
+                readTarget(interaction = false, restart = true)
             } else {
                 activity.showFailure(outcome)
                 if (outcome == PhoneControlOutcome.UNAVAILABLE) scheduleRefresh()
@@ -385,7 +384,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 activity.showFailure(PhoneControlOutcome.MALFORMED)
                 return@task
             }
-            val unchanged = !older && !interaction && !refresh.missingOlder && previous != null && page.revision == previous.revision
+            // A retained gap warning is not a new gap. Each authenticated read has its own operation ID.
+            val unchanged = !older && !interaction && previous != null && page.revision == previous.revision &&
+                (!refresh.missingOlder || historyChanged && page.copy(operationId = previous.operationId) == previous)
             if (older) {
                 if (previous == null || page.revision != previous.revision || page.status != previous.status ||
                     page.settings != previous.settings || page.currentPermission != previous.currentPermission ||
@@ -406,7 +407,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 newerOmitted = newerOmitted || combined.size > HISTORY_WINDOW
                 sessionPage = page.copy(entries = combined.take(HISTORY_WINDOW), complete = page.complete && previous.complete, source = source)
                 historyChanged = false
-            } else if (interaction || previous == null || refresh.missingOlder || page.revision != previous.revision) {
+            } else if (!unchanged) {
                 historyChanged = if (interaction) false else refresh.missingOlder
                 sessionPage = page
                 newerOmitted = false

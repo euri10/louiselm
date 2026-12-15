@@ -27,6 +27,7 @@ import android.widget.TextView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -385,7 +386,8 @@ class PhoneScreenClientFixture {
         if (before != 0L && PhoneScreenFixture.olderOutcome != null) return PhoneControlResult.Failure(requireNotNull(PhoneScreenFixture.olderOutcome))
         val source = if (before == 0L) PhoneScreenFixture.latestSource else PhoneScreenFixture.olderSource
         val complete = source.replay == "not_applicable" && source.redaction == "unknown" && !source.missing && !source.truncated
-        return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "88".repeat(16),
+        val operationId = PhoneScreenFixture.reads.toString(16).padStart(32, '0')
+        return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, operationId,
             PhoneScreenFixture.revision, PhoneScreenFixture.sessionStatus, if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
             if (before == 0L) PhoneScreenFixture.nextBefore else PhoneScreenFixture.olderNextBefore, complete, source,
             settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions, queue = PhoneScreenFixture.sessionQueue,
@@ -6597,6 +6599,122 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    @Config(sdk = [30, 34, 37])
+    fun stableSessionPollLeavesButtonsAndFocusedDraftInPlace() {
+        openRotationSession()
+        val input = draftInput(R.string.phone_send_hint)
+        assertTrue(input.requestFocus())
+        input.setText("saved draft")
+        input.setSelection(3)
+        repeat(5) { drainBackground() }
+        val main = shadowOf(Looper.getMainLooper())
+        fun buttons() = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }.toList()
+        val rewrites = mutableListOf<String>()
+        buttons().forEach { button -> button.doAfterTextChanged { rewrites.add(it.toString()) } }
+        val send = button(R.string.phone_send)
+        fun assertStable() {
+            assertTrue(send.isShown && send.isEnabled)
+            assertTrue(button(R.string.phone_sessions).isEnabled)
+            assertTrue(input.hasFocus())
+            assertEquals("saved draft", input.text.toString())
+            assertEquals(3, input.selectionStart)
+            assertEquals(3, input.selectionEnd)
+        }
+        PhoneScreenFixture.sessionReadTargets.clear()
+        val target = PhoneControlTarget(PhoneScreenFixture.controllerId, "bb".repeat(16))
+        repeat(3) { cycle ->
+            val before = buttons().associateWith { it.isEnabled }
+            main.idleFor(Duration.ofSeconds(5))
+            assertStable()
+            runBackground()
+            assertEquals(List(cycle + 1) { Triple(target, 50, false) }, PhoneScreenFixture.sessionReadTargets)
+            assertStable()
+            main.idle()
+            repeat(3) { drainBackground() }
+            assertStable()
+            assertEquals(before, buttons().associateWith { it.isEnabled })
+            if (cycle == 0) {
+                button(R.string.phone_draft_add_context).performClick()
+                repeat(4) { drainBackground() }
+                assertTrue(button(R.string.phone_draft_remove_context).isShown)
+            }
+        }
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.latest = PhoneScreenFixture.latest + PhoneControlEntry.Message(2, "assistant", "new update", false)
+        main.idleFor(Duration.ofSeconds(5))
+        repeat(4) { drainBackground() }
+        assertTrue(views(activity.conversation).filterIsInstance<TextView>().any { it.text.contains("new update") })
+        assertStable()
+        assertTrue("Unexpected button rewrites: $rewrites", rewrites.isEmpty())
+        assertEquals(1, durableDraftListing().drafts.single().context.size)
+        button(R.string.phone_draft_remove_context).performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(durableDraftListing().drafts.single().context.isEmpty())
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun passivePollKeepsSessionButtonsAfterHistoryGap() {
+        openRotationSession()
+        val main = shadowOf(Looper.getMainLooper())
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(4, "assistant", "new snapshot", false))
+        main.idleFor(Duration.ofSeconds(5))
+        repeat(4) { drainBackground() }
+        val warning = shownText(activity.getString(R.string.phone_history_changed))
+        val change = button(R.string.phone_setting_change)
+        val reads = PhoneScreenFixture.reads
+        main.idleFor(Duration.ofSeconds(5))
+        repeat(4) { drainBackground() }
+        assertEquals(reads + 1, PhoneScreenFixture.reads)
+        assertSame(change, button(R.string.phone_setting_change))
+        assertTrue(warning.isShown)
+    }
+
+    @Test
+    fun slowPassiveReadPreservesTypingAndFailedReadBlocksSendUntilRecovery() {
+        val pending = openRotationSession()
+        val input = draftInput(R.string.phone_send_hint)
+        assertTrue(input.requestFocus())
+        input.setText("saved draft")
+        input.setSelection(5)
+        repeat(4) { drainBackground() }
+        val main = shadowOf(Looper.getMainLooper())
+        val send = button(R.string.phone_send)
+        val target = requireNotNull(PhoneScreenFixture.lastTarget)
+        PhoneScreenFixture.unavailableReadTargets.add(target)
+        val reads = PhoneScreenFixture.reads
+        main.idleFor(Duration.ofSeconds(11))
+        assertTrue(send.isShown && send.isEnabled)
+        runBackground()
+        assertEquals(reads + 1, PhoneScreenFixture.reads)
+        input.text.insert(5, " new")
+        assertFalse(send.isEnabled)
+        main.idle()
+        repeat(4) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_unavailable)))
+        input.text.insert(9, "er")
+        assertTrue(visibleText(activity.getString(R.string.phone_unavailable)))
+        repeat(4) { drainBackground() }
+        assertFalse(send.isEnabled)
+        send.performClick()
+        assertEquals(setOf("saved newer draft"), durableEditorTexts())
+        PhoneScreenFixture.unavailableReadTargets.clear()
+        main.idleFor(Duration.ofSeconds(5))
+        repeat(4) { drainBackground() }
+        assertEquals(reads + 2, PhoneScreenFixture.reads)
+        assertFalse(visibleText(activity.getString(R.string.phone_unavailable)))
+        assertTrue(send.isShown && send.isEnabled)
+        assertTrue(input.hasFocus())
+        assertEquals("saved newer draft", input.text.toString())
+        assertEquals(11, input.selectionStart)
+        assertEquals(11, input.selectionEnd)
+        assertNull(PhoneScreenFixture.prompt)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+    }
+
+    @Test
     fun passiveSessionRefreshKeepsControlsUsableAndDoesNotUndoNavigation() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "QA A", "agent", "project", "ready", false))
@@ -6679,7 +6797,9 @@ class PhoneControlActivityTest {
         Thread(cancelledRead).start()
         assertTrue(cancelledRead.get(5, java.util.concurrent.TimeUnit.SECONDS))
         shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(button(R.string.phone_send).isEnabled)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        assertFalse(button(R.string.phone_send).isEnabled)
         repeat(5) { drainBackground() }
         assertEquals(1, PhoneScreenFixture.sendCalls)
         assertEquals("one saved instruction", PhoneScreenFixture.sentText)
