@@ -811,9 +811,26 @@ T["bounds fresh verification operations within a three-hour Run"] = function()
   MiniTest.expect.equality(export_expiry >= before_export + 3600000, true)
   MiniTest.expect.equality(export_expiry <= now_ms() + 3600000, true)
   -- Cross the export's construction time without changing any global clock.
-  wait(function()
-    return now_ms() > export_expiry - 3600000
-  end)
+  local started = nvim.uv.hrtime()
+  local samples, first, last = 0, nil, nil
+  local advanced, reason = nvim.wait(2000, function()
+    last = now_ms()
+    first = first or last
+    samples = samples + 1
+    return last > export_expiry - 3600000
+  end, 1)
+  if advanced ~= true then
+    error("Export clock wait failed " .. nvim.inspect({
+      reason = reason,
+      elapsed_ms = (nvim.uv.hrtime() - started) / 1e6,
+      samples = samples,
+      before_export = before_export,
+      export_expiry = export_expiry,
+      first = first,
+      last = last,
+      after = now_ms(),
+    }))
+  end
   local before_run = now_ms()
   f.export_done()
   wait(function()
