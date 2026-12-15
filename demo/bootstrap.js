@@ -269,11 +269,11 @@
 	const BROKEN_EXPRESSION = 'return left - right';
 	const FIXED_EXPRESSION = 'return left + right';
 	const stepDefinitions = [
-		{ prefill: { kind: 'prompt', value: () => text().firstPrompt }, check: (view) => view.current.startsWith('louiselm-diff://') },
+		{ prefill: { kind: 'prompt', value: () => text().firstPrompt }, check: (view) => view.calculatorReview },
 		{ check: (view) => view.file.includes(BROKEN_EXPRESSION) && view.allText.includes(text().scriptedRejected) },
 		{
 			prefill: { kind: 'prompt', value: () => text().retryPrompt },
-			check: (view) => view.current.startsWith('louiselm-diff://') && occurrences(view.allText, text().scriptedProposal) >= 2,
+			check: (view) => view.calculatorReview && occurrences(view.allText, text().scriptedProposal) >= 2,
 		},
 		{ check: (view) => view.file.includes(FIXED_EXPRESSION) },
 		{ prefill: { kind: 'command', value: 'LouiselmResume' }, check: (view) => view.currentText.includes('source=loaded') && view.currentText.includes('scripted-resume-1') },
@@ -556,6 +556,8 @@ return {
 	async function inspectNvim() {
 		const result = await requestLua(`local result = {
   current = vim.api.nvim_buf_get_name(0),
+  calculatorReview = vim.bo.filetype == "diff"
+    and vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == "louiselm diff: /demo-project/lua/calculator.lua",
   buffers = {},
   file = "",
 }

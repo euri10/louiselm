@@ -371,6 +371,14 @@ function Session:inspect()
   return nvim.deepcopy(self.state)
 end
 
+---The scripted replay has no recorded usage.
+---@param callback louiselm.session.UsageHistoryCallback
+function Session:usage_history(callback)
+  self.api.schedule(0, function()
+    callback({})
+  end)
+end
+
 ---Inspect waiting work in this browser-local Session.
 ---@return table state
 function Session:queue_inspect()
