@@ -574,7 +574,7 @@ jobs:
       # Cold misses still fail normally if the dependency repository is unavailable.
       - name: Cache Android dependencies
         uses: actions/cache@v6
-        with:
+        with: &android-dependencies
           path: |
             ~/.gradle/caches/modules-2
             !~/.gradle/caches/modules-2/**/*.lock
@@ -587,7 +587,7 @@ jobs:
       # Keep the instrumented SDKs independent of Gradle cache churn.
       - name: Cache Robolectric SDKs
         uses: actions/cache@v6
-        with:
+        with: &robolectric-sdks
           path: ${{ runner.temp }}/robolectric
           key: robolectric-4.17-i7-api-30-34-35-37
 
@@ -656,8 +656,18 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      # Match the Android job's cache paths and keys. Only that job saves them.
+      - name: Restore Android dependencies
+        id: android-deps
+        uses: actions/cache/restore@v6
+        with: *android-dependencies
+      - name: Restore Robolectric SDKs
+        uses: actions/cache/restore@v6
+        with: *robolectric-sdks
       - name: Prepare Android dependencies for offline phone cases
         working-directory: android
+        env:
+          RESTORED_GRADLE_KEY: ${{ steps.android-deps.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
           export JAVA_HOME="$JAVA_HOME_25_X64"
@@ -666,17 +676,28 @@ jobs:
             "platforms;android-37.0" "build-tools;36.0.0"
           export GRADLE_USER_HOME="$RUNNER_TEMP/phone-gradle"
           echo "GRADLE_USER_HOME=$GRADLE_USER_HOME" >> "$GITHUB_ENV"
+          if [ -n "$RESTORED_GRADLE_KEY" ]; then
+            mkdir -p "$GRADLE_USER_HOME"/{caches,wrapper}
+            cp -R "$HOME/.gradle/caches/modules-2" "$GRADLE_USER_HOME/caches/"
+            cp -R "$HOME/.gradle/wrapper/dists" "$GRADLE_USER_HOME/wrapper/"
+          fi
           ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
             --tests dev.louiselm.capture.ProtocolTest
+          grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
+            app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.ProtocolTest.xml
 
           # Plain JUnit warms Gradle only. Robolectric 4.17 resolves API 30
           # independently in the test JVM, even when Gradle runs offline.
           version=11-robolectric-6757853-i7
           jar="android-all-instrumented-$version.jar"
           mkdir -p "$GRADLE_USER_HOME"/{robolectric,init.d}
-          curl --fail --silent --show-error \
-            "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/$jar" \
-            --output "$GRADLE_USER_HOME/robolectric/$jar"
+          if [ -f "$RUNNER_TEMP/robolectric/$jar" ]; then
+            cp "$RUNNER_TEMP/robolectric/$jar" "$GRADLE_USER_HOME/robolectric/"
+          else
+            curl --fail --silent --show-error \
+              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version/$jar" \
+              --output "$GRADLE_USER_HOME/robolectric/$jar"
+          fi
           echo "7f4accae465a47e75e7591877b98e71fb982a908cffc4ba4b3ca0319cb6a0a10  $GRADLE_USER_HOME/robolectric/$jar" | sha256sum --check
 
           # Apply to every wrapper invocation, including those started by Rust.
