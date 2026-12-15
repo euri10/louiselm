@@ -137,9 +137,14 @@ esac
 MOCK
 cat >"$test_dir/bin/ssh" <<'MOCK'
 #!/usr/bin/env bash
-if [[ ${@: -1} == 'cancel-fixture ' ]]; then
+if [[ ${@: -1} == 'step-fixture ' || ${@: -1} == 'cancel-fixture ' ]]; then
+  # Require exclusion even when SSH closes extra descriptors.
+  exec 9>&-
   trap 'echo cancelling; read -r -t 40 reply && [[ $reply == release ]] || exit 99; exit 143' TERM
-  kill -TERM "$$"
+  if [[ ${@: -1} == 'cancel-fixture ' ]]; then kill -TERM "$$"; fi
+  echo ready
+  read -r -t 40
+  exit 99
 fi
 if [[ -n ${VM_TEST_DISPOSE:-} && ${@: -1} == 'sudo -n poweroff ' ]]; then
   if flock -n "$XDG_CACHE_HOME/louiselm-launcher-vm/control.lock" true; then
@@ -394,6 +399,40 @@ read -r -a dispose_args < <(awk '
 dispose() { timeout 20 bash "$vm" "${dispose_args[@]}"; }
 wait_message='launcher-vm: waiting up to 10s for the VM command lock'
 export VM_TEST_DISPOSE="$test_dir/poweroff"
+dispose_during_cancel() {
+  dispose 2>&1 | {
+    read -r event
+    [[ $event == "$wait_message" ]] || {
+      echo "expected disposal to wait during cancellation, got: $event" >&2; exit 1
+    }
+    [[ ! -e $VM_TEST_DISPOSE ]]
+    echo release >&6
+    cat
+  }
+}
+
+# Model #8287/#8290 with signals to the step shell alone. Restore INT for
+# the background shell and keep a following command to prevent tail exec.
+coproc STEP {
+  exec env --default-signal=INT GITHUB_ACTIONS=true bash -ec 'bash "$1" exec step-fixture; exit 99' _ "$vm"
+}
+step_pid=$STEP_PID
+exec 5<&"${STEP[0]}" 6>&"${STEP[1]}"
+read -r -t 10 event <&5
+[[ $event == ready ]]
+kill -INT "$step_pid"
+kill -TERM "$step_pid"
+result=0
+wait "$step_pid" || result=$?
+[[ $result == 143 ]]
+read -r -t 10 event <&5 && [[ $event == cancelling ]] || {
+  echo 'step cancellation did not reach foreground SSH' >&2; exit 1
+}
+dispose_during_cancel
+[[ $(<"$VM_TEST_DISPOSE") == poweroff ]]
+exec 5<&- 6>&-
+rm -- "$VM_TEST_DISPOSE"
+
 coproc CANCEL { bash "$vm" exec cancel-fixture; }
 cancel_pid=$CANCEL_PID
 exec 6>&"${CANCEL[1]}"
@@ -402,15 +441,7 @@ read -r -t 10 event <&"${CANCEL[0]}"
 result=0
 message=$(timeout 5 bash "$vm" stop 2>&1) || result=$?
 [[ $result == 1 && $message == 'launcher-vm: another VM command is running' ]]
-dispose 2>&1 | {
-  read -r event
-  [[ $event == "$wait_message" ]] || {
-    echo "expected disposal to wait during cancellation, got: $event" >&2; exit 1
-  }
-  [[ ! -e $VM_TEST_DISPOSE ]]
-  echo release >&6
-  cat
-}
+dispose_during_cancel
 exec 6>&-
 result=0
 wait "$cancel_pid" || result=$?

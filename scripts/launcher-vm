@@ -170,7 +170,13 @@ guest() {
   local quoted
   require_matching_vm
   printf -v quoted '%q ' "$@"
-  timeout --foreground 900 ssh "${ssh_options[@]}" -p "$ssh_port" vm@127.0.0.1 "$quoted"
+  local command=(timeout --foreground 900 ssh "${ssh_options[@]}" -p "$ssh_port" vm@127.0.0.1 "$quoted")
+  if [[ $action == exec && -z $slot_state && ${GITHUB_ACTIONS:-} == true ]]; then
+    # Cancellation can kill just the step shell. Make timeout its direct child
+    # so it forwards TERM to SSH and holds the lock until SSH exits.
+    exec setpriv --pdeathsig TERM "${command[@]}"
+  fi
+  "${command[@]}"
 }
 active() { systemctl --user is-active --quiet "$unit"; }
 stopped() {
