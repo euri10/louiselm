@@ -273,10 +273,12 @@ Workflow                                                   *louiselm-workflow*
   single-line tools, and thinking headers even while reasoning is streaming.
   Use za to toggle a completed fold.
 
-  Tool rows show the first 100 characters of a long title followed by an
-  ellipsis. Use |:LouiselmInspectTool| on a row to see the full payload. For a
-  single completed tool, za also reveals the full title. Transcript exports
-  retain full titles.
+  With Markdown highlighting enabled, tool rows start with four spaces so
+  Markdown treats commands as literal code. Yanking a whole row includes those
+  spaces. Tool rows show the first 100 characters of a long title followed by
+  an ellipsis. Use |:LouiselmInspectTool| on a row to see the full payload.
+  For a single completed tool, za also reveals the full title. Transcript
+  exports retain full titles.
 
   With Markdown highlighting enabled (the default), parsed pipe tables that
   fit the chat window display aligned columns. Wide tables retain their source

@@ -1,0 +1,17 @@
+Pilot results from one open buffer, 90 turns requested. Explicit root parsing or full highlighter and tables.
+mode turn Pss_Anon_KiB Lua_KiB
+root 10 435824 7832
+root 20 759904 8384
+root 30 1093888 8936
+root 40 1437376 9484
+root 50 1790384 10039
+full 10 442004 12942
+full 20 727124 10067
+full 30 727592 11393
+full 40 727952 13598
+full 50 728396 12223
+full 60 728992 12110
+full 70 729824 14504
+full 80 730308 10870
+full 90 730748 9020
+Root hit the anonymous memory guard on the next sample. The full run completed.

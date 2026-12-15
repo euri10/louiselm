@@ -66,6 +66,57 @@ T["aligns parsed tables without changing source or editable prompts"] = function
   MiniTest.expect.equality(nvim.treesitter.get_parser(owner.buffer):lang(), "markdown")
 end
 
+T["Markdown keeps tool rows literal across reasoning, late updates and a table"] = function()
+  local owner = chat_buffer("")
+  owner:replace_prompt("draft")
+  local function render(kind, data)
+    owner:render({ type = kind, session_id = "table-test", data = data }, true)
+  end
+  render("user_chunk", { text = "question" })
+  render("thought_chunk", { text = "last thought" })
+  render("tool_call_started", { toolCallId = "a", title = "call(1,2,{foo=3})" })
+  render("tool_call_finished", { toolCallId = "a", status = "completed" })
+  render("tool_call_finished", { toolCallId = "b", status = "completed", title = "echo **literal**" })
+  render("chunk", { text = "| Key | Value |\n| --- | --- |\n| a | b |" })
+  local title = string.rep("call(1,2,{foo=3})", 10)
+  render("tool_call_finished", { toolCallId = "c", status = "completed", title = title })
+  owner:finish_turn()
+  render("tool_call_finished", { toolCallId = "c", status = "completed", title = title .. " updated" })
+
+  local tree = nvim.treesitter.get_parser(owner.buffer, "markdown"):parse()[1]
+  local query = nvim.treesitter.query.parse("markdown", "(indented_code_block) @literal")
+  local blocks = {}
+  for _, node in query:iter_captures(tree:root(), owner.buffer, 0, -1) do
+    blocks[#blocks + 1] = nvim.treesitter.get_node_text(node, owner.buffer)
+  end
+  MiniTest.expect.equality(#blocks, 2)
+  assert(blocks[1]:find("[tool] a: call(1,2,{foo=3})", 1, true))
+  assert(blocks[1]:find("[tool] b: echo **literal**", 1, true))
+  assert(blocks[2]:find("[tool] c: ", 1, true))
+  assert(blocks[2]:find(title .. " updated", 1, true))
+  MiniTest.expect.equality(#wait_for_tables(owner), 3)
+  MiniTest.expect.equality(owner:prompt_text(), "draft")
+end
+
+T["reply navigation skips actual tools and preserves indented examples in prose"] = function()
+  local owner = chat_buffer("")
+  owner:render({ type = "user_chunk", session_id = "table-test", data = { text = "Show an example" } }, true)
+  owner:render({
+    type = "tool_call_finished",
+    session_id = "table-test",
+    data = { toolCallId = "read", title = "Read", status = "completed" },
+  })
+  local example = "    [tool] read: Read (completed)"
+  owner:render({ type = "chunk", session_id = "table-test", data = { text = example } })
+  nvim.api.nvim_win_set_cursor(0, { 1, 0 })
+  nvim.api.nvim_feedkeys("]x", "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_line(), example)
+  MiniTest.expect.equality(owner:tool_at_cursor(), "read")
+  nvim.api.nvim_feedkeys("]r", "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_line(), example)
+  MiniTest.expect.equality(owner:tool_at_cursor(), nil)
+end
+
 T["leaves prose, fenced examples and malformed tables untouched"] = function()
   local owner = chat_buffer(
     "ordinary | prose\n\n| bad | table |\n| -- | nope |\n\n```markdown\n| a | b |\n| --- | --- |\n| c | d |\n```"

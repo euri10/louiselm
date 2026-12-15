@@ -25,6 +25,7 @@ local nvim = vim
 ---@field package turn_done_fired boolean Whether `turn_done` already ran for the current turn; a terminal completion arriving after this flushes immediately instead of waiting for a `turn_done` that already passed.
 ---@field package last_block_kind ("prose"|"tool"|"reasoning")? Kind of the most recently rendered transcript block; separates adjacent prose, reasoning, and tool blocks with a blank line.
 ---@field package trailing_blank boolean Whether the line at `transcript_tail` is already a blank separator, counted as part of `transcript_tail` itself; meaningful only while `last_block_kind == "prose"`, since a completed prose block is the only thing that always leaves one behind.
+---@field package tool_indent string Four spaces for Markdown code blocks, empty for plain text.
 ---@field package tool_lines table<string, integer> Zero-based rendered tool lines by ID.
 ---@field package tool_ids table<integer, string> Tool-call IDs by zero-based rendered line.
 ---@field package tool_marks table<string, integer> Undo-restored tool row anchors by ID.
@@ -247,7 +248,7 @@ local function close_tool_fold_run(view)
     local id = view.tool_ids[run.first]
     local title = id and view.tool_titles[id]
     if title ~= nil and nvim.fn.strchars(title) > TOOL_TITLE_CHARS and view.tool_statuses[id] == "completed" then
-      nvim.api.nvim_buf_set_lines(view.buffer, run.last + 1, run.last + 1, false, { "  " .. title })
+      nvim.api.nvim_buf_set_lines(view.buffer, run.last + 1, run.last + 1, false, { view.tool_indent .. "  " .. title })
       view.transcript_tail = run.last + 1
       run.last = run.last + 1
       view.tool_ids[run.last] = id
@@ -701,6 +702,7 @@ local function navigation_targets(view, kind)
         and not seen_reply
         and not in_context_block
         and line ~= ""
+        and not view.tool_ids[zero_based]
         and line:sub(1, 1) ~= "["
         and not thinking_lines[zero_based]
         and line:sub(1, 6) ~= "Error:"
@@ -1001,7 +1003,7 @@ function Buffer:render(event, replay_active, continuing_prompt)
     local started = event.type == "tool_call_started"
     local label = started and "started" or (status or "finished")
     view.tool_statuses[id] = status or label
-    local line_text = "[tool] " .. detail .. " (" .. label .. ")"
+    local line_text = view.tool_indent .. "[tool] " .. detail .. " (" .. label .. ")"
     if not started and status == "completed" then
       completion_text = terminal_completion_text(event.data, title)
       if tool_has_image(event.data) then
@@ -1012,7 +1014,7 @@ function Buffer:render(event, replay_active, continuing_prompt)
     local line = view.tool_lines[id]
     if line ~= nil and line < nvim.api.nvim_buf_line_count(view.buffer) then
       if new_title ~= nil and title ~= nil and view.tool_ids[line + 1] == id then
-        nvim.api.nvim_buf_set_lines(view.buffer, line + 1, line + 2, false, { "  " .. title })
+        nvim.api.nvim_buf_set_lines(view.buffer, line + 1, line + 2, false, { view.tool_indent .. "  " .. title })
       end
       set_line(view, line, line_text)
       if started then
@@ -1020,7 +1022,14 @@ function Buffer:render(event, replay_active, continuing_prompt)
       end
     else
       local lines = { line_text }
-      if view.last_block_kind == "prose" and not view.trailing_blank then
+      -- Indented code cannot interrupt a Markdown paragraph. A tool group
+      -- needs a separator only when the previous block ends in nonblank text.
+      local tail = view.transcript_tail
+      local separate = view.last_block_kind == "prose" and not view.trailing_blank
+      if view.tool_indent ~= "" and tail ~= nil and not view.tool_ids[tail] then
+        separate = nvim.api.nvim_buf_get_lines(view.buffer, tail, tail + 1, false)[1] ~= ""
+      end
+      if separate then
         table.insert(lines, 1, "")
       end
       insert_transcript(view, lines)
@@ -1172,6 +1181,7 @@ function M.new(state, options)
     turn_done_fired = false,
     last_block_kind = nil,
     trailing_blank = false,
+    tool_indent = options.markdown_highlighting and "    " or "",
     tool_lines = {},
     tool_ids = {},
     tool_marks = {},
