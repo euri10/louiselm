@@ -22,6 +22,8 @@ cat >"$fixture_dir/config" <<CONFIG
   format = openpgp
   program = $fixture_dir/signer
 CONFIG
+# The mirror checks GIT_CONFIG_SYSTEM permissions even when Git ignores it.
+chmod 600 "$fixture_dir/config"
 export GIT_CONFIG_GLOBAL="$fixture_dir/config" GIT_CONFIG_SYSTEM="$fixture_dir/config"
 export GIT_CONFIG_NOSYSTEM=0 GIT_CONFIG_COUNT=2
 export GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=true
