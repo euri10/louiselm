@@ -157,6 +157,24 @@ to confirm a close, LouiseLM reports the failure and stops adding workers
 to that process. The last close stops the process. Memory may stay allocated
 until then. A completed turn alone leaves the worker available for follow-up.
 
+Codex can acknowledge a worker's close while it still holds the conversation
+open. By default, the tested Codex 0.177.1 runtime waits for a minute without
+activity or subscribers before unloading it. If Resume reports that the Session
+is still in use after you closed it, leave the other workers running and retry
+with `:LouiselmResume` from the stopped view after that interval.
+
+For immediate unloading with codex-acp 2.14.0 and Codex 0.177.1, you can set
+`thread_unload_delay_secs` to `0` in the Agent's existing `CODEX_CONFIG` JSON
+object. If you have no overrides, add this field to `agents.codex.env`.
+
+```lua
+CODEX_CONFIG = vim.json.encode({ thread_unload_delay_secs = 0 }),
+```
+
+This affects all threads opened by that Agent's new processes. A thread with
+activity or a subscriber stays loaded. Closing a worker still requires an
+acknowledgment, and another client can still hold the conversation open.
+
 ### Reading progress
 
 Read the operation receipt and the current child separately. The top-level

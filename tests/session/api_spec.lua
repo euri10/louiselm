@@ -2697,32 +2697,149 @@ T["new"]["explains an unmaterialized Resume refusal without offering futile choi
   end
 end
 
-T["new"]["explains a Codex active-writer load failure without exposing its thread id"] = function()
-  local processes, original_system = fake_processes()
-  local ready
-  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
-  local session = assert(api:load_session("agent", "prior-acp", nil, function(value, err)
-    ready = { session = value, error = err }
+-- ~/.local/state/acp-llm-adapter/proxy/sessions/01a27552-6048-7ee1-ae4d-7dde1a282f42/log.jsonl:11976-11977
+-- Load was refused before replay. Replace peer text with private markers to check redaction.
+local function writer_conflict(id)
+  return {
+    code = -32600,
+    message = "private-header",
+    data = { reason = "thread_active_writer", threadId = id, details = "private-token" },
+  }
+end
+
+T["new"]["both Codex writer conflicts name the requested Session without exposing peer data"] = function()
+  -- louiselm-dpvti #8174. The other editor lists the Agent-scoped identity, not this local handle.
+  local requested = "01a2794f-487f-7291-9d51-2fb2e5b5a172"
+  local processes = fake_processes()
+  for _, with_mcp in ipairs({ true, false }) do
+    local api = assert(
+      new_api({ agent = { provider = "test", command = "agent" } }, nil, with_mcp and { mcp = mcp_config() } or nil)
+    )
+    for _, refusal in ipairs({
+      writer_conflict(requested),
+      -- Earlier Codex shape captured in louiselm-zdq0.
+      {
+        code = -32603,
+        message = "Internal error",
+        data = { details = "thread sensitive-thread-id already has an active writer" },
+      },
+    }) do
+      local ready, events = nil, {}
+      local session = assert(api:load_session("agent", requested, {
+        name = "renamed chat",
+        on_event = function(event)
+          events[#events + 1] = event
+        end,
+      }, function(value, err)
+        ready = { session = value, error = err }
+      end))
+      local process = processes[#processes]
+      respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+      process.options.stderr(nil, "private-stderr")
+      local timer = assert(nvim.uv.new_timer())
+      timer:start(0, 0, function()
+        timer:close()
+        assert(nvim.in_fast_event())
+        respond_error(process, 2, refusal)
+      end)
+      assert(nvim.wait(1000, function()
+        return ready ~= nil
+      end, 1))
+      MiniTest.expect.equality(ready, {
+        error = "Session agent/"
+          .. requested
+          .. " is still in use. Close it in the other client before resuming. If you just closed a shared worker, retry in about a minute",
+      })
+      local state = session:inspect()
+      MiniTest.expect.equality(state.status, "error")
+      MiniTest.expect.equality(state.mcp.status, with_mcp and "sent" or "disabled")
+      MiniTest.expect.equality(state.mcp.error, nil)
+      MiniTest.expect.equality(nvim.inspect(events):find("private-", 1, true), nil)
+      MiniTest.expect.equality(process.closed, true)
+      MiniTest.expect.equality(#process.writes, 2)
+    end
+  end
+end
+
+T["MCP"]["writer conflicts omit unsafe or ambiguous Session identifiers"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { mcp = mcp_config() }))
+  for _, id in ipairs({ "a\nprivate-header", "other/target", string.rep("a", 1024) }) do
+    local failure
+    assert(api:load_session("agent", id, nil, function(_, err)
+      failure = err
+    end))
+    local process = processes[#processes]
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+    respond_error(process, 2, writer_conflict(id))
+    MiniTest.expect.equality(
+      failure,
+      "This Session is still in use. Close it in the other client before resuming. If you just closed a shared worker, retry in about a minute"
+    )
+  end
+end
+
+T["MCP"]["keeps unrelated and contradictory load rejections private"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { mcp = mcp_config() }))
+  for _, refusal in ipairs({
+    writer_conflict("another-thread"),
+    { code = -32600, message = "private-token", data = { reason = "other" } },
+    { code = -32603, message = "private-token", data = { reason = "thread_active_writer" } },
+    {
+      code = -32603,
+      message = "Internal error",
+      data = { details = "thread id already has an active writer private-token" },
+    },
+  }) do
+    local failure
+    local session = assert(api:load_session("agent", "prior-acp", nil, function(_, err)
+      failure = err
+    end))
+    local process = processes[#processes]
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+    respond_error(process, 2, refusal)
+    MiniTest.expect.equality(
+      failure,
+      "Agent rejected session/load with configured MCP servers (ACP error " .. refusal.code .. ")"
+    )
+    MiniTest.expect.equality(session:inspect().mcp.status, "rejected")
+  end
+end
+
+T["delegated processes"]["a closed worker can be retried after writer release without disturbing its sibling"] = function()
+  -- ~/.local/state/acp-llm-adapter/proxy/sessions/01a27865-58fe-7590-b4a3-a615a40119ce/log.jsonl:822-828
+  -- Close ACK preceded the writer conflict. Success after release is the desired continuation.
+  local api, processes, worker, sibling = worker_pair()
+  local shared = processes[1]
+  assert(worker:dispose())
+  local close = assert(Protocol.decode(shared.writes[4]:sub(1, -2)))
+  MiniTest.expect.equality({ close.method, close.params.sessionId }, { "session/close", "a" })
+  respond(shared, close.id, nvim.empty_dict())
+  MiniTest.expect.equality(worker:inspect().status, "disposed")
+
+  local refusal
+  local first = assert(api:load_session("agent", "a", nil, function(_, err)
+    refusal = err
   end))
-  local process = processes[#processes]
+  respond(processes[2], 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  respond_error(processes[2], 2, writer_conflict("a"))
+  assert(refusal:find("retry in about a minute", 1, true))
+  assert(first:dispose())
+  MiniTest.expect.equality(#processes, 2)
+  MiniTest.expect.equality(shared.closed, false)
+  MiniTest.expect.equality(sibling:inspect().status, "ready")
 
-  respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
-  respond_error(process, 2, {
-    code = -32603,
-    message = "Internal error",
-    data = { details = "thread sensitive-thread-id already has an active writer" },
-  })
-
-  MiniTest.expect.equality(ready.session, nil)
-  MiniTest.expect.equality(
-    ready.error,
-    "ACP session/load failed: session is already open in another client; close it there before resuming"
-  )
-  MiniTest.expect.equality(session:inspect().status, "error")
-  MiniTest.expect.equality(process.closed, true)
-
-  api:dispose()
-  restore_processes(original_system)
+  local retry = assert(api:load_session("agent", "a"))
+  respond(processes[3], 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  respond(processes[3], 2, nvim.empty_dict())
+  wait_ready(retry)
+  MiniTest.expect.equality(retry:inspect().acp_session_id, "a")
+  MiniTest.expect.equality(#processes[3].writes, 2)
+  MiniTest.expect.equality(#shared.writes, 4)
+  assert(sibling:dispose())
+  MiniTest.expect.equality(shared.closed, true)
+  MiniTest.expect.equality(processes[3].closed, false)
 end
 
 T["new"]["names a resource-not-found session/load failure instead of the raw ACP string"] = function()

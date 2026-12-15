@@ -169,6 +169,13 @@ Sessions                                                   *louiselm-sessions*
   |:LouiselmResume| opens the workspace history picker; |:LouiselmResume|!
   always opens history across all workspaces.
 
+  Both Resume pickers switch to the existing chat when that conversation is
+  already open here. If Codex says a Session is still in use, match the
+  reported Agent/ID in |:LouiselmSessionSwitch| in the other Neovim. Focus
+  that chat, save any draft and run |:LouiselmSessionClose| without arguments.
+  If you already closed a shared worker, allow about a minute for Codex to
+  release it. Retry with |:LouiselmResume| from the stopped view.
+
   Custom Session names set with |:LouiselmSessionRename| or supplied at
   creation are saved locally, shown first in the Resume picker, and restored
   on Resume after an editor restart. Generated Session handles are not saved

@@ -5672,6 +5672,68 @@ T["chat"]["recovery finishing in the background preserves the newly focused Sess
   MiniTest.expect.equality(loads[1].session.prompts, {})
 end
 
+T["chat"]["both Resume pickers switch to a live conversation even when it opens during selection"] = function()
+  for _, all_workspaces in ipairs({ false, true }) do
+    local chat, source, loads, api = recovery_fixture()
+    source.state.status = "ready"
+    local pickers = resume_permission_picker()
+    -- Same opaque ACP ID as the source, under a different configured Agent.
+    local live = fake_session("already-open", "other")
+    MiniTest.finally(function()
+      live:dispose()
+    end)
+    live.state.acp_session_id = "retained-acp"
+    live.state.status = "prompting"
+    local opened = false
+    function api:list_sessions()
+      return opened and { "source", "already-open" } or { "source" }
+    end
+    function api:get_session(id)
+      return id == "source" and source or live
+    end
+    function api:discover_sessions(_, callback)
+      local timer = assert(nvim.uv.new_timer())
+      timer:start(0, 0, function()
+        timer:close()
+        assert(nvim.in_fast_event())
+        callback({ { agent = "other", session_id = "retained-acp", cwd = "/tmp/project" } }, {})
+      end)
+      return true
+    end
+    assert(chat:resume_session(all_workspaces))
+    assert(nvim.wait(1000, function()
+      return #pickers == 1
+    end, 1))
+    opened = true
+    assert(chat:attach(live, { background = true }))
+    assert(live:enqueue("waiting", function() end))
+    assert(nvim.wait(1000, function()
+      return #live:queue_inspect().entries == 1
+    end, 1))
+    local queue = live:queue_inspect()
+    local buffer = chat:buffer("already-open")
+    local renderer = chat.views["already-open"].renderer
+    renderer:set_prefix("", "unfinished draft")
+    pickers[1].callback(pickers[1].items[1])
+    MiniTest.expect.equality(#loads, 0)
+    MiniTest.expect.equality(chat:buffer(), buffer)
+    MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), buffer)
+    MiniTest.expect.equality(renderer:prompt_text(), "unfinished draft")
+    MiniTest.expect.equality(live:inspect().status, "prompting")
+    MiniTest.expect.equality(live:queue_inspect(), queue)
+    MiniTest.expect.equality(live.prompts, {})
+    assert(live:dispose())
+    assert(chat:resume_session(true))
+    assert(nvim.wait(1000, function()
+      return #pickers == 2
+    end, 1))
+    pickers[2].callback(pickers[2].items[1])
+    MiniTest.expect.equality(#loads, 1)
+    finish_recovery(loads[1])
+    chat:dispose()
+  end
+end
+
 T["chat"]["ordinary resume clears failure only after successful attached load"] = function()
   for _, outcome in ipairs({ "ready", "error", "disposed" }) do
     local restored = fake_session("loaded-local-id", "codex")

@@ -3491,6 +3491,26 @@ local function choose_resume_permissions(self, view)
 end
 
 ---@param self louiselm.ui.Chat
+---@param agent string
+---@param acp_session_id string
+---@return string? id
+local function active_conversation(self, agent, acp_session_id)
+  for _, id in ipairs(self.api:list_sessions()) do
+    local existing = self.api:get_session(id)
+    local state = existing and existing:inspect()
+    if
+      state
+      and state.agent == agent
+      and state.acp_session_id == acp_session_id
+      and state.status ~= "disposed"
+      and state.status ~= "error"
+    then
+      return id
+    end
+  end
+end
+
+---@param self louiselm.ui.Chat
 ---@param resume_mode? string Explicit replacement, never inferred from approval policy.
 ---@return boolean started
 ---@return string? error_message
@@ -3522,18 +3542,8 @@ resume_current_session = function(self, resume_mode)
     choose_resume_permissions(self, view)
     return true
   end
-  for _, id in ipairs(self.api:list_sessions()) do
-    local existing = self.api:get_session(id)
-    local candidate = existing and existing:inspect()
-    if
-      candidate ~= nil
-      and candidate.agent == state.agent
-      and candidate.acp_session_id == state.acp_session_id
-      and candidate.status ~= "disposed"
-      and candidate.status ~= "error"
-    then
-      return false, "this conversation already has an active Session; switch to it"
-    end
+  if active_conversation(self, state.agent, state.acp_session_id) then
+    return false, "this conversation already has an active Session; switch to it"
   end
 
   local settled = false
@@ -3682,6 +3692,19 @@ function Chat:resume_session(all_workspaces)
         selected_once = true
         if selected == nil or not nvim.tbl_contains(sessions, selected) or self.decisions:is_active() then
           self.resume_discovery = nil
+          return
+        end
+        -- A Session may have opened since discovery, even while the picker was visible.
+        local existing = active_conversation(self, selected.agent, selected.session_id)
+        if existing then
+          self.resume_discovery = nil
+          local switched, err = self:switch(existing)
+          if not switched then
+            nvim.notify(
+              "louiselm: this conversation is already open. " .. (err or "Could not switch to it"),
+              nvim.log.levels.WARN
+            )
+          end
           return
         end
         local settled = false

@@ -288,18 +288,39 @@ end
 ---@return string
 local function error_message(error_value)
   if type(error_value) == "table" then
-    local data = error_value.data
-    local details = type(data) == "table" and data.details or nil
-    if
-      error_value.message == "Internal error"
-      and type(details) == "string"
-      and details:match("^thread %S+ already has an active writer$") ~= nil
-    then
-      return "session is already open in another client; close it there before resuming"
-    end
     return error_value.message
   end
   return tostring(error_value or "ACP request failed")
+end
+
+-- A shared worker can still own the writer after acknowledging session/close.
+-- Recognize the refusal without copying any part of the error into the notice.
+local function writer_conflict(err, session_id)
+  if type(err) ~= "table" or type(err.data) ~= "table" then
+    return false
+  end
+  local data = err.data
+  if data.threadId ~= nil and data.threadId ~= session_id then
+    return false
+  end
+  if data.reason ~= nil then
+    return err.code == -32600 and data.reason == "thread_active_writer"
+  end
+  return err.code == -32603
+    and err.message == "Internal error"
+    and type(data.details) == "string"
+    and data.details:match("^thread %S+ already has an active writer$") ~= nil
+end
+
+-- Use the identity selected for Resume. Discovery IDs are opaque, so only
+-- display bounded, unambiguous identifiers in the startup diagnostic.
+local function writer_conflict_message(agent, session_id)
+  local subject = "This Session"
+  if #agent + #session_id <= 256 and agent:match("^[%w_.-]+$") and session_id:match("^[%w_.-]+$") then
+    subject = "Session " .. agent .. "/" .. session_id
+  end
+  return subject
+    .. " is still in use. Close it in the other client before resuming. If you just closed a shared worker, retry in about a minute"
 end
 
 ---@param self louiselm.session.Session
@@ -1466,6 +1487,10 @@ local function handle_initialized(self, result, rpc_error)
     end
     self.start_progress = self.start_progress + 1
     if session_error ~= nil then
+      if self.load_session_id ~= nil and writer_conflict(session_error, self.load_session_id) then
+        fail_local(self, writer_conflict_message(self.state.agent, self.load_session_id))
+        return
+      end
       local modes = method == "load" and ResumePermissions.from_error(session_error) or nil
       local unmaterialized = method == "load"
         and type(session_error) == "table"

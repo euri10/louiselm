@@ -382,6 +382,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Both Resume pickers switch to the existing chat when that conversation is already open here. If Codex says a Session is still in use, match the reported Agent/ID in :LouiselmSessionSwitch in the other Neovim. Focus that chat, save any draft and run :LouiselmSessionClose without arguments. If you already closed a shared worker, allow about a minute for Codex to release it. Retry with :LouiselmResume from the stopped view.",
+        context
+      )
+      append_prose(
+        lines,
         "Custom Session names set with :LouiselmSessionRename or supplied at creation are saved locally, shown first in the Resume picker, and restored on Resume after an editor restart. Generated Session handles are not saved as names. Names lost before persistence was available must be set again.",
         context
       )
