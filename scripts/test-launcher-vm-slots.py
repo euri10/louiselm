@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Offline contracts for credential-free launcher VM slots."""
 
+import errno
 import json
 import importlib.util
 from contextlib import redirect_stderr
 import io
 from pathlib import Path
 import pty
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,7 +16,7 @@ import unittest
 import os
 import shutil
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 
 LAUNCHER = Path(__file__).with_name("launcher-vm")
@@ -309,6 +311,118 @@ class PoolContract(unittest.TestCase):
         with slots.locked(Path(record["state"]) / "slot.lock"):
             with self.assertRaisesRegex(ValueError, "another slot command"):
                 self.pool.cleanup(Path(record["state"]).parent)
+        self.core.assert_not_called()
+
+    def listening_slot(self, listener):
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        layout = self.pool.layout
+
+        def assigned(cache):
+            # Keep the second reservation distinct from the kernel-selected port.
+            return {**layout(cache), "port": port if cache.name == "one" else port + 1}
+
+        self.enterContext(patch.object(self.pool, "layout", side_effect=assigned))
+        return self.prepare()
+
+    def test_occupied_ssh_port_refuses_without_touching_listener(self):
+        with socket.socket() as listener:
+            record = self.listening_slot(listener)
+            with patch.object(slots.time, "sleep", side_effect=AssertionError("listener retry")):
+                with self.assertRaises(OSError) as caught:
+                    self.pool.start(self.directory / "one")
+            self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+            listener.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                listener.accept()
+            self.assertEqual(listener.getsockname(), ("127.0.0.1", record["port"]))
+        self.core.assert_not_called()
+
+    def stopped_slot(self):
+        # Match sey9w.18 #6124: the server closes first and leaves TIME_WAIT.
+        with socket.socket() as listener:
+            record = self.listening_slot(listener)
+            with socket.create_connection(listener.getsockname(), timeout=2) as client:
+                connection, _ = listener.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b"")
+        return record
+
+    def test_restart_retries_exclusive_bind_without_blocking_another_slot(self):
+        record = self.stopped_slot()
+        cache = self.directory / "one"
+
+        def expire(seconds):
+            self.assertGreater(seconds, 0)
+            self.prepare("two")
+            with self.assertRaisesRegex(ValueError, "another slot command"):
+                self.pool.cleanup(cache)
+            # Only fake expiry after a native bind failed on the closed socket.
+            self.enterContext(patch.object(slots, "loopback_time_wait", return_value=False))
+            self.rebind = self.enterContext(patch.object(socket.socket, "bind"))
+
+        with patch.object(slots.time, "sleep", side_effect=expire):
+            self.pool.start(cache)
+        self.rebind.assert_called_with(("127.0.0.1", record["port"]))
+        self.core.assert_called_once_with(record, "start")
+
+    def test_restart_expiry_between_bind_and_socket_snapshot(self):
+        record = self.prepare()
+        busy = OSError(errno.EADDRINUSE, "Address already in use")
+        probe = self.enterContext(patch.object(slots, "probe_port", side_effect=[busy, None]))
+        self.enterContext(patch.object(slots, "loopback_time_wait", return_value=False))
+        with patch.object(slots.time, "sleep", side_effect=AssertionError("already expired")):
+            self.pool.start(self.directory / "one")
+        self.assertEqual([call.args for call in probe.call_args_list], [(record["port"],)] * 2)
+        self.core.assert_called_once_with(record, "start")
+
+    def test_restart_listener_alongside_time_wait_refuses_without_sleep(self):
+        record = self.prepare()
+        port = f'{record["port"]:04X}'
+        busy = OSError(errno.EADDRINUSE, "Address already in use")
+        self.enterContext(patch.object(slots, "probe_port", side_effect=busy))
+        self.enterContext(patch.object(slots.time, "sleep", side_effect=AssertionError("listener retry")))
+        for address in ("0100007F", "00000000"):
+            table = f"0: 0100007F:{port} peer 06\n1: {address}:{port} peer 0A\n"
+            with patch.object(slots, "open", mock_open(read_data=table), create=True):
+                with self.assertRaises(OSError) as caught:
+                    self.pool.start(self.directory / "one")
+            self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        self.core.assert_not_called()
+
+    def test_restart_still_requires_exclusive_bind_after_waiting(self):
+        self.stopped_slot()
+
+        def stale_snapshot(_):
+            self.enterContext(patch.object(slots, "loopback_time_wait", return_value=False))
+
+        with patch.object(slots.time, "sleep", side_effect=stale_snapshot):
+            with self.assertRaises(OSError) as caught:
+                self.pool.start(self.directory / "one")
+        self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        self.core.assert_not_called()
+
+    def test_restart_rechecks_disk_after_waiting(self):
+        self.stopped_slot()
+
+        def expire(_):
+            self.enterContext(patch.object(slots, "loopback_time_wait", return_value=False))
+            self.enterContext(patch.object(slots.shutil, "disk_usage", return_value=shutil_usage(51 * slots.GIB)))
+
+        with patch.object(slots.time, "sleep", side_effect=expire):
+            with self.assertRaisesRegex(ValueError, "disk admission refused"):
+                self.pool.start(self.directory / "one")
+        self.core.assert_not_called()
+
+    def test_restart_times_out_without_launching_on_a_busy_port(self):
+        self.stopped_slot()
+        with patch.object(slots.time, "monotonic", side_effect=[0, 0, 120]):
+            with patch.object(slots.time, "sleep") as wait:
+                with self.assertRaises(OSError) as caught:
+                    self.pool.start(self.directory / "one")
+        self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        self.assertEqual(wait.call_count, 1)
         self.core.assert_not_called()
 
     def test_port_collision_refuses_and_status_reports_owner_age_disk(self):

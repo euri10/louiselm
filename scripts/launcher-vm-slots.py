@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Coordinate credential-free VM slots; the shell wrapper owns QEMU and SSH."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -112,6 +113,32 @@ def base_state(path):
     if not firmware.is_file() or firmware.is_symlink():
         return "firmware_missing_or_external"
     return "ready"
+
+
+def loopback_time_wait(port):
+    # Linux /proc/net/tcp on the x86-64 host: 127.0.0.1, state 06 = TIME_WAIT.
+    addresses = {f"0100007F:{port:04X}", f"00000000:{port:04X}"}
+    with open("/proc/net/tcp") as table:
+        states = {row[3] for row in map(str.split, table) if row[1] in addresses}
+    return states == {"06"}
+
+
+def probe_port(port):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", port))
+
+
+def wait_for_teardown(port):
+    if not loopback_time_wait(port):
+        return False
+    # One Linux TIME_WAIT interval plus timer slack.
+    deadline = time.monotonic() + 65
+    print(f"launcher-vm: waiting for SSH port {port} to leave TIME_WAIT (up to 65s)", file=sys.stderr)
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        if not loopback_time_wait(port):
+            break
+    return True
 
 
 class Pool:
@@ -276,24 +303,42 @@ class Pool:
         if record["owner"] != owner:
             fail(f"slot owned by {record['owner']}; no action taken")
 
+    def check_start(self, record):
+        self.owned(record)
+        if record["base"] != str(self.base):
+            fail("slot has older inputs; cleanup your slot before preparing again")
+        health = base_state(self.base)
+        if health != "ready":
+            fail(f"shared base is {health}: {self.base}; run --slot prepare --base EXISTING_BASE "
+                 "with intact current inputs before starting; keep retained evidence")
+        records = self.records()
+        if record not in records:
+            fail("slot registration changed during start; no action taken")
+        if len(records) > self.limit:
+            fail(f"slot cap exceeded ({self.limit}); cleanup a slot before starting")
+        self.admission(records, Path(record["state"]))
+
     def start(self, cache):
-        with locked(self.root / "admission.lock"):
-            record = self.selected(cache)
-            self.owned(record)
-            if record["base"] != str(self.base):
-                fail("slot has older inputs; cleanup your slot before preparing again")
-            health = base_state(self.base)
-            if health != "ready":
-                fail(f"shared base is {health}: {self.base}; run --slot prepare --base EXISTING_BASE "
-                     "with intact current inputs before starting; keep retained evidence")
-            with locked(Path(record["state"]) / "slot.lock"):
-                records = self.records()
-                if len(records) > self.limit:
-                    fail(f"slot cap exceeded ({self.limit}); cleanup a slot before starting")
-                self.admission(records, Path(record["state"]))
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", record["port"]))
-                self.runtime(record, "start")
+        # Keep this slot reserved through teardown and boot, but serialize only
+        # admission. Other slots can start or clean up during the wait.
+        with ExitStack() as slot:
+            with locked(self.root / "admission.lock"):
+                record = self.selected(cache)
+                self.check_start(record)
+                slot.enter_context(locked(Path(record["state"]) / "slot.lock"))
+            port = record["port"]
+            try:
+                probe_port(port)
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                if wait_for_teardown(port):
+                    with locked(self.root / "admission.lock"):
+                        self.check_start(record)
+                # TIME_WAIT can expire between the first bind and the snapshot.
+                # Even after zero sleeps, only an exclusive bind decides.
+                probe_port(port)
+            self.runtime(record, "start")
 
     def cleanup(self, cache, gone=False):
         with locked(self.root / "admission.lock"):

@@ -73,7 +73,11 @@ the existing host rustup executable provisions the pinned guest toolchain.
 For credential-free gates, each Session chooses a private disk-backed cache
 and uses `--slot` on **every** command. The cache's canonical absolute path
 determines a stable unit `louiselm-launcher-vm-<hash>.service` and a loopback SSH
-port in 23000–52999. A port collision refuses; choose another cache. The default
+port in 23000–52999. After a stop, `--slot start` waits up to 65 seconds for
+loopback SSH connections in `TIME_WAIT` to expire, then rechecks admission and
+requires an exclusive bind on the same port. Other slots remain usable during
+the wait. If another listener occupies the port, startup fails. Choose another
+cache in that case. The default
 commands above still use `louiselm-launcher-vm.service` and port 22554.
 Always inspect existing units first; never connect to or stop another Session's
 guest. Slot mode verifies your Session through `session.identity()` and records
