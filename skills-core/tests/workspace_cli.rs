@@ -702,6 +702,50 @@ fn closed_records_reject_forged_paths_collisions_modes_and_limits_even_with_matc
 }
 
 #[test]
+fn tracked_file_limit_is_32_mib_inclusive() {
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let temp = fixture();
+    let repo = temp.path().join("repo");
+    let file = fs::File::create(repo.join("data.bin")).unwrap();
+    file.set_len(LIMIT).unwrap();
+    git(&repo, &["add", "data.bin"]);
+    git(&repo, &["commit", "-qm", "at limit"]);
+
+    let preview = prepare(&temp, "snapshot", &[]);
+    let digest = preview["snapshot_digest"].as_str().unwrap();
+    assert_eq!(successful(&materialize(&temp, digest, "work")), preview);
+    let tree = ["rev-parse", "HEAD^{tree}"];
+    assert_eq!(
+        git(&temp.path().join("work"), &tree).stdout,
+        git(&repo, &tree).stdout
+    );
+
+    file.set_len(LIMIT + 1).unwrap();
+    git(&repo, &["commit", "-qam", "one byte over"]);
+    let output = run(&[
+        "prepare",
+        "--repository",
+        repo.to_str().unwrap(),
+        "--output",
+        temp.path().join("oversized").to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("source file or inventory exceeds size limit")
+    );
+    assert!(!temp.path().join("oversized").exists());
+
+    let frozen = temp.path().join("snapshot/files/data.bin");
+    fs::set_permissions(&frozen, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::copy(repo.join("data.bin"), frozen).unwrap();
+    let output = materialize(&temp, digest, "tampered");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("source file exceeds size limit"));
+    assert!(!temp.path().join("tampered").exists());
+}
+
+#[test]
 fn snapshot_aliases_and_oversized_selected_files_are_refused() {
     let temp = fixture();
     let repo = temp.path().join("repo");

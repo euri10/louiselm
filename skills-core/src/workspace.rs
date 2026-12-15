@@ -30,7 +30,7 @@ pub mod verification;
 /// Maximum number of source files or reported changes.
 pub const MAX_FILES: usize = 10_000;
 /// Maximum bytes in one source file.
-pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum total captured source bytes.
 pub const MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;

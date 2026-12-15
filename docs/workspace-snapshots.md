@@ -57,10 +57,13 @@ copied unchanged. Executable intent is retained; other permission bits are dropp
 An unselected unsafe replacement of a tracked file is reported as modified while
 the snapshot retains its regular committed version.
 
-Limits are 10,000 files/working-copy paths, 16 MiB per file, 128 MiB of source
-content and 8 MiB of canonical snapshot metadata. Git output is bounded and each
-local plumbing operation has a ten-second deadline. No command runs hooks,
-filters, signing, maintenance, candidate programs, or remote fetches.
+Preparation and materialization accept up to 32 MiB (33,554,432 bytes) per
+file in every project. One byte over the limit causes refusal. The other limits
+are 10,000 files/working-copy paths, 128 MiB of source content and 8 MiB of
+canonical snapshot metadata. Git reads blobs in batches of up to 256 objects
+and 16 MiB of content, reading larger blobs individually. Git output is bounded
+and each local plumbing operation has a ten-second deadline. No command runs
+hooks, filters, signing, maintenance, candidate programs, or remote fetches.
 
 The versioned JSON preview (`louiselm.workspace.preview/1`) has `snapshot_digest`,
 `base_digest`, `base_commit`, file/byte counts and normalized `changes`. The

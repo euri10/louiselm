@@ -16,6 +16,9 @@ use super::{
 };
 use crate::Digest;
 
+// Larger admitted blobs travel alone, without raising the multi-blob budget.
+const MAX_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
 pub(super) fn valid_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
         && value
@@ -115,7 +118,7 @@ fn read_objects(
         let mut batch_size = 0_usize;
         let mut end = start;
         while let Some((_, _, object, size)) = objects.get(end) {
-            if end - start == 256 || (end > start && batch_size + size > MAX_FILE_BYTES) {
+            if end - start == 256 || (end > start && batch_size + size > MAX_BATCH_BYTES) {
                 break;
             }
             writeln!(input, "{object}")?;
