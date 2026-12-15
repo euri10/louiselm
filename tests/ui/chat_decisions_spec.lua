@@ -3,7 +3,21 @@ local Decisions = require("louiselm.ui.chat.decisions")
 
 ---@diagnostic disable-next-line: undefined-global -- Neovim injects its runtime API.
 local nvim = vim
-local T = MiniTest.new_set()
+local original_notify
+local T = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      original_notify = nvim.notify
+    end,
+    post_case = function()
+      -- Check after MiniTest.finally, even when the case failed.
+      if nvim.notify ~= original_notify then
+        rawset(nvim, "notify", original_notify)
+        error("decision case leaked a notification handler")
+      end
+    end,
+  },
+})
 
 local function key(buffer, lhs)
   for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(buffer, "n")) do
@@ -169,13 +183,7 @@ end
 T["interaction and Diff response failures are reported once by their decision owner"] = function()
   for _, kind in ipairs({ "interaction", "diff" }) do
     local owner, session, show, _, _, errors = harness()
-    local notify = nvim.notify
-    MiniTest.finally(function()
-      rawset(nvim, "notify", notify)
-    end)
-    rawset(nvim, "notify", function(message)
-      errors[#errors + 1] = message
-    end)
+    local messages = nvim.api.nvim_exec2("messages", { output = true }).output
     local first = session("failed-response")
     show(first)
     local function failed_response()
@@ -204,6 +212,7 @@ T["interaction and Diff response failures are reported once by their decision ow
       key(nvim.api.nvim_get_current_buf(), "a")()
     end
     MiniTest.expect.equality(errors, { "decision response failed" })
+    MiniTest.expect.equality(nvim.api.nvim_exec2("messages", { output = true }).output, messages)
     MiniTest.expect.equality(owner:is_active(), false)
   end
 end
