@@ -210,19 +210,15 @@ local function parse_values(value)
   local values = {}
   local seen = {}
   for index, item in ipairs(value) do
-    if
-      type(item) ~= "table"
-      or not non_empty_string(item.value)
-      or not non_empty_string(item.name)
-      or (item.description ~= nil and type(item.description) ~= "string")
-    then
+    if type(item) ~= "table" or not non_empty_string(item.value) or not non_empty_string(item.name) then
       return nil
     end
-    if seen[item.value] then
+    local description, valid = optional_string(item.description)
+    if not valid or seen[item.value] then
       return nil
     end
     seen[item.value] = true
-    values[index] = { value = item.value, name = item.name, description = item.description }
+    values[index] = { value = item.value, name = item.name, description = description }
   end
   return values
 end
@@ -246,10 +242,11 @@ function M.config_options(value)
       return nil, "config option must contain a type"
     end
     if item.type == "select" or item.type == "boolean" then
+      local description, valid = optional_string(item.description)
       if
         not non_empty_string(item.id)
         or not non_empty_string(item.name)
-        or (item.description ~= nil and type(item.description) ~= "string")
+        or not valid
         or (item.category ~= nil and not non_empty_string(item.category))
       then
         return nil, "config option has malformed common fields"
@@ -261,7 +258,7 @@ function M.config_options(value)
       local option = {
         id = item.id,
         name = item.name,
-        description = item.description,
+        description = description,
         category = item.category,
         type = item.type,
         current_value = item.currentValue,

@@ -2590,6 +2590,7 @@ T["new"]["ignores malformed Resume permission offers"] = function()
     { version = 1, modes = {} },
     { version = 1, modes = { { id = "mode", name = "Mode" }, { id = "mode", name = "Duplicate" } } },
     { version = 1, modes = { { id = "mode", name = "misleading\nchoice" } } },
+    { version = 1, modes = { { id = "mode", name = "Mode", description = nvim.NIL } } },
     { version = 1, modes = { { id = "mode", name = "Mode", description = 42 } } },
     { version = 1, modes = { { id = "mode", name = string.rep("x", 257) } } },
   }) do
@@ -2633,6 +2634,63 @@ T["new"]["sends only an explicit Resume mode and requires a matching acknowledge
     MiniTest.expect.equality(#process.writes, 2)
     MiniTest.expect.equality(session:inspect().resume_permission_modes, nil)
   end
+end
+
+-- louiselm-5iw2x, synthetic codex-acp 2.14.0 /tmp/events, 019b1234-5678-7abc-8000-00000005a001.
+-- History preceded the Read-only ACK. Only the off-catalog choice is retained here.
+T["new"]["resumes with a null description on the saved Model choice"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local history = {}
+  local ready
+  local session = assert(api:load_session("agent", "prior-acp", {
+    resume_mode = "read-only",
+    on_event = function(event)
+      if event.type == "user_chunk" or event.type == "chunk" then
+        history[#history + 1] = event.data.content.text
+      end
+    end,
+  }, function(value, err)
+    ready = { session = value, error = err }
+  end))
+  local process = processes[#processes]
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  local request = assert(Protocol.decode(process.writes[2]:sub(1, -2)))
+  local choice = { version = 1, modeId = "read-only" }
+  MiniTest.expect.equality(request.params._meta[RESUME_PERMISSIONS_KEY], choice)
+  for _, role in ipairs({ "user", "agent" }) do
+    notification(process, "session/update", {
+      sessionId = "prior-acp",
+      update = { sessionUpdate = role .. "_message_chunk", content = { type = "text", text = role } },
+    })
+  end
+  respond(process, 2, {
+    _meta = { [RESUME_PERMISSIONS_KEY] = choice },
+    configOptions = {
+      {
+        id = "model",
+        name = "Model",
+        description = "Model Codex uses for the session",
+        category = "model",
+        type = "select",
+        currentValue = "gpt-5.4",
+        options = { { value = "gpt-5.4", name = "5.4", description = nvim.NIL } },
+      },
+    },
+  })
+
+  assert(nvim.wait(6000, function()
+    return ready ~= nil
+  end))
+  MiniTest.expect.equality(ready.error, nil)
+  MiniTest.expect.equality(ready.session, session)
+  local state = session:inspect()
+  MiniTest.expect.equality({ state.status, state.acp_session_id, state.current_turn }, { "ready", "prior-acp", 0 })
+  MiniTest.expect.equality(history, { "user", "agent" })
+  MiniTest.expect.equality(state.config_options[1].current_value, "gpt-5.4")
+  MiniTest.expect.equality(state.config_options[1].description, "Model Codex uses for the session")
+  MiniTest.expect.equality(state.config_options[1].options, { { value = "gpt-5.4", name = "5.4" } })
+  MiniTest.expect.equality(#process.writes, 2)
 end
 
 T["new"]["rejects invalid or implicit Resume mode selection before starting an Agent"] = function()
@@ -3584,6 +3642,60 @@ T["new"]["rejects malformed reported turn usage"] = function()
 
   api:dispose()
   restore_processes(original_system)
+end
+
+T["new"]["normalizes null option descriptions and preserves choice text and false settings"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local ready
+  local session = assert(api:create_session("agent", nil, function(value, err)
+    ready = { session = value, error = err }
+  end))
+  local process = processes[#processes]
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
+  local choices = { { value = "a", name = "A", description = "Details" }, { value = "b", name = "B" } }
+  respond(process, 2, {
+    sessionId = "new-acp",
+    configOptions = {
+      { id = "pick", name = "Pick", type = "select", description = nvim.NIL, currentValue = "a", options = choices },
+      { id = "flag", name = "Flag", type = "boolean", description = nvim.NIL, currentValue = false },
+    },
+  })
+  assert(nvim.wait(6000, function()
+    return ready ~= nil
+  end))
+  MiniTest.expect.equality(ready.error, nil)
+  MiniTest.expect.equality(ready.session, session)
+  MiniTest.expect.equality(session:inspect().config_options, {
+    { id = "pick", name = "Pick", type = "select", current_value = "a", options = choices },
+    { id = "flag", name = "Flag", type = "boolean", current_value = false },
+  })
+end
+
+T["new"]["rejects malformed option fields, duplicates and unavailable selections"] = function()
+  local validate = require("louiselm.session.validation").config_options
+  local choice = { value = "a", name = "A" }
+  local option = { id = "pick", name = "Pick", type = "select", currentValue = "a", options = { choice } }
+  local function rejects(overrides, message)
+    local options, err = validate({ nvim.tbl_extend("force", option, overrides) })
+    MiniTest.expect.equality({ options, err }, { nil, message })
+  end
+  local common = "config option has malformed common fields"
+  local select_error = "select config option is malformed"
+  for _, value in ipairs({ false, 1, {} }) do
+    rejects({ description = value }, common)
+    rejects({ options = { { value = "a", name = "A", description = value } } }, select_error)
+  end
+  rejects({ id = nvim.NIL }, common)
+  rejects({ name = nvim.NIL }, common)
+  rejects({ currentValue = nvim.NIL }, select_error)
+  rejects({ options = { nvim.NIL } }, select_error)
+  rejects({ options = { { value = nvim.NIL, name = "A" } } }, select_error)
+  rejects({ options = { { value = "a", name = nvim.NIL } } }, select_error)
+  rejects({ options = { choice, choice } }, select_error)
+  rejects({ currentValue = "b" }, "select config option currentValue is not available")
+  local options, err = validate({ option, option })
+  MiniTest.expect.equality({ options, err }, { nil, "config option id is duplicated" })
 end
 
 T["new"]["rejects malformed supported config options during startup"] = function()
