@@ -1298,9 +1298,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             orientation = LinearLayout.VERTICAL
             setPadding(spacing, 0, spacing, 0)
         }
-        fun line(parent: LinearLayout, value: String) {
+        fun line(parent: LinearLayout, value: String, heading: Boolean = false) {
             parent.addView(TextView(activity).apply {
                 text = value
+                if (heading) {
+                    setTypeface(typeface, Typeface.BOLD)
+                    isAccessibilityHeading = true
+                }
                 isSaveEnabled = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             })
@@ -1332,11 +1336,25 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             line(details, activity.getString(R.string.phone_send_review_instruction))
             line(details, review.text)
         }
-        line(details, activity.getString(if (page.queue?.paused == true) R.string.phone_send_queue_paused_explanation
-            else R.string.phone_send_queue_explanation))
-        line(details, activity.getString(R.string.phone_stop_and_send_explanation))
-        if (review.choices.interruptionBlocked == R.string.phone_stop_and_send_invalid)
-            line(details, activity.getString(R.string.phone_stop_and_send_limit))
+        val waiting = page.queue?.entries?.size ?: 0
+        line(details, activity.getString(R.string.phone_send_add_to_queue), heading = true)
+        val appendEffect = if (page.queue?.paused == true) R.string.phone_send_queue_paused_explanation
+            else R.string.phone_send_queue_explanation
+        line(details, activity.getString(review.choices.ordinaryBlocked ?: appendEffect))
+        line(details, activity.getString(R.string.phone_stop_and_send), heading = true)
+        val blocked = review.choices.interruptionBlocked
+        if (blocked != null) {
+            line(details, activity.getString(blocked))
+            if (blocked == R.string.phone_stop_and_send_invalid)
+                line(details, activity.getString(R.string.phone_stop_and_send_limit))
+        } else {
+            line(details, activity.getString(R.string.phone_stop_confirm_turn))
+            line(details, activity.getString(R.string.phone_stop_recheck))
+            line(details, activity.getString(R.string.phone_stop_next))
+            line(details, if (waiting == 0) activity.getString(R.string.phone_stop_empty_queue)
+                else activity.resources.getQuantityString(R.plurals.phone_stop_paused, waiting))
+            line(details, activity.getString(R.string.phone_stop_changes))
+        }
         val title = if (review.draft.context.isEmpty()) R.string.phone_send_busy_title else R.string.phone_send_busy_context_title
         val dialog = AlertDialog.Builder(activity).setTitle(title).setView(content)
             .setNegativeButton(android.R.string.cancel, null).create()
@@ -1355,15 +1373,15 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 }
             })
         }
-        val waiting = page.queue?.entries?.size ?: 0
         val queueSummary = when {
             page.queue?.paused == true -> activity.getString(R.string.phone_send_queue_paused_summary)
             waiting > 0 -> activity.resources.getQuantityString(R.plurals.phone_send_queue_summary, waiting, waiting)
             else -> activity.getString(R.string.phone_send_queue_after_current)
         }
         choice(R.string.phone_send_add_to_queue, queueSummary, review.choices.ordinaryBlocked, interrupt = false)
-        choice(R.string.phone_stop_and_send, activity.getString(R.string.phone_stop_and_send_summary),
-            review.choices.interruptionBlocked, interrupt = true)
+        val interruptSummary = if (waiting == 0) activity.getString(R.string.phone_stop_and_send_summary)
+            else activity.resources.getQuantityString(R.plurals.phone_stop_and_send_waiting, waiting)
+        choice(R.string.phone_stop_and_send, interruptSummary, review.choices.interruptionBlocked, interrupt = true)
         activity.showReview(dialog)
     }
 

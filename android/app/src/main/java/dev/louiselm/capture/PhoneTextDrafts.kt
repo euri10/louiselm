@@ -109,13 +109,15 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
     /** Present previous text and its own editable box, outside Android's View state Bundle. */
     fun bind(input: EditText, draft: PhoneDraft?, changed: () -> Unit = {}): LinearLayout {
         val previous = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        if (input.id == View.NO_ID) input.id = View.generateViewId()
         val label = TextView(activity).apply {
+            labelFor = input.id
             text = input.hint
             setTypeface(typeface, Typeface.BOLD)
             isAccessibilityHeading = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
-        val notice = TextView(activity)
+        val notice = TextView(activity).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         input.isSaveEnabled = false
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -288,11 +290,12 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
                 val text = if (ready) edit?.draft?.text.orEmpty() else ""
                 if (input.text.toString() != text) input.setText(text)
                 field.notice.visibility = if (ready && edit == null) View.GONE else View.VISIBLE
-                field.notice.text = when {
+                val message = when {
                     !ready -> activity.getString(R.string.phone_draft_unavailable)
                     edit != null -> activity.getString(edit.notice ?: R.string.phone_next_draft_saved)
                     else -> ""
                 }
+                if (field.notice.text.toString() != message) field.notice.text = message
             }
         } finally {
             changing = false
@@ -441,6 +444,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
                 if (queue) line(activity.getString(R.string.phone_queue_submission_source, sourceLabel(draft),
                     requireNotNull(submitted.queueRevision)))
                 val body = line(submitted.text).apply { setTextIsSelectable(true) }
+                val copyNotice = line(activity.getString(R.string.phone_text_draft_box_not_empty))
                 val copy = Button(activity).apply {
                     setText(R.string.phone_submission_put_back)
                     isAllCaps = false
@@ -452,8 +456,6 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
                     }
                 }
                 card.addView(copy)
-                val copyNotice = line(activity.getString(if (queue) R.string.phone_queue_submission_box_not_empty
-                    else R.string.phone_answer_submission_box_not_empty))
                 val removeNotice = line("")
                 val remove = Button(activity).apply {
                     setText(R.string.phone_submission_discard)
@@ -543,9 +545,22 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
             })
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             filters = arrayOf(InputFilter.LengthFilter(editor.kind.textLimit))
+            minHeight = (48 * activity.resources.displayMetrics.density).toInt()
         }
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            if (submit == null) {
+                addView(TextView(activity).apply {
+                    setText(when (editor.kind) {
+                        PhoneDraftInput.QUEUE -> R.string.phone_queue_recovery
+                        PhoneDraftInput.PLAN -> R.string.phone_plan_recovery
+                        PhoneDraftInput.QUESTION -> R.string.phone_question_recovery
+                    })
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    setPadding(0, 0, 0, (12 * activity.resources.displayMetrics.density).toInt())
+                })
+                addView(TextView(activity).apply { text = sourceLabel(draft) })
+            }
             addView(bind(input, draft))
             if (queue) {
                 queueNotice = TextView(activity).apply {
@@ -557,19 +572,20 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         }
         val draftId = id(draft)
         val builder = AlertDialog.Builder(activity).setTitle(kindLabel(draft))
-            .setMessage(if (queue && submit == null) activity.getString(R.string.phone_text_draft_recovery, sourceLabel(draft))
-                else sourceLabel(draft))
             .setView(ScrollView(activity).apply {
                 val padding = (16 * activity.resources.displayMetrics.density).toInt()
                 setPadding(padding, 0, padding, 0)
                 addView(panel)
             })
             .setNegativeButton(R.string.phone_draft_discard) { _, _ -> discard(draftId) }
-            .setNeutralButton(R.string.phone_queue_keep, null)
-        if (submit != null) builder.setPositiveButton(if (queue) R.string.phone_queue_replace else android.R.string.ok) { _, _ ->
-            if (input.text.isNotEmpty()) {
-                val snapshot = snapshot(input)
-                if (snapshot != null) submit(snapshot) else activity.render(R.string.phone_draft_save_failed)
+            .setNeutralButton(if (submit == null) R.string.phone_recovery_close else R.string.phone_queue_keep, null)
+        if (submit != null) {
+            builder.setMessage(sourceLabel(draft))
+            builder.setPositiveButton(if (queue) R.string.phone_queue_replace else android.R.string.ok) { _, _ ->
+                if (input.text.isNotEmpty()) {
+                    val snapshot = snapshot(input)
+                    if (snapshot != null) submit(snapshot) else activity.render(R.string.phone_draft_save_failed)
+                }
             }
         }
         dialogInput = input

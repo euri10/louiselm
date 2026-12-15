@@ -245,7 +245,7 @@
     <string name="phone_answer_not_sent">Answer not sent.</string>
     <string name="phone_answer_changed">Answer not sent. Review your changes.</string>
     <string name="phone_answer_submission_rejected">Answer rejected.</string>
-    <string name="phone_answer_submission_box_not_empty">Clear the box before copying.</string>
+    <string name="phone_text_draft_box_not_empty">The box already has text. Copy to box needs an empty box. To keep your edits, select and copy the previous text above.</string>
     <string name="phone_answer_submission_discard_warning">Remove this text from the phone? The answer and its history stay.</string>
     <string name="phone_answer_submission_discard_unavailable">Answer record unavailable. Check your computer.</string>
     <string name="phone_answer_submission_remove_failed">Could not remove the saved copy.</string>
@@ -493,8 +493,20 @@
     <string name="phone_stop_and_send_unavailable">This turn cannot be stopped now.</string>
     <string name="phone_stop_and_send_invalid">This instruction is too long to stop and send.</string>
     <string name="phone_stop_and_send_limit">Stopping and sending requires text and selected context of at most 4079 UTF-8 bytes.</string>
-    <string name="phone_stop_and_send_summary">Queue pauses. Changes already made stay.</string>
-    <string name="phone_stop_and_send_explanation">Stop the current turn. Send this next only after the Agent confirms cancellation and your permission to act is still valid. Earlier instructions stay paused until Continue queue. Stopping does not undo changes.</string>
+    <string name="phone_stop_and_send_summary">Only this after cancellation. Changes stay.</string>
+    <plurals name="phone_stop_and_send_waiting">
+        <item quantity="one">Only this after cancellation. One stays paused. Changes stay.</item>
+        <item quantity="other">Only this after cancellation. Others stay paused. Changes stay.</item>
+    </plurals>
+    <string name="phone_stop_confirm_turn">The Agent must confirm cancellation of the current turn shown above.</string>
+    <string name="phone_stop_recheck">The computer checks your permission to act again.</string>
+    <string name="phone_stop_next">If permission still holds, only this new instruction goes next.</string>
+    <string name="phone_stop_empty_queue">Any instructions added to the queue stay paused until you choose Continue queue.</string>
+    <plurals name="phone_stop_paused">
+        <item quantity="one">The waiting instruction stays paused until you choose Continue queue.</item>
+        <item quantity="other">Earlier instructions stay paused until you choose Continue queue.</item>
+    </plurals>
+    <string name="phone_stop_changes">Stopping does not undo changes already made.</string>
     <string name="phone_stop_review">Stop this turn? Waiting instructions remain paused until you continue. Changes already made are not undone.</string>
     <string name="phone_stop_replacement_review">Stop the pending replacement? Waiting instructions remain paused until you continue.</string>
     <string name="phone_stop_ready">Stop the currently displayed turn.</string>
@@ -534,7 +546,6 @@
     <string name="phone_queue_submission_dispatched_unknown">Change requested. Later outcome unknown.</string>
     <string name="phone_queue_submission_accepted_unknown">Accepted. Later outcome unknown.</string>
     <string name="phone_queue_submission_unknown">Not sure if the change was made.</string>
-    <string name="phone_queue_submission_box_not_empty">Clear the next text before copying this text.</string>
     <string name="phone_queue_submission_discard_warning">Remove this saved text from the phone? This does not cancel the previous change or change its history. Your next text stays.</string>
     <string name="phone_queue_submission_discard_unavailable">This copy is needed until the previous change can be identified. Check on your computer.</string>
     <string name="phone_queue_submission_remove_failed">Could not confirm removal of this saved copy. Check saved data or on your computer.</string>
@@ -543,6 +554,9 @@
     <string name="phone_text_draft_plan">Plan feedback · Plan #%1$s</string>
     <string name="phone_text_draft_question">Question notes · Question #%1$s</string>
     <string name="phone_text_draft_source">%1$s\n%2$s · %3$s · %4$s\nSource %5$s / %6$s / %7$s</string>
-    <string name="phone_text_draft_recovery">Saved or detached work from:\n%1$s\nRecovery does not send. Return to the exact live target to submit, or copy the text into another reviewed draft.</string>
+    <string name="phone_plan_recovery">New feedback is for this phone only, separate from any earlier answer. Close sends nothing. After editing, check for “Saved on this phone” before closing.</string>
+    <string name="phone_question_recovery">New notes are for this phone only, separate from any earlier answer. Close sends nothing. After editing, check for “Saved on this phone” before closing.</string>
+    <string name="phone_queue_recovery">Edits are for this phone only. No waiting instruction changes. Close sends nothing. After editing, check for “Saved on this phone” before closing.\n\nIf this entry is still waiting, open its Session, tap Manage on that entry, then Replace. Check the Entry ID and review the saved text. Tap Replace only if both match.</string>
+    <string name="phone_recovery_close">Close</string>
     <string name="phone_queue_keep">Keep</string>
 </resources>

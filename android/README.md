@@ -218,7 +218,9 @@ While the Agent is working or an earlier interruption is being handled, Send
 opens a single review with the typed instruction. Each choice has one short
 line. **Add to queue** goes behind current work and
 earlier instructions. **Stop current work and do this next** pauses waiting
-work and keeps changes already made. An unavailable choice shows its reason
+work until **Continue queue** and keeps changes already made. Only the new
+instruction goes next, after the Agent confirms cancellation of that turn
+and the computer rechecks permission. An unavailable choice shows its reason
 in the same place. Open **Details** for the exact target, current work, turn
 IDs, selected context and the full effects of each choice. The reserved
 interruption can still be available with 20 ordinary instructions waiting.
@@ -324,8 +326,10 @@ Acceptance is not completion; the card reports the known result or uncertainty
 from the exact action evidence, not from whether the waiting entry is visible.
 **Recover queue replacement** and **Phone drafts** reopen both the previous
 change and any newer text after restart or screen-off, even for a vanished
-entry. Recovery is local-only and identifies the original Session and entry;
-it never retargets the change. **Copy to box** copies into an empty new-text
+entry. **Close** leaves the waiting queue unchanged. If that entry is still
+waiting, open its Session, choose **Manage** on that entry, tap **Replace**,
+match the Entry ID and saved text, then tap **Replace** again. Recovery never retargets the change.
+**Copy to box** copies into an empty new-text
 box without acting. **Remove saved copy** removes only the previous saved
 text, not its action history or uncertainty guard. If the original action
 cannot be identified, the phone keeps the copy. **Clear text** clears only the
@@ -346,6 +350,12 @@ intact. Check an unresolved answer in action history. Retrying requires proof
 that the earlier attempt had no effect and cannot run. **Phone drafts** reopens
 the previous text and next edit after restart or screen-off, with the original
 plan or question identified even if the target has disappeared.
+
+In all three recovery editors, **Close** sends nothing. New notes and feedback
+stay separate from the earlier answer. Saving runs in the background. Check
+for **Saved on this phone. Not sent.** after editing. If the box already has
+text, select and copy the previous text directly to keep your edits intact.
+
 All editors share the composer’s encrypted storage and limits. The action
 journal carries the text record IDs and ciphertext revisions.
 The composer keeps a separate phone draft for each receiver and exact

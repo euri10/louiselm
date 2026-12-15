@@ -2078,6 +2078,237 @@ class PhoneControlActivityTest {
         }
     }
 
+    private fun assertForwardFocus(dialog: AlertDialog, vararg controls: View) {
+        val focusable = arrayListOf<View>()
+        requireNotNull(dialog.window).decorView.addFocusables(focusable, View.FOCUS_FORWARD, View.FOCUSABLES_ALL)
+        assertEquals(controls.toList(), focusable.filter { it is Button || it is EditText })
+    }
+
+    private fun assertTouchControl(control: TextView, label: String) {
+        val density = activity.resources.displayMetrics.density
+        val widthMode = if (control.layoutParams.width == ViewGroup.LayoutParams.MATCH_PARENT)
+            View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
+        control.measure(View.MeasureSpec.makeMeasureSpec((280 * density).toInt(), widthMode), View.MeasureSpec.UNSPECIFIED)
+        val minimum = (48 * density).toInt()
+        assertTrue("$label ${control.measuredWidth} x ${control.measuredHeight}",
+            control.measuredHeight >= minimum && control.measuredWidth >= minimum)
+        val node = control.createAccessibilityNodeInfo()
+        assertTrue("$label focusable", control.isFocusable)
+        assertTrue("$label clickable", control.isShown && control.isClickable)
+        assertEquals(label, if (control is EditText) control.hint.toString() else control.text.toString())
+        assertTrue(label, if (control is EditText) node.isEditable else node.text.toString().equals(label, ignoreCase = true))
+    }
+
+    private fun assertRecovery(dialog: AlertDialog, source: String, hint: String, effect: String): EditText {
+        val close = dialog.getButton(DialogInterface.BUTTON_NEUTRAL)
+        assertEquals("Close", close.text.toString())
+        assertTouchControl(close, "Close")
+        assertTouchControl(dialog.getButton(DialogInterface.BUTTON_NEGATIVE), "Clear text")
+        assertNull(dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.takeIf { it.isShown })
+        val input = queueDialogInput(dialog)
+        assertTouchControl(input, hint)
+        val ordered = views(requireNotNull(dialog.window).decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
+        val explanation = ordered.single { it.text.startsWith(effect) }
+        assertTrue(explanation.isImportantForAccessibility)
+        assertTrue(explanation.createAccessibilityNodeInfo().text.contains("Close sends nothing."))
+        assertTrue(explanation.text.contains("After editing, check for “Saved on this phone” before closing."))
+        val origin = ordered.single { it.text.toString() == source }
+        assertTrue(ordered.indexOf(explanation) < ordered.indexOf(origin))
+        assertTrue(ordered.indexOf(origin) < ordered.indexOf(input))
+        val label = ordered.single { it.isAccessibilityHeading && it.text.toString() == hint }
+        assertEquals(input.id, label.labelFor)
+        assertTrue(ordered.indexOf(label) < ordered.indexOf(input))
+        assertTrue(ordered.indexOf(input) < ordered.indexOf(close))
+        val clear = dialog.getButton(DialogInterface.BUTTON_NEGATIVE)
+        val actions = ordered.filter { it is Button && it.isEnabled || it is EditText }
+        assertEquals(listOf(input, close, clear), actions.takeLast(3))
+        assertForwardFocus(dialog, *actions.toTypedArray())
+        return input
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun detachedPlanFeedbackStaysSeparateAfterClose() = checkDetachedAnswer(plan = true)
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun detachedQuestionNotesExplainCopyAndStaySeparateAfterClose() = checkDetachedAnswer(plan = false)
+
+    private fun checkDetachedAnswer(plan: Boolean) {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionStatus = "prompting"
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        val entries = if (plan) listOf(PhoneControlEntry.Plan(2, "plan", "Review plan", false))
+            else capturedQuestions().map { it.copy(seq = it.seq + 1) }
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(entries, false)
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        val original = if (plan) " prior feedback " else " prior note "
+        val newer = " newer local text "
+        if (plan) {
+            buttonText("Request changes").performClick()
+            draftInput(R.string.phone_plan_feedback).setText(original)
+        } else {
+            val checks = views(activity.window.decorView).filterIsInstance<CheckBox>().filter { it.isShown }.toList()
+            checks.first().performClick()
+            checks.last().performClick()
+            questionNotes()[1].setText(original)
+        }
+        repeat(4) { drainBackground() }
+        val listing = durableDraftListing()
+        val reference = if (plan) listing.textReference(PhoneDraftInput.PLAN, 2) else listing.textReference(PhoneDraftInput.QUESTION, 3)
+        submitTextAction { button(R.string.phone_answer).performClick() }
+        val pending = store.pending().single()
+        val response = if (plan) """{"outcome":"cancelled","feedback":"$original"}"""
+            else """{"outcome":"accepted","selections":[{"options":[]},{"options":[1,3],"notes":"$original"},{"options":[]}]}"""
+        assertTypedAnswer(pending, 2, response, listOf(reference))
+        PhoneScreenFixture.currentInteractions = null
+        PhoneScreenFixture.sessionStatus = "ready"
+        PhoneScreenFixture.revision++
+        button(R.string.phone_refresh).performClick()
+        repeat(6) { drainBackground() }
+        val bytes = pendingCiphertext()
+        val prompts = PhoneScreenFixture.prompts
+        val title = if (plan) "Plan feedback · Plan #2" else "Question notes · Question #3"
+        val source = listing.drafts.single().source
+        val label = activity.getString(R.string.phone_text_draft_source, title, source.name, source.agent, source.project,
+            pending.receiverIdentity, pending.controllerId, pending.subjectId)
+        fun open(expected: String): AlertDialog {
+            val dialog = recoverAnswer(label)
+            val input = assertRecovery(dialog, label, if (plan) "Your feedback" else "Your notes",
+                if (plan) "New feedback is for this phone only, separate from any earlier answer." else "New notes are for this phone only, separate from any earlier answer.")
+            assertEquals(expected, input.text.toString())
+            val card = previousAnswerText(input, if (plan) "Previous feedback" else "Previous notes", original,
+                "Accepted. Delivery not confirmed.")
+            val copy = queueDialogText(dialog, "Copy to box") as Button
+            val remove = queueDialogText(dialog, "Remove saved copy")
+            assertTouchControl(remove, "Remove saved copy")
+            assertTrue(copy.parent === card && remove.parent === card)
+            assertTrue(card.indexOfChild(copy) < card.indexOfChild(remove))
+            assertEquals(expected.isEmpty(), copy.isEnabled)
+            if (expected.isEmpty()) {
+                assertTouchControl(copy, "Copy to box")
+            } else {
+                assertFalse(copy.createAccessibilityNodeInfo().isEnabled)
+            }
+            return dialog
+        }
+        val first = open("")
+        queueDialogInput(first).setText(newer)
+        assertTrue(queueDialogText(first, "Saving on this phone…").isShown)
+        first.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+        repeat(5) { drainBackground() }
+        assertFalse(first.isShowing)
+        assertEquals(listing.drafts.single().copy(text = newer), durableDraftListing().drafts.single())
+        val restarted = restartTextDraftSession(intent)
+        val second = open(newer)
+        val copy = queueDialogText(second, "Copy to box") as Button
+        val card = copy.parent as ViewGroup
+        val reason = card.getChildAt(card.indexOfChild(copy) - 1) as TextView
+        assertTrue(reason.isShown)
+        assertEquals("The box already has text. Copy to box needs an empty box. To keep your edits, select and copy the previous text above.",
+            reason.createAccessibilityNodeInfo().text.toString())
+        copy.performClick()
+        val input = queueDialogInput(second)
+        assertEquals(newer, input.text.toString())
+        input.text.clear()
+        assertFalse(copy.isEnabled)
+        repeat(4) { drainBackground() }
+        assertFalse(reason.isShown)
+        assertTrue(copy.isEnabled)
+        copy.performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(original, input.text.toString())
+        second.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        repeat(5) { drainBackground() }
+        val after = durableDraftListing()
+        assertTrue(after.drafts.isEmpty())
+        assertEquals(listing.drafts.single(), after.submissions.getValue(reference).copy(submitted = null))
+        assertEquals(listOf(pending), restarted.pending())
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertEquals(1, PhoneScreenFixture.answerCalls)
+        assertEquals(0, PhoneScreenFixture.sendCalls + PhoneScreenFixture.queueCalls + PhoneScreenFixture.stopCalls)
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun detachedThirdQueueReplacementReopensFromTwoSourcesWithoutRetargeting() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sessionStatus = "running"
+        PhoneScreenFixture.stopTurnId = "ac".repeat(16)
+        val waiting = (1..20).map { PhoneQueueEntry(it.toString(16).padStart(32, '0'), "waiting $it", false) }
+        val queue = PhoneSessionQueue(28, false, false, waiting,
+            PhoneQueueActive(PhoneQueueEntry("cd".repeat(16), "current work", false), "dispatched"), null)
+        PhoneScreenFixture.sessionQueue = queue
+        val intent = textDraftIntent()
+        val store = openTextDraftSession(intent)
+        draftInput(R.string.phone_send_hint).setText("separate composer")
+        val text = " review the outline "
+        for (index in listOf(0, 2)) {
+            replaceEditor(index).setText(if (index == 2) text else "other edit")
+            val live = ShadowAlertDialog.getLatestAlertDialog()
+            assertEquals("Replace", live.getButton(DialogInterface.BUTTON_POSITIVE).text.toString())
+            val keep = live.getButton(DialogInterface.BUTTON_NEUTRAL)
+            assertEquals("Keep", keep.text.toString())
+            keep.performClick()
+            repeat(4) { drainBackground() }
+        }
+        val original = durableDraftListing()
+        val source = original.drafts.single { it.editor?.targetId == waiting[2].id }.source
+        val label = activity.getString(R.string.phone_text_draft_source, "Queue replacement · Entry ${waiting[2].id}",
+            source.name, source.agent, source.project, PhoneScreenFixture.grant.receiverIdentity, "aa".repeat(16), "bb".repeat(16))
+        fun recover() {
+            openWorkspaceTool("Phone drafts")
+            views(activity.window.decorView).filterIsInstance<Button>().single {
+                it.isShown && it.text.contains("Source ") && !it.text.contains("Queue replacement")
+            }.performClick()
+            assertTrue(visibleText(activity.getString(R.string.phone_draft_detached)))
+            val picker = recoverQueueDialog().listView
+            assertEquals(2, picker.count)
+            val index = (0 until picker.count).single { picker.getItemAtPosition(it).toString() == label }
+            picker.performItemClick(picker.getChildAt(index), index, picker.getItemIdAtPosition(index))
+            val editor = ShadowAlertDialog.getLatestAlertDialog()
+            val input = assertRecovery(editor, label, "New text for waiting instruction",
+                "Edits are for this phone only. No waiting instruction changes.")
+            assertEquals(text, input.text.toString())
+            val labels = visibleLabels(requireNotNull(editor.window).decorView)
+            assertTrue(labels.any { it.contains("If this entry is still waiting, open its Session, tap Manage on that entry, then Replace. Check the Entry ID and review the saved text. Tap Replace only if both match.") })
+            assertFalse("Previous change" in labels || "Replace" in labels)
+            editor.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+            repeat(4) { drainBackground() }
+            assertFalse(editor.isShowing)
+            assertEquals(original.drafts.toSet(), durableDraftListing().drafts.toSet())
+        }
+        recover()
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        fun review(index: Int, entry: PhoneQueueEntry, expected: String) {
+            assertEquals(expected, replaceEditor(index).text.toString())
+            val live = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(queueDialogText(live, "Queue replacement · Entry ${entry.id}").isShown)
+            assertEquals("Replace", live.getButton(DialogInterface.BUTTON_POSITIVE).text.toString())
+            live.cancel()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        val reordered = queue.copy(revision = 29, entries = waiting.toMutableList().apply { add(3, removeAt(2)) })
+        PhoneScreenFixture.sessionQueue = reordered
+        openTextDraftSession(intent, store)
+        review(2, waiting[3], "")
+        review(3, waiting[2], text)
+        assertEquals(reordered, PhoneScreenFixture.sessionQueue)
+        val changed = queue.copy(revision = 30, entries = waiting.filterIndexed { index, _ -> index != 2 })
+        PhoneScreenFixture.sessionQueue = changed
+        openTextDraftSession(intent, store)
+        review(2, waiting[3], "")
+        recover()
+        assertEquals(changed, PhoneScreenFixture.sessionQueue)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.prompts + PhoneScreenFixture.queueCalls + PhoneScreenFixture.sendCalls)
+    }
+
     @Test
     fun screenOffBeforeTextWritesRunRetainsEverySealedEditWithoutPlaintextViews() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
@@ -2140,6 +2371,25 @@ class PhoneControlActivityTest {
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
             it.isShown && it.text.toString() == activity.getString(R.string.phone_draft_limit)
         })
+        val recovery = recoverQueueDialog()
+        assertEquals("Close", recovery.getButton(DialogInterface.BUTTON_NEUTRAL).text.toString())
+        val input = queueDialogInput(recovery)
+        input.setText("still over quota")
+        assertTrue(queueDialogText(recovery, "Saving on this phone…").isShown)
+        repeat(4) { drainBackground() }
+        val labels = visibleLabels(requireNotNull(recovery.window).decorView)
+        assertTrue(activity.getString(R.string.phone_draft_limit) in labels)
+        assertFalse("Saved on this phone. Not sent." in labels)
+        assertTrue(labels.any { it.startsWith("Edits are for this phone only.") })
+        input.setText("close before failure")
+        recovery.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+        repeat(4) { drainBackground() }
+        assertFalse(recovery.isShowing)
+        assertTrue(visibleText(activity.getString(R.string.phone_draft_limit)))
+        assertFalse(visibleText("Saved on this phone. Not sent."))
+        assertEquals(setOf("retained"), durableEditorTexts())
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.queueCalls)
     }
 
     @Test
@@ -2232,8 +2482,14 @@ class PhoneControlActivityTest {
         val intent = textDraftIntent()
         val store = openTextDraftSession(intent)
         questionNotes()[0].setText("first note")
+        repeat(4) { drainBackground() }
+        val notice = views(questionNotes()[0].parent as View).filterIsInstance<TextView>()
+            .single { it.text.toString() == "Saved on this phone. Not sent." }
+        var rewrites = 0
+        notice.doAfterTextChanged { rewrites++ }
         questionNotes()[1].setText("second note")
         repeat(4) { drainBackground() }
+        assertEquals(0, rewrites)
         assertEquals(0, PhoneScreenFixture.prompts)
         val original = durableDraftListing()
         val references = listOf(13L, 14L).map { original.textReference(PhoneDraftInput.QUESTION, it) }
@@ -3391,19 +3647,35 @@ class PhoneControlActivityTest {
         assertFalse(buttonText("Copy to box").isEnabled)
         assertFalse(visibleText("Check previous send"))
         assertTrue(button(R.string.phone_send).isEnabled)
+        val queue = PhoneScreenFixture.sessionQueue
+        val prompts = PhoneScreenFixture.prompts
+        val bytes = pendingCiphertext()
         val dialog = openBusySendReview()
-        assertWordBudget(visibleLabels(requireNotNull(dialog.window).decorView).filterNot { it == "next instruction" }, 32)
+        val root = requireNotNull(dialog.window).decorView
+        assertWordBudget(visibleLabels(root).filterNot { it == "next instruction" }, 32)
         val add = sendChoice(dialog, "Add to queue")
         assertTrue(add.isEnabled)
         assertEquals("Goes last. Waits for Continue queue.", sendChoiceLine(dialog, add).createAccessibilityNodeInfo().text.toString())
         assertChoiceReason(dialog, sendChoice(dialog, "Stop current work and do this next"),
             "The earlier stop-and-send is still in progress.")
+        val toggle = openSendDetails(root)
+        assertForwardFocus(dialog, toggle, add, dialog.getButton(DialogInterface.BUTTON_NEGATIVE))
+        val expanded = visibleLabels(root)
+        assertTrue("Earlier stop request target: ${"ab".repeat(16)}" in expanded)
+        assertTrue("Current turn: ${"ef".repeat(16)}" in expanded)
+        assertTrue("Earlier stop request’s instruction: reviewed replacement" in expanded)
+        assertTrue(expanded.any { it.contains("All wait until you choose Continue queue") })
+        assertFalse(expanded.any { it.contains("must confirm cancellation") })
+        assertBlockedInterruptionDetails(root, "The earlier stop-and-send is still in progress.")
         dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
         assertFalse(dialog.isShowing)
         submittedCard("reviewed replacement")
         assertEquals("next instruction", input.text.toString())
         assertEquals(pending, store.pending())
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        assertEquals(prompts, PhoneScreenFixture.prompts)
+        assertTrue(bytes.contentEquals(pendingCiphertext()))
 
         val intent = activity.intent
         openTextDraftSession(intent, store)
@@ -4953,6 +5225,91 @@ class PhoneControlActivityTest {
         return openTextDraftSession(textDraftIntent())
     }
 
+    private fun assertBlockedInterruptionDetails(root: View, reason: String) {
+        val lines = views(root).filterIsInstance<TextView>().filter { it.isShown }.toList()
+        val heading = lines.single { it.isAccessibilityHeading && it.text.toString() == "Stop current work and do this next" }
+        val message = lines[lines.indexOf(heading) + 1]
+        assertEquals(reason, message.createAccessibilityNodeInfo().text.toString())
+        assertTrue(message.parent === heading.parent)
+        assertTrue(lines.indexOf(heading) > lines.indexOfFirst { it.isAccessibilityHeading && it.text.toString() == "Add to queue" })
+    }
+
+    private fun assertInterruptionReview(dialog: AlertDialog, waiting: Int) {
+        val add = sendChoice(dialog, "Add to queue")
+        val stop = sendChoice(dialog, "Stop current work and do this next")
+        val summary = when (waiting) {
+            0 -> "Only this after cancellation. Changes stay."
+            1 -> "Only this after cancellation. One stays paused. Changes stay."
+            else -> "Only this after cancellation. Others stay paused. Changes stay."
+        }
+        assertEquals(summary, sendChoiceLine(dialog, stop).createAccessibilityNodeInfo().text.toString())
+        val content = stop.parent as ViewGroup
+        assertTrue(add.parent === content && content.indexOfChild(add) < content.indexOfChild(stop))
+        assertTouchControl(stop, "Stop current work and do this next")
+        if (add.isEnabled) assertTouchControl(add, "Add to queue")
+        val root = requireNotNull(dialog.window).decorView
+        val toggle = openSendDetails(root)
+        assertTouchControl(toggle, "Details")
+        if (add.isEnabled) assertForwardFocus(dialog, toggle, add, stop, dialog.getButton(DialogInterface.BUTTON_NEGATIVE))
+        else assertForwardFocus(dialog, toggle, stop, dialog.getButton(DialogInterface.BUTTON_NEGATIVE))
+        val details = views(root).filterIsInstance<TextView>().filter { it.isShown }.toList()
+        val steps = listOf("The Agent must confirm cancellation of the current turn shown above.",
+            "The computer checks your permission to act again.",
+            "If permission still holds, only this new instruction goes next.") + when (waiting) {
+            0 -> listOf("Any instructions added to the queue stay paused until you choose Continue queue.")
+            1 -> listOf("The waiting instruction stays paused until you choose Continue queue.")
+            else -> listOf("Earlier instructions stay paused until you choose Continue queue.")
+        } + "Stopping does not undo changes already made."
+        val first = details.indexOfFirst { it.text.toString() == steps.first() }
+        assertTrue(first > details.indexOf(toggle))
+        val heading = details[first - 1]
+        assertEquals(stop.text.toString(), heading.text.toString())
+        assertTrue(heading.isAccessibilityHeading)
+        val lines = details.subList(first, first + steps.size)
+        assertTrue(lines.all { it.isImportantForAccessibility && it.parent === lines.first().parent })
+        assertEquals(steps, lines.map { it.createAccessibilityNodeInfo().text.toString() })
+        assertTrue(details.indexOf(lines.last()) < details.indexOf(add))
+        toggle.performClick()
+        assertTrue(lines.none { it.isShown })
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun busySendReviewDistinguishesWaitingCountsAndDismissesWithoutActing() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        val store = openBusyFixture()
+        val original = requireNotNull(PhoneScreenFixture.sessionQueue)
+        val input = draftInput(R.string.phone_send_hint)
+        input.setText("  new instruction  ")
+        repeat(5) { drainBackground() }
+        for (count in listOf(2, 1, 0, 20)) {
+            val entries = (1..count).map { PhoneQueueEntry(it.toString(16).padStart(32, '0'), "waiting $it", false) }
+            val queue = original.copy(revision = ++PhoneScreenFixture.revision, entries = entries, paused = count == 1)
+            PhoneScreenFixture.sessionQueue = queue
+            button(R.string.phone_refresh).performClick()
+            repeat(5) { drainBackground() }
+            val dialog = openBusySendReview()
+            val labels = visibleLabels(requireNotNull(dialog.window).decorView)
+            assertTrue("  new instruction  " in labels)
+            assertWordBudget(labels.filterNot { it == "  new instruction  " }, 32)
+            val add = sendChoice(dialog, "Add to queue")
+            when (count) {
+                20 -> assertChoiceReason(dialog, add, "20 waiting instructions")
+                1 -> assertEquals("Goes last. Waits for Continue queue.", sendChoiceLine(dialog, add).text.toString())
+                0 -> assertEquals("After current work.", sendChoiceLine(dialog, add).text.toString())
+            }
+            assertInterruptionReview(dialog, count)
+            dialog.cancel()
+            repeat(4) { drainBackground() }
+            assertFalse(dialog.isShowing)
+            assertEquals("  new instruction  ", input.text.toString())
+            assertEquals(queue, PhoneScreenFixture.sessionQueue)
+            assertTrue(store.pendingForAdmission().isEmpty())
+            assertEquals(0, PhoneScreenFixture.prompts + PhoneScreenFixture.sendCalls + PhoneScreenFixture.queueCalls +
+                PhoneScreenFixture.stopCalls + PhoneScreenFixture.replacementCalls + PhoneScreenFixture.replacementDispatches)
+        }
+    }
+
     @Test
     fun busySendReviewsExactWorkAndContextBeforeOneOrdinaryAppend() {
         val store = openBusyFixture()
@@ -4976,7 +5333,7 @@ class PhoneControlActivityTest {
         assertFalse(labels.any { it.contains("private session text") })
         assertEquals("After current work and 2 waiting instructions.",
             sendChoiceLine(dialog, add).createAccessibilityNodeInfo().text.toString())
-        assertEquals("Queue pauses. Changes already made stay.", sendChoiceLine(dialog, replace).createAccessibilityNodeInfo().text.toString())
+        assertInterruptionReview(dialog, 2)
         val toggle = openSendDetails(root)
         val expanded = visibleLabels(root)
         val reviewed = expanded.single { it.startsWith("review this instruction\n") }
@@ -5234,7 +5591,10 @@ class PhoneControlActivityTest {
         val root = requireNotNull(review.window).decorView
         assertFalse(visibleLabels(root).any { it.contains("4079 UTF-8 bytes") })
         openSendDetails(root)
-        assertTrue(visibleLabels(root).any { it.contains("4079 UTF-8 bytes") })
+        assertBlockedInterruptionDetails(root, "This instruction is too long to stop and send.")
+        val expanded = visibleLabels(root)
+        assertTrue(expanded.indexOfFirst { it.contains("4079 UTF-8 bytes") } >
+            expanded.indexOf("This instruction is too long to stop and send."))
         review.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
         assertTrue(store.pendingForAdmission().isEmpty())
         assertEquals(0, PhoneScreenFixture.prompts)
