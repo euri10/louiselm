@@ -322,6 +322,14 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
         .tempdir_in("/var/lib")
         .unwrap();
     mounts(root.path());
+    if stock_operator && !startup_only {
+        // The 4 GiB guest OOM-killed the broker at verifier 3 (louiselm-ubsgg).
+        // Keep the large installed binaries on reclaimable disk-backed pages.
+        // Moving the fsync-heavy Session trees instead exhausted the Run wait.
+        let lib = root.path().join("lib");
+        fs::create_dir(&lib).unwrap();
+        rustix::mount::mount_bind(&lib, "/usr/local/lib").unwrap();
+    }
     let _account = BrokerAccount::create();
     let (paths, config, manager) = install_unseeded_daemon(
         root.path(),
@@ -683,6 +691,11 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
         serde_json::json!({"cases":cases})
     };
     if let Some(upstream) = &upstream {
+        assert_eq!(
+            fs::metadata(&paths.release_prefix).unwrap().dev(),
+            fs::metadata(root.path()).unwrap().dev(),
+            "stock operator binaries must use the fixture disk"
+        );
         selected["envelope"]["provider_requests"]["upstream"] = serde_json::json!(format!(
             "https://api.openai.com:{}/v1/responses",
             upstream.port
