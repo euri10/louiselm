@@ -1,0 +1,12 @@
+PASS stylua --check .
+PASS lua-language-server --check . --checklevel=Warning
+PASS python3 scripts/test-lua-runner.py
+PASS ./scripts/test-lua
+Total number of cases: 2177
+Fails (0) and Notes (13)
+PASS ./scripts/generate-api-appendix --check
+PASS ./scripts/generate-luacats --check
+PASS ./scripts/generate-vimdoc --check
+PASS ./scripts/generate-plugin-version --check
+PASS ./scripts/check-agent-instructions
+PASS git diff --check

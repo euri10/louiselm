@@ -98,6 +98,7 @@ Buffer.__index = Buffer
 -- Submitted context ends at the next marked user-prompt range.
 local CONTEXTS_HEADER_PREFIX = "> [contexts:"
 local HEADER_LINE_COUNT = 4
+local TOOL_TITLE_CHARS = 100
 
 ---@param value string
 ---@return string line
@@ -245,14 +246,7 @@ local function close_tool_fold_run(view)
   if run.first == run.last and run.last == view.transcript_tail then
     local id = view.tool_ids[run.first]
     local title = id and view.tool_titles[id]
-    if title ~= nil and nvim.fn.strchars(title) > 100 and view.tool_statuses[id] == "completed" then
-      local row = nvim.api.nvim_buf_get_lines(view.buffer, run.first, run.first + 1, false)[1]
-      local image_hint = row:find(" · image result", 1, true) and " · image result — use :LouiselmInspectTool" or ""
-      set_line(
-        view,
-        run.first,
-        "[tool] " .. id .. ": " .. nvim.fn.strcharpart(title, 0, 100) .. "… (completed)" .. image_hint
-      )
+    if title ~= nil and nvim.fn.strchars(title) > TOOL_TITLE_CHARS and view.tool_statuses[id] == "completed" then
       nvim.api.nvim_buf_set_lines(view.buffer, run.last + 1, run.last + 1, false, { "  " .. title })
       view.transcript_tail = run.last + 1
       run.last = run.last + 1
@@ -991,82 +985,49 @@ function Buffer:render(event, replay_active, continuing_prompt)
     close_thought_fold_run(view)
     local status = field(event.data, "status")
     local id = tool_id(event.data)
-    local title = field(event.data, "title")
-    if title ~= nil then
-      title = single_line(title)
+    local new_title = field(event.data, "title")
+    if new_title ~= nil then
+      view.tool_titles[id] = single_line(new_title)
     end
+    local title = view.tool_titles[id]
+    -- Markdown parses even folded rows. Bound the caption before its first
+    -- write and keep the full title for completion text and standalone folds.
+    local detail = id
     if title ~= nil then
-      view.tool_titles[id] = title
-    else
-      title = view.tool_titles[id]
+      local prefix = nvim.fn.strcharpart(title, 0, TOOL_TITLE_CHARS)
+      detail = detail .. ": " .. prefix .. (#prefix < #title and "…" or "")
     end
     local completion_text
-    if event.type == "tool_call_started" then
-      view.tool_statuses[id] = status or "started"
-      local detail = id
-      if title ~= nil then
-        detail = detail .. ": " .. title
+    local started = event.type == "tool_call_started"
+    local label = started and "started" or (status or "finished")
+    view.tool_statuses[id] = status or label
+    local line_text = "[tool] " .. detail .. " (" .. label .. ")"
+    if not started and status == "completed" then
+      completion_text = terminal_completion_text(event.data, title)
+      if tool_has_image(event.data) then
+        line_text = line_text .. " · image result — use :LouiselmInspectTool"
       end
-      local line_text = "[tool] " .. detail .. " (started)"
-      local existing_line = view.tool_lines[id]
-      if existing_line ~= nil and existing_line < nvim.api.nvim_buf_line_count(view.buffer) then
-        set_line(view, existing_line, line_text)
-      else
-        local lines = { line_text }
-        if view.last_block_kind == "prose" and not view.trailing_blank then
-          table.insert(lines, 1, "")
-        end
-        insert_transcript(view, lines)
-        view.tool_lines[id] = view.transcript_tail
-        view.tool_ids[view.transcript_tail] = id
-        record_tool_line(view, view.transcript_tail)
+    end
+    -- Replay can send more updates even after a completed tool_call.
+    local line = view.tool_lines[id]
+    if line ~= nil and line < nvim.api.nvim_buf_line_count(view.buffer) then
+      if new_title ~= nil and title ~= nil and view.tool_ids[line + 1] == id then
+        nvim.api.nvim_buf_set_lines(view.buffer, line + 1, line + 2, false, { "  " .. title })
       end
-      view.last_block_kind = "tool"
-    else
-      local detail = id
-      if title ~= nil then
-        detail = detail .. ": " .. title
-      end
-      detail = detail .. " (" .. (status or "finished") .. ")"
-      if status == "completed" then
-        completion_text = terminal_completion_text(event.data, title)
-        if tool_has_image(event.data) then
-          detail = detail .. " · image result — use :LouiselmInspectTool"
-        end
-      end
-      local line = view.tool_lines[id]
-      local rendered_line
-      if line ~= nil and line < nvim.api.nvim_buf_line_count(view.buffer) then
-        if view.tool_ids[line + 1] == id and title ~= nil and nvim.fn.strchars(title) > 100 then
-          nvim.api.nvim_buf_set_lines(view.buffer, line + 1, line + 2, false, { "  " .. title })
-          detail = id .. ": " .. nvim.fn.strcharpart(title, 0, 100) .. "… (" .. (status or "finished") .. ")"
-          if tool_has_image(event.data) then
-            detail = detail .. " · image result — use :LouiselmInspectTool"
-          end
-        end
-        set_line(view, line, "[tool] " .. detail)
-        rendered_line = line
-      else
-        local lines = { "[tool] " .. detail }
-        if view.last_block_kind == "prose" and not view.trailing_blank then
-          table.insert(lines, 1, "")
-        end
-        insert_transcript(view, lines)
-        local inserted_line = view.transcript_tail
-        if inserted_line ~= nil then
-          rendered_line = inserted_line
-          view.tool_ids[inserted_line] = id
-          record_tool_line(view, inserted_line)
-        end
+      set_line(view, line, line_text)
+      if started then
         view.last_block_kind = "tool"
       end
-      -- Terminal replay updates may follow an already-completed tool_call.
-      -- Retain its row and title so late details update the same tool.
-      view.tool_lines[id] = rendered_line
-      view.tool_statuses[id] = status or "finished"
-      if rendered_line ~= nil then
-        view.tool_ids[rendered_line] = id
+    else
+      local lines = { line_text }
+      if view.last_block_kind == "prose" and not view.trailing_blank then
+        table.insert(lines, 1, "")
       end
+      insert_transcript(view, lines)
+      view.tool_lines[id] = view.transcript_tail
+      view.tool_ids[view.transcript_tail] = id
+      record_tool_line(view, view.transcript_tail)
+      view.last_block_kind = "tool"
     end
     if completion_text ~= nil then
       -- Copilot in Autopilot can emit the completed task_complete update after

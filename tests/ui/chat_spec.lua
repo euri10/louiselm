@@ -2233,6 +2233,60 @@ T["chat"]["folds completed parallel tool runs when superseded"] = function()
   chat:dispose()
 end
 
+T["chat"]["keeps long tool runs bounded while inspection and export retain the full title"] = function()
+  local session = fake_session("session-1", "codex")
+  local chat = assert(Chat.new(fake_api()))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  local buf = assert(chat:buffer())
+  local prefix = string.rep("x", 99) .. "界"
+  local title = prefix .. string.rep("call(1,2,{foo=3})", 100) .. "end-of-title"
+  local function tool(kind, id, label, status, input)
+    session:emit({
+      type = kind,
+      session_id = "session-1",
+      data = { toolCallId = id, title = label, status = status, rawInput = input },
+    })
+  end
+  -- Live starts, a completed replay call, and a late replacement all write
+  -- into the same Markdown tree. Hiding oversized rows in a fold is too late.
+  tool("tool_call_started", "a", title)
+  tool("tool_call_finished", "b", title, "completed", { path = "original.lua" })
+  tool("tool_call_finished", "c", prefix, "completed")
+  assert(nvim.wait(1000, function()
+    return nvim.api.nvim_buf_line_count(buf) >= 9
+  end, 5))
+  local lines = buffer_lines(buf)
+  MiniTest.expect.equality(lines[6], "[tool] a: " .. prefix .. "… (started)")
+  MiniTest.expect.equality(lines[7], "[tool] b: " .. prefix .. "… (completed)")
+  MiniTest.expect.equality(lines[8], "[tool] c: " .. prefix .. " (completed)")
+  tool("tool_call_finished", "a", nil, "completed")
+  tool("tool_call_finished", "b", "new " .. title, "completed")
+  session:emit({ type = "chunk", session_id = "session-1", data = { text = "done" } })
+  assert(nvim.wait(1000, function()
+    return nvim.tbl_contains(buffer_lines(buf), "done")
+  end, 5))
+  lines = buffer_lines(buf)
+  MiniTest.expect.equality(lines[6], "[tool] a: " .. prefix .. "… (completed)")
+  MiniTest.expect.equality(lines[7], "[tool] b: new " .. string.rep("x", 96) .. "… (completed)")
+  MiniTest.expect.equality({ fold_range(6) }, { 6, 8 })
+  local full = require("louiselm.session.transcript").render(session.transcript:snapshot(), session:inspect())
+  assert(full:find("new " .. title, 1, true))
+  nvim.api.nvim_win_set_cursor(0, { 6, 0 })
+  nvim.cmd("normal! zo")
+  assert(chat:inspect_tool())
+  assert(table.concat(buffer_lines(nvim.api.nvim_get_current_buf()), "\n"):find(title, 1, true))
+  nvim.api.nvim_win_close(0, true)
+  nvim.api.nvim_win_set_cursor(0, { 7, 0 })
+  assert(chat:inspect_tool())
+  local payload = table.concat(buffer_lines(nvim.api.nvim_get_current_buf()), "\n")
+  assert(payload:find("new " .. title, 1, true), "missing replacement title")
+  assert(payload:find("original.lua", 1, true), "lost original input")
+  nvim.api.nvim_win_close(0, true)
+end
+
 T["chat"]["folds a trailing completed tool run at turn end"] = function()
   local first = fake_session("session-1", "claude")
   local chat = assert(Chat.new(fake_api()))

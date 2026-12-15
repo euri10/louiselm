@@ -687,18 +687,6 @@ local function queue_skill(self, view, skill, native)
   return true, stage_error
 end
 
----@param view louiselm.ui.ChatView
----@param id string
----@return louiselm.session.TranscriptEntry? entry
-local function transcript_tool(view, id)
-  for _, entry in ipairs(view.transcript:snapshot()) do
-    if entry.kind == "tool_call" and entry.id == id then
-      return entry
-    end
-  end
-  return nil
-end
-
 ---@param self louiselm.ui.Chat
 ---@param lines string[]
 ---@return integer window
@@ -717,11 +705,18 @@ end
 ---@return boolean opened
 ---@return string? error_message
 local function open_tool_inspector(self, view, id)
-  local entry = transcript_tool(view, id)
-  if entry == nil then
+  -- A late update can occupy a separate transcript entry after completion.
+  -- Apply fields in order, just as the row does, without changing history.
+  local payload
+  for _, entry in ipairs(view.transcript:snapshot()) do
+    if entry.kind == "tool_call" and entry.id == id then
+      payload = nvim.tbl_extend("force", payload or {}, entry.raw or {})
+    end
+  end
+  if payload == nil then
     return false, "tool-call payload is unavailable"
   end
-  open_payload_inspector(self, nvim.split(nvim.inspect(entry.raw or {}), "\n", { plain = true }))
+  open_payload_inspector(self, nvim.split(nvim.inspect(payload), "\n", { plain = true }))
   return true
 end
 

@@ -89,6 +89,15 @@ T["long standalone completed tool folds its full title"] = function()
   lines = buffer_lines(owner.buffer)
   MiniTest.expect.equality(lines[6]:find(updated, 1, true), nil)
   MiniTest.expect.equality(lines[7], "  " .. updated)
+  -- Statusless tool_call_update messages arrive as started events on replay.
+  local replacement = "replacement " .. title
+  owner:render({
+    type = "tool_call_started",
+    session_id = "buffer-test",
+    data = { toolCallId = "long", title = replacement },
+  })
+  lines = buffer_lines(owner.buffer)
+  MiniTest.expect.equality(lines[7], "  " .. replacement)
 end
 
 T["za on a standalone short tool does not raise a fold error"] = function()

@@ -459,6 +459,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Tool rows show the first 100 characters of a long title followed by an ellipsis. Use :LouiselmInspectTool on a row to see the full payload. For a single completed tool, za also reveals the full title. Transcript exports retain full titles.",
+        context
+      )
+      append_prose(
+        lines,
         "With Markdown highlighting enabled (the default), parsed pipe tables that fit the chat window display aligned columns. Wide tables retain their source display and show an inspection hint. On any table row, gT opens an aligned, read-only table inspector: use zh/zl to scroll horizontally and q or <Esc> to close it. The inspector is a snapshot; reopen it after more rows stream in. Source Markdown, yanks and transcript exports remain unchanged. Malformed tables retain their source display. The buffer keeps filetype louiselm-session; :InspectTree resolves its Markdown parser.",
         context
       )
