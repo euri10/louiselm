@@ -15,7 +15,10 @@ use aws_lc_rs::{
 };
 
 use super::super::super::{
-    ActionEvidence, ActionEvidenceKind, ActionEvidenceStore, ActionOutcome, fixed, prefix,
+    ActionEvidence, ActionEvidenceKind, ActionEvidenceStore, ActionOutcome,
+    barrier::{Barrier, BarrierBinding},
+    evidence::receiver_barrier_state,
+    fixed, prefix,
 };
 use super::super::tests::signed_unlock;
 
@@ -301,34 +304,84 @@ fn assert_same_review(actual: &Value, before: &Value, uncertain: bool) {
     }
 }
 
-fn owner(root: &Path, receiver: &str) -> ActionEvidence {
+fn owner(
+    root: &Path,
+    receiver: &str,
+    generation: &str,
+    binding: &BarrierBinding,
+) -> ActionEvidence {
+    use ActionOutcome::{Accepted, Completed, Dispatched};
+
     let tls = root.join("louiselm/capture/tls");
+    let barrier =
+        Barrier::existing(&tls, receiver, binding.clone()).expect("owner barrier binding");
     let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let record = {
-            let store = ActionEvidenceStore::open_bound(
-                root.join("louiselm/workflow/phone-action-owner"),
-                tls.join("phone-action-owner.json"),
-                receiver,
-                ActionEvidenceKind::Owner,
-            )
-            .unwrap();
-            store.lookup(OPERATION).unwrap()
-        };
-        if matches!(record.outcome, ActionOutcome::Completed { .. }) {
-            assert!(matches!(
-                record.phases.as_slice(),
-                [
-                    ActionOutcome::Accepted { .. },
-                    ActionOutcome::Dispatched { .. },
-                    ActionOutcome::Completed { .. }
-                ]
-            ));
-            return record;
+    while Instant::now() < deadline {
+        // Reports replace the guard by rename. Serialize even the first guard
+        // read with the writer, then release both locks before waiting.
+        let record = barrier
+            .with_generation(generation, || {
+                let store = ActionEvidenceStore::open_bound_under_barrier(
+                    &root.join("louiselm/workflow/phone-action-owner"),
+                    &tls.join("phone-action-owner.json"),
+                    receiver,
+                    ActionEvidenceKind::Owner,
+                    generation,
+                    binding,
+                )
+                .expect("open Send owner journal");
+                store.lookup(OPERATION).expect("look up accepted Send")
+            })
+            .expect("observe Send under the original generation barrier");
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("Send did not durably complete");
+        match (&record.outcome, record.phases.as_slice()) {
+            (Completed { .. }, [Accepted { .. }, Dispatched { .. }, Completed { .. }]) => {
+                return record;
+            }
+            (Accepted { .. }, [Accepted { .. }])
+            | (Dispatched { .. }, [Accepted { .. }, Dispatched { .. }]) => {}
+            _ => panic!(
+                "unexpected Send owner outcome or phases: {:?}",
+                record.outcome
+            ),
         }
-        assert!(Instant::now() < deadline, "Send did not durably complete");
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(remaining.min(Duration::from_millis(20)));
     }
+    panic!("Send did not durably complete");
+}
+
+#[test]
+#[should_panic(expected = "generation is stale")]
+fn owner_checks_the_pinned_generation_before_reading_the_guard() {
+    let root = tempfile::tempdir().unwrap();
+    let tls = root.path().join("louiselm/capture/tls");
+    std::fs::create_dir_all(&tls).unwrap();
+    let (receiver, generation, barrier) = crate::phone_control::barrier::receiver_fixture(&tls);
+    let stale = "ab".repeat(16);
+    assert_ne!(generation, stale);
+    // An unprotected first read would fail on the absent journal instead.
+    owner(root.path(), &receiver, &stale, barrier.binding());
+}
+
+#[test]
+#[should_panic(expected = "open Send owner journal: Unavailable")]
+fn owner_reports_a_corrupt_guard_at_open() {
+    let root = tempfile::tempdir().unwrap();
+    let capture = root.path().join("louiselm/capture");
+    let tls = crate::TlsIdentity::load_or_create(capture.join("tls")).unwrap();
+    let receiver = tls.public_key_sha256();
+    let pairing = PairingRegistry::open(capture.join("pairing")).unwrap();
+    pairing
+        .with_personal_receiver(|_| Ok::<_, crate::PairingError>(((), Some(receiver.to_owned()))))
+        .unwrap();
+    crate::phone_control::personal_startup::prepare(&capture, receiver, &pairing).unwrap();
+    let guard = capture.join("tls/phone-action-owner.json");
+    let (generation, binding) =
+        receiver_barrier_state(&guard, receiver, ActionEvidenceKind::Owner).unwrap();
+    std::fs::write(guard, b"{").unwrap();
+    owner(root.path(), receiver, &generation, &binding);
 }
 
 #[expect(
@@ -502,9 +555,18 @@ pub(super) async fn review(root: &Path) {
     let send = phone.signed(
         &fixture, controller, subject, 3, &text, OPERATION, revision, 1,
     );
+    // Pin the owner while idle, before Send can start replacing its guard.
+    let receiver_id = tls.public_key_sha256();
+    let (generation, binding) = receiver_barrier_state(
+        &root.join("louiselm/capture/tls/phone-action-owner.json"),
+        receiver_id,
+        ActionEvidenceKind::Owner,
+    )
+    .expect("bind Send owner before submission");
+    let read_owner = || owner(root, receiver_id, &generation, &binding);
     let accepted = post(&client, &phone.credential, "request", &send).await;
     assert_eq!(accepted["record"]["state"], "accepted", "{accepted}");
-    let native_owner = owner(root, &phone.receiver);
+    let native_owner = read_owner();
     let mut lookup = vec![0];
     lookup.extend(unhex(OPERATION));
     let history = |phone: &Phone, n: u128| {
@@ -616,7 +678,7 @@ pub(super) async fn review(root: &Path) {
     );
     assert_eq!(capture(root, &["attention", "list"]), initial_attention);
     assert_eq!(run.run(RUN).unwrap(), original_run);
-    assert_eq!(owner(root, &phone.receiver), native_owner);
+    assert_eq!(read_owner(), native_owner);
     checkpoint(root, "after").await;
     println!("SEND_SAVED_AFTER_PASSED");
     editor.0.stdin.take().unwrap().write_all(b"stop\n").unwrap();
@@ -669,7 +731,7 @@ pub(super) async fn review(root: &Path) {
         RunStore::new(runs_root(root)).unwrap().run(RUN).unwrap(),
         original_run
     );
-    assert_eq!(owner(root, &phone.receiver), native_owner);
+    assert_eq!(read_owner(), native_owner);
     assert_eq!(
         PhoneSourceStore::open(phone_root(root).join("run-sources"))
             .unwrap()
