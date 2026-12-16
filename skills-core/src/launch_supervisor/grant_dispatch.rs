@@ -26,6 +26,18 @@ pub(super) struct GrantDispatch {
 }
 
 impl SessionOwner {
+    #[cfg(test)]
+    pub(super) fn record_helper_disconnect_for_test(&mut self) {
+        self.commands.grants.receiving = true;
+        *self
+            .commands
+            .grants
+            .request
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Err(SupervisorError::CapabilityUnavailable));
+    }
+
     pub(super) fn request_grant(&mut self, request: &CommandMessage) {
         let CommandOperation::Delegate { grant, .. } = &request.operation else {
             return;
@@ -408,7 +420,12 @@ impl SessionOwner {
 
     pub(super) fn stop_helper(&mut self) -> Result<(), SupervisorError> {
         self.commands.grants.active = false;
-        let revoked = if self.commands.grants.registered {
+        // Whole-Session cleanup joins the helper before removing both owners.
+        // Its queued channel-close callback can arrive after that proven cleanup.
+        let session_disposed = self.state == SessionState::Terminal
+            && self.resources.process.is_none()
+            && self.resources.capability.is_none();
+        let revoked = if self.commands.grants.registered && !session_disposed {
             self.resources
                 .capability
                 .as_ref()
@@ -428,12 +445,15 @@ impl SessionOwner {
         if let Some(helper) = &self.commands.grants.helper {
             helper.close();
         }
-        let stopped = self
-            .resources
-            .process
-            .as_mut()
-            .ok_or(SupervisorError::CleanupUnproven)
-            .and_then(|process| process.cancel_helper());
+        let stopped = if session_disposed {
+            Ok(())
+        } else {
+            self.resources
+                .process
+                .as_mut()
+                .ok_or(SupervisorError::CleanupUnproven)
+                .and_then(|process| process.cancel_helper())
+        };
         revoked.and(stopped)
     }
 

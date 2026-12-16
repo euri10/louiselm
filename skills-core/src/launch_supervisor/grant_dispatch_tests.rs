@@ -561,3 +561,17 @@ fn privileged_measured_helper_grant_execution_and_revocation() {
         std::fs::remove_dir(cgroup).unwrap();
     }
 }
+
+#[test]
+fn late_helper_disconnect_after_terminal_cleanup_does_not_quarantine() {
+    let mut harness = Harness::new("printf done", false);
+
+    harness.owner.resources.terminate_session().unwrap();
+    harness.owner.state = SessionState::Terminal;
+    harness.owner.record_helper_disconnect_for_test();
+
+    harness.owner.collect_tool_result();
+
+    assert!(!harness.owner.quarantined);
+    assert_eq!(harness.identity_disposition.load(Ordering::Acquire), 1);
+}
