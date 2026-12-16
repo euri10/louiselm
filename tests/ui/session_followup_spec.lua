@@ -29,6 +29,9 @@ local function fixture(unbound)
     api,
     function(session)
       assert(chat:attach(session, { background = true }))
+      if f.on_attach then
+        f.on_attach(session)
+      end
       return chat:buffer(session.state.id)
     end,
     nil,
@@ -42,7 +45,7 @@ local function fixture(unbound)
               return f.valid
             end,
             issue = "test-1",
-            scope = "Report checks",
+            scope = f.scope or "Report checks",
           }
         end
       end,
@@ -71,8 +74,8 @@ local function fixture(unbound)
   function f.inspect(id)
     return assert(owner:request({ action = "inspect", id = id or "launch", result = true }))
   end
-  local function launch(id)
-    assert(owner:request({
+  function f.start(id)
+    return {
       action = "start",
       id = id,
       agent = "mock",
@@ -80,7 +83,10 @@ local function fixture(unbound)
       prompt = "first",
       name = id,
       timeout_ms = false,
-    }))
+    }
+  end
+  local function launch(id)
+    assert(owner:request(f.start(id)))
     await(function()
       return f.inspect(id).phase == "completed"
     end)
@@ -144,6 +150,59 @@ end
 local function proposal(f)
   assert(f.owner:request(f.req))
   return assert(f.owner:review(f.req.id))
+end
+
+T["a rejected origin or assignment cannot fall back to an ordinary launch"] = function()
+  local f = fixture()
+  local request = f.start("fresh")
+  f.valid = false
+  refusal("unverified coordinator", f.owner:request(request))
+  f.valid, f.scope = true, ""
+  refusal("invalid appointment", f.owner:request(request))
+  f.scope = nil
+  assert(f.owner:request(request))
+  request.action = "resume"
+  await(function()
+    local snapshot = f.inspect("fresh")
+    assert(snapshot.phase ~= "failed", snapshot.error)
+    return snapshot.phase == "completed"
+  end)
+  eq(f.inspect("fresh").live.coordination.coordinator, f.inspect("parent").live.identity)
+end
+
+T["lost launch proof prevents child creation and the last transport write"] = function()
+  local f = fixture()
+  local attached, prompting
+  f.on_attach = function(session)
+    attached = true
+    session:on(function(event)
+      if event.type == "state_changed" and event.data.status == "prompting" then
+        prompting = true
+        f.valid = false
+      end
+    end)
+  end
+  for _, id in ipairs({ "before-start", "before-write" }) do
+    f.valid = true
+    local request = f.start(id)
+    assert(f.owner:request(request))
+    f.valid = id == "before-write"
+    await(function()
+      local snapshot = f.inspect(id)
+      return snapshot.phase == "failed" or snapshot.phase == "completed"
+    end)
+    local result = f.inspect(id)
+    eq(result.phase, "failed")
+    eq(result.error, "verification lost")
+    if id == "before-start" then
+      eq(attached, nil)
+      eq(result.session_id, nil)
+    else
+      eq(prompting, true)
+      eq(result.admission, "not_sent")
+      eq(nvim.fn.filereadable(request.cwd .. "/" .. result.acp_session_id), 0)
+    end
+  end
 end
 
 T["unbound launch needs explicit operator assignment, transfer, rescope and revoke"] = function()

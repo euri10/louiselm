@@ -572,6 +572,47 @@ return M
   MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. sent.acp_session_id), 2)
 end
 
+local unavailable =
+  "Protected delegation is unavailable over shared editor RPC. Both Sessions need protected startup. Do not retry as an ordinary launch."
+
+T["a protected start or batch never reaches even an older editor"] = function()
+  local child, directory = server(stub)
+  local batch = manifest(directory)
+  batch.require_protection = true
+  local start = { id = "exact", cwd = directory, agent = "mock", prompt = "first", require_protection = true }
+  for _, case in ipairs({ { "start", start }, { "batch", batch } }) do
+    local reply = run(directory, { case[1], "-" }, nvim.json.encode(case[2]))
+    MiniTest.expect.equality(reply.code, 1)
+    MiniTest.expect.equality(records(reply), { { error = unavailable } })
+  end
+  MiniTest.expect.equality(child.lua_get("#require('louiselm').requests"), 0)
+end
+
+T["shared RPC refuses protection before reserving an operation or creating a Session"] = function()
+  local child, directory, inspect = progress_server()
+  local start =
+    { action = "start", id = "exact", cwd = directory, agent = "mock", prompt = "first", require_protection = true }
+  local reply = child.lua(
+    [[local snapshot, err = require("louiselm").session_control(...)
+    return {snapshot = snapshot, error = err}]],
+    { start }
+  )
+  MiniTest.expect.equality(reply, { error = unavailable })
+  local found = records(run(directory, { "discover" }))[1]
+  MiniTest.expect.equality(found.sessions, {})
+  MiniTest.expect.equality(found.protection_blocker, unavailable)
+  local missing = records(run(directory, { "inspect", start.id }))[1]
+  MiniTest.expect.equality(missing.error, require("louiselm.ui.session_control").NOT_RECEIVED)
+  -- A separate ordinary request may still use the key.
+  start.require_protection = nil
+  local launch = run(directory, { "start", "-" }, nvim.json.encode(start))
+  assert(launch.code == 0, launch.stdout)
+  assert(nvim.wait(5000, function()
+    return inspect(start.id).phase == "completed"
+  end))
+  MiniTest.expect.equality(inspect(start.id).live.current_turn, 1)
+end
+
 T["shared RPC cannot propose, withdraw or impersonate an operator"] = function()
   local _, directory, inspect = progress_server()
   local start = run(

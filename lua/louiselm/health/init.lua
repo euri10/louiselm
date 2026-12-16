@@ -616,6 +616,7 @@ function M.check()
   check_capture(configuration)
   check_phone_helper(configuration)
   check_optional(configuration)
+  health.info(require("louiselm.ui.session_control").PROTECTION_BLOCKER)
   report(
     "turn recording requires sqlite3 >= 3.38 with JSON support on PATH (features verified at each write)",
     nvim().fn.executable("sqlite3") == 1

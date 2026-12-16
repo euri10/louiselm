@@ -4,6 +4,7 @@ local Session = require("louiselm.session")
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns the Chat buffers.
 local nvim = vim
 local M = {}
+M.SHARED = "coordination requires dedicated Agent processes"
 
 ---@class louiselm.ui.CoordinatorProof
 ---@field session louiselm.session.Session Independently identified origin of this request.
@@ -35,14 +36,22 @@ end
 ---@param owner louiselm.ui.SessionControl
 ---@return louiselm.ui.CoordinatorProof? proof
 ---@return string? actor
+---@return string? error_message A rejected proof must never turn into an ordinary launch.
 function M.caller(owner)
   local proof = owner.authority and owner.authority.caller()
-  if proof and proof.valid() == true then
+  if not proof then
+    return
+  end
+  if proof.valid() == true then
     local actor = identity(owner, proof.session)
     if actor then
+      if proof.session.shared_member then
+        return nil, nil, M.SHARED
+      end
       return proof, actor
     end
   end
+  return nil, nil, "unverified coordinator"
 end
 
 ---Bind a verified launch or a separate operator assignment to this incarnation.
@@ -51,7 +60,7 @@ end
 ---@param issue? string
 ---@param scope? string
 ---@param turn? string
----@return louiselm.ui.Appointment? appointment Missing or malformed assignment leaves an ordinary launch unbound.
+---@return louiselm.ui.Appointment? appointment Absent on invalid identity or assignment.
 function M.appoint(owner, coordinator, issue, scope, turn)
   local actor = identity(owner, coordinator)
   if
@@ -93,6 +102,18 @@ local function parent(owner, appointment)
   if identity(owner, session) == appointment.coordinator then
     return session
   end
+end
+
+---Recheck the original sender without consulting a later inbound request.
+---@param owner louiselm.ui.SessionControl
+---@param op louiselm.ui.SessionControlOperation
+---@return boolean valid False on loss, revocation or coordinator replacement.
+function M.verified(owner, op)
+  return not owner.disposed
+    and op.proof ~= nil
+    and op.appointment ~= nil
+    and op.proof.valid() == true
+    and parent(owner, op.appointment) == op.proof.session
 end
 
 local function input(child)
@@ -241,7 +262,7 @@ function M.check(owner, launch, op, child, turn)
   if launch.outstanding ~= op.request.id or launch.appointment ~= op.appointment or not op.appointment then
     return "appointment changed"
   end
-  if not op.proof or op.proof.valid() ~= true or parent(owner, op.appointment) ~= op.proof.session then
+  if not M.verified(owner, op) then
     return "verification lost"
   end
   if op.conflict then

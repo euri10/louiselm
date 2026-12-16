@@ -56,6 +56,8 @@ local M = {}
 M.NOT_RECEIVED =
   "no operation with this id has reached this editor; only retry identical starts or resumes in the original editor; never replay an uncertain follow-up"
 M.REREGISTERED = "Session controls were registered again; this child stopped with its previous owner"
+M.PROTECTION_BLOCKER =
+  "Protected delegation is unavailable over shared editor RPC. Both Sessions need protected startup. Do not retry as an ordinary launch."
 local Control = {}
 Control.__index = Control
 local START_FIELDS = {
@@ -121,6 +123,9 @@ end
 function M.validate(value)
   if type(value) ~= "table" then
     return "request must be an object"
+  end
+  if value.action == "start" and value.require_protection == true then
+    return M.PROTECTION_BLOCKER
   end
   if value.action == "discover" then
     local err = fields(value, { action = true, agent = true, session_id = true, option_id = true }, "request")
@@ -288,7 +293,13 @@ function M.discover(api, definitions, request)
   if request.agent and not definitions[request.agent] then
     return nil, "unknown configured Agent"
   end
-  local result = { agents = {}, sessions = {}, availability = "unavailable", truncated = false }
+  local result = {
+    agents = {},
+    sessions = {},
+    availability = "unavailable",
+    truncated = false,
+    protection_blocker = M.PROTECTION_BLOCKER,
+  }
   for name in pairs(definitions) do
     if not request.agent or name == request.agent then
       result.agents[#result.agents + 1] = name
@@ -305,16 +316,21 @@ function M.discover(api, definitions, request)
       if request.session_id and (not state or state.agent ~= request.agent) then
         return nil, "Session is unavailable or belongs to a different Agent"
       end
-      if state and (not request.agent or state.agent == request.agent) then
+      if session and state and (not request.agent or state.agent == request.agent) then
         if #result.sessions == 32 then
           result.truncated = true
           break
+        end
+        local process
+        if session.client and not state.broker_session_id then
+          process = session.shared_member and "shared" or "dedicated"
         end
         result.sessions[#result.sessions + 1] = {
           agent = state.agent,
           session_id = state.id,
           acp_session_id = state.acp_session_id,
           status = state.status,
+          process = process,
           options = values(state.config_options),
         }
         result.availability = "select_session"
@@ -471,13 +487,13 @@ local function finish(op, phase, err, cleanup, reason)
   if op.terminal or op.finishing then
     return
   end
+  op.proof = nil
   if op.launch then
     -- A follow-up never owns the child's lifetime, even on failed admission.
     cleanup = nil
     if op.launch.outstanding == op.request.id then
       op.launch.outstanding = nil
     end
-    op.proof = nil
     op.evidence = nil
     local delivery = op.snapshot.delivery
     if op.admission_result == "uncertain" or (op.admission_result == "dispatched" and not op.peer_reply) then
@@ -730,6 +746,10 @@ local function submit(self, op)
       local blocker = Coordination.check(self, op.launch, op, child, turn_id)
       return blocker == nil, blocker
     end
+  elseif op.proof then
+    veto = function()
+      return Coordination.verified(self, op), "verification lost"
+    end
   end
   update(op, { phase = "admitting", delivery = op.launch and "preparing" or nil })
   local turn, err = session:prompt(content, function(result, failure)
@@ -804,8 +824,12 @@ end
 ---@param self louiselm.ui.SessionControl
 ---@param op louiselm.ui.SessionControlOperation
 local function start(self, op)
+  if op.proof and not Coordination.verified(self, op) then
+    finish(op, "failed", "verification lost")
+    return
+  end
   local session, err = self.api:create_session(op.request.agent, {
-    delegated = true,
+    delegated = op.appointment == nil,
     cwd = op.request.cwd,
     name = op.request.name,
   }, function(ready, failure)
@@ -977,6 +1001,8 @@ function Control:coordinate(target, action, coordinator, issue, scope)
     launch.appointment = nil
   elseif not child or child.state.broker_session_id or child.state.source ~= "new" or not launch.terminal then
     return nil, "ordinary child unavailable"
+  elseif child.shared_member or (coordinator and coordinator.shared_member) then
+    return nil, Coordination.SHARED
   elseif action == "handback" then
     if not previous or child.state.status ~= "ready" then
       return nil, "idle appointment required"
@@ -1015,9 +1041,9 @@ function Control:coordinate(target, action, coordinator, issue, scope)
 end
 
 local function followup(self, request, op)
-  local proof, actor = Coordination.caller(self)
+  local proof, actor, err = Coordination.caller(self)
   if not proof then
-    return nil, "unverified coordinator"
+    return nil, err or "unverified coordinator"
   end
   if op then
     if not op.launch or not op.appointment then
@@ -1218,9 +1244,16 @@ function Control:request(request)
         truncated = false,
       }
       if request.action == "start" then
-        local proof = Coordination.caller(self)
+        local proof, _, refusal = Coordination.caller(self)
+        if refusal then
+          return nil, refusal
+        end
         if proof then
+          op.proof = proof
           op.appointment = Coordination.appoint(self, proof.session, proof.issue, proof.scope)
+          if not op.appointment then
+            return nil, "invalid appointment"
+          end
         end
       end
       self.operations[request.id] = op
@@ -1238,7 +1271,7 @@ function Control:request(request)
         end, timeout_ms)
       end
       scheduled(self, created, function()
-        if request.action == "resume" then
+        if created.request.action == "resume" then
           resume(self, created)
         else
           start(self, created)

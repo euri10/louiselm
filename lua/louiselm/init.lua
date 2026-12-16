@@ -12,6 +12,7 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlRequest
 ---@field action louiselm.SessionControlAction
+---@field require_protection? true Require protected startup on start. Shared editor RPC always refuses this request.
 ---@field id string Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
 ---@field target? string Original start operation for a follow-up. Never identifies the caller.
 ---@field if_revision? string Exact live coordination revision required for a follow-up.
@@ -34,8 +35,9 @@ local Mcp = require("louiselm.mcp")
 ---@field option_id? string Return only this advertised option; requires session_id.
 
 ---@class louiselm.SessionControlDiscovery
+---@field protection_blocker string Why protected delegation cannot use shared editor RPC.
 ---@field agents string[] Sorted configured names, at most 128; no commands, environments or credentials.
----@field sessions {agent: string, session_id: string, acp_session_id?: string, status: louiselm.session.Status, options: table<string, string|boolean>}[] At most 32 live Sessions, of the selected Agent when one is given.
+---@field sessions {agent: string, session_id: string, acp_session_id?: string, status: louiselm.session.Status, process?: "shared"|"dedicated", options: table<string, string|boolean>}[] At most 32 live Sessions. Process describes ordinary ACP allocation only and proves no authority.
 ---@field availability "available"|"unavailable"|"select_session" Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
 ---@field truncated boolean More Sessions exist; select an exact session_id.
 ---@field options? louiselm.session.ConfigOption[] Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.

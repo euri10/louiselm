@@ -61,6 +61,21 @@ depends on that missing local transcript entry. Resumed history was not tested.
 
 ## Concrete recipe
 
+### Check whether the task requires protection
+
+The helper launches ordinary Sessions. Run `:checkhealth louiselm` or read
+`protection_blocker` in `session-control discover` for the limitation of the
+shared editor connection. The installed protection service is still pending.
+
+If a task requires protection, put `"require_protection": true` on the
+top-level `start` request or `batch` manifest. The helper refuses the entire
+request locally, before contacting the editor or starting any children.
+The Lua API also refuses a protected start before reserving its operation ID.
+Keep the requirement on retries. Omitting it requests an ordinary launch.
+No pairing, password or change to Agent permissions is involved.
+
+### Launch an ordinary Session
+
 Resolve your Session for attribution with `require("louiselm.session").identity(own_acp_id)`.
 This lookup cannot authenticate an RPC caller.
 Choose one objective, workspace, configured Agent, permitted effects, deliverable
@@ -142,6 +157,11 @@ identify workers with `{ delegated = true }` in `create_session` or
 process. Broker-managed and Contained Sessions, selected-content attempts,
 and calls with a per-Session environment or permission policy, disabled MCP
 or a relative working directory keep dedicated processes.
+
+For an ordinary Session with an ACP connection, `discover` reports
+`sessions[].process` as `shared` or `dedicated`. A shared process can have
+just one worker. The controller excludes shared participants from coordination,
+including later appointments. A dedicated process alone proves no authority.
 
 Use this only for trusted workers with the same account and process settings.
 The Agent must support concurrent ACP Sessions. Startup fails if it does not
@@ -352,7 +372,8 @@ it says `unverified coordinator`. The helper accepts `followup FILE|-` and
 an approval request. There is no setup flag that enables them. A supplied
 ACP identity, operation key, active window, claim or conversational reply
 cannot prove who is acting. Even an editor mapping is callable over RPC.
-The independent verification path remains open in louiselm-0cyww.
+The decision in louiselm-0cyww still needs the service and protected startup
+tracked in louiselm-6twgs.10.
 
 For a safe example, run `./scripts/test-lua tests/ui/session_followup_spec.lua`
 in a development checkout with test dependencies. It runs in a disposable
@@ -370,7 +391,9 @@ effort, YOLO or permission settings, reopen an issue or restore a claim.
 An Agent using automatic Model selection is ineligible because admission
 could change its options. This is separate from automatic permission approval.
 
-A verified launch binds one coordinator to that child, issue and scope.
+In the synthetic example a verified launch binds one coordinator to that
+child, issue and scope. The controller rechecks the original sender before
+creating the child and immediately before sending the initial instruction.
 Only a verified operator can appoint an existing child, transfer, revoke,
 change scope or hand back after human instruction. Renaming, changing display
 numbers, inactivity and assignment completion do not expire an appointment.

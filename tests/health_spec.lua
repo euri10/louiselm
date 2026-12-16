@@ -80,6 +80,7 @@ T["check"]["disabled capabilities explain opt-ins without probing installed tool
       "workflows.enabled = true",
       "skills.management.enabled = true",
       "skills.policy",
+      "Protected delegation is unavailable over shared editor RPC",
     }) do
       MiniTest.expect.equality(guidance:find(setting, 1, true) ~= nil, true)
     end

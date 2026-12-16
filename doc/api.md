@@ -67,6 +67,7 @@ louiselm.SessionControlPhase:
 - `options: { id: string, value: boolean|string }[]?` -- Up to 32 ordered advertised choices; Model before dependent effort.
 - `parent_turn_id: string?` -- Actual parent admission/turn identity; correlation does not grant authority.
 - `prompt: string?` -- Explicit non-empty task text; required for start and followup, at most 65536 bytes.
+- `require_protection: true?` -- Require protected startup on start. Shared editor RPC always refuses this request.
 - `result: boolean?` -- Include the bounded assistant-text tail on inspect only.
 - `resume_mode: string?` -- Explicit Agent-advertised replacement permissions for resume; never inferred.
 - `target: string?` -- Original start operation for a follow-up. Never identifies the caller.
@@ -84,7 +85,8 @@ louiselm.SessionControlPhase:
 - `agents: string[]` -- Sorted configured names, at most 128; no commands, environments or credentials.
 - `availability: "available"|"select_session"|"unavailable"` -- Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
 - `options: louiselm.session.ConfigOption[]?` -- Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.
-- `sessions: { agent: string, session_id: string, acp_session_id: string, status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7), options: table<string, boolean|string> }[]` -- At most 32 live Sessions, of the selected Agent when one is given.
+- `protection_blocker: string` -- Why protected delegation cannot use shared editor RPC.
+- `sessions: { agent: string, session_id: string, acp_session_id: string, status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7), process: "dedicated"|"shared", options: table<string, boolean|string> }[]` -- At most 32 live Sessions. Process describes ordinary ACP allocation only and proves no authority.
 - `truncated: boolean` -- More Sessions exist; select an exact session_id.
 
 ### louiselm.SessionControlLive

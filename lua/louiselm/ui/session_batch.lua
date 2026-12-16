@@ -23,6 +23,9 @@ function M.expand(manifest)
   if type(manifest) ~= "table" then
     return nil, "batch must be an object"
   end
+  if manifest.require_protection == true then
+    return nil, Control.PROTECTION_BLOCKER
+  end
   for key in pairs(manifest) do
     if not SHARED[key] and key ~= "tasks" and key ~= "branch" then
       return nil, "batch has unknown field " .. tostring(key)

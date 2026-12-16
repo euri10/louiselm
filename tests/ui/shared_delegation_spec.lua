@@ -13,7 +13,7 @@ local function pid(state)
   return assert(tonumber(state.acp_session_id:match("^(%d+)%-")))
 end
 
-local function fixture(share)
+local function fixture(share, authority)
   local directory = nvim.fn.tempname()
   nvim.fn.mkdir(directory, "p")
   local api, err = Session.new({
@@ -25,6 +25,7 @@ local function fixture(share)
     },
   }, nil, { usage_directory = directory .. "/usage" })
   assert(api, nvim.inspect(err))
+  local chat = authority and assert(require("louiselm.ui.chat").new(api))
   local permissions, chunks = {}, {}
   local control = Control.new(api, function(session)
     local id = session:inspect().id
@@ -35,10 +36,17 @@ local function fixture(share)
         chunks[id] = (chunks[id] or "") .. event.data.content.text
       end
     end)
+    if chat then
+      assert(chat:attach(session, { background = true }))
+      return chat:buffer(id)
+    end
     return 100 + #api:list_sessions()
-  end)
+  end, nil, nil, authority)
   MiniTest.finally(function()
     control:dispose()
+    if chat then
+      chat:dispose()
+    end
     local disposed, disposal_error
     assert(api:dispose(function(ok, failure)
       disposed, disposal_error = ok, failure
@@ -84,6 +92,12 @@ T["only opted-in delegated Sessions share a process and keep it until the last c
   end)
   local left, right = inspect("left"), inspect("right")
   local left_pid, right_pid = pid(left), pid(right)
+  local found = assert(Control.discover(api, { mock = {} }, { action = "discover" }))
+  MiniTest.expect.equality(#found.sessions, 3)
+  for _, row in ipairs(found.sessions) do
+    local pooled = share and row.session_id ~= coordinator.state.id
+    MiniTest.expect.equality(row.process, pooled and "shared" or "dedicated")
+  end
   if share then
     MiniTest.expect.equality(right_pid, left_pid)
   else
@@ -155,6 +169,74 @@ T["only opted-in delegated Sessions share a process and keep it until the last c
     end)
   end
   MiniTest.expect.equality(nvim.uv.kill(coordinator_pid, 0), 0)
+end
+
+T["a coordinated worker always gets a dedicated process and shared Sessions cannot be appointed"] = function(share)
+  -- Synthetic assignment proof. Each peer reports its actual PID.
+  local caller
+  local api, control, directory, permissions = fixture(share, {
+    caller = function()
+      if caller then
+        return {
+          session = caller,
+          valid = function()
+            return true
+          end,
+          issue = "test-1",
+          scope = "Read",
+        }
+      end
+    end,
+    operator = function()
+      return true
+    end,
+  })
+  local function launch(id)
+    return control:request({ action = "start", id = id, agent = "mock", cwd = directory, prompt = id })
+  end
+  local function complete(id)
+    assert(launch(id))
+    local function inspect()
+      local snapshot = assert(control:request({ action = "inspect", id = id }))
+      assert(snapshot.phase ~= "failed", snapshot.error)
+      return snapshot
+    end
+    wait_for("worker permission", function()
+      return permissions[inspect().session_id] ~= nil
+    end)
+    assert(permissions[inspect().session_id].respond({ outcome = { outcome = "selected", optionId = "allow" } }))
+    wait_for("worker completed", function()
+      return inspect().phase == "completed"
+    end)
+    return assert(api:get_session(inspect().session_id))
+  end
+  local coordinator = assert(api:create_session("mock", { cwd = directory }))
+  wait_for("coordinator ready", function()
+    return coordinator:inspect().status == "ready"
+  end)
+  local ordinary = complete("ordinary")
+  caller = coordinator
+  local left, right = complete("one"), complete("two")
+  local seen = {}
+  for _, session in ipairs({ coordinator, ordinary, left, right }) do
+    local process = pid(session:inspect())
+    assert(not seen[process], "coordinated launch reused a process")
+    seen[process] = true
+  end
+  if share then
+    local function refused(result, reason)
+      MiniTest.expect.equality(result, nil)
+      MiniTest.expect.equality(reason, "coordination requires dedicated Agent processes")
+    end
+    refused(control:coordinate("ordinary", "appoint", coordinator, "test-1", "Read"))
+    refused(control:coordinate("one", "transfer", ordinary, "test-1", "Read"))
+    caller = ordinary
+    refused(launch("rejected"))
+    MiniTest.expect.equality(#api:list_sessions(), 4)
+    local snapshot = assert(control:request({ action = "inspect", id = "one" }))
+    local assignment = assert(snapshot.live and snapshot.live.coordination)
+    MiniTest.expect.equality(assignment.coordinator, "mock/" .. coordinator.acp_session_id)
+  end
 end
 
 return T

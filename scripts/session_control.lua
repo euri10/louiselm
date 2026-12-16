@@ -87,14 +87,20 @@ if is_file and (#arguments == 2 or (is_batch and #arguments == 4 and arguments[3
   if request == nil then
     return fail(request_error or "request JSON is unavailable")
   end
+  -- Keep protected assignments off shared RPC, even with an older owner.
+  if is_batch or (action == "start" and request.require_protection ~= nil) then
+    nvim.opt.runtimepath:prepend(nvim.fs.dirname(nvim.fs.dirname(nvim.fs.abspath(arg[0]))))
+  end
   if not is_batch then
     if request.action ~= nil and request.action ~= action then
       return fail(action .. " request action must be '" .. action .. "'")
     end
     request.action = action
+    if action == "start" and request.require_protection ~= nil then
+      return fail(require("louiselm.ui.session_control").validate(request) or "protected start unavailable")
+    end
   else
     -- Only this disposable client loads the installed pure manifest validator.
-    nvim.opt.runtimepath:prepend(nvim.fs.dirname(nvim.fs.dirname(nvim.fs.abspath(arg[0]))))
     local batch = require("louiselm.ui.session_batch")
     batch_requests, request_error = (action == "batch" and batch.expand or batch.expand_resume)(request)
     if not batch_requests then
