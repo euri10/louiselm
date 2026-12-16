@@ -1029,7 +1029,7 @@ fn pair(paths: &Paths, svg_path: Option<&Path>) -> Result<(), CliError> {
         )
     })?;
     let registry = PairingRegistry::open(paths.pairing())?;
-    let identity = select_receiver_identity(paths, &registry, true)?;
+    let (identity, _) = select_receiver_identity(paths, &registry)?;
     let offer = registry.issue(
         receiver_url,
         identity.public_key_sha256(),
@@ -1053,15 +1053,6 @@ fn pair(paths: &Paths, svg_path: Option<&Path>) -> Result<(), CliError> {
     Ok(())
 }
 
-fn receiver_identity(paths: &Paths) -> Result<TlsIdentity, CliError> {
-    let root = paths.state.join("louiselm/capture");
-    let committed = managed_registration::query(&root)?;
-    Ok(managed_registration::select_identity(
-        &paths.tls(),
-        committed.as_deref(),
-    )?)
-}
-
 fn fresh_receiver_identity(paths: &Paths) -> Result<bool, std::io::Error> {
     Ok(!paths.tls().join("receiver-key.pem").try_exists()?
         && !paths.tls().join("receiver-cert.pem").try_exists()?)
@@ -1070,15 +1061,7 @@ fn fresh_receiver_identity(paths: &Paths) -> Result<bool, std::io::Error> {
 fn select_receiver_identity(
     paths: &Paths,
     pairing: &PairingRegistry,
-    managed: bool,
-) -> Result<TlsIdentity, CliError> {
-    let select = || {
-        if managed {
-            receiver_identity(paths)
-        } else {
-            Ok(TlsIdentity::load_or_create(paths.tls())?)
-        }
-    };
+) -> Result<(TlsIdentity, bool), CliError> {
     pairing.with_personal_receiver(|unbound| {
         let fresh = fresh_receiver_identity(paths)?;
         if fresh {
@@ -1091,9 +1074,11 @@ fn select_receiver_identity(
                 ));
             }
         }
-        let identity = select()?;
-        let created = fresh.then(|| identity.public_key_sha256().to_owned());
-        Ok((identity, created))
+        let registration = managed_registration::query(&paths.state.join("louiselm/capture"))?;
+        let identity = managed_registration::select_identity(&paths.tls(), &registration)?;
+        let personal = registration == managed_registration::Registration::Absent;
+        let created = (fresh && personal).then(|| identity.public_key_sha256().to_owned());
+        Ok(((identity, personal), created))
     })
 }
 

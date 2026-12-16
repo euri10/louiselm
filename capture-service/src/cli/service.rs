@@ -165,23 +165,16 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
         let Some(pairing) = &pairing else {
             return Err(CliError::Invalid("receiver storage is unavailable".into()));
         };
-        let (identity, identity_available) = if features.phone_control {
-            match super::select_receiver_identity(&paths, pairing, true) {
-                Ok(identity) => (identity, true),
-                Err(error) => {
-                    eprintln!(
-                        "phone-control registration unavailable; starting without registrar: {error}"
-                    );
-                    (TlsIdentity::load_existing(&paths.tls())?, false)
-                }
+        let (identity, personal) = match super::select_receiver_identity(&paths, pairing) {
+            Ok(selected) => selected,
+            Err(error) => {
+                eprintln!(
+                    "phone-control registration unavailable; starting without registrar: {error}"
+                );
+                (TlsIdentity::load_existing(&paths.tls())?, false)
             }
-        } else {
-            (
-                super::select_receiver_identity(&paths, pairing, false)?,
-                false,
-            )
         };
-        let allow_registration = if features.phone_control && identity_available {
+        let allow_registration = if features.phone_control && personal {
             let Some(capture) = paths.tls().parent().map(std::path::Path::to_owned) else {
                 return Err(CliError::Invalid("receiver storage is unavailable".into()));
             };

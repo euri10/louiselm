@@ -7,12 +7,15 @@ This does not establish first origin, native registrar authority, or Send.
 import argparse
 import array
 from concurrent.futures import ThreadPoolExecutor
+import http.client
 import json
 import os
 from pathlib import Path
 import pwd
+import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -65,17 +68,17 @@ def journal_cursor():
     return json.loads(journal.splitlines()[-1])["__CURSOR"]
 
 
-def assert_origin_refusal(cursor):
+def assert_refusal(cursor, reason="origin_unavailable"):
     deadline = time.monotonic() + 5
     while True:
         journal = run("journalctl", "--no-pager", "-b", "0", "-o", "json",
                       "--after-cursor", cursor).stdout
         entries = (json.loads(line) for line in journal.splitlines())
         if any(entry.get("_SYSTEMD_UNIT", "").startswith("louiselm-phone-registration@")
-               and entry.get("MESSAGE") == "managed phone registration: origin_unavailable"
+               and entry.get("MESSAGE") == f"managed phone registration: {reason}"
                for entry in entries):
             return
-        assert time.monotonic() < deadline, "writer did not reach the independent-origin refusal"
+        assert time.monotonic() < deadline, f"writer did not report {reason}"
         time.sleep(0.1)
 
 
@@ -137,6 +140,79 @@ def setup(capture, writer, installer):
     print("first setup and repeat: private candidate and exact catalog retained")
 
 
+def check_health(root):
+    context = ssl.create_default_context(cafile=str(root / "tls/receiver-cert.pem"))
+    # The disposable private address is not a DNS name in the pinned certificate.
+    context.check_hostname = False
+    deadline = time.monotonic() + 10
+    while True:
+        client = http.client.HTTPSConnection("10.254.0.1", 7391, timeout=3, context=context)
+        try:
+            client.request("GET", "/v1/health")
+            response = client.getresponse()
+            assert response.status == 200
+            health = json.loads(response.read())
+            assert health["status"] == "ok"
+            assert health["receiver_identity_sha256"] != json.loads(CATALOG.read_bytes())["receiver"]
+            return health["receiver_identity_sha256"]
+        except ConnectionRefusedError:
+            assert time.monotonic() < deadline, "receiver did not start"
+            time.sleep(0.1)
+        finally:
+            client.close()
+
+
+def consumers(root):
+    account = pwd.getpwnam("vm")
+    user = ("runuser", "-u", "vm", "--", "env", f"XDG_RUNTIME_DIR=/run/user/{account.pw_uid}")
+    command = ("env", f"LOUISELM_CAPTURE_STATE_DIR={BASE / 'state-alias'}",
+               f"LOUISELM_CAPTURE_DATA_DIR={BASE / 'data'}",
+               f"LOUISELM_CAPTURE_CONFIG_DIR={BASE / 'config'}",
+               "LOUISELM_RECEIVER_ENABLED=true", "LOUISELM_PHONE_CONTROL_ENABLED=true",
+               str(BASE / "louiselm-capture"), "serve")
+    key = (root / "tls/receiver-key.pem").read_bytes()
+    run("ip", "addr", "add", "10.254.0.1/32", "dev", "lo")
+    try:
+        cursor = journal_cursor()
+        manual = ("setpriv", "--reuid=vm", "--regid=vm", "--init-groups", "env", "HOME=/home/vm")
+        with subprocess.Popen((*manual, *command), stdin=subprocess.DEVNULL) as process:
+            try:
+                identity = check_health(root)
+                assert_refusal(cursor)
+            finally:
+                process.terminate()
+                process.wait(timeout=10)
+        for manager in ("user", "system"):
+            name = f"registration-fixture-{manager}.service"
+            prefix = user if manager == "user" else ()
+            options = ("--user",) if manager == "user" else ("--uid=vm", "--property=PrivateTmp=yes")
+            control = (*prefix, "systemctl", "--" + manager)
+            cursor = journal_cursor()
+            run(*prefix, "systemd-run", *options, "--collect", "--unit", name, *command)
+            try:
+                assert check_health(root) == identity
+                assert_refusal(cursor)
+                cursor = journal_cursor()
+                run(*control, "restart", name)
+                assert_refusal(cursor)
+                assert check_health(root) == identity
+            finally:
+                run(*control, "stop", name)
+    finally:
+        run("ip", "addr", "del", "10.254.0.1/32", "dev", "lo")
+    fingerprint = BASE / "capture-fingerprint"
+    if fingerprint.exists():
+        assert fingerprint.read_text() == identity
+    else:
+        fingerprint.write_text(identity)
+    assert (root / "tls/receiver-key.pem").read_bytes() == key
+    assert json.loads((root / "pairing/pairing.json").read_bytes())["personal_send"]["phase"] == "unbound"
+    assert not (root / "tls/phone-admission-barrier.json").exists()
+    assert not (root / "phone-control/action-evidence").exists()
+    assert not (root.parent / "workflow/phone-action-owner").exists()
+    print("manual, user and system receivers: same capture identity, no write registration")
+
+
 def verify(after_reboot):
     if after_reboot:
         previous = (BASE / "initial-boot-id").read_text().strip()
@@ -148,18 +224,59 @@ def verify(after_reboot):
     # These are ordinary request/response checks, not first-origin evidence.
     cursor = journal_cursor()
     assert request(root) == {"v": 1, "result": "unavailable"}
-    assert_origin_refusal(cursor)
+    assert_refusal(cursor)
+    # Same filesystem, owner and mode, but not the stage reopened by the boot service.
+    alternate = BASE / "alternate-stage"
+    alternate.mkdir(mode=0o700, exist_ok=True)
+    stage = SOCKET.parent / "capture-stage"
+    run("mount", "--bind", str(alternate), str(stage))
+    try:
+        cursor = journal_cursor()
+        assert request(root) == {"v": 1, "result": "unavailable"}
+        assert_refusal(cursor, "context_unavailable")
+    finally:
+        run("umount", str(stage))
+    prepared = PRIVATE / "candidate.prepared"
+    saved = PRIVATE / "candidate.hidden"
+    assert not saved.exists()
+    prepared.rename(saved)
+    try:
+        cursor = journal_cursor()
+        assert request(root) == {"v": 1, "result": "unavailable"}
+        assert_refusal(cursor, "candidate_unavailable")
+        assert not prepared.exists()
+    finally:
+        saved.rename(prepared)
+    cursor = journal_cursor()
     assert request(alias) == {"v": 1, "result": "unavailable"}
+    assert_refusal(cursor)
     assert request(other) == {"v": 1, "result": "root_mismatch"}
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(request, (root, alias)))
     assert results == [{"v": 1, "result": "unavailable"}] * 2
     run("systemctl", "restart", UNIT)
     assert request(root) == {"v": 1, "result": "unavailable"}
-    svg = BASE / "state/pairing.svg"
-    if not svg.exists():
+
+    def pair(index):
+        svg = BASE / f"state/pair-{index}-{secrets.token_hex(8)}.svg"
         operator("pair", "--svg", str(svg))
-    assert svg.is_file()
+        assert svg.is_file()
+
+    cursor = journal_cursor()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(pair, range(2)))
+    assert_refusal(cursor)
+    catalog = CATALOG.read_bytes()
+    candidate = prepared.read_bytes()
+    repeat = run(sys.executable, "-I", "/usr/local/lib/louiselm-phone-host/phone-host.py",
+                 "install-first", str(alias), "--operator", "vm",
+                 "--capture-binary", str(BASE / "louiselm-capture"),
+                 "--writer-binary", str(BASE / "phone-writer"), check=False)
+    assert repeat.returncode == 1 and "existing receiver requires recovery" in repeat.stderr
+    consumers(root)
+    assert CATALOG.read_bytes() == catalog and prepared.read_bytes() == candidate
+    assert not (PRIVATE / "stores.committed").exists()
+    assert not (PRIVATE / "barrier.prepared").exists()
     operator("status")
     assert request(root) == {"v": 1, "result": "unavailable"}
     print("manual pair and R requests: capture works; protected registration unavailable")
@@ -169,9 +286,11 @@ def without_service():
     run("systemctl", "stop", UNIT)
     try:
         operator("status")
-        svg = BASE / "state/pairing-without-writer.svg"
+        svg = BASE / f"state/pair-without-writer-{secrets.token_hex(8)}.svg"
         operator("pair", "--svg", str(svg))
         assert svg.is_file()
+        pairing = BASE / "state/louiselm/capture/pairing/pairing.json"
+        assert json.loads(pairing.read_bytes())["personal_send"]["phase"] == "unbound"
     finally:
         run("systemctl", "start", UNIT)
     print("absent writer: ordinary capture and pair remain usable")

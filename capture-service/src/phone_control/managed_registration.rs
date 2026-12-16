@@ -112,7 +112,17 @@ struct RegisteredCatalog {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HeldDirectories {
+    root: (u64, u64),
+    parent: (u64, u64),
+    capture_stage: (u64, u64),
+    parent_stage: (u64, u64),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HostReference {
+    directories: HeldDirectories,
     version: u8,
     boot_id: String,
     net_device: u64,
@@ -240,7 +250,7 @@ fn manager_context(files: &ManagerFiles) -> io::Result<(PrivateSetup, String, St
     )?)
     .take(128)
     .read_to_string(&mut boot)?;
-    if reference.version != 1
+    if reference.version != 2
         || reference.catalog_sha256 != lower_hex(&Sha256::digest(catalog_bytes))
         || reference.boot_id != boot.trim()
         || !proc.is_dir()
@@ -250,6 +260,15 @@ fn manager_context(files: &ManagerFiles) -> io::Result<(PrivateSetup, String, St
     {
         return Err(io::Error::other("host reference unavailable"));
     }
+    verify_directories(files, &reference.directories)?;
+    Ok((
+        setup,
+        catalog.receiver,
+        lower_hex(&Sha256::digest(setup_bytes)),
+    ))
+}
+
+fn verify_directories(files: &ManagerFiles, held: &HeldDirectories) -> io::Result<()> {
     let root = files.root.metadata()?;
     let parent = files.parent.metadata()?;
     let capture_stage = files.capture_stage.metadata()?;
@@ -260,7 +279,13 @@ fn manager_context(files: &ManagerFiles) -> io::Result<(PrivateSetup, String, St
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    if !root.is_dir()
+    // The boot publisher pins these exact objects after opening the catalog
+    // handles. Device/inode equality is meaningful only during that pin.
+    if held.root != (root.dev(), root.ino())
+        || held.parent != (parent.dev(), parent.ino())
+        || held.capture_stage != (capture_stage.dev(), capture_stage.ino())
+        || held.parent_stage != (parent_stage.dev(), parent_stage.ino())
+        || !root.is_dir()
         || !parent.is_dir()
         || !same_object(&files.root, &child)?
         || !capture_stage.is_dir()
@@ -274,11 +299,7 @@ fn manager_context(files: &ManagerFiles) -> io::Result<(PrivateSetup, String, St
     {
         return Err(io::Error::other("registered directories unavailable"));
     }
-    Ok((
-        setup,
-        catalog.receiver,
-        lower_hex(&Sha256::digest(setup_bytes)),
-    ))
+    Ok(())
 }
 
 fn verified_first_origin(_files: &ManagerFiles) -> io::Result<()> {
@@ -316,15 +337,12 @@ fn register_first(files: &ManagerFiles) -> Result<String, RegistrationFailure> {
     let registrar = startup
         .registrar()
         .map_err(|_| RegistrationFailure::Exclusion)?;
-    verified_first_origin(files).map_err(|_| RegistrationFailure::Origin)?;
-    // A missing prepared record is not permission to generate a replacement.
-    private_read(&files.private, "candidate.prepared", 0)
-        .map_err(|_| RegistrationFailure::Candidate)?;
     let candidate =
-        prepare_candidate(&files.private, &binding).map_err(|_| RegistrationFailure::Candidate)?;
+        existing_candidate(&files.private, &binding).map_err(|_| RegistrationFailure::Candidate)?;
     if candidate.receiver != receiver {
         return Err(RegistrationFailure::Candidate);
     }
+    verified_first_origin(files).map_err(|_| RegistrationFailure::Origin)?;
     let generation = super::authority::random_hex(16).map_err(|_| RegistrationFailure::Commit)?;
     let input = FirstStoreInput {
         parent: &files.parent,
@@ -516,6 +534,25 @@ fn publish_candidate_file(
     Ok(())
 }
 
+fn existing_candidate(private: &File, binding: &str) -> io::Result<CandidateReceipt> {
+    let owner = private.metadata()?.uid();
+    let prepared = private_read(private, "candidate.prepared", owner)?;
+    read_candidate(private, binding, &prepared)
+}
+
+fn read_candidate(private: &File, binding: &str, bytes: &[u8]) -> io::Result<CandidateReceipt> {
+    let owner = private.metadata()?.uid();
+    let receipt: CandidateReceipt = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+    if receipt.v != 1
+        || receipt.binding != binding
+        || private_read(private, "candidate.intent", owner)? != format!("v1:{binding}\n").as_bytes()
+    {
+        return Err(io::Error::other("private candidate binding changed"));
+    }
+    validate_candidate(private, &receipt, owner)?;
+    Ok(receipt)
+}
+
 fn prepare_candidate(private: &File, binding: &str) -> io::Result<CandidateReceipt> {
     super::fixed::<32>(binding).map_err(|_| io::Error::other("candidate binding is invalid"))?;
     let metadata = private.metadata()?;
@@ -525,18 +562,7 @@ fn prepare_candidate(private: &File, binding: &str) -> io::Result<CandidateRecei
     let owner = metadata.uid();
     let intent = format!("v1:{binding}\n");
     match private_read(private, "candidate.prepared", owner) {
-        Ok(bytes) => {
-            let receipt: CandidateReceipt =
-                serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-            if receipt.v != 1
-                || receipt.binding != binding
-                || private_read(private, "candidate.intent", owner)? != intent.as_bytes()
-            {
-                return Err(io::Error::other("private candidate binding changed"));
-            }
-            validate_candidate(private, &receipt, owner)?;
-            Ok(receipt)
-        }
+        Ok(bytes) => read_candidate(private, binding, &bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let path = PathBuf::from(format!("/proc/self/fd/{}/candidate", private.as_raw_fd()));
             match std::fs::symlink_metadata(&path) {
@@ -632,7 +658,7 @@ fn perform_first_registration(
     candidate: &CandidateReceipt,
 ) -> io::Result<()> {
     if input.receiver != candidate.receiver
-        || prepare_candidate(input.private_state, &candidate.binding)? != *candidate
+        || existing_candidate(input.private_state, &candidate.binding)? != *candidate
     {
         return Err(io::Error::other("private candidate changed"));
     }
@@ -898,6 +924,19 @@ mod tests {
             _startup: &startup,
             _registrar: &registrar,
         };
+        // Loss after request validation cannot re-enter installer key creation.
+        let empty_path = fixture.path().join("lost-state");
+        std::fs::create_dir(&empty_path).unwrap();
+        std::fs::set_permissions(&empty_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let empty = File::open(&empty_path).unwrap();
+        let lost = FirstStoreInput {
+            private_state: &empty,
+            ..input
+        };
+        let error = perform_first_registration(&lost, &candidate).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(std::fs::read_dir(empty_path).unwrap().next().is_none());
+        assert!(!capture_path.join("tls").exists());
         perform_first_registration(&input, &candidate).unwrap();
         assert!(private_path.join("barrier.prepared").is_file());
         assert!(private_path.join("stores.committed").is_file());

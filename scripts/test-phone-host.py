@@ -77,8 +77,13 @@ class PhoneHostTest(unittest.TestCase):
         HOST.install(self.paths, root, receiver, 1001, 1001, "/opt/louiselm/bin/capture")
 
     def install_managed(self, root, receiver):
-        HOST.install(self.paths, root, receiver, 1001, 1001, "/opt/louiselm/bin/capture",
-                     pin_owner_parent=True, writer_binary=self.writer)
+        def prepare(argv, **kwargs):
+            for name in ("candidate.intent", "candidate.prepared"):
+                (self.base / HOST.PRIVATE_STATE / name).touch(mode=0o600)
+            return subprocess.CompletedProcess(argv, 0, stdout=HOST.encode({"v": 1, "receiver": receiver}))
+
+        with mock.patch.object(HOST.subprocess, "run", side_effect=prepare):
+            HOST.install_first(self.paths, root, 1001, 1001, "/opt/louiselm/bin/capture", self.writer)
 
     def test_missing_records_do_not_create_anything(self):
         self.assertEqual(HOST.inspect(self.paths, self.root, self.receiver), "catalog_missing")
@@ -374,6 +379,14 @@ class PhoneHostTest(unittest.TestCase):
         self.install_managed(self.root, self.receiver)
         self.assertEqual((self.base / HOST.CATALOG).read_bytes(), original)
         HOST.refresh(self.paths, require_pid_one=False)
+        ref = json.loads((self.base / HOST.REFERENCE).read_bytes())
+        stage = self.base / HOST.STAGE_NAME
+        self.assertEqual(ref["directories"], {
+            name: [path.stat().st_dev, path.stat().st_ino]
+            for name, path in (("root", self.root), ("parent", self.root.parent),
+                               ("capture_stage", stage), ("parent_stage", stage))
+        })
+        self.assertEqual(HOST.inspect(self.paths, self.alias, self.receiver), "scope_unverified")
         self.assertEqual(self.attach.call_count, 4)
         self.assertEqual(self.attach.call_args_list[1].args[2], HOST.HELD_OWNER_PARENT)
         self.assertEqual(self.attach.call_args_list[2].args[2], HOST.HELD_CAPTURE_STAGE)
@@ -453,8 +466,27 @@ class PhoneHostTest(unittest.TestCase):
                                                 "/opt/louiselm/bin/capture", self.writer), self.receiver)
             self.assertEqual(HOST.install_first(self.paths, self.alias, 1001, 1001,
                                                 "/opt/louiselm/bin/capture", self.writer), self.receiver)
+            tls = self.root / "tls"
+            tls.mkdir()
+            (tls / "receiver-key.pem").write_bytes(b"capture-only")
+            with self.assertRaisesRegex(ValueError, "existing receiver requires recovery"):
+                HOST.install_first(self.paths, self.alias, 1001, 1001,
+                                   "/opt/louiselm/bin/capture", self.writer)
+            self.assertEqual((tls / "receiver-key.pem").read_bytes(), b"capture-only")
         self.assertEqual(len(calls), 2)
         self.assertEqual(json.loads((self.base / HOST.CATALOG).read_bytes())["receiver"], self.receiver)
+
+    def test_changed_root_during_candidate_preparation_never_becomes_the_catalog(self):
+        def prepare(argv, **kwargs):
+            self.root.rename(self.base / "original")
+            self.root.mkdir()
+            return subprocess.CompletedProcess(argv, 0, stdout=HOST.encode({"v": 1, "receiver": self.receiver}))
+
+        with mock.patch.object(HOST.subprocess, "run", side_effect=prepare):
+            with self.assertRaisesRegex(ValueError, "requires recovery"):
+                HOST.install_first(self.paths, self.root, 1001, 1001, "/opt/louiselm/bin/capture", self.writer)
+        self.assertFalse((self.base / HOST.CATALOG).exists())
+        self.assertTrue((self.base / HOST.PRIVATE_STATE / "setup.json").is_file())
 
     def test_missing_catalog_never_reuses_a_prepared_candidate_as_fresh_setup(self):
         def prepare(argv, **kwargs):
@@ -493,6 +525,19 @@ class PhoneHostTest(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual((tls / "receiver-key.pem").read_text(encoding="utf-8"), "prior key")
         self.assertFalse((self.base / HOST.CATALOG).exists())
+
+    def test_first_install_refuses_partial_receiver_evidence_without_tls(self):
+        for relative in ("tls/phone-admission-cutoff.json", "tls/phone-action-owner.json.lock",
+                         "pairing/pairing.json", "phone-control/grants.json"):
+            with self.subTest(relative=relative):
+                evidence = self.root / relative
+                evidence.parent.mkdir(exist_ok=True)
+                evidence.write_bytes(b"prior")
+                with self.assertRaisesRegex(ValueError, "existing receiver requires recovery"):
+                    self.install_managed(self.root, self.receiver)
+                self.assertEqual(evidence.read_bytes(), b"prior")
+                self.assertFalse((self.base / HOST.CATALOG).exists())
+                evidence.unlink()
 
     def test_first_install_cli_activates_the_installed_registration_socket(self):
         calls = []
@@ -559,8 +604,8 @@ class PhoneHostTest(unittest.TestCase):
 
     def test_managed_install_refuses_an_unrepresentable_operator_before_publication(self):
         with self.assertRaisesRegex(ValueError, "operator"):
-            HOST.install(self.paths, self.root, self.receiver, 4294967295, 1001,
-                         "/opt/louiselm/bin/capture", pin_owner_parent=True, writer_binary=self.writer)
+            HOST.install_first(self.paths, self.root, 4294967295, 1001,
+                               "/opt/louiselm/bin/capture", self.writer)
         self.assertFalse((self.base / HOST.CATALOG).exists())
 
     def test_managed_refresh_does_not_mount_when_parent_cannot_be_reopened(self):

@@ -186,6 +186,10 @@ fn pair_and_serve_consume_registration_without_granting_authority() {
     );
     assert!(svg.is_file());
     assert!(fresh_capture.join("tls/receiver-key.pem").is_file());
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(fresh_capture.join("pairing/pairing.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["personal_send"]["phase"], "unbound");
 
     // A bad committed identity must preserve unrelated read attachment without
     // replacing the existing key or making the receiver a registrar.

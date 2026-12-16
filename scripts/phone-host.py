@@ -615,6 +615,7 @@ def registration_value(paths, root, uid, gid, managed, prior=None):
                                 dir_fd=fd)
             try:
                 validate_capture_parent(fd, parent_fd)
+                refuse_known_receiver(fd, parent_fd)
                 parent = directory_record(parent_fd)
                 capture_stage_fd = (open_registered_stage(paths, "capture_stage", prior)
                                     if prior is not None else open_filesystem_stage(paths, fd))
@@ -646,36 +647,32 @@ def registration_value(paths, root, uid, gid, managed, prior=None):
         os.close(fd)
 
 
-def refuse_known_receiver(root):
+def refuse_known_receiver(capture, parent):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    capture = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        parent = os.open("..", flags, dir_fd=capture)
+    for directory, name, entries in (
+            (capture, "tls", ("receiver-key.pem", "receiver-cert.pem", "phone-admission-barrier.json",
+                              "phone-admission-barrier.lock", "phone-admission-registrar.lock",
+                              "phone-admission-cutoff.json", "phone-action-owner.json",
+                              "phone-action-owner.json.lock", "phone-action-evidence.json",
+                              "phone-action-evidence.json.lock")),
+            (capture, "pairing", ("pairing.json", "pairing.lock")),
+            (capture, "phone-control", ("grants.json", "action-evidence", "action-evidence.lock")),
+            (parent, "workflow", ("phone-action-owner", "phone-action-owner.lock"))):
         try:
-            for directory, name, entries in (
-                    (capture, "tls", ("receiver-key.pem", "receiver-cert.pem", "phone-admission-barrier.json",
-                                      "phone-action-owner.json", "phone-action-evidence.json")),
-                    (capture, "phone-control", ("action-evidence", "action-evidence.lock")),
-                    (parent, "workflow", ("phone-action-owner", "phone-action-owner.lock"))):
+            child = os.open(name, flags, dir_fd=directory)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise ValueError("existing receiver requires recovery") from error
+        try:
+            for entry in entries:
                 try:
-                    child = os.open(name, flags, dir_fd=directory)
+                    os.stat(entry, dir_fd=child, follow_symlinks=False)
                 except FileNotFoundError:
                     continue
-                except OSError as error:
-                    raise ValueError("existing receiver requires recovery") from error
-                try:
-                    for entry in entries:
-                        try:
-                            os.stat(entry, dir_fd=child, follow_symlinks=False)
-                        except FileNotFoundError:
-                            continue
-                        raise ValueError("existing receiver requires recovery")
-                finally:
-                    os.close(child)
+                raise ValueError("existing receiver requires recovery")
         finally:
-            os.close(parent)
-    finally:
-        os.close(capture)
+            os.close(child)
 
 
 def install_first(paths, root, uid, gid, binary, writer_binary):
@@ -693,8 +690,6 @@ def install_first(paths, root, uid, gid, binary, writer_binary):
     except (OSError, ValueError, TypeError, UnicodeError) as error:
         raise ValueError("existing installation requires recovery") from error
     safe_executable(binary, uid, gid)
-    if prior is None:
-        refuse_known_receiver(root)
     setup = encode(registration_value(paths, root, uid, gid, True, prior))
     if prior is not None:
         current = catalog(prior)
@@ -726,22 +721,23 @@ def install_first(paths, root, uid, gid, binary, writer_binary):
         if output["v"] != 1 or not HEX.fullmatch(output["receiver"]):
             raise ValueError("managed writer returned an invalid candidate")
         install(paths, root, output["receiver"], uid, gid, binary,
-                pin_owner_parent=True, writer_binary=writer_binary)
+                prepared_setup=setup, writer_binary=writer_binary)
         return output["receiver"]
     finally:
         os.close(private)
 
 
-def install(paths, root, receiver, uid, gid, binary, *, pin_owner_parent=False, writer_binary=None):
+def install(paths, root, receiver, uid, gid, binary, *, prepared_setup=None, writer_binary=None):
     if not HEX.fullmatch(receiver):
         raise ValueError("receiver must be a lowercase SHA-256 fingerprint")
     if (type(uid) is not int or type(gid) is not int or not 0 < uid < 4294967295
             or not 0 < gid < 4294967295):
         raise ValueError("operator must be unprivileged")
-    if pin_owner_parent != (writer_binary is not None):
+    managed = prepared_setup is not None
+    if managed != (writer_binary is not None):
         raise ValueError("managed installation requires the fixed writer")
     prior = None
-    if pin_owner_parent:
+    if managed:
         try:
             prior = read(paths, CATALOG)
             if catalog(prior)["version"] != 3:
@@ -770,7 +766,7 @@ def install(paths, root, receiver, uid, gid, binary, *, pin_owner_parent=False, 
         units[name] = content
     if set(units) != set(QUERY_UNITS):
         raise ValueError("query unit templates are missing")
-    if pin_owner_parent:
+    if managed:
         writer_templates = registration_templates()
         if set(writer_templates) != set(REGISTRATION_UNITS):
             raise ValueError("registration unit templates are missing")
@@ -784,7 +780,9 @@ def install(paths, root, receiver, uid, gid, binary, *, pin_owner_parent=False, 
             if re.search(rb"@[A-Z_]+@", content):
                 raise ValueError("unknown registration unit placeholder")
             units[name] = content
-    value = registration_value(paths, root, uid, gid, pin_owner_parent, prior)
+    value = registration_value(paths, root, uid, gid, managed, prior)
+    if managed and encode(value) != prepared_setup:
+        raise ValueError("prepared installation differs and requires recovery")
     value["receiver"] = receiver
     record = encode(value)
     if prior is not None and prior != record:
@@ -796,7 +794,7 @@ def install(paths, root, receiver, uid, gid, binary, *, pin_owner_parent=False, 
     for name in QUERY_UNITS:
         publish(paths, PROGRAM.parent / (name + ".in"), templates[name], 0o444)
         publish(paths, UNIT.parent / name, units[name], 0o444)
-    if pin_owner_parent:
+    if managed:
         private = open_private_state(paths)
         os.close(private)
         install_writer(paths, writer_binary)
@@ -815,6 +813,7 @@ def refresh(paths, require_pid_one=True):
     boot, device, inode = current(require_pid_one)
     root_fd = open_registered_root(paths, raw)
     opened = [root_fd]
+    directories = {"root": root_fd}
     try:
         if value["version"] == 3:
             parent_fd = open_registered_parent(paths, raw)
@@ -832,10 +831,16 @@ def refresh(paths, require_pid_one=True):
             attach_root(paths, parent_fd, HELD_OWNER_PARENT)
             attach_root(paths, capture_stage, HELD_CAPTURE_STAGE)
             attach_root(paths, parent_stage, HELD_PARENT_STAGE)
+            directories.update(parent=parent_fd, capture_stage=capture_stage, parent_stage=parent_stage)
+        # Bind this boot's handoff while the mounts pin the reopened objects.
+        held = {}
+        for role, fd in directories.items():
+            info = os.fstat(fd)
+            held[role] = [info.st_dev, info.st_ino]
     finally:
         for fd in reversed(opened):
             os.close(fd)
-    record = {"version": 1, "boot_id": boot, "net_device": device, "net_inode": inode,
+    record = {"version": 2, "directories": held, "boot_id": boot, "net_device": device, "net_inode": inode,
               "catalog_sha256": hashlib.sha256(raw).hexdigest()}
     publish(paths, REFERENCE, encode(record))
 
@@ -859,9 +864,16 @@ def inspect(paths, root, receiver):
     except (OSError, ValueError):
         return "reference_invalid"
     try:
-        ref = decode(ref_raw, {"version": int, "boot_id": str, "net_device": int,
+        ref = decode(ref_raw, {"version": int, "directories": dict, "boot_id": str, "net_device": int,
                                "net_inode": int, "catalog_sha256": str})
-        if (ref["version"] != 1 or not BOOT.fullmatch(ref["boot_id"])
+        roles = {"root"}
+        if selected["version"] == 3:
+            roles.update(("parent", "capture_stage", "parent_stage"))
+        if (set(ref["directories"]) != roles
+                or any(type(pair) is not list or len(pair) != 2
+                       or any(type(n) is not int or n <= 0 for n in pair)
+                       for pair in ref["directories"].values())
+                or ref["version"] != 2 or not BOOT.fullmatch(ref["boot_id"])
                 or ref["net_device"] < 0 or ref["net_inode"] <= 0
                 or not HEX.fullmatch(ref["catalog_sha256"])
                 or ref["catalog_sha256"] != hashlib.sha256(raw).hexdigest()):
@@ -880,7 +892,9 @@ def inspect(paths, root, receiver):
     try:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
-            if (os.fstat(root_fd).st_dev != uuid_device(selected["filesystem_uuid"])
+            info = os.fstat(root_fd)
+            if ([info.st_dev, info.st_ino] != ref["directories"]["root"]
+                    or info.st_dev != uuid_device(selected["filesystem_uuid"])
                     or file_handle(root_fd) != (selected["handle_type"], selected["handle"])):
                 return "root_mismatch"
         finally:

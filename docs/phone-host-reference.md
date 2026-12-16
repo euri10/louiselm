@@ -59,8 +59,10 @@ under a root-owned, non-writable ext4 host mount and remains mode 0700. A
 filesystem without such a verified mount is unavailable for this setup. The
 candidate TLS key and certificate are generated under separately protected
 mode-0700 host state, and repeat setup accepts only the exact retained binding
-and candidate. A known existing receiver or conflicting catalog follows
-explicit recovery; this command does not adopt or replace it. An interrupted
+and candidate. Setup checks the opened capture directory and parent for an
+existing receiver on every invocation, including after candidate preparation.
+The final directory bindings must match the private setup before catalog
+publication. A known receiver or conflicting catalog requires recovery. An interrupted
 candidate whose exact state cannot be verified remains unavailable.
 
 This first-install path prepares a real private candidate and installs the
@@ -107,11 +109,29 @@ remain the registered object; aliases of that same object work, while a moved
 or reparented root requires the separately authorized changed-root recovery.
 The on-demand registration unit receives these directories, the private
 authority directory, catalog, reference, host procfs and host network namespace
-as manager-opened descriptors. Its socket accepts one `R` byte with exactly one
+as manager-opened descriptors. The version 2 boot reference records the device
+and inode of each reopened directory while the bind mounts pin those objects.
+The writer checks all four roles against that reference and verifies the
+prepared candidate against private setup and the catalog under startup and
+registrar exclusion. It never generates a missing candidate during a request.
+These comparisons depend on the trusted boot publisher and continuous pins.
+They cannot independently authenticate a manager or establish earlier history.
+
+The registration socket accepts one `R` byte with exactly one
 opened capture-root descriptor. The closed v1 response is `committed` with the
 public fingerprint, `unavailable`, or `root_mismatch`; it is a description of
 the fixed operation, never a transferable permit. The current implementation
 cannot produce `committed` until independent first-origin proof is available.
+
+Both `pair` and receiver `serve` send the opened root before selecting TLS.
+A committed reply requires the existing matching key. Refusal or a different
+root permits ordinary capture without enrolling the key for personal Send.
+A stopped socket with the private authority directory still present also
+keeps personal startup disabled. A malformed or mismatched reply prevents a
+new pairing offer. A receiver with a usable existing key can still serve
+capture and independently authorized reads without a write registrar.
+On an ordinary personal desktop without managed setup, the separate personal
+startup and enrollment rules still apply.
 
 `phone-host.py check ROOT RECEIVER_SHA256` is an unprivileged diagnostic. It
 always returns JSON `status: "unavailable"` and exit status 2, including for a
@@ -157,7 +177,7 @@ user-service operation, or recover old action evidence. Root ownership and a
 matching boot or network-namespace number do not fill those gaps. A known
 restore and any established or ambiguous receiver remain unavailable until the
 existing recovery contract is satisfied. A reboot does not prove native
-no-effect, and the provisioner does not create or publish a receiver key.
+no-effect, and a private candidate stays unpublished.
 
 Run `python3 scripts/test-phone-host.py` for the unprivileged fixture suite.
 The actual provisioning, manager handoff and reboot must also be exercised in a
