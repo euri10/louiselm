@@ -2831,7 +2831,7 @@ mod tests {
         let authority = Authority::open(&temporary.path().join("grants"), &receiver).unwrap();
         let grant = approved(&authority, temporary.path(), now);
         let lease = unlocked(&authority, &grant, now);
-        let store = ActionEvidenceStore::open(temporary.path().join("history")).unwrap();
+        let store = ActionEvidenceStore::create_fixture(temporary.path().join("history")).unwrap();
         let original = ActionIdentity {
             operation_id: "11".repeat(16),
             receiver_identity: receiver,
@@ -2871,7 +2871,7 @@ mod tests {
         let (authority, ticks) = clocked_authority(temporary.path());
         let grant = approved(&authority, temporary.path(), now);
         let lease = unlocked(&authority, &grant, now);
-        let store = ActionEvidenceStore::open(temporary.path().join("history")).unwrap();
+        let store = ActionEvidenceStore::create_fixture(temporary.path().join("history")).unwrap();
         let original = ActionIdentity {
             operation_id: "11".repeat(16),
             receiver_identity: "01".repeat(32),

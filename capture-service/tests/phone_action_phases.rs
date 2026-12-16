@@ -137,14 +137,7 @@ fn native_owner_inspection_returns_every_durable_phase() {
     let receiver = louiselm_capture::TlsIdentity::load_or_create(&tls).unwrap();
     let mut request = identity(root.path());
     request.receiver_identity = receiver.public_key_sha256().to_owned();
-    phone_evidence::initialize(
-        &root.path().join("louiselm/workflow/phone-action-owner"),
-        &tls.join("phone-action-owner.json"),
-        &request.receiver_identity,
-        louiselm_capture::ActionEvidenceKind::Owner,
-    );
-    phone_evidence::initialize_barrier(&tls, &request.receiver_identity);
-    phone_evidence::bind_barrier_to_owner(&tls);
+    phone_evidence::initialize_personal(root.path(), &request.receiver_identity);
     let inspect = serde_json::json!({"v":1,"type":"inspect_phases","identity":request});
     assert_eq!(owner(root.path(), &inspect)["code"], "unavailable");
     assert_eq!(

@@ -155,6 +155,37 @@ fn bind_barrier(tls: &Path, guard_name: &str) {
     fs::write(guard, serde_json::to_vec(&record).unwrap()).unwrap();
 }
 
+#[allow(
+    dead_code,
+    reason = "only owner helper tests require personal startup state"
+)]
+pub fn initialize_personal(root: &Path, receiver: &str) {
+    let capture = root.join("louiselm/capture");
+    let tls = capture.join("tls");
+    initialize(
+        &root.join("louiselm/workflow/phone-action-owner"),
+        &tls.join("phone-action-owner.json"),
+        receiver,
+        ActionEvidenceKind::Owner,
+    );
+    initialize(
+        &capture.join("phone-control/action-evidence"),
+        &tls.join("phone-action-evidence.json"),
+        receiver,
+        ActionEvidenceKind::Archive,
+    );
+    initialize_barrier(&tls, receiver);
+    bind_barrier_to_owner(&tls);
+    bind_barrier_to_archive(&tls);
+    let pairing = capture.join("pairing");
+    louiselm_capture::PairingRegistry::open(&pairing).unwrap();
+    let path = pairing.join("pairing.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["personal_send"] =
+        serde_json::json!({"phase":"ready","receiver":receiver,"generation":"09".repeat(16)});
+    fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+}
+
 pub fn initialize(directory: &Path, guard: &Path, receiver: &str, kind: ActionEvidenceKind) {
     fs::create_dir_all(directory).unwrap();
     fs::create_dir_all(guard.parent().unwrap()).unwrap();

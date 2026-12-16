@@ -1183,7 +1183,13 @@ native owner must bind its exact controller, Act period and subject
 incarnations to the generation; a generation supplied by capture or the phone
 is not that binding. The helper reads the receiver identity locally and checks
 the generation against both the receiver-bound barrier and the owner-store guard
-while holding the barrier through the durable reservation. The owner guard also
+while holding the barrier through the durable reservation. Begin and fence also
+require the ready pairing generation and a matching current capture archive.
+Detected store damage or a declared restore (`capture/phone-send-unavailable`
+under the LouiseLM state directory) blocks new reservations across restart.
+Inspection and reports for existing native identities can continue with an
+intact journal and the required barrier even when the archive is unavailable.
+The owner guard also
 retains the original anchor and lock identities and the lock nonce independently;
 an unbound guard, a replacement with a self-consistent anchor, missing or corrupt
 barrier files, and stale or mismatched generations return unavailable. As with

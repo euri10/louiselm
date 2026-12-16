@@ -27,7 +27,7 @@ use thiserror::Error;
 use super::{
     MAX_INTEGER,
     barrier::{Barrier, BarrierBinding},
-    fixed, owner_journal, valid_string,
+    fixed, owner_journal, personal_startup, valid_string,
 };
 use crate::{
     hex::lower_hex,
@@ -299,6 +299,8 @@ impl ActionEvidenceStore {
     /// `receiver` must be read from the local receiver key, not from a request.
     /// The guard is retained with that key, outside the evidence directory and
     /// its lock. Missing or inconsistent initialization is unavailable.
+    /// Detected damage at a personal receiver path also disables new reservations
+    /// across restarts. A healthy store remains readable for reconciliation.
     ///
     /// # Errors
     ///
@@ -359,31 +361,21 @@ impl ActionEvidenceStore {
         held: Option<(&str, &BarrierBinding)>,
     ) -> Result<Self, ActionEvidenceError> {
         let guard_lock_path = guard_lock_path(guard);
-        let guard_file = PHONE_LOCKS
-            .open_rw(&guard_lock_path, false)
-            .map_err(unavailable)?;
-        let guard_identity = FileIdentity::from_metadata(
-            &guard_file
-                .file()
-                .map_err(unavailable)?
-                .metadata()
-                .map_err(unavailable)?,
-        )
-        .map_err(unavailable)?;
-        drop(guard_file);
+        let guard_identity = FileIdentity::at(&guard_lock_path).map_err(|_| damaged(guard))?;
+        FileIdentity::at(&directory.with_extension("lock")).map_err(|_| damaged(guard))?;
         let guard_lock = StoreLock(
             PHONE_LOCKS
                 .acquire(&guard_lock_path, guard_identity, LOCK_TIMEOUT)
                 .map_err(unavailable)?,
         );
-        let mut store = Self::open_inner(directory, false)?;
+        let mut store = Self::open_inner(directory)?;
         store.guard_lock = Some(guard_lock);
         store.verify_lock()?;
         let record = read_guard(guard, receiver, kind)?;
         if held.is_some_and(|(generation, binding)| {
             record.generation != generation || record.barrier.as_ref() != Some(binding)
         }) {
-            return Err(ActionEvidenceError::Unavailable);
+            return Err(damaged(guard));
         }
         if record.pending.is_some() {
             if held.is_none() {
@@ -391,16 +383,7 @@ impl ActionEvidenceStore {
             }
             recover_update(&store.directory, guard, receiver, record)?;
         }
-        let snapshot = load(&store.directory)?;
-        if snapshot.actions.values().any(|record| {
-            record.identity.receiver_identity != receiver
-                || (kind == ActionEvidenceKind::Owner
-                    && record.outcome == ActionOutcome::DetailsRemoved)
-        }) {
-            return Err(ActionEvidenceError::Unavailable);
-        }
-        let bytes = read_bounded(&store.directory.join("actions.json"), MAX_STORE_BYTES)?;
-        let record = verify_guard(guard, receiver, kind, &bytes)?;
+        let (_, record) = load_bound(directory, guard, receiver, kind)?;
         // A previous guard rename may have succeeded even if its directory
         // sync failed. Seal that rename before discarding recovery images.
         File::open(guard.parent().ok_or(ActionEvidenceError::Unavailable)?)
@@ -418,80 +401,44 @@ impl ActionEvidenceStore {
     }
 
     #[cfg(test)]
-    pub(super) fn open(directory: impl AsRef<Path>) -> Result<Self, ActionEvidenceError> {
-        let store = Self::open_inner(directory.as_ref(), true)?;
-        load(&store.directory)?;
-        Ok(store)
+    pub(super) fn create_fixture(directory: impl AsRef<Path>) -> Result<Self, ActionEvidenceError> {
+        let directory = directory.as_ref();
+        let parent = directory.parent().ok_or(ActionEvidenceError::Unavailable)?;
+        fs::create_dir_all(parent).map_err(unavailable)?;
+        set_private_permissions(parent, true).map_err(unavailable)?;
+        let lock = directory.with_extension("lock");
+        drop(PHONE_LOCKS.open_rw(&lock, true).map_err(unavailable)?);
+        set_private_permissions(&lock, false).map_err(unavailable)?;
+        fs::create_dir(directory).map_err(unavailable)?;
+        set_private_permissions(directory, true).map_err(unavailable)?;
+        File::open(parent)
+            .and_then(|file| file.sync_all())
+            .map_err(unavailable)?;
+        persist_bytes(
+            directory,
+            &snapshot_bytes(&Snapshot {
+                v: 1,
+                actions: BTreeMap::new(),
+            })?,
+        )?;
+        Self::open_existing(directory)
     }
 
     #[cfg(test)]
     pub(super) fn open_existing(directory: &Path) -> Result<Self, ActionEvidenceError> {
-        let store = Self::open_inner(directory, false)?;
+        let store = Self::open_inner(directory)?;
         load(&store.directory)?;
         Ok(store)
     }
 
-    fn open_inner(directory: &Path, initialize: bool) -> Result<Self, ActionEvidenceError> {
-        let parent = directory.parent().ok_or(ActionEvidenceError::Unavailable)?;
-        if initialize {
-            fs::create_dir_all(parent).map_err(unavailable)?;
-            set_private_permissions(parent, true).map_err(unavailable)?;
-        }
+    fn open_inner(directory: &Path) -> Result<Self, ActionEvidenceError> {
         let lock_path = directory.with_extension("lock");
-        let (file, created) = if initialize {
-            match PHONE_LOCKS.open_rw(&lock_path, true) {
-                Ok(file) => (file, true),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (
-                    PHONE_LOCKS
-                        .open_rw(&lock_path, false)
-                        .map_err(unavailable)?,
-                    false,
-                ),
-                Err(error) => return Err(unavailable(error)),
-            }
-        } else {
-            (
-                PHONE_LOCKS
-                    .open_rw(&lock_path, false)
-                    .map_err(unavailable)?,
-                false,
-            )
-        };
-        if initialize {
-            set_private_permissions(&lock_path, false).map_err(unavailable)?;
-        }
-        let lock_identity = FileIdentity::from_metadata(
-            &file
-                .file()
-                .map_err(unavailable)?
-                .metadata()
-                .map_err(unavailable)?,
-        )
-        .map_err(unavailable)?;
-        drop(file);
+        let lock_identity = FileIdentity::at(&lock_path).map_err(unavailable)?;
         let lock = StoreLock(
             PHONE_LOCKS
                 .acquire(&lock_path, lock_identity, LOCK_TIMEOUT)
                 .map_err(unavailable)?,
         );
-        let exists = directory.try_exists().map_err(unavailable)?;
-        if created == exists {
-            return Err(ActionEvidenceError::Unavailable);
-        }
-        if created {
-            fs::create_dir(directory).map_err(unavailable)?;
-            set_private_permissions(directory, true).map_err(unavailable)?;
-            File::open(parent)
-                .and_then(|file| file.sync_all())
-                .map_err(unavailable)?;
-            persist(
-                directory,
-                &Snapshot {
-                    v: 1,
-                    actions: BTreeMap::new(),
-                },
-            )?;
-        }
         Ok(Self {
             directory: directory.to_owned(),
             lock,
@@ -668,6 +615,12 @@ impl ActionEvidenceStore {
                 } else {
                     Err(ActionEvidenceError::Conflict)
                 };
+            }
+            // Exact prior reservations are read-only and never dispatch again.
+            if let Some(guard) = &self.guard
+                && let Some(capture) = personal_startup::capture_for_record(&guard.path)
+            {
+                personal_startup::require_available(capture)?;
             }
             if identity.action == 51
                 && snapshot.actions.values().any(|record| {
@@ -980,27 +933,22 @@ impl ActionEvidenceStore {
         if *failed {
             return Err(ActionEvidenceError::Unavailable);
         }
-        let mut snapshot = match self
-            .verify_lock()
-            .and_then(|()| load(&self.directory))
-            .and_then(|snapshot| {
-                if let Some(guard) = &self.guard {
-                    let bytes =
-                        read_bounded(&self.directory.join("actions.json"), MAX_STORE_BYTES)?;
-                    let current = verify_guard(&guard.path, &guard.receiver, guard.kind, &bytes)?;
-                    if current.generation != guard.generation || current.barrier != guard.barrier {
-                        return Err(ActionEvidenceError::Unavailable);
-                    }
-                    if snapshot
-                        .actions
-                        .values()
-                        .any(|record| record.identity.receiver_identity != guard.receiver)
-                    {
-                        return Err(ActionEvidenceError::Unavailable);
-                    }
-                }
-                Ok(snapshot)
-            }) {
+        let verified = self.verify_lock().map_err(|error| {
+            self.guard
+                .as_ref()
+                .map_or(error, |guard| damaged(&guard.path))
+        });
+        let mut snapshot = match verified.and_then(|()| {
+            let Some(guard) = &self.guard else {
+                return load(&self.directory);
+            };
+            let (snapshot, current) =
+                load_bound(&self.directory, &guard.path, &guard.receiver, guard.kind)?;
+            if current.generation != guard.generation || current.barrier != guard.barrier {
+                return Err(damaged(&guard.path));
+            }
+            Ok(snapshot)
+        }) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 *failed = true;
@@ -1055,6 +1003,57 @@ fn verify_lock(lock: &StoreLock) -> Result<(), ActionEvidenceError> {
     lock.0.validate().map_err(unavailable)
 }
 
+fn damaged(guard: &Path) -> ActionEvidenceError {
+    personal_startup::capture_for_record(guard)
+        .map_or(ActionEvidenceError::Unavailable, personal_startup::damaged)
+}
+
+// The receiver keeps both archive locks for its lifetime. The owner helper
+// already holds the common generation barrier, which excludes every writer.
+// Validate the committed image without competing for the receiver's locks.
+pub(super) fn check_archive_under_barrier(
+    capture: &Path,
+    receiver: &str,
+    generation: &str,
+    binding: &BarrierBinding,
+) -> Result<(), ActionEvidenceError> {
+    let directory = capture.join("phone-control/action-evidence");
+    let guard = capture.join("tls/phone-action-evidence.json");
+    FileIdentity::at(&directory.with_extension("lock")).map_err(|_| damaged(&guard))?;
+    FileIdentity::at(&guard_lock_path(&guard)).map_err(|_| damaged(&guard))?;
+    if read_guard(&guard, receiver, ActionEvidenceKind::Archive)?
+        .pending
+        .is_some()
+    {
+        // Only the archive owner can finish a proven staged update.
+        return Err(ActionEvidenceError::Unavailable);
+    }
+    let (_, current) = load_bound(&directory, &guard, receiver, ActionEvidenceKind::Archive)?;
+    if current.generation != generation || current.barrier.as_ref() != Some(binding) {
+        return Err(damaged(&guard));
+    }
+    Ok(())
+}
+
+fn load_bound(
+    directory: &Path,
+    guard: &Path,
+    receiver: &str,
+    kind: ActionEvidenceKind,
+) -> Result<(Snapshot, ReceiverGuard), ActionEvidenceError> {
+    let bytes = read_bounded(&directory.join("actions.json"), MAX_STORE_BYTES)
+        .map_err(|_| damaged(guard))?;
+    let record = verify_guard(guard, receiver, kind, &bytes).map_err(|_| damaged(guard))?;
+    let snapshot = load_sealed(directory, &bytes).map_err(|_| damaged(guard))?;
+    if snapshot.actions.values().any(|entry| {
+        entry.identity.receiver_identity != receiver
+            || (kind == ActionEvidenceKind::Owner && entry.outcome == ActionOutcome::DetailsRemoved)
+    }) {
+        return Err(damaged(guard));
+    }
+    Ok((snapshot, record))
+}
+
 fn verify_guard(
     path: &Path,
     receiver: &str,
@@ -1076,8 +1075,16 @@ fn read_guard(
     receiver: &str,
     kind: ActionEvidenceKind,
 ) -> Result<ReceiverGuard, ActionEvidenceError> {
-    let record: ReceiverGuard = serde_json::from_slice(&read_bounded(path, 1024)?)
-        .map_err(|_| ActionEvidenceError::Unavailable)?;
+    let bytes = read_bounded(path, 1024).map_err(|error| {
+        // A never-initialized pairing has no guards to lose.
+        if let Some(capture) = personal_startup::capture_for_record(path)
+            && !matches!(personal_startup::has_artifacts(capture), Ok(false))
+        {
+            return damaged(path);
+        }
+        error
+    })?;
+    let record: ReceiverGuard = serde_json::from_slice(&bytes).map_err(|_| damaged(path))?;
     if record.v != 1
         || record.kind != kind
         || record.receiver_identity != receiver
@@ -1088,19 +1095,9 @@ fn read_guard(
             pending.bytes > MAX_STORE_BYTES || fixed::<32>(&pending.sha256).is_err()
         })
     {
-        return Err(ActionEvidenceError::Unavailable);
+        return Err(damaged(path));
     }
     Ok(record)
-}
-
-pub(super) fn receiver_barrier_binding(
-    path: &Path,
-    receiver: &str,
-    kind: ActionEvidenceKind,
-) -> Result<BarrierBinding, ActionEvidenceError> {
-    read_guard(path, receiver, kind)?
-        .barrier
-        .ok_or(ActionEvidenceError::Unavailable)
 }
 
 pub(super) fn receiver_barrier_state(
@@ -1111,7 +1108,7 @@ pub(super) fn receiver_barrier_state(
     let record = read_guard(path, receiver, kind)?;
     Ok((
         record.generation,
-        record.barrier.ok_or(ActionEvidenceError::Unavailable)?,
+        record.barrier.ok_or_else(|| damaged(path))?,
     ))
 }
 
@@ -1187,6 +1184,28 @@ fn recover_update(
     receiver: &str,
     record: ReceiverGuard,
 ) -> Result<(), ActionEvidenceError> {
+    let next = proven_update(directory, receiver, &record).map_err(|_| damaged(guard_path))?;
+    persist_bytes(directory, &next)?;
+    if read_guard(guard_path, receiver, record.kind)? != record {
+        return Err(ActionEvidenceError::Unavailable);
+    }
+    write_guard(
+        &GuardBinding {
+            path: guard_path.to_owned(),
+            receiver: receiver.to_owned(),
+            generation: record.generation,
+            barrier: record.barrier,
+            kind: record.kind,
+        },
+        &next,
+    )
+}
+
+fn proven_update(
+    directory: &Path,
+    receiver: &str,
+    record: &ReceiverGuard,
+) -> Result<Vec<u8>, ActionEvidenceError> {
     let pending = record
         .pending
         .as_ref()
@@ -1213,20 +1232,7 @@ fn recover_update(
     {
         return Err(ActionEvidenceError::Unavailable);
     }
-    persist_bytes(directory, &next)?;
-    if read_guard(guard_path, receiver, record.kind)? != record {
-        return Err(ActionEvidenceError::Unavailable);
-    }
-    write_guard(
-        &GuardBinding {
-            path: guard_path.to_owned(),
-            receiver: receiver.to_owned(),
-            generation: record.generation,
-            barrier: record.barrier,
-            kind: record.kind,
-        },
-        &next,
-    )
+    Ok(next)
 }
 
 fn preserves_evidence(
@@ -1297,7 +1303,7 @@ fn preserves_evidence(
 pub(super) fn initialize_receiver_fixture(directory: &Path, guard: &Path, receiver: &str) {
     fs::create_dir_all(guard.parent().unwrap()).unwrap();
     fs::write(guard_lock_path(guard), b"").unwrap();
-    drop(ActionEvidenceStore::open(directory).unwrap());
+    drop(ActionEvidenceStore::create_fixture(directory).unwrap());
     let bytes = fs::read(directory.join("actions.json")).unwrap();
     write_guard(
         &GuardBinding {
@@ -1529,13 +1535,17 @@ fn valid_replacement(identity: &ActionIdentity, replacement: Option<&Replacement
 
 fn load(directory: &Path) -> Result<Snapshot, ActionEvidenceError> {
     let bytes = read_bounded(&directory.join("actions.json"), MAX_STORE_BYTES)?;
+    load_sealed(directory, &bytes)
+}
+
+fn load_sealed(directory: &Path, bytes: &[u8]) -> Result<Snapshot, ActionEvidenceError> {
     let seal_bytes = read_bounded(&directory.join("seal.json"), 512)?;
     let seal: Seal =
         serde_json::from_slice(&seal_bytes).map_err(|_| ActionEvidenceError::Unavailable)?;
-    if !seal_matches(&seal, &bytes) {
+    if !seal_matches(&seal, bytes) {
         return Err(ActionEvidenceError::Unavailable);
     }
-    parse_snapshot(&bytes)
+    parse_snapshot(bytes)
 }
 
 fn seal_matches(seal: &Seal, bytes: &[u8]) -> bool {
@@ -1574,10 +1584,6 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ActionEvidenceError>
         return Err(ActionEvidenceError::Unavailable);
     }
     Ok(bytes)
-}
-
-fn persist(directory: &Path, snapshot: &Snapshot) -> Result<(), ActionEvidenceError> {
-    persist_bytes(directory, &snapshot_bytes(snapshot)?)
 }
 
 fn snapshot_bytes(snapshot: &Snapshot) -> Result<Vec<u8>, ActionEvidenceError> {
@@ -1663,7 +1669,7 @@ mod tests {
             entry_id: Some(entry),
             original_operation_id: Some(original),
         };
-        let store = ActionEvidenceStore::open(&directory).unwrap();
+        let store = ActionEvidenceStore::create_fixture(&directory).unwrap();
         assert_eq!(
             store.reserve_session_prompt_linked(&identity, &[], Some(&link)),
             Ok(ActionReservation::New)
@@ -1678,7 +1684,7 @@ mod tests {
             )
             .unwrap();
         drop(store);
-        let reopened = ActionEvidenceStore::open(&directory).unwrap();
+        let reopened = ActionEvidenceStore::open_existing(&directory).unwrap();
         assert_eq!(
             reopened.lookup(&identity.operation_id).unwrap().replacement,
             Some(link.clone())
@@ -1850,10 +1856,10 @@ mod tests {
     fn lock_releases_even_when_its_descriptor_was_cloned() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("actions");
-        let store = ActionEvidenceStore::open(&path).unwrap();
+        let store = ActionEvidenceStore::create_fixture(&path).unwrap();
         let inherited = store.lock.0.file().unwrap().try_clone().unwrap();
         drop(store);
-        let reopened = ActionEvidenceStore::open(&path).unwrap();
+        let reopened = ActionEvidenceStore::open_existing(&path).unwrap();
         drop(reopened);
         drop(inherited);
     }
@@ -1861,7 +1867,7 @@ mod tests {
     #[test]
     fn full_store_refuses_new_records_without_disabling_existing_history() {
         let root = tempfile::tempdir().unwrap();
-        let store = ActionEvidenceStore::open(root.path().join("actions")).unwrap();
+        let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
         let original = ActionIdentity {
             operation_id: "01".repeat(16),
             receiver_identity: "02".repeat(32),
@@ -1910,7 +1916,7 @@ mod tests {
     #[test]
     fn accepted_prompt_remains_reconcilable_without_blocking_distinct_sends() {
         let root = tempfile::tempdir().unwrap();
-        let store = ActionEvidenceStore::open(root.path().join("actions")).unwrap();
+        let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
         let first = ActionIdentity {
             operation_id: "01".repeat(16),
             receiver_identity: "02".repeat(32),
@@ -1962,7 +1968,7 @@ mod tests {
     #[test]
     fn durable_queued_receipts_do_not_exhaust_the_unresolved_limit() {
         let root = tempfile::tempdir().unwrap();
-        let store = ActionEvidenceStore::open(root.path().join("actions")).unwrap();
+        let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
         let mut identity = ActionIdentity {
             operation_id: "01".repeat(16),
             receiver_identity: "02".repeat(32),
@@ -2007,7 +2013,7 @@ mod tests {
     fn removed_queued_send_is_terminal_without_claiming_no_admission() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("actions");
-        let store = ActionEvidenceStore::open(&directory).unwrap();
+        let store = ActionEvidenceStore::create_fixture(&directory).unwrap();
         let mut identity = ActionIdentity {
             operation_id: "01".repeat(16),
             receiver_identity: "02".repeat(32),
@@ -2056,7 +2062,7 @@ mod tests {
             Ok(ActionReservation::Existing)
         );
         drop(store);
-        let store = ActionEvidenceStore::open(&directory).unwrap();
+        let store = ActionEvidenceStore::open_existing(&directory).unwrap();
         assert_eq!(
             store.lookup(&identity.operation_id).unwrap().outcome,
             removed
@@ -2098,7 +2104,7 @@ mod tests {
     #[test]
     fn unresolved_action_blocks_until_the_owner_proves_independence_or_fences_it() {
         let root = tempfile::tempdir().unwrap();
-        let store = ActionEvidenceStore::open(root.path().join("actions")).unwrap();
+        let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
         let first = ActionIdentity {
             operation_id: "01".repeat(16),
             receiver_identity: "02".repeat(32),
@@ -2164,7 +2170,7 @@ mod tests {
     fn accepted_setting_blocks_dependent_actions_until_native_confirmation() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("actions");
-        let store = ActionEvidenceStore::open(&directory).unwrap();
+        let store = ActionEvidenceStore::create_fixture(&directory).unwrap();
         let setting = ActionIdentity {
             operation_id: "11".repeat(16),
             receiver_identity: "22".repeat(32),
@@ -2198,7 +2204,7 @@ mod tests {
             )
             .unwrap();
         drop(store);
-        let store = ActionEvidenceStore::open(&directory).unwrap();
+        let store = ActionEvidenceStore::open_existing(&directory).unwrap();
         assert_eq!(
             store.unresolved(&setting.receiver_identity).unwrap()[0].identity,
             setting
@@ -2248,7 +2254,7 @@ mod tests {
             agent: "codex".into(),
             recorded_at_ms: 1,
         };
-        let store = ActionEvidenceStore::open(&path).unwrap();
+        let store = ActionEvidenceStore::create_fixture(&path).unwrap();
         assert_eq!(
             store.reserve_creation_inner(&first),
             Ok(ActionReservation::New)

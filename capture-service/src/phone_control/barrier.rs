@@ -175,7 +175,17 @@ impl Barrier {
         operation: impl FnOnce() -> T,
     ) -> io::Result<T> {
         fixed::<16>(generation).map_err(|_| io::Error::other("generation is invalid"))?;
-        let mut held = self.acquire()?;
+        // A busy holder, stale caller or unfinished cutoff is not lost evidence.
+        // Only a failed check of the actual personal barrier records damage.
+        let record_damage = |error: &io::Error| {
+            if error.kind() != io::ErrorKind::WouldBlock
+                && let Some(capture) =
+                    super::personal_startup::capture_for_record(&self.anchor_path)
+            {
+                super::personal_startup::damaged(capture);
+            }
+        };
+        let mut held = self.acquire().inspect_err(record_damage)?;
         if held.record.body.generation != generation {
             return Err(io::Error::other("generation is stale"));
         }
@@ -183,7 +193,7 @@ impl Barrier {
             return Err(io::Error::other("barrier cutoff is pending"));
         }
         let result = operation();
-        held.validate()?;
+        held.validate().inspect_err(record_damage)?;
         held.lock.release()?;
         Ok(result)
     }
@@ -898,7 +908,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (receiver, generation, binding) = fixture(root.path());
         let owner =
-            super::super::owner_journal::OwnerJournal::open(root.path().join("owner")).unwrap();
+            super::super::owner_journal::OwnerJournal::create_fixture(root.path().join("owner"))
+                .unwrap();
         drop(owner);
         let snapshot = fs::read(root.path().join("owner/actions.json")).unwrap();
         let listener = UnixListener::bind(root.path().join("coordination.sock")).unwrap();

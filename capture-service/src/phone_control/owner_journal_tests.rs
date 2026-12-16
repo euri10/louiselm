@@ -33,7 +33,7 @@ fn fence_survives_restart_and_excludes_a_late_original() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("owner");
     let request = identity(temp.path(), 1);
-    let owner = OwnerJournal::open(&path).unwrap();
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
     let Fence::Fenced(evidence) = owner.fence(&request, 2_000).unwrap() else {
         panic!("the first fence should win");
     };
@@ -57,7 +57,7 @@ fn begun_attempt_remains_unknown_and_cannot_be_fenced_by_absence() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("owner");
     let request = identity(temp.path(), 2);
-    let owner = OwnerJournal::open(&path).unwrap();
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
     assert_eq!(owner.begin(&request), Ok(Begin::New));
     drop(owner);
     let owner = OwnerJournal::open(&path).unwrap();
@@ -74,10 +74,28 @@ fn begun_attempt_remains_unknown_and_cannot_be_fenced_by_absence() {
 }
 
 #[test]
+fn removing_journal_and_lock_never_reopens_an_old_operation() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("owner");
+    let request = identity(temp.path(), 12);
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
+    assert_eq!(owner.begin(&request), Ok(Begin::New));
+    drop(owner);
+    fs::remove_dir_all(&path).unwrap();
+    fs::remove_file(path.with_extension("lock")).unwrap();
+    assert!(matches!(
+        OwnerJournal::open(&path),
+        Err(ActionEvidenceError::Unavailable)
+    ));
+    assert!(!path.exists());
+    assert!(!path.with_extension("lock").exists());
+}
+
+#[test]
 fn damaged_storage_cannot_confirm_a_new_fence() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("owner");
-    let owner = OwnerJournal::open(&path).unwrap();
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
     let request = identity(temp.path(), 11);
     fs::write(path.join("seal.json"), b"{}").unwrap();
     assert_eq!(
@@ -95,7 +113,7 @@ fn damaged_storage_cannot_confirm_a_new_fence() {
 #[test]
 fn malformed_fence_times_do_not_reserve_an_operation() {
     let temp = tempfile::tempdir().unwrap();
-    let owner = OwnerJournal::open(temp.path().join("owner")).unwrap();
+    let owner = OwnerJournal::create_fixture(temp.path().join("owner")).unwrap();
     for (id, at_ms) in [(7, 999), (8, crate::phone_control::MAX_INTEGER + 1)] {
         let request = identity(temp.path(), id);
         assert_eq!(
@@ -120,7 +138,7 @@ fn inspect_is_exact_and_never_reserves_missing_evidence() {
     assert!(!path.exists());
     assert!(!path.with_extension("lock").exists());
 
-    let owner = OwnerJournal::open(&path).unwrap();
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
     assert_eq!(owner.begin(&request), Ok(Begin::New));
     drop(owner);
     assert_eq!(inspect(&request)["outcome"], "unknown");
@@ -143,7 +161,7 @@ fn only_native_owner_outcomes_for_the_exact_identity_are_retained() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("owner");
     let request = identity(temp.path(), 4);
-    let owner = OwnerJournal::open(&path).unwrap();
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
     assert_eq!(owner.begin(&request), Ok(Begin::New));
     let outcome = ActionOutcome::Accepted {
         evidence: "09".repeat(32),
@@ -166,7 +184,7 @@ fn owner_can_fence_a_begun_action_after_proving_no_effect() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("owner");
     let request = identity(temp.path(), 6);
-    let owner = OwnerJournal::open(&path).unwrap();
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
     assert_eq!(owner.begin(&request), Ok(Begin::New));
     let fence = ActionOutcome::FencedNoEffect {
         evidence: "0b".repeat(32),
@@ -181,7 +199,7 @@ fn owner_can_fence_a_begun_action_after_proving_no_effect() {
 fn concurrent_begin_and_fence_have_only_one_safe_winner() {
     let temp = tempfile::tempdir().unwrap();
     let request = identity(temp.path(), 3);
-    let owner = Arc::new(OwnerJournal::open(temp.path().join("owner")).unwrap());
+    let owner = Arc::new(OwnerJournal::create_fixture(temp.path().join("owner")).unwrap());
     let first = Arc::clone(&owner);
     let original = request.clone();
     let begun = thread::spawn(move || first.begin(&original));

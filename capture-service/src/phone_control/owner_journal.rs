@@ -14,8 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::hex::lower_hex;
 use crate::phone_control::barrier::Barrier;
 use crate::phone_control::evidence::{
-    phase_evidence, receiver_barrier_binding, receiver_barrier_state, same_identity,
-    validate_identity,
+    phase_evidence, receiver_barrier_state, same_identity, validate_identity,
 };
 use crate::phone_control::{
     ActionEvidence, ActionEvidenceError, ActionEvidenceStore, ActionIdentity, ActionOutcome,
@@ -51,7 +50,7 @@ pub(super) fn inspect_existing(
     path: &Path,
     identities: &[ActionIdentity],
 ) -> Result<Vec<Option<ActionEvidence>>, ActionEvidenceError> {
-    let journal = OwnerJournal::open_existing(path)?;
+    let journal = OwnerJournal::open(path)?;
     identities
         .iter()
         .map(|identity| match journal.inspect(identity) {
@@ -74,7 +73,7 @@ pub(super) fn inspect_for_cleanup(
     #[cfg(test)]
     let journal = {
         let _ = (receiver, generation, binding);
-        OwnerJournal::open_existing(path)?
+        OwnerJournal::open(path)?
     };
     #[cfg(not(test))]
     let journal = OwnerJournal::open_for_generation(path, receiver, generation, binding)?;
@@ -135,19 +134,24 @@ pub(crate) fn handle(path: &Path, input: &[u8]) -> Value {
                 generation,
                 identity,
                 ..
-            } => match with_generation(path, &generation, |journal| journal.begin(&identity))? {
-                Begin::New => Ok(json!({"v":2,"type":"begun"})),
-                Begin::Existing(outcome) => Ok(json!({"v":2,"type":"existing","outcome":outcome})),
-            },
+            } => {
+                match with_generation(path, Some(&generation), |journal| journal.begin(&identity))?
+                {
+                    Begin::New => Ok(json!({"v":2,"type":"begun"})),
+                    Begin::Existing(outcome) => {
+                        Ok(json!({"v":2,"type":"existing","outcome":outcome}))
+                    }
+                }
+            }
             Command::Inspect { identity, .. } => {
                 validate_identity(&identity)?;
-                let journal = OwnerJournal::open_existing(path)?;
+                let journal = OwnerJournal::open(path)?;
                 let record = journal.inspect(&identity)?;
                 Ok(json!({"v":1,"type":"existing","outcome":record.outcome}))
             }
             Command::InspectPhases { identity, .. } => {
                 validate_identity(&identity)?;
-                let journal = OwnerJournal::open_existing(path)?;
+                let journal = OwnerJournal::open(path)?;
                 let record = journal.inspect(&identity)?;
                 let (accepted, dispatched, completed) = phase_evidence(&record);
                 Ok(
@@ -161,8 +165,9 @@ pub(crate) fn handle(path: &Path, input: &[u8]) -> Value {
                 at_ms,
                 ..
             } => {
-                match with_generation(path, &generation, |journal| journal.fence(&identity, at_ms))?
-                {
+                match with_generation(path, Some(&generation), |journal| {
+                    journal.fence(&identity, at_ms)
+                })? {
                     Fence::Fenced(evidence) => {
                         Ok(json!({"v":2,"type":"fenced","evidence":evidence}))
                     }
@@ -175,15 +180,7 @@ pub(crate) fn handle(path: &Path, input: &[u8]) -> Value {
                 at_ms,
                 ..
             } => {
-                let tls = tls_directory(path)?;
-                let receiver = crate::TlsIdentity::existing_public_key_sha256(&tls)
-                    .map_err(|_| ActionEvidenceError::Unavailable)?;
-                let (generation, _) = receiver_barrier_state(
-                    &tls.join("phone-action-owner.json"),
-                    &receiver,
-                    super::ActionEvidenceKind::Owner,
-                )?;
-                with_generation(path, &generation, |journal| {
+                with_generation(path, None, |journal| {
                     journal.report(&identity, &outcome, at_ms)
                 })?;
                 Ok(json!({"v":1,"type":"recorded"}))
@@ -209,28 +206,46 @@ fn tls_directory(path: &Path) -> Result<PathBuf, ActionEvidenceError> {
     Ok(state.join("louiselm/capture/tls"))
 }
 
+// A report for a retained identity still belongs in the native journal when
+// the archive is unavailable. Begin and fence require both stores.
 fn with_generation<T>(
     path: &Path,
-    generation: &str,
+    admission_generation: Option<&str>,
     operation: impl FnOnce(&OwnerJournal) -> Result<T, ActionEvidenceError>,
 ) -> Result<T, ActionEvidenceError> {
     let tls = tls_directory(path)?;
     let receiver = crate::TlsIdentity::existing_public_key_sha256(&tls)
         .map_err(|_| ActionEvidenceError::Unavailable)?;
-    let binding = receiver_barrier_binding(
+    let (generation, binding) = receiver_barrier_state(
         &tls.join("phone-action-owner.json"),
         &receiver,
         super::ActionEvidenceKind::Owner,
     )?;
+    if admission_generation.is_some_and(|requested| requested != generation) {
+        return Err(ActionEvidenceError::Unavailable);
+    }
     let barrier = Barrier::existing(&tls, &receiver, binding.clone())
         .map_err(|_| ActionEvidenceError::Unavailable)?;
     barrier
-        .with_generation(generation, || {
-            let journal = OwnerJournal::open_for_generation(path, &receiver, generation, &binding)?;
-            if journal.store.bound_generation() != Some(generation)
-                || journal.store.bound_barrier() != Some(&binding)
-            {
-                return Err(ActionEvidenceError::Unavailable);
+        .with_generation(&generation, || {
+            let journal =
+                OwnerJournal::open_for_generation(path, &receiver, &generation, &binding)?;
+            if admission_generation.is_some() {
+                let capture = tls.parent().ok_or(ActionEvidenceError::Unavailable)?;
+                super::evidence::check_archive_under_barrier(
+                    capture,
+                    &receiver,
+                    &generation,
+                    &binding,
+                )?;
+                let pairing = crate::PairingRegistry::open_existing(&capture.join("pairing"))
+                    .map_err(|_| ActionEvidenceError::Unavailable)?;
+                if !pairing
+                    .personal_send_ready(&receiver, &generation)
+                    .map_err(|_| ActionEvidenceError::Unavailable)?
+                {
+                    return Err(ActionEvidenceError::Unavailable);
+                }
             }
             operation(&journal)
         })
@@ -238,17 +253,6 @@ fn with_generation<T>(
 }
 
 impl OwnerJournal {
-    #[cfg(test)]
-    fn open_for_generation(
-        path: &Path,
-        _receiver: &str,
-        _generation: &str,
-        _binding: &BarrierBinding,
-    ) -> Result<Self, ActionEvidenceError> {
-        Self::open(path)
-    }
-
-    #[cfg(not(test))]
     fn open_for_generation(
         path: &Path,
         receiver: &str,
@@ -269,9 +273,9 @@ impl OwnerJournal {
     }
 
     #[cfg(test)]
-    pub(super) fn open(path: impl AsRef<Path>) -> Result<Self, ActionEvidenceError> {
+    pub(super) fn create_fixture(path: impl AsRef<Path>) -> Result<Self, ActionEvidenceError> {
         Ok(Self {
-            store: ActionEvidenceStore::open(path)?,
+            store: ActionEvidenceStore::create_fixture(path)?,
         })
     }
 
@@ -292,15 +296,10 @@ impl OwnerJournal {
     }
 
     #[cfg(test)]
-    fn open_existing(path: &Path) -> Result<Self, ActionEvidenceError> {
+    pub(super) fn open(path: impl AsRef<Path>) -> Result<Self, ActionEvidenceError> {
         Ok(Self {
-            store: ActionEvidenceStore::open_existing(path)?,
+            store: ActionEvidenceStore::open_existing(path.as_ref())?,
         })
-    }
-
-    #[cfg(not(test))]
-    fn open_existing(path: &Path) -> Result<Self, ActionEvidenceError> {
-        Self::open(path)
     }
 
     fn inspect(&self, identity: &ActionIdentity) -> Result<ActionEvidence, ActionEvidenceError> {

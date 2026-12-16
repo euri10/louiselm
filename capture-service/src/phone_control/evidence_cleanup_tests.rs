@@ -267,7 +267,7 @@ fn fenced_send_cleanup_requires_matching_durable_owner_evidence() {
         store.report(&other, &other_outcome, 2).unwrap();
         let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
         if case != "missing" {
-            let owner = ActionEvidenceStore::open(&owner_path).unwrap();
+            let owner = ActionEvidenceStore::create_fixture(&owner_path).unwrap();
             let mut owner_identity = identity.clone();
             if case == "different_identity" {
                 owner_identity.payload_hash = "ff".repeat(32);
@@ -459,7 +459,7 @@ fn queue_cleanup_requires_exact_owner_evidence_and_preserves_pending_work() {
             Ok(DetailRemoval::NotCompleted)
         );
         let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
-        let owner = OwnerJournal::open(&owner_path).unwrap();
+        let owner = OwnerJournal::create_fixture(&owner_path).unwrap();
         assert_eq!(owner.begin(&identity), Ok(Begin::New));
         assert_eq!(owner.begin(&pending), Ok(Begin::New));
         let completed = ActionOutcome::Completed {
@@ -954,7 +954,7 @@ fn fenced_personal_actions_cleanup_preserves_owner_and_refuses_replay() {
             Ok(DetailRemoval::NotCompleted)
         );
         let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
-        let owner = OwnerJournal::open(&owner_path).unwrap();
+        let owner = OwnerJournal::create_fixture(&owner_path).unwrap();
         assert_eq!(owner.begin(&unrelated), Ok(Begin::New));
         let Fence::Fenced(evidence) = owner.fence(&identity, 2).unwrap() else {
             panic!("fence must win")

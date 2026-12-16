@@ -19,10 +19,11 @@ local function exercise_phases(initialized)
     nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
     nvim.fn.delete(directory, "rf")
   end)
-  require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory)
+  local receiver, generation =
+    require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory, initialized)
   local identity = {
     operation_id = string.rep("01", 16),
-    receiver_identity = string.rep("02", 32),
+    receiver_identity = receiver,
     controller_id = string.rep("03", 16),
     subject_id = string.rep("04", 16),
     action = 3,
@@ -46,7 +47,7 @@ local function exercise_phases(initialized)
     return result
   end
   MiniTest.expect.equality(run({ v = 1, type = "inspect_phases", identity = identity }).code, "unavailable")
-  local begun = run({ v = 2, type = "begin", generation = string.rep("09", 16), identity = identity })
+  local begun = run({ v = 2, type = "begin", generation = generation, identity = identity })
   if initialized then
     MiniTest.expect.equality(begun.type, "begun")
   else
@@ -87,7 +88,6 @@ T["an uninitialized owner refuses phase reports and inspection"] = function()
 end
 
 T["inspection returns retained owner phases through the asynchronous helper"] = function()
-  MiniTest.skip("restore after receiver-bound initialization: louiselm-qbr.12.4.3.2")
   exercise_phases(true)
 end
 
@@ -110,9 +110,20 @@ local function exercise_detach(initialized)
     prompts = prompts + 1
     return "turn-1"
   end
-  local action = Action.new({
+  local action
+  MiniTest.finally(function()
+    if action then
+      action:dispose()
+    end
+    journal:dispose()
+    nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
+    nvim.fn.delete(directory, "rf")
+  end)
+  local receiver, generation =
+    require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory, initialized)
+  action = Action.new({
     journal = journal,
-    generation = string.rep("09", 16),
+    generation = generation,
     session = session,
     projection = {
       page = function()
@@ -126,17 +137,10 @@ local function exercise_detach(initialized)
       permit = done
     end,
   })
-  MiniTest.finally(function()
-    action:dispose()
-    journal:dispose()
-    nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
-    nvim.fn.delete(directory, "rf")
-  end)
-  require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory)
   local text = "private phone text"
   local identity = {
     operation_id = string.rep("11", 16),
-    receiver_identity = string.rep("02", 32),
+    receiver_identity = receiver,
     controller_id = string.rep("03", 16),
     subject_id = string.rep("04", 16),
     action = 3,
@@ -215,7 +219,6 @@ T["an uninitialized owner refuses Send and detach before authorization"] = funct
 end
 
 T["a live owner fences a begun original before its late authorization"] = function()
-  MiniTest.skip("restore after receiver-bound initialization: louiselm-qbr.12.4.3.2")
   exercise_detach(true)
 end
 

@@ -293,9 +293,15 @@ store, its guard, the pairing state, or the barrier is missing or inconsistent,
 phone Send stays unavailable and the remaining evidence is preserved.
 Capture and authorized phone reads remain
 available where their own state is healthy. Restoring older local state does not
-prove that a previously admitted action had no effect. Do not re-enable phone
-Send after a known restore until the separate recovery procedure is available;
-a coordinated rollback of local evidence cannot be detected from that evidence.
+prove that a previously admitted action had no effect.
+
+Detected evidence loss blocks new reservations across restarts. If you know
+state was restored, stop the receiver and create the empty directory
+`louiselm/capture/phone-send-unavailable` under the capture state root before
+restarting. Leave it in place until verified recovery is available. If the
+receiver cannot persist this refusal, keep phone control disabled. A matching
+rollback of a store and its guard can be indistinguishable from current state.
+Never resend automatically.
 
 If the phone-admission barrier is missing, damaged, or replaced, preserve the
 receiver state, owner journal, and capture archive. Do not recreate its lock

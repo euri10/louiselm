@@ -1109,10 +1109,16 @@ jobs:
             ./scripts/test-lua tests/phone_control/transport_spec.lua
           LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             ./scripts/test-lua tests/phone_control/native_owner_integration_spec.lua
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/action_journal_spec.lua
-          LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            ./scripts/test-lua tests/phone_control/action_dispatch_spec.lua
+          sudo timeout 120 unshare --mount --net --propagation private -- /bin/sh -c '
+            set -eu
+            mount -t tmpfs -o mode=0755 tmpfs /run
+            ip link set lo up
+            for spec in action_journal action_phase_journal action_dispatch; do
+              setpriv --reuid "$1" --regid "$2" --init-groups \
+                env "HOME=$3" "PATH=$4" "LOUISELM_TEST_CAPTURE=$5" LOUISELM_TEST_PHONE_NAMESPACE=1 \
+                ./scripts/test-lua "tests/phone_control/${spec}_spec.lua"
+            done
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$PWD/capture-service/target/debug/louiselm-capture"
           LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
             ./scripts/test-lua tests/phone_control/action_controller_spec.lua
           LOUISELM_TEST_NVIM="$(command -v nvim)" \

@@ -2135,7 +2135,8 @@ mod tests {
             .unwrap();
         let authority =
             Arc::new(Authority::open(&root.path().join("phone/grants"), &receiver).unwrap());
-        let evidence = super::super::ActionEvidenceStore::open(root.path().join("evidence"));
+        let evidence =
+            super::super::ActionEvidenceStore::create_fixture(root.path().join("evidence"));
         let app = super::router(
             authority.clone(),
             pairing,
@@ -2200,7 +2201,8 @@ mod tests {
             .unwrap();
         let authority =
             Arc::new(Authority::open(&root.path().join("phone/grants"), &receiver).unwrap());
-        let evidence = super::super::ActionEvidenceStore::open(root.path().join("evidence"));
+        let evidence =
+            super::super::ActionEvidenceStore::create_fixture(root.path().join("evidence"));
         let app = super::router(
             authority.clone(),
             pairing,

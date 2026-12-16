@@ -331,6 +331,7 @@ async fn native_fenced_personal_actions_are_readable_after_admin_cleanup() {
         vec!["read".into()],
     )
     .await;
+    drop(OwnerJournal::create_fixture(workflow.join("phone-action-owner")).unwrap());
     for (number, action) in [(1_u8, 4), (2, 9), (3, 51)] {
         let identity = ActionIdentity {
             operation_id: format!("{number:02x}").repeat(16),

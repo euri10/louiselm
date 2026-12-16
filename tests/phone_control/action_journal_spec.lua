@@ -11,7 +11,6 @@ local function exercise_journal(initialized)
     MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")
   end
   local root = nvim.fn.getcwd()
-  local generation = string.rep("09", 16)
   local directory = nvim.fn.tempname()
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
   nvim.env.LOUISELM_CAPTURE_STATE_DIR = directory
@@ -21,10 +20,11 @@ local function exercise_journal(initialized)
     nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
     nvim.fn.delete(directory, "rf")
   end)
-  require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory)
+  local receiver, generation =
+    require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory, initialized)
   local identity = {
     operation_id = string.rep("01", 16),
-    receiver_identity = string.rep("02", 32),
+    receiver_identity = receiver,
     controller_id = string.rep("03", 16),
     subject_id = string.rep("04", 16),
     action = 3,
@@ -97,7 +97,6 @@ T["an uninitialized native journal refuses every operation without creating evid
 end
 
 T["the asynchronous native journal retains a fence and rejects a late begin"] = function()
-  MiniTest.skip("restore after receiver-bound initialization: louiselm-qbr.12.4.3.2")
   exercise_journal(true)
 end
 

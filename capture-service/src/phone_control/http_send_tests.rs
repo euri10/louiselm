@@ -229,7 +229,7 @@ fn archive_keeps_proven_owner_phases_and_rejects_conflicting_evidence() {
         agent: "codex".into(),
         recorded_at_ms: 1,
     };
-    let store = ActionEvidenceStore::open(root.path().join("archive")).unwrap();
+    let store = ActionEvidenceStore::create_fixture(root.path().join("archive")).unwrap();
     store.reserve_fixture(&identity).unwrap();
     let accepted = ActionOutcome::Accepted {
         evidence: "11".repeat(32),

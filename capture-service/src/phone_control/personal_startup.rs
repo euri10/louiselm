@@ -15,6 +15,49 @@ use super::{
 };
 use crate::PairingRegistry;
 
+// A refusal survives process exit and replacement of either evidence store.
+// The operator can also set this before starting a known-restored installation.
+// Only explicit recovery may clear it.
+const UNAVAILABLE: &str = "phone-send-unavailable";
+
+// Managed initialization verifies private, descriptor-relative candidates.
+// Only published personal records share this refusal across the two stores.
+pub(super) fn capture_for_record(path: &Path) -> Option<&Path> {
+    let tls = path.parent()?;
+    if !tls.ends_with("louiselm/capture/tls") {
+        return None;
+    }
+    tls.parent()
+}
+
+pub(super) fn require_available(capture: &Path) -> Result<(), ActionEvidenceError> {
+    match fs::symlink_metadata(capture.join(UNAVAILABLE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(ActionEvidenceError::Unavailable),
+    }
+}
+
+pub(super) fn damaged(capture: &Path) -> ActionEvidenceError {
+    let persist = || -> io::Result<()> {
+        match fs::DirBuilder::new()
+            .mode(0o700)
+            .create(capture.join(UNAVAILABLE))
+        {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+        File::open(capture)?.sync_all()
+    };
+    if let Err(error) = persist() {
+        eprintln!(
+            "phone Send unavailable: could not persist refusal ({})",
+            error.kind()
+        );
+    }
+    ActionEvidenceError::Unavailable
+}
+
 fn stores(
     capture: &Path,
     receiver: &str,
@@ -57,6 +100,7 @@ fn stores(
 pub(crate) fn has_artifacts(capture: &Path) -> Result<bool, ActionEvidenceError> {
     let parent = capture.parent().ok_or(ActionEvidenceError::Unavailable)?;
     let paths = [
+        capture.join(UNAVAILABLE),
         capture.join("tls/phone-action-owner.json"),
         capture.join("tls/phone-action-owner.json.lock"),
         capture.join("tls/phone-action-evidence.json"),
@@ -93,7 +137,9 @@ pub(crate) fn prepare(
     let registrar = startup
         .registrar()
         .map_err(|_| ActionEvidenceError::Unavailable)?;
-    if let Ok((generation, _)) = stores(capture, receiver) {
+    require_available(capture)?;
+    if has_artifacts(capture)? {
+        let (generation, _) = stores(capture, receiver)?;
         if pairing
             .personal_send_ready(receiver, &generation)
             .map_err(|_| ActionEvidenceError::Unavailable)?
@@ -110,15 +156,12 @@ pub(crate) fn prepare(
         }
         return Err(ActionEvidenceError::Unavailable);
     }
-    if has_artifacts(capture)? {
-        return Err(ActionEvidenceError::Unavailable);
-    }
     let generation = random_hex(16).map_err(|_| ActionEvidenceError::Unavailable)?;
     if !pairing
         .begin_personal_send(receiver, &generation)
         .map_err(|_| ActionEvidenceError::Unavailable)?
     {
-        return Err(ActionEvidenceError::Unavailable);
+        return Err(damaged(capture));
     }
 
     let parent_path = capture.parent().ok_or(ActionEvidenceError::Unavailable)?;
@@ -232,6 +275,8 @@ fn check_under_barrier(
     if archive.bound_generation() != Some(generation) || archive.bound_barrier() != Some(binding) {
         return Err(ActionEvidenceError::Unavailable);
     }
+    let capture = tls.parent().ok_or(ActionEvidenceError::Unavailable)?;
+    require_available(capture)?;
     archive.verify_available(receiver)?;
     if !pairing
         .personal_send_ready(receiver, generation)

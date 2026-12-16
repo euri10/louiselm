@@ -299,11 +299,31 @@ fn approved_phone_and_native_journal_survive_restart_but_missing_evidence_does_n
     assert_eq!(journal(root.path(), &begin)["type"], "existing");
     drop(service);
 
-    fs::remove_dir_all(&owner).unwrap();
-    fs::remove_file(owner.with_extension("lock")).unwrap();
-    let _service = start(root.path());
+    // A detected loss followed by putting the files back is not recovery.
+    fs::rename(&owner, root.path().join("saved")).unwrap();
+    fs::rename(owner.with_extension("lock"), root.path().join("saved.lock")).unwrap();
+    let service = start(root.path());
     assert_eq!(journal(root.path(), &begin)["code"], "unavailable");
     assert!(!owner.exists());
+    drop(service);
+    fs::rename(root.path().join("saved"), &owner).unwrap();
+    fs::rename(root.path().join("saved.lock"), owner.with_extension("lock")).unwrap();
+    let _service = start(root.path());
+    let mut fresh = begin.clone();
+    fresh["identity"]["operation_id"] = json!("08".repeat(16));
+    assert_eq!(journal(root.path(), &fresh)["code"], "unavailable");
+    let inspect = json!({"v":1,"type":"inspect","identity":action});
+    assert_eq!(journal(root.path(), &inspect)["outcome"], "unknown");
+    let grant = cli(
+        root.path(),
+        &[
+            "phone-control",
+            "inspect-grant",
+            "--device-id",
+            &phone.device_id,
+        ],
+    );
+    assert_eq!(grant["grant_id"], approved["grant_id"]);
 }
 
 #[test]

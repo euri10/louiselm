@@ -412,7 +412,8 @@ local function exercise_real_session(initialized)
     nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
     nvim.fn.delete(directory, "rf")
   end)
-  require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory)
+  local receiver, generation =
+    require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory, initialized)
   local session = assert(api:create_session("mock", { cwd = root }))
   assert(nvim.wait(6000, function()
     return session:inspect().status == "ready"
@@ -428,31 +429,10 @@ local function exercise_real_session(initialized)
   unsubscribe = session:on(function(event)
     projection:record(event)
   end)
-  local authorizations, releases = 0, 0
-  action = Action.new({
-    journal = journal,
-    generation = string.rep("09", 16),
-    session = session,
-    projection = projection,
-    current = function()
-      return true
-    end,
-    authorize = function(done)
-      authorizations = authorizations + 1
-      nvim.schedule(function()
-        done({
-          gate = {},
-          release = function()
-            releases = releases + 1
-          end,
-        })
-      end)
-    end,
-  })
   local text = "Reply from phone"
   local identity = {
     operation_id = string.rep("01", 16),
-    receiver_identity = string.rep("02", 32),
+    receiver_identity = receiver,
     controller_id = string.rep("03", 16),
     subject_id = string.rep("04", 16),
     action = 3,
@@ -465,6 +445,34 @@ local function exercise_real_session(initialized)
     agent = "mock",
     recorded_at_ms = 1000,
   }
+  local options = require("tests.fixtures.phone_admission_gate")()
+  options.session = session
+  options.projection = projection
+  options.expected_revision = identity.expected_revision
+  options.payload_hash = identity.payload_hash
+  options.controller_id = identity.controller_id
+  options.operation_id = identity.operation_id
+  local authorizations, releases = 0, 0
+  action = Action.new({
+    journal = journal,
+    generation = generation,
+    session = session,
+    projection = projection,
+    current = function()
+      return true
+    end,
+    authorize = function(done)
+      authorizations = authorizations + 1
+      nvim.schedule(function()
+        done({
+          gate = assert(require("louiselm.phone_control.admission_gate").registered(options)),
+          release = function()
+            releases = releases + 1
+          end,
+        })
+      end)
+    end,
+  })
   local function send()
     local result
     action:send(identity, text, function(value)
@@ -526,7 +534,6 @@ T["an uninitialized owner leaves the real Session and desktop draft untouched"] 
 end
 
 T["one explicit phone action enters the real Session without consuming the desktop draft"] = function()
-  MiniTest.skip("restore after receiver-bound initialization: louiselm-qbr.12.4.3.2")
   exercise_real_session(true)
 end
 

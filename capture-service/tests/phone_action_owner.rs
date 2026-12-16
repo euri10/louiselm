@@ -33,14 +33,7 @@ fn initialize(root: &std::path::Path) -> String {
     let tls = root.join("louiselm/capture/tls");
     let identity = louiselm_capture::TlsIdentity::load_or_create(&tls).unwrap();
     let receiver = identity.public_key_sha256().to_owned();
-    phone_evidence::initialize(
-        &root.join("louiselm/workflow/phone-action-owner"),
-        &tls.join("phone-action-owner.json"),
-        &receiver,
-        louiselm_capture::ActionEvidenceKind::Owner,
-    );
-    phone_evidence::initialize_barrier(&tls, &receiver);
-    phone_evidence::bind_barrier_to_owner(&tls);
+    phone_evidence::initialize_personal(root, &receiver);
     receiver
 }
 
@@ -178,6 +171,16 @@ fn losing_journal_and_lock_never_reopens_the_same_action() {
     let retry = invoke(temp.path(), &begin);
     assert_eq!(retry["type"], "error");
     assert_eq!(retry["code"], "unavailable");
+    for message in [
+        begin,
+        serde_json::json!({"v":2,"type":"fence","generation":"09".repeat(16),"identity":request,"at_ms":2000}),
+        serde_json::json!({"v":1,"type":"report","identity":request,"outcome":{"accepted":{"evidence":"aa".repeat(32)}},"at_ms":2000}),
+        serde_json::json!({"v":1,"type":"inspect","identity":request}),
+    ] {
+        assert_eq!(invoke(temp.path(), &message)["code"], "unavailable");
+    }
+    assert!(!owner.exists());
+    assert!(!owner.with_extension("lock").exists());
 }
 
 #[test]
@@ -663,18 +666,10 @@ fn owner_cli_recovers_a_proven_interrupted_update_and_rejects_rollback() {
 #[test]
 fn owner_can_report_proven_evidence_when_capture_archive_is_lost() {
     let temp = tempfile::tempdir().unwrap();
-    let receiver = initialize(temp.path());
+    initialize(temp.path());
     let archive = temp
         .path()
         .join("louiselm/capture/phone-control/action-evidence");
-    phone_evidence::initialize(
-        &archive,
-        &temp
-            .path()
-            .join("louiselm/capture/tls/phone-action-evidence.json"),
-        &receiver,
-        louiselm_capture::ActionEvidenceKind::Archive,
-    );
     let request = identity(temp.path(), 13);
     let begin =
         serde_json::json!({"v":2,"type":"begin","generation":"09".repeat(16),"identity":request});
@@ -682,11 +677,95 @@ fn owner_can_report_proven_evidence_when_capture_archive_is_lost() {
     fs::remove_dir_all(&archive).unwrap();
     fs::remove_file(archive.with_extension("lock")).unwrap();
 
+    let other = identity(temp.path(), 15);
+    let new_begin =
+        serde_json::json!({"v":2,"type":"begin","generation":"09".repeat(16),"identity":other});
+    assert_eq!(invoke(temp.path(), &new_begin)["code"], "unavailable");
     let outcome = serde_json::json!({"accepted":{"evidence":"aa".repeat(32)}});
     let report = serde_json::json!({"v":1,"type":"report","identity":request,"outcome":outcome,"at_ms":2000});
     assert_eq!(invoke(temp.path(), &report)["type"], "recorded");
     let inspect = serde_json::json!({"v":1,"type":"inspect","identity":request});
     assert_eq!(invoke(temp.path(), &inspect)["outcome"], outcome);
+}
+
+#[test]
+fn known_restore_or_detected_rollback_blocks_new_reservations_in_both_stores() {
+    use louiselm_capture::{
+        ActionEvidenceError, ActionEvidenceKind, ActionEvidenceStore, ActionOutcome,
+        ActionReservation,
+    };
+    for fault in ["known_restore", "archive", "owner"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let receiver = initialize(root);
+        let capture = root.join("louiselm/capture");
+        let archive = capture.join("phone-control/action-evidence");
+        let open = || {
+            ActionEvidenceStore::open_bound(
+                &archive,
+                capture.join("tls/phone-action-evidence.json"),
+                &receiver,
+                ActionEvidenceKind::Archive,
+            )
+            .unwrap()
+        };
+        let store = open();
+        let generation = "09".repeat(16);
+        let old = identity(root, 31);
+        let fresh = identity(root, 32);
+        let directory = if fault == "archive" {
+            archive.clone()
+        } else {
+            root.join("louiselm/workflow/phone-action-owner")
+        };
+        let actions = directory.join("actions.json");
+        let seal = directory.join("seal.json");
+        let before = (fs::read(&actions).unwrap(), fs::read(&seal).unwrap());
+        assert_eq!(store.reserve(&generation, &old), Ok(ActionReservation::New));
+        let begin = |request: &ActionIdentity| serde_json::json!({"v":2,"type":"begin","generation":generation,"identity":request});
+        assert_eq!(invoke(root, &begin(&old))["type"], "begun");
+        if fault == "known_restore" {
+            fs::create_dir(capture.join("phone-send-unavailable")).unwrap();
+        } else {
+            let current = (fs::read(&actions).unwrap(), fs::read(&seal).unwrap());
+            fs::write(&actions, before.0).unwrap();
+            fs::write(&seal, before.1).unwrap();
+            assert_eq!(invoke(root, &begin(&old))["code"], "unavailable");
+            fs::write(&actions, current.0).unwrap();
+            fs::write(&seal, current.1).unwrap();
+        }
+        drop(store);
+        let reopened = open();
+        assert_eq!(
+            reopened.lookup(&old.operation_id).unwrap().outcome,
+            ActionOutcome::Unknown
+        );
+        assert_eq!(
+            reopened.reserve(&generation, &fresh),
+            Err(ActionEvidenceError::Unavailable),
+            "{fault}"
+        );
+        assert_eq!(invoke(root, &begin(&fresh))["code"], "unavailable");
+        let inspect = serde_json::json!({"v":1,"type":"inspect","identity":old});
+        assert_eq!(invoke(root, &inspect)["outcome"], "unknown");
+    }
+}
+
+#[test]
+fn replacing_a_missing_barrier_does_not_clear_detected_loss() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize(temp.path());
+    let request = identity(temp.path(), 33);
+    let begin =
+        serde_json::json!({"v":2,"type":"begin","generation":"09".repeat(16),"identity":request});
+    let anchor = temp
+        .path()
+        .join("louiselm/capture/tls/phone-admission-barrier.json");
+    let saved = temp.path().join("saved");
+    fs::rename(&anchor, &saved).unwrap();
+    assert_eq!(invoke(temp.path(), &begin)["code"], "unavailable");
+    fs::rename(&saved, &anchor).unwrap();
+    assert_eq!(invoke(temp.path(), &begin)["code"], "unavailable");
 }
 
 #[test]
@@ -712,18 +791,9 @@ fn caller_cannot_choose_a_different_receiver_identity() {
 #[test]
 fn capture_guard_cannot_initialize_the_native_owner_journal() {
     let temp = tempfile::tempdir().unwrap();
-    let receiver = initialize(temp.path());
+    initialize(temp.path());
     let tls = temp.path().join("louiselm/capture/tls");
-    let archive = temp
-        .path()
-        .join("louiselm/capture/phone-control/action-evidence");
     let capture_guard = tls.join("phone-action-evidence.json");
-    phone_evidence::initialize(
-        &archive,
-        &capture_guard,
-        &receiver,
-        louiselm_capture::ActionEvidenceKind::Archive,
-    );
     fs::copy(&capture_guard, tls.join("phone-action-owner.json")).unwrap();
     let request = identity(temp.path(), 15);
     let begin =
