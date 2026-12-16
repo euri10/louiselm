@@ -22,14 +22,32 @@ configuration. A missing control capability is not a reason to reconstruct the
 owner or improvise an interactive launch path.
 
 ```sh
-control=$(nvim --headless --server "$NVIM" --remote-expr 'luaeval("vim.api.nvim_get_runtime_file(\"scripts/session-control\", false)[1] or \"\"")')
+control=$(timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr \
+  'luaeval("vim.api.nvim_get_runtime_file(\"scripts/session-control\", false)[1] or \"\"")') || {
+  rc=$?
+  case $rc in
+    124|137) echo 'Editor busy. Retry this lookup after recovery.' >&2 ;;
+  esac
+  exit "$rc"
+}
+[ -f "$control" ] && [ -x "$control" ] || {
+  echo 'Installed session-control unavailable.' >&2
+  exit 1
+}
 ```
 
-Resolve your own exposed ACP ID with `require('louiselm.session').identity(id)`;
-focus does not establish identity. Extract the objective, cwd, configured Agent,
-requested options, allowed effects, deliverable and stopping condition. Default
-one-off delegation to one child and one initial turn. Reuse choices already
-given in the conversation; ask only for missing details needed to launch.
+Resolve your own exposed ACP ID with `require('louiselm.session').identity(id)`
+using the same read-only client and timeout. Stop on unknown or ambiguous
+identity. Focus cannot establish ownership. If either read times out, report
+the editor busy and retry only that read after recovery. Keep the same socket
+and ACP ID. Stop if the bound is unavailable. Never apply this timeout to
+`start`, `batch` or workers. If dispatch was already attempted, inspect the
+original operation IDs before retrying.
+
+Extract the objective, cwd, configured Agent, requested options, allowed
+effects, deliverable and stopping condition. Default one-off delegation to
+one child and one initial turn. Reuse choices already given in the conversation.
+Ask only for missing details needed to launch.
 
 Create `request.json` with the file-edit tool, adapting this data:
 

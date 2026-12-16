@@ -266,8 +266,13 @@ state files: those miss state owned by a running adapter and can reconstruct
 a different answer than the live one.
 
 ```bash
-nvim --server "$NVIM" --remote-expr 'luaeval("...")'
+timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr 'luaeval("...")'
 ```
+
+Bound only the read-only client with GNU `timeout`. If it expires (124 or
+137), report the editor busy. Stop dependent work and retry the same read
+after recovery. Never send keys, change focus, guess an actor or infer a
+lost claim from a timeout. If the bound is unavailable, stop and report it.
 
 For multi-line queries, write a temporary Lua file and run
 `luaeval("dofile('/tmp/query.lua')")` from the same remote expression.
@@ -289,7 +294,14 @@ To learn your own Session identity, resolve the ACP session id your interaction
 already exposes against the live Sessions:
 
 ```bash
-nvim --headless --server "$NVIM" --remote-expr 'luaeval("(function() local id, err = require(\"louiselm.session\").identity(_A) return id or err end)()", "<your ACP session id>")'
+timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr \
+  'luaeval("(function() local id, err = require(\"louiselm.session\").identity(_A) return id or err end)()", "<your ACP session id>")' || {
+  rc=$?
+  case $rc in
+    124|137) echo 'Editor busy. Retry this lookup after recovery.' >&2 ;;
+  esac
+  exit "$rc"
+}
 ```
 
 `--headless` is required: without it the client starts a TUI and its terminal
