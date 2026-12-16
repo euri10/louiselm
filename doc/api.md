@@ -74,6 +74,11 @@ louiselm.SessionControlPhase:
 - `target: string?` -- Original start operation for a follow-up. Never identifies the caller.
 - `timeout_ms: (integer|false)?` -- Deadline from approval or immediate launch, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
 
+### louiselm.SessionControlBatchRequest
+
+- `action: "batch"` -- Submit all assignments for one operator decision. Returns ordered per-operation receipts.
+- `manifest: { agent: string, cwd: string, coordination: { acp_session_id: string }, tasks: { id: string, issue: string, scope: string, prompt: string, name: string }[], options: { id: string, value: boolean|string }[]?, context: { name: string, text: string }[]?, timeout_ms: (integer|false)?, parent_turn_id: string?, branch: string? }` -- Coordinated helper manifest. Branch assertion runs in the helper.
+
 ### louiselm.SessionControlDiscoveryRequest
 
 - `action: "discover"`
@@ -132,7 +137,7 @@ louiselm.SessionControlPhase:
 ### louiselm.Module
 
 - `phone_control_subject: fun(session: louiselm.session.Session):{ controller_id: string, subject_id: string }?, string?` -- Resolve an exact live Session on the current phone-control connection.
-- `session_control: fun(request: louiselm.SessionControlDiscoveryRequest|louiselm.SessionControlRequest):louiselm.SessionControlDiscovery|louiselm.SessionControlSnapshot|nil, string?` -- Operate on children or discover existing advertisements through the configured owner.
+- `session_control: fun(request: louiselm.SessionControlBatchRequest|louiselm.SessionControlDiscoveryRequest|louiselm.SessionControlRequest):louiselm.SessionControlDiscovery|louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|nil, string?` -- Operate on children or discover existing advertisements through the configured owner.
 - `setup: fun(config?: louiselm.Config):boolean, (louiselm.schema.Report)?` -- Validate configuration and register the plugin's owners and commands.
 
 ## Headless Session API

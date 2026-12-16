@@ -19,7 +19,7 @@ local M = {}
 local configured ---@type table?
 local dispose_registered ---@type fun()?
 local staleness_generation = 0
-local control_request ---@type (fun(request: unknown): louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil, string?)?
+local control_request ---@type (fun(request: unknown): louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|louiselm.SessionControlDiscovery|nil, string?)?
 local phone_subject ---@type (fun(session: louiselm.session.Session): table?, string?)?
 -- Controllers from earlier registrations, newest last. They answer read-only so
 -- a request queued behind a busy editor, or an exact retry, finds its original
@@ -51,12 +51,28 @@ end
 
 ---Operate on the configured editor's explicitly identified child Sessions.
 ---@param request unknown Data-only request, validated before constructing an owner.
----@return louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil snapshot Compact state or advertisements.
+---@return louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|louiselm.SessionControlDiscovery|nil snapshot Compact state or advertisements.
 ---@return string? error_message Unavailable registration, invalid request or operation failure.
 function M.session_control(request)
-  local err = SessionControl.validate(request)
-  if err then
-    return nil, err
+  if type(request) == "table" and request.action == "batch" then
+    for key in pairs(request) do
+      if key ~= "action" and key ~= "manifest" then
+        return nil, "batch has unknown field " .. tostring(key)
+      end
+    end
+    local rows, err = require("louiselm.ui.session_batch").expand(request.manifest)
+    if not rows then
+      return nil, err
+    end
+    if not rows[1].coordination then
+      return nil, "batch review requires coordination"
+    end
+    request = { action = "batch", requests = rows }
+  else
+    local err = SessionControl.validate(request)
+    if err then
+      return nil, err
+    end
   end
   -- nvim_exec_lua supplies data only. No configured sender or operator proof
   -- exists on this channel, even for an already-known operation.
@@ -655,12 +671,22 @@ function M.register()
     if request.action == "discover" then
       return SessionControl.discover(chat and chat.api, configured and configured.agents or {}, request)
     end
-    local owner = control ~= nil and control:knows(request.id) and control or retired_control(request.id)
-    if owner ~= nil then
-      return owner:request(request)
+    local rows = request.requests
+    for _, row in ipairs(rows or { request }) do
+      local owner = control ~= nil and control:knows(row.id) and control or retired_control(row.id)
+      if owner then
+        if rows then
+          return owner:assign(rows)
+        end
+        return owner:request(request)
+      end
+    end
+    local first = rows and rows[1] or request
+    if first.coordination and not (configured and configured.agents and configured.agents[first.agent]) then
+      return nil, "unknown configured Agent"
     end
     if control == nil then
-      if request.action ~= "start" and request.action ~= "resume" then
+      if not rows and request.action ~= "start" and request.action ~= "resume" then
         return nil, SessionControl.NOT_RECEIVED
       end
       if configured == nil or type(configured.agents) ~= "table" or next(configured.agents) == nil then
@@ -690,6 +716,9 @@ function M.register()
           end
         end
       )
+    end
+    if rows then
+      return control:assign(rows)
     end
     return control:request(request)
   end

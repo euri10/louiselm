@@ -2,7 +2,7 @@
 local Control = require("louiselm.ui.session_control")
 local M = {}
 local SHARED = { agent = true, cwd = true, options = true, timeout_ms = true, context = true, parent_turn_id = true }
-local TASK = { id = true, name = true, prompt = true, issue = true }
+local TASK = { id = true, name = true, prompt = true, issue = true, scope = true }
 
 local function fields(value, allowed)
   if type(value) ~= "table" then
@@ -27,7 +27,7 @@ function M.expand(manifest)
     return nil, Control.PROTECTION_BLOCKER
   end
   for key in pairs(manifest) do
-    if not SHARED[key] and key ~= "tasks" and key ~= "branch" then
+    if not SHARED[key] and key ~= "tasks" and key ~= "branch" and key ~= "coordination" then
       return nil, "batch has unknown field " .. tostring(key)
     end
   end
@@ -41,6 +41,13 @@ function M.expand(manifest)
     )
   then
     return nil, "branch must be a non-empty single line of at most 256 bytes"
+  end
+  local coordination = manifest.coordination
+  if coordination ~= nil then
+    local err = fields(coordination, { acp_session_id = true })
+    if err then
+      return nil, "batch coordination " .. err
+    end
   end
   local tasks = manifest.tasks
   if type(tasks) ~= "table" or #tasks < 1 or #tasks > 16 then
@@ -69,6 +76,11 @@ function M.expand(manifest)
       return nil, "task " .. index .. ": issue must be a non-empty single line of at most 128 bytes"
     end
     local request = { action = "start", id = task.id, name = task.name, prompt = task.prompt }
+    if coordination then
+      request.coordination = { acp_session_id = coordination.acp_session_id, issue = task.issue, scope = task.scope }
+    elseif task.scope ~= nil then
+      return nil, "task " .. index .. ": scope requires coordination"
+    end
     for key in pairs(SHARED) do
       request[key] = manifest[key]
     end

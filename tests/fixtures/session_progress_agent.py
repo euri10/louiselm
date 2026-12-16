@@ -35,6 +35,10 @@ def wait_for(name):
         time.sleep(0.01)
 
 
+# Synthetic Model choices with distinct ACP identities across worker processes.
+choices = [{"id": "model", "category": "model", "name": "Model", "type": "select",
+            "currentValue": "small", "options": [{"value": "small", "name": "Small"},
+                                                 {"value": "sol", "name": "Sol"}]}]
 pending = None
 for line in sys.stdin:
     msg = json.loads(line)
@@ -42,7 +46,14 @@ for line in sys.stdin:
     if method == "initialize":
         send(id=msg["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
     elif method == "session/new":
-        send(id=msg["id"], result={"sessionId": session})
+        result = {"sessionId": session}
+        if sys.argv[1:] == ["choices"]:
+            result["configOptions"] = choices
+        send(id=msg["id"], result=result)
+    elif method == "session/set_config_option":
+        assert msg["params"]["configId"] == "model" and msg["params"]["value"] == "sol"
+        choices[0]["currentValue"] = "sol"
+        send(id=msg["id"], result={"configOptions": choices})
     elif method == "session/prompt":
         assert pending is None and msg["params"]["sessionId"] == session
         task = msg["params"]["prompt"][0]["text"]

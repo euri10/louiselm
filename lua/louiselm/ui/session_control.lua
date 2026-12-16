@@ -5,6 +5,7 @@ local ResumePermissions = require("louiselm.session.resume_permissions")
 local nvim = vim
 
 ---@class louiselm.ui.SessionControlOperation
+---@field group? louiselm.ui.SessionControlOperation[] Ordered members of one pending or decided assignment review.
 ---@field appointment? louiselm.ui.Appointment
 ---@field generation? integer Appointment revision.
 ---@field outstanding? string Pending or dispatching follow-up key.
@@ -37,6 +38,7 @@ local nvim = vim
 ---@class louiselm.ui.SessionControl
 ---@field authority? louiselm.ui.CoordinationAuthority
 ---@field coordinate fun(self: louiselm.ui.SessionControl, target: string, action: string, coordinator?: louiselm.session.Session, issue?: string, scope?: string): boolean?, string?
+---@field assign fun(self: louiselm.ui.SessionControl, rows: louiselm.SessionControlRequest[]): louiselm.SessionControlSnapshot[]?, string?
 ---@field review_assignment fun(self: louiselm.ui.SessionControl, id?: string): louiselm.ui.AssignmentReview?, string?
 ---@field review fun(self: louiselm.ui.SessionControl, id: string): louiselm.ui.FollowupReview?, string?
 ---@field api louiselm.session.Api
@@ -1267,9 +1269,81 @@ local function begin(self, created)
   end)
 end
 
+local function reserve(self, request)
+  local op = {
+    request = nvim.deepcopy(request),
+    snapshot = { id = request.id, revision = 1, phase = "starting", options = {} },
+    terminal = false,
+    sequence = 0,
+    output = "",
+    truncated = false,
+  }
+  self.operations[request.id] = op
+  self.count = self.count + 1
+  return op
+end
+
+---Reserve an entire validated manifest or return the original ordered receipts.
+---The caller validates and expands all starts before entering the owner.
+---@param rows louiselm.SessionControlRequest[] One or more coordinated starts, unique IDs and one coordinator.
+---@return louiselm.SessionControlSnapshot[]? receipts
+---@return string? error_message Collision, capacity or coordinator refusal. No partial reservation.
+function Control:assign(rows)
+  local first = self.operations[rows[1].id]
+  local group = first and first.group
+  for index, row in ipairs(rows) do
+    local existing = self.operations[row.id]
+    if group then
+      if #group ~= #rows or existing ~= group[index] or not nvim.deep_equal(group[index].request, row) then
+        return nil, "operation id already has a different request"
+      end
+    elseif existing then
+      return nil, "operation id already has a different request"
+    end
+  end
+  if not group then
+    if self.disposed then
+      return nil, "Session controls are disposed"
+    end
+    if self.count + #rows > 128 then
+      return nil, "Session control operation limit (128) reached for this editor lifetime"
+    end
+    local assignment = rows[1].coordination
+    if not assignment then
+      return nil, "batch review requires coordination"
+    end
+    local proof, reason = Coordination.declared(self, assignment.acp_session_id)
+    if not proof then
+      return nil, reason
+    end
+    group = {}
+    local created = nvim.uv.hrtime()
+    for _, row in ipairs(rows) do
+      local op = reserve(self, row)
+      op.group, op.proof, op.created_ns = group, proof, created
+      op.snapshot.phase, op.snapshot.delivery = "pending", "pending"
+      group[#group + 1] = op
+    end
+  end
+  local receipts = {}
+  for index, op in ipairs(group) do
+    receipts[index] = nvim.deepcopy(op.snapshot)
+  end
+  return receipts
+end
+
+local function stop_review(group, phase, reason)
+  for _, op in ipairs(group) do
+    if phase == "rejected" then
+      update(op, { delivery = "rejected" })
+    end
+    finish(op, phase == "failed" and "failed" or "cancelled", reason)
+  end
+end
+
 ---@class louiselm.ui.AssignmentReview
 ---@field coordinator string
----@field request louiselm.SessionControlRequest
+---@field requests louiselm.SessionControlRequest[]
 ---@field decide fun(action:"approve_once"|"reject"): boolean?, string?
 
 ---Open an exact pending assignment for the local decision surface only.
@@ -1281,51 +1355,65 @@ function Control:review_assignment(id)
   for key, candidate in pairs(self.operations) do
     if
       candidate.snapshot.phase == "pending"
-      and candidate.request.coordination
+      and candidate.group
       and (not id or id == key)
       and (not op or candidate.created_ns < op.created_ns)
     then
       op = candidate
     end
   end
-  if not op or not op.proof then
+  if not op or not op.proof or not op.group then
     return nil, "no pending assignment"
   end
-  local proof = op.proof
-  if not proof.valid() then
-    finish(op, "failed", "verification lost")
-    return nil, "verification lost"
+  local proof, group = op.proof, op.group
+  local function invalidate(reason)
+    stop_review(group, "failed", reason)
+    return nil, reason
   end
-  local reviewed = nvim.deepcopy(op.request)
+  if not proof.valid() then
+    return invalidate("verification lost")
+  end
+  local reviewed = {}
+  for index, member in ipairs(group) do
+    reviewed[index] = nvim.deepcopy(member.request)
+  end
   return {
-    coordinator = proof.session.state.agent .. "/" .. reviewed.coordination.acp_session_id,
-    request = reviewed,
+    coordinator = proof.session.state.agent .. "/" .. proof.session.acp_session_id,
+    requests = reviewed,
     decide = function(action)
       if self.disposed or op.snapshot.phase ~= "pending" then
         return nil, "assignment already decided"
       end
       if action == "reject" then
-        update(op, { delivery = "rejected" })
-        finish(op, "cancelled")
+        stop_review(group, "rejected")
         return true
       end
       if action ~= "approve_once" then
         return nil, "explicit decision required"
       end
-      if not nvim.deep_equal(op.request, reviewed) then
-        finish(op, "failed", "assignment changed")
-        return nil, "assignment changed"
+      if not proof.valid() then
+        return invalidate("verification lost")
       end
-      local assignment = reviewed.coordination
-      local appointment = proof.valid()
-        and Coordination.appoint(self, proof.session, assignment.issue, assignment.scope)
-      if not appointment then
-        finish(op, "failed", "verification lost")
-        return nil, "verification lost"
+      local appointments = {}
+      for index, member in ipairs(group) do
+        if member.snapshot.phase ~= "pending" or not nvim.deep_equal(member.request, reviewed[index]) then
+          return invalidate("assignment changed")
+        end
+        local assignment = member.request.coordination
+        if not assignment then
+          return invalidate("assignment changed")
+        end
+        local appointment = Coordination.appoint(self, proof.session, assignment.issue, assignment.scope)
+        if not appointment then
+          return invalidate("verification lost")
+        end
+        appointments[index] = appointment
       end
-      op.appointment = appointment
-      update(op, { phase = "starting", delivery = "preparing" })
-      begin(self, op)
+      for index, member in ipairs(group) do
+        member.appointment = appointments[index]
+        update(member, { phase = "starting", delivery = "preparing" })
+        begin(self, member)
+      end
       return true
     end,
   }
@@ -1343,6 +1431,13 @@ function Control:request(request)
     return nil, err
   end
   ---@cast request louiselm.SessionControlRequest
+  if request.coordination then
+    local receipts, reason = self:assign({ request })
+    if not receipts then
+      return nil, reason
+    end
+    return receipts[1]
+  end
   local op = self.operations[request.id]
   if request.action == "followup" or request.action == "withdraw" then
     return followup(self, request, op)
@@ -1363,31 +1458,13 @@ function Control:request(request)
       if self.count >= 128 then
         return nil, "Session control operation limit (128) reached for this editor lifetime"
       end
-      op = {
-        request = nvim.deepcopy(request),
-        snapshot = { id = request.id, revision = 1, phase = "starting", options = {} },
-        terminal = false,
-        sequence = 0,
-        output = "",
-        truncated = false,
-      }
-      if request.coordination then
-        local proof, reason = Coordination.declared(self, request.coordination.acp_session_id)
-        if not proof then
-          return nil, reason
-        end
-        op.proof = proof
-        op.created_ns = nvim.uv.hrtime()
-        op.snapshot.phase, op.snapshot.delivery = "pending", "pending"
-      end
-      self.operations[request.id] = op
-      self.count = self.count + 1
-      if op.snapshot.phase ~= "pending" then
-        begin(self, op)
-      end
+      op = reserve(self, request)
+      begin(self, op)
     end
   elseif not op then
     return nil, M.NOT_RECEIVED
+  elseif request.action == "cancel" and op.snapshot.phase == "pending" and op.group then
+    stop_review(op.group, "cancelled")
   elseif request.action == "cancel" and op.terminal and op.session then
     dispose_child(op, nil, true, function(dispose_error)
       local err = dispose_error and ("child disposal failed: " .. dispose_error .. "; " .. (op.snapshot.error or ""))

@@ -354,29 +354,38 @@ function M.present_assignment(owner, id, done)
     return nil, err
   end
   local encode = nvim.json.encode
-  local request = review.request
-  local assignment = request.coordination
-  if not assignment then
-    return nil, "assignment changed"
-  end
+  -- The manifest expands one set of launch settings and context for every row.
+  local shared = review.requests[1]
   local lines = {
     "Coordinator  " .. encode(review.coordinator),
-    "Approve the initial instruction only. Agent permissions stay unchanged.",
+    "Approve all listed initial instructions once. Agent permissions stay unchanged.",
+    "[A] Approve and launch    [R] Reject    [q] Leave pending",
     "",
-    "Worker  " .. encode(request.name or request.id) .. "  Agent  " .. encode(request.agent),
-    "Operation  " .. encode(request.id) .. "  Issue  " .. encode(assignment.issue),
-    "Permitted work  " .. encode(assignment.scope),
-    "Directory  " .. encode(request.cwd),
-    "Requested options  " .. encode(request.options or {}),
-    "Timeout (ms)  " .. encode(request.timeout_ms == nil and 300000 or request.timeout_ms),
-    "Parent turn  " .. encode(request.parent_turn_id),
-    "Attached context  " .. #(request.context or {}),
+    "Agent  " .. encode(shared.agent) .. "  Directory  " .. encode(shared.cwd),
+    "Requested options  " .. encode(shared.options or {}),
+    "Timeout (ms)  " .. encode(shared.timeout_ms == nil and 300000 or shared.timeout_ms),
   }
-  for _, item in ipairs(request.context or {}) do
+  if shared.parent_turn_id then
+    lines[#lines + 1] = "Parent turn  " .. encode(shared.parent_turn_id)
+  end
+  for index, request in ipairs(review.requests) do
+    local assignment = request.coordination
+    if not assignment then
+      return nil, "assignment changed"
+    end
+    nvim.list_extend(lines, {
+      "",
+      ("Worker %d of %d  %s"):format(index, #review.requests, encode(request.name or request.id)),
+      "Operation  " .. encode(request.id) .. "  Issue  " .. encode(assignment.issue),
+      "Permitted work  " .. encode(assignment.scope),
+      "Exact instruction  " .. encode(request.prompt),
+    })
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "Context for every worker  " .. #(shared.context or {})
+  for _, item in ipairs(shared.context or {}) do
     lines[#lines + 1] = encode(item.name) .. "  " .. encode(item.text)
   end
-  lines[#lines + 1] = "Exact instruction  " .. encode(request.prompt)
-  lines[#lines + 1] = "[A] Approve once and launch    [R] Reject    [q] Leave pending"
   return present(lines, "Review assignment", review.decide, done)
 end
 

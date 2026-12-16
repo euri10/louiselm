@@ -309,6 +309,31 @@ end
 
 local terminal = { completed = true, failed = true, cancelled = true, timed_out = true }
 if batch_requests then
+  if request.coordination then
+    -- A single owner call reserves the entire review. Human deliberation has no CLI deadline.
+    local reply = inspect_or_apply({ action = "batch", manifest = request })
+    local failed = false
+    for index, child in ipairs(batch_requests) do
+      local row = reply[index]
+      if type(row) ~= "table" or row.id ~= child.id then
+        row = {
+          id = child.id,
+          error = reply.error or "missing batch receipt; inspect this original ID",
+          outcome = reply.outcome or (not reply.error and "unknown" or nil),
+        }
+      end
+      row.issue = request.tasks[index].issue
+      emit(row)
+      failed = failed
+        or row.error ~= nil
+        or row.phase == "cancelled"
+        or row.phase == "failed"
+        or row.phase == "timed_out"
+        or row.delivery == "uncertain"
+    end
+    nvim.fn.chanclose(channel)
+    os.exit(failed and 1 or 0)
+  end
   local pending, failed = {}, false
   local deadline = nvim.uv.hrtime() / 1000000 + watch_timeout
   local function observe(index, snapshot)

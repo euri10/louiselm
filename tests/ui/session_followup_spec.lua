@@ -30,7 +30,10 @@ local function fixture(unbound)
     function(session)
       assert(chat:attach(session, { background = true }))
       if f.on_attach then
-        f.on_attach(session)
+        local err = f.on_attach(session)
+        if err then
+          return nil, err
+        end
       end
       return chat:buffer(session.state.id)
     end,
@@ -261,7 +264,7 @@ T["changed or cancelled reviews never start a child"] = function()
     assert(f.owner:request(f.start(id)))
     local review = assert(f.owner:review_assignment())
     if id == "changed" then
-      review.request.prompt = "different"
+      review.requests[1].prompt = "different"
       refusal("assignment changed", review.decide("approve_once"))
     else
       assert(f.owner:request({ action = "cancel", id = id }))
@@ -269,6 +272,50 @@ T["changed or cancelled reviews never start a child"] = function()
     end
     eq(f.inspect(id).session_id, nil)
     eq(f.inspect(id).delivery, "not_sent")
+  end
+end
+
+T["batch rechecks every row before approval and isolates startup failure"] = function()
+  local f = fixture()
+  local owner = f.owner
+  local function rows(label)
+    return { f.start("left-" .. label), f.start("right-" .. label) }
+  end
+  local changed = rows("changed")
+  assert(owner:assign(changed))
+  local review = assert(owner:review_assignment())
+  review.requests[2].prompt = "changed"
+  refusal("assignment changed", review.decide("approve_once"))
+  for _, row in ipairs(changed) do
+    eq(f.inspect(row.id).delivery, "not_sent")
+  end
+
+  local partial = rows("partial")
+  assert(owner:assign(partial))
+  f.on_attach = function(session)
+    if session.state.name == "right-partial" then
+      return "attachment refused"
+    end
+  end
+  review = assert(owner:review_assignment("right-partial"))
+  assert(review.decide("approve_once"))
+  refusal("assignment already decided", review.decide("approve_once"))
+  await(function()
+    return f.inspect("left-partial").phase == "completed" and f.inspect("right-partial").phase == "failed"
+  end)
+  local receipts = assert(owner:assign(partial))
+  eq(receipts[1].delivery, "sent")
+  eq(receipts[2].delivery, "not_sent")
+  eq(receipts[2].error, "attachment refused")
+
+  local lost = rows("lost")
+  assert(owner:assign(lost))
+  review = assert(owner:review_assignment())
+  assert(f.parent:dispose())
+  refusal("verification lost", review.decide("approve_once"))
+  for _, row in ipairs(lost) do
+    eq(f.inspect(row.id).session_id, nil)
+    eq(f.inspect(row.id).delivery, "not_sent")
   end
 end
 

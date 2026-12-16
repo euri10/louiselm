@@ -342,7 +342,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Use :LouiselmReviewAssignments [operation] to review pending initial instructions in this editor. A approves once, R rejects and q leaves the review pending. Check the coordinator, worker, issue, scope and exact inputs. The desktop and declared Session ID are trusted. Scope changes no permissions. See docs/session-delegation.md.",
+        "Use :LouiselmReviewAssignments [operation] to review pending initial instructions in this editor. A approves every listed initial assignment once, R rejects the whole list and q leaves it pending. Check the coordinator and each worker’s issue, scope and exact inputs. The desktop and declared Session ID are trusted. Scope changes no permissions. See docs/session-delegation.md.",
         context
       )
       append_prose(

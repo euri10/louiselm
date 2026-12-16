@@ -489,7 +489,9 @@ local function progress_server()
       args = { root .. "/tests/fixtures/session_progress_agent.py" },
       env = { LOUISELM_SYNTHETIC_COUNTS = directory },
     }
-    assert(require("louiselm").setup({ agents = { mock = mock, codex = vim.deepcopy(mock) } }))
+    local choices = vim.deepcopy(mock)
+    choices.args[2] = "choices"
+    assert(require("louiselm").setup({ agents = { mock = mock, codex = vim.deepcopy(mock), choices=choices } }))
   ]],
     { root, directory }
   )
@@ -689,6 +691,177 @@ T["a quiet configured review decides exactly one owned assignment"] = function()
   local transcript = table.concat(child.api.nvim_buf_get_lines(receipt.buffer, 0, -1, false), "\n")
   assert(transcript:find(request.prompt, 1, true), transcript)
   MiniTest.expect.equality(child.api.nvim_buf_get_lines(draft, -2, -1, false), { "> yes" })
+end
+
+local function assignments(directory, parent)
+  return {
+    cwd = directory,
+    agent = "mock",
+    coordination = { acp_session_id = parent },
+    tasks = {
+      { id = "docs", issue = "demo-1", scope = "Read only", prompt = "Report docs" },
+      { id = "tests", issue = "demo-2", scope = "Check tests", prompt = "Report tests" },
+    },
+  }
+end
+
+T["coordinated batches validate all rows locally and preserve ordinary labels"] = function()
+  local batch = require("louiselm.ui.session_batch")
+  local input = assignments("/tmp", "caller")
+  local tasks = input.tasks
+  local rows = assert(batch.expand(input))
+  MiniTest.expect.equality(rows[2].coordination, { acp_session_id = "caller", issue = "demo-2", scope = "Check tests" })
+  local function invalid(reason)
+    local result, err = batch.expand(input)
+    MiniTest.expect.equality(result, nil)
+    MiniTest.expect.equality(err, reason)
+  end
+  tasks[2].scope = nil
+  invalid("task 2: coordination requires a scope of at most 65536 bytes")
+  tasks[2].id = "docs"
+  tasks[2].scope = "read"
+  invalid("duplicate task id docs")
+  tasks[2].id = "tests"
+  tasks[2].issue = nil
+  invalid("task 2: coordination requires a single-line issue of at most 128 bytes")
+  input.coordination = {}
+  invalid("task 1: coordination requires a live ACP session id")
+  input.coordination = nil
+  invalid("task 1: scope requires coordination")
+  tasks[1].scope, tasks[2].scope = nil, nil
+  MiniTest.expect.equality(assert(batch.expand(input))[1].coordination, nil)
+end
+
+T["one configured review binds the full batch and never replays any member"] = function()
+  local child, directory, inspect = progress_server()
+  local parent = start_parent(directory, "mock")
+  local input = assignments(directory, parent)
+  local function submit()
+    return records(run(directory, { "batch", "-" }, nvim.json.encode(input)))
+  end
+  local function count()
+    return child.lua_get("#require('louiselm.session').exit_verdict()")
+  end
+  input.tasks[2].scope = nil
+  MiniTest.expect.equality(submit()[1].error, "task 2: coordination requires a scope of at most 65536 bytes")
+  input.tasks[2].scope = "Check tests"
+  local rows = submit()
+  MiniTest.expect.equality({ rows[1].phase, rows[2].phase }, { "pending", "pending" })
+  MiniTest.expect.equality(submit(), rows)
+  input.tasks[2].prompt = "changed"
+  MiniTest.expect.equality(submit()[1].error, "operation id already has a different request")
+  input.tasks[2].prompt = "Report tests"
+  MiniTest.expect.equality(count(), 1)
+  local body = open_review(child)
+  for _, task in ipairs(input.tasks) do
+    for _, part in ipairs({ task.id, task.issue, task.scope, task.prompt }) do
+      assert(body:find(part, 1, true), body)
+    end
+  end
+  decide(child, "R")
+  for _, row in ipairs(submit()) do
+    MiniTest.expect.equality(row.delivery, "rejected")
+  end
+  MiniTest.expect.equality(count(), 1)
+  for _, task in ipairs(input.tasks) do
+    task.id = task.id .. "-cancel"
+  end
+  MiniTest.expect.equality(submit()[1].phase, "pending")
+  run(directory, { "cancel", "tests-cancel" })
+  MiniTest.expect.equality(inspect("docs-cancel").phase, "cancelled")
+  MiniTest.expect.equality(count(), 1)
+  for _, task in ipairs(input.tasks) do
+    task.id = task.issue
+  end
+  input.context = { { name = "source", text = "safe context" } }
+  MiniTest.expect.equality(submit()[2].phase, "pending")
+  assert(open_review(child):find("safe context", 1, true))
+  decide(child, "A")
+  for _, task in ipairs(input.tasks) do
+    assert(
+      nvim.wait(5000, function()
+        return inspect(task.id).phase == "completed"
+      end),
+      nvim.inspect(inspect(task.id))
+    )
+    local row = inspect(task.id)
+    MiniTest.expect.equality(row.live.coordination.coordinator, "mock/" .. parent)
+    MiniTest.expect.equality(row.live.coordination.issue, task.issue)
+    MiniTest.expect.equality(row.live.coordination.blocker, "follow-up approval unavailable")
+    MiniTest.expect.equality(row.live.current_turn, 1)
+    MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. row.acp_session_id), 1)
+    local transcript = table.concat(child.api.nvim_buf_get_lines(row.buffer, 0, -1, false), "\n")
+    assert(transcript:find(task.prompt, 1, true) and transcript:find("safe context", 1, true), transcript)
+  end
+  for _, row in ipairs(submit()) do
+    MiniTest.expect.equality(row.turn_id, inspect(row.id).turn_id)
+  end
+  MiniTest.expect.equality(count(), 3)
+end
+
+T["batch approval confirms requested options once and retains receipts across registration"] = function()
+  local child, directory, inspect = progress_server()
+  local input = assignments(directory, start_parent(directory, "mock"))
+  input.agent = "choices"
+  input.options = { { id = "model", value = "sol" } }
+  local function submit()
+    return records(run(directory, { "batch", "-" }, nvim.json.encode(input)))
+  end
+  MiniTest.expect.equality(submit()[1].phase, "pending")
+  local body = open_review(child)
+  for _, option in ipairs(input.options) do
+    assert(body:find(option.value, 1, true), body)
+  end
+  decide(child, "A")
+  local turns = {}
+  for index, task in ipairs(input.tasks) do
+    assert(
+      nvim.wait(6000, function()
+        return inspect(task.id).phase == "completed"
+      end),
+      nvim.inspect(inspect(task.id))
+    )
+    local row = inspect(task.id)
+    turns[index] = row.turn_id
+    MiniTest.expect.equality(row.options, { model = "sol" })
+    local count = 0
+    for _, line in ipairs(child.api.nvim_buf_get_lines(row.buffer, 0, -1, false)) do
+      if line == "> " .. task.prompt then
+        count = count + 1
+      end
+    end
+    MiniTest.expect.equality(count, 1)
+  end
+  child.lua("require('louiselm.ui.chat.command').register()")
+  local repeated = submit()
+  MiniTest.expect.equality({ repeated[1].turn_id, repeated[2].turn_id }, turns)
+  input.tasks[1].id = "replacement"
+  MiniTest.expect.equality(submit()[1].error, "operation id already has a different request")
+  MiniTest.expect.equality(
+    records(run(directory, { "inspect", "replacement" }))[1].error,
+    require("louiselm.ui.session_control").NOT_RECEIVED
+  )
+end
+
+T["batch receipts retain partial failure and lost replies without replay"] = function()
+  local child, directory, inspect = progress_server()
+  local input = assignments(directory, start_parent(directory, "mock"))
+  input.tasks[2].prompt = "lose reply"
+  local function submit()
+    return records(run(directory, { "batch", "-" }, nvim.json.encode(input)))
+  end
+  MiniTest.expect.equality(submit()[1].phase, "pending")
+  open_review(child)
+  decide(child, "A")
+  assert(nvim.wait(6000, function()
+    return inspect("docs").phase == "completed" and inspect("tests").phase == "failed"
+  end))
+  local rows = submit()
+  MiniTest.expect.equality(rows[1].delivery, "sent")
+  MiniTest.expect.equality(rows[2].delivery, "uncertain")
+  for _, row in ipairs(rows) do
+    MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. row.acp_session_id), 1)
+  end
 end
 
 local unavailable =

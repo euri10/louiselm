@@ -371,7 +371,7 @@ and does not lock Git against concurrent changes. No task is claimed by the
 coordinator. Task choice stays in the project's bounded `br scheduler`/`br ready`
 workflow; batch execution neither ranks work nor guesses capability eligibility.
 
-The command starts/configures children via the existing owner and emits one JSON
+For an ordinary batch the command starts/configures children via the existing owner and emits one JSON
 line per operation after dispatch or failure. It exits nonzero on any failure
 or uncertainty, retaining successful children. Its dispatch wait is at most 60
 seconds, plus up to 5 seconds for the worker's final report, and does not cancel
@@ -380,6 +380,39 @@ the deadline are reported as not started. Permission waits remain visible.
 After an unknown result, inspect the original ID or rerun the identical
 manifest; never generate a replacement ID. Exact manifest retries reuse
 existing operations, including failed ones. Completed children remain available.
+
+### Review a whole batch once
+
+To request coordination, include a single caller and give every task an
+issue and permitted scope. For example, send this manifest with
+`scripts/session-control batch -` after substituting your own raw ACP ID,
+configured Agent and project path.
+
+```json
+{
+  "agent": "codex",
+  "cwd": "/absolute/project",
+  "coordination": {"acp_session_id": "<your own raw ACP ID>"},
+  "tasks": [
+    {"id": "review-docs", "issue": "demo-1", "scope": "Read the tutorial only.", "prompt": "Identify an unclear step."},
+    {"id": "review-tests", "issue": "demo-2", "scope": "Read tests only.", "prompt": "Identify a missing test."}
+  ]
+}
+```
+
+The helper submits one request and returns one receipt per ID immediately.
+A `pending` row awaits an operator decision. The owner checks the entire
+list before reserving any ID. Open `:LouiselmReviewAssignments` with either ID
+to see the shared settings, context and individual instructions. **A** approves
+all listed initial sends once. **R** rejects all. **q** leaves them pending.
+Cancelling any pending member cancels the entire review. After approval, each
+worker starts independently and cancellation targets only that operation.
+
+Use `inspect` or `watch` on each original ID. A startup failure or uncertain
+reply on one row leaves other results intact. An identical manifest returns
+current receipts, including failures. Changing the list, order or assignment
+cannot reuse an approval. The optional Git branch check happens in the helper
+before submission. It does not pin the checkout while waiting for review.
 
 The offline five-child CLI gate measured **one helper invocation, 1,610 output
 bytes and 320 ms** on this host. It also checks exact retries, selected options,

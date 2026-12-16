@@ -29,6 +29,10 @@ local Mcp = require("louiselm.mcp")
 ---@field timeout_ms? integer|false Deadline from approval or immediate launch, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
 ---@field result? boolean Include the bounded assistant-text tail on inspect only.
 
+---@class louiselm.SessionControlBatchRequest
+---@field action "batch" Submit all assignments for one operator decision. Returns ordered per-operation receipts.
+---@field manifest {agent:string,cwd:string,coordination:{acp_session_id:string},tasks:{id:string,issue:string,scope:string,prompt:string,name?:string}[],options?:{id:string,value:string|boolean}[],context?:{name:string,text:string}[],timeout_ms?:integer|false,parent_turn_id?:string,branch?:string} Coordinated helper manifest. Branch assertion runs in the helper.
+
 ---@class louiselm.SessionControlDiscoveryRequest
 ---@field action "discover"
 ---@field agent? string Select a configured Agent; omit to list every live Session.
@@ -82,7 +86,7 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.Module
 ---@field setup fun(config?: louiselm.Config): boolean, louiselm.schema.Report? Validate configuration and register the plugin's owners and commands.
----@field session_control fun(request: louiselm.SessionControlRequest|louiselm.SessionControlDiscoveryRequest): louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil, string? Operate on children or discover existing advertisements through the configured owner.
+---@field session_control fun(request: louiselm.SessionControlRequest|louiselm.SessionControlBatchRequest|louiselm.SessionControlDiscoveryRequest): louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|louiselm.SessionControlDiscovery|nil, string? Operate on children or discover existing advertisements through the configured owner.
 ---@field phone_control_subject fun(session: louiselm.session.Session): {controller_id: string, subject_id: string}?, string? Resolve an exact live Session on the current phone-control connection.
 local M = {}
 
@@ -90,8 +94,8 @@ local M = {}
 ---Call on the main loop; asynchronous work is observed through compact snapshots.
 ---Exact starts and resumes reuse their operation across setup. Follow-up and withdrawal require independent verification unavailable over shared RPC. Never replay a missing follow-up after restart.
 ---Failed or cancelled pre-dispatch children are disposed unless a different turn has taken over; dispatched or uncertain children are retained.
----@param request louiselm.SessionControlRequest|louiselm.SessionControlDiscoveryRequest Data-only operation or read-only discovery request.
----@return louiselm.SessionControlSnapshot|louiselm.SessionControlDiscovery|nil snapshot State, not proof of task acceptance.
+---@param request louiselm.SessionControlRequest|louiselm.SessionControlBatchRequest|louiselm.SessionControlDiscoveryRequest Data-only operation or read-only discovery request.
+---@return louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|louiselm.SessionControlDiscovery|nil snapshot State, not proof of task acceptance.
 ---@return string? error_message Invalid request, missing owner or unknown/conflicting operation.
 function M.session_control(request)
   return Command.session_control(request)
