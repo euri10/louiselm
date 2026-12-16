@@ -263,7 +263,8 @@ jobs:
       - name: Prepare the pinned guest with build and verifier tools
         run: |
           install -d -m 700 "${XDG_CACHE_HOME:-$HOME/.cache}"
-          ./scripts/launcher-vm prepare
+          # Let cancellation reach prepare's EXIT trap and SSH watchdog.
+          exec ./scripts/launcher-vm prepare
       - name: Certify a software-signed release on a fresh offline boot
         run: |
           sudo apt-get install -y --no-install-recommends clang linux-libc-dev libbpf-dev libelf-dev
@@ -288,7 +289,7 @@ jobs:
             ./scripts/launcher-vm exec tar -x -C /var/tmp
           ./scripts/launcher-vm exec python3 /var/tmp/scripts/test-sender-guard.py \
             --disposable-vm /var/tmp/louiselm-skills-target/debug/louiselm-launch
-          library_test=$(./scripts/launcher-vm exec bash -ceu '
+          library_test=$(exec ./scripts/launcher-vm exec bash -ceu '
             export PATH=/home/vm/.cargo/bin:/usr/bin:/bin CARGO_NET_OFFLINE=true
             export CARGO_TARGET_DIR=/var/tmp/louiselm-skills-target CARGO_PROFILE_DEV_DEBUG=line-tables-only
             cargo test --manifest-path /home/vm/skills-core/Cargo.toml --lib --all-features --locked --no-run --message-format=json |
@@ -399,27 +400,29 @@ jobs:
             ./scripts/launcher-vm exec tar -x -C /var/tmp/louiselm-test-nvim
           # Each launcher-vm exec has a 900s limit. Run tests separately
           # on the same guest so each gets its full timeout.
-          controller_guest() {
+          # Keep timeout a direct child of the step even when capturing stdout.
+          # A waiting subshell would outlive cancellation and hold up disposal.
+          controller_guest=(
             ./scripts/launcher-vm exec bash -ceu '
               export PATH=/home/vm/.cargo/bin:/usr/bin:/bin CARGO_NET_OFFLINE=true
               export CARGO_TARGET_DIR=/var/tmp/louiselm-skills-target CARGO_PROFILE_DEV_DEBUG=line-tables-only
               "$@"
-            ' bash "$@"
-          }
+            ' bash
+          )
 
-          library_test=$(controller_guest bash -ceu '
+          library_test=$(exec "${controller_guest[@]}" bash -ceu '
             cargo test --manifest-path /home/vm/skills-core/Cargo.toml --lib --all-features --locked --no-run --message-format=json |
               jq -r '\''select(.reason == "compiler-artifact" and .target.name == "louiselm_skills" and .profile.test) | .executable // empty'\''
           ')
-          controller_guest test -x "$library_test"
-          controller_guest sudo -n env TMPDIR=/var/lib timeout 60 /bin/bash -c 'umask 077; exec "$1" sandbox::operator_profile::tests::privileged_profile_source_is_readable_only_by_its_assigned_identity --exact --ignored --nocapture' bash "$library_test"
+          "${controller_guest[@]}" test -x "$library_test"
+          "${controller_guest[@]}" sudo -n env TMPDIR=/var/lib timeout 60 /bin/bash -c 'umask 077; exec "$1" sandbox::operator_profile::tests::privileged_profile_source_is_readable_only_by_its_assigned_identity --exact --ignored --nocapture' bash "$library_test"
 
-          preparation_test=$(controller_guest bash -ceu '
+          preparation_test=$(exec "${controller_guest[@]}" bash -ceu '
             cargo test --manifest-path /home/vm/skills-core/Cargo.toml --test instruction_view --all-features --locked --no-run --message-format=json |
               jq -r '\''select(.reason == "compiler-artifact" and .target.name == "instruction_view" and .profile.test) | .executable // empty'\''
           ')
-          controller_guest test -x "$preparation_test"
-          controller_guest sudo -n env TMPDIR=/var/lib timeout 60 /bin/bash -c 'umask 022; exec "$1" preparation::privileged_preparation_cli_measures_trusted_owners_without_launch --exact --ignored --nocapture' bash "$preparation_test"
+          "${controller_guest[@]}" test -x "$preparation_test"
+          "${controller_guest[@]}" sudo -n env TMPDIR=/var/lib timeout 60 /bin/bash -c 'umask 022; exec "$1" preparation::privileged_preparation_cli_measures_trusted_owners_without_launch --exact --ignored --nocapture' bash "$preparation_test"
 
           for bead_case in 1 2 3 4 5 6 7 8 9 14 15; do
             bead_timeout=$((bead_case >= 14 ? 300 : 120))
@@ -428,7 +431,7 @@ jobs:
               decisions="pending accepted discarded application_unknown application_completed"
             fi
             for decision in $decisions; do
-              controller_guest sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE="$bead_case" \
+              "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE="$bead_case" \
                 LOUISELM_TEST_REVIEW_DECISION="$decision" LOUISELM_TEST_LUA_ROOT=/home/vm \
                 LOUISELM_TEST_BEADS_INSTALLER=/home/vm/scripts/install-broker-beads.py \
                 LOUISELM_TEST_CAPTURE=/var/tmp/louiselm-test-capture \
@@ -441,7 +444,7 @@ jobs:
           # A completed Send coexists with pending or uncertain saved work
           # across cleanup and receiver restart.
           for decision in pending application_unknown; do
-            controller_guest sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE=15 \
+            "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE=15 \
               LOUISELM_TEST_REVIEW_DECISION="$decision" \
               LOUISELM_TEST_SEND_COEXIST=1 LOUISELM_TEST_LUA_ROOT=/var/tmp/louiselm-controller-source \
               LOUISELM_TEST_BEADS_INSTALLER=/home/vm/scripts/install-broker-beads.py \
@@ -454,12 +457,12 @@ jobs:
 
           # Keep the empty case above as the unset check, then require real
           # source bytes through both startup and the operator/capture path.
-          controller_guest sudo -n env LOUISELM_REQUIRE_BROKER_GUARD=1 LOUISELM_STOCK_CODEX_DIR=/var/tmp/louiselm-stock-chain \
+          "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_BROKER_GUARD=1 LOUISELM_STOCK_CODEX_DIR=/var/tmp/louiselm-stock-chain \
             LOUISELM_TEST_WORKSPACE_SNAPSHOT=/var/tmp/louiselm-controller-snapshot timeout 180 \
             unshare --mount --net --propagation private -- \
             /bin/bash -ec 'umask 022; /usr/sbin/ip link set lo up; mkdir -p /var/lib/louiselm; mount -t tmpfs -o mode=0711 tmpfs /var/lib/louiselm; exec "$@"' fixture \
             "$library_test" launch_supervisor::system::installed_tests::guard::privileged_installed_brokered_stock_codex_skills_off_completes_prompt --exact --nocapture
-          controller_guest sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE=5 \
+          "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE=5 \
             LOUISELM_TEST_WORKSPACE_SNAPSHOT=/var/tmp/louiselm-controller-snapshot \
             LOUISELM_TEST_LUA_ROOT=/home/vm LOUISELM_TEST_BEADS_INSTALLER=/home/vm/scripts/install-broker-beads.py \
             LOUISELM_TEST_CAPTURE=/var/tmp/louiselm-test-capture LOUISELM_TEST_NVIM=/var/tmp/louiselm-test-nvim/bin/nvim timeout 240 \
@@ -470,7 +473,7 @@ jobs:
           # without a prompt; then the same dispatcher with test-only TLS roots
           # through three stock workers, real promotions and six terminal chains.
           for stock_case in 11 12 13 10; do
-            controller_guest sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE="$stock_case" \
+            "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE="$stock_case" \
               LOUISELM_STOCK_CODEX_DIR=/var/tmp/louiselm-stock-chain \
               LOUISELM_TEST_BR=/var/tmp/louiselm-native-br \
               LOUISELM_TEST_BEADS_JSONL=/var/tmp/louiselm-controller-source/.beads/issues.jsonl \
@@ -482,30 +485,30 @@ jobs:
               "$library_test" launch_supervisor::system::installed_tests::daemon::bead_executor::privileged_installed_lua_bead_executor --exact --nocapture
           done
 
-          controller_guest sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE=1 \
+          "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE=1 \
             LOUISELM_TEST_LUA_ROOT=/home/vm \
             LOUISELM_TEST_BEADS_INSTALLER=/home/vm/scripts/install-broker-beads.py \
             LOUISELM_TEST_NVIM=/var/tmp/louiselm-test-nvim/bin/nvim timeout 120 \
             unshare --mount --propagation private -- /bin/bash -c 'umask 022; exec "$1" launch_supervisor::system::installed_tests::daemon::bead_executor::privileged_installed_lua_bead_executor_failure_cleanup --exact --nocapture' bash "$library_test"
-          controller_guest sudo -n env LOUISELM_REQUIRE_ACTIVATED_GUARD=1 LOUISELM_TEST_LUA_ROOT=/home/vm \
+          "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_ACTIVATED_GUARD=1 LOUISELM_TEST_LUA_ROOT=/home/vm \
             LOUISELM_TEST_NVIM=/var/tmp/louiselm-test-nvim/bin/nvim timeout 180 \
             unshare --mount --net --propagation private -- /bin/bash -c 'umask 022; exec "$1" launch_supervisor::system::installed_tests::daemon::qualification::privileged_activated_brokered_guard_start --exact --nocapture' bash "$library_test"
-          controller_guest sudo -n env LOUISELM_REQUIRE_QUALIFICATION=1 LOUISELM_TEST_LUA_ROOT=/home/vm \
+          "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_QUALIFICATION=1 LOUISELM_TEST_LUA_ROOT=/home/vm \
             LOUISELM_TEST_NVIM=/var/tmp/louiselm-test-nvim/bin/nvim timeout 180 \
             unshare --mount --net --propagation private -- /bin/bash -c 'umask 022; exec "$1" launch_supervisor::system::installed_tests::daemon::qualification::privileged_installed_lua_qualification --exact --nocapture' bash "$library_test"
-          controller_guest sudo -n env LOUISELM_REQUIRE_QA_ENTRYPOINT=1 LOUISELM_TEST_LUA_ROOT=/home/vm timeout 180 \
+          "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_QA_ENTRYPOINT=1 LOUISELM_TEST_LUA_ROOT=/home/vm timeout 180 \
             unshare --mount --net --propagation private -- /bin/bash -c 'umask 022; exec "$1" launch_supervisor::system::installed_tests::daemon::qa_entrypoint::privileged_installed_no_provider_qa_entrypoint --exact --nocapture' bash "$library_test"
       - name: Recover consumed launches across a real kernel reboot
         run: |
           set -euo pipefail
-          library_test=$(./scripts/launcher-vm exec bash -ceu '
+          library_test=$(exec ./scripts/launcher-vm exec bash -ceu '
             export PATH=/home/vm/.cargo/bin:/usr/bin:/bin CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0
             export CARGO_TARGET_DIR=/var/tmp/louiselm-skills-target CARGO_PROFILE_DEV_DEBUG=line-tables-only
             cargo build --manifest-path /home/vm/skills-core/Cargo.toml --bins --all-features --locked
             cargo test --manifest-path /home/vm/skills-core/Cargo.toml --lib --all-features --locked --no-run --message-format=json |
               jq -r '\''select(.reason == "compiler-artifact" and .target.name == "louiselm_skills" and .profile.test) | .executable // empty'\''
           ')
-          bash scripts/test-consumed-recovery-vm "$library_test"
+          exec bash scripts/test-consumed-recovery-vm "$library_test"
       - name: Run the Lua gates inside the offline confined verifier
         run: |
           set -euo pipefail

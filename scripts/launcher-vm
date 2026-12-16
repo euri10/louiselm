@@ -171,10 +171,11 @@ guest() {
   require_matching_vm
   printf -v quoted '%q ' "$@"
   local command=(timeout --foreground 900 ssh "${ssh_options[@]}" -p "$ssh_port" vm@127.0.0.1 "$quoted")
-  if [[ $action == exec && -z $slot_state && ${GITHUB_ACTIONS:-} == true ]]; then
-    # Cancellation can kill just the step shell. Make timeout its direct child
-    # so it forwards TERM to SSH and holds the lock until SSH exits.
-    exec setpriv --pdeathsig TERM "${command[@]}"
+  if [[ -z $slot_state && ${GITHUB_ACTIONS:-} == true && ( $action == exec || $action == prepare ) ]]; then
+    # timeout must be a child of the step process to forward TERM to SSH
+    # and keep the lock until SSH exits. Prepare is itself the step process.
+    command=(setpriv --pdeathsig TERM "${command[@]}")
+    if [[ $action == exec ]]; then exec "${command[@]}"; fi
   fi
   "${command[@]}"
 }

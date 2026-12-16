@@ -120,6 +120,9 @@ trap cleanup EXIT
 mkdir -m 700 -p "$test_dir/bin" "$test_dir/cache/louiselm-launcher-vm"
 cat >"$test_dir/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
+if [[ -n ${VM_TEST_DISPOSE:-} && -f ${VM_TEST_PREPARE_ARGV:-} ]]; then
+  VM_TEST_ACTIVE=1 VM_TEST_LOAD=loaded
+fi
 if [[ -n ${VM_TEST_DISPOSE:-} && -f $VM_TEST_DISPOSE ]]; then
   VM_TEST_ACTIVE=0
   VM_TEST_LOAD=${VM_TEST_AFTER_POWEROFF:-not-found}
@@ -137,7 +140,8 @@ esac
 MOCK
 cat >"$test_dir/bin/ssh" <<'MOCK'
 #!/usr/bin/env bash
-if [[ ${@: -1} == 'step-fixture ' || ${@: -1} == 'cancel-fixture ' ]]; then
+if [[ ${@: -1} == 'step-fixture ' || ${@: -1} == 'cancel-fixture ' ||
+      ( -n ${VM_TEST_DISPOSE:-} && ${@: -1} == *'apt-get update -qq ' ) ]]; then
   # Require exclusion even when SSH closes extra descriptors.
   exec 9>&-
   trap 'echo cancelling; read -r -t 40 reply && [[ $reply == release ]] || exit 99; exit 143' TERM
@@ -305,6 +309,71 @@ done
 export VM_TEST_PREPARE_LOG="$test_dir/prepare-commands"
 export VM_TEST_PREPARE_ARCHIVE="$test_dir/prepare-archive"
 export VM_TEST_PREPARE_ARGV="$test_dir/prepare-argv"
+
+# louiselm-i3k30: model one possible overlap. The hosted lock holder is unknown.
+# Use the actual disposal arguments, never evaluate workflow shell as test code.
+workflow="$script_dir/../.github/workflows/ci.yml"
+read -r -a dispose_args < <(awk '
+  /- name: Dispose the guest$/ { disposal=1; next }
+  disposal && /^      - |^  [^ ]/ { exit 1 }
+  disposal && $1 == "./scripts/launcher-vm" && $2 == "stop" { $1=""; print; exit }
+' "$workflow")
+dispose() { timeout 20 bash "$vm" "${dispose_args[@]}"; }
+wait_message='launcher-vm: waiting up to 10s for the VM command lock'
+export VM_TEST_DISPOSE="$test_dir/poweroff"
+dispose_during_cancel() {
+  dispose 2>&1 | {
+    read -r event
+    [[ $event == "$wait_message" ]] || {
+      echo "expected disposal to wait during cancellation, got: $event" >&2; exit 1
+    }
+    # Prepare has its own EXIT trap. Only it can power off before release.
+    if [[ -n ${VM_TEST_PREPARE_ARGV:-} ]]; then
+      [[ $(<"$VM_TEST_DISPOSE") == poweroff ]]
+    else
+      [[ ! -e $VM_TEST_DISPOSE ]]
+    fi
+    echo release >&6
+    cat
+  }
+}
+
+# Model #8287/#8290 with signals to the step shell alone. Keep a following
+# command to prevent tail exec. Pass fixture events outside captured stdout.
+cancel_step() {
+  local step_pid event result
+  coproc STEP {
+    exec env --default-signal=INT GITHUB_ACTIONS=true bash -ec "$1" _ "${2:-$vm}" "$step_command"
+  }
+  step_pid=$STEP_PID
+  exec 5<&"${STEP[0]}" 6>&"${STEP[1]}"
+  read -r -t 10 event <&5
+  [[ $event == ready ]]
+  kill -INT "$step_pid"
+  kill -TERM "$step_pid"
+  result=0
+  wait "$step_pid" || result=$?
+  [[ $result == 143 ]]
+  read -r -t 10 event <&5 && [[ $event == cancelling ]] || {
+    echo 'step cancellation did not reach foreground SSH' >&2; exit 1
+  }
+  dispose_during_cancel
+  [[ $(<"$VM_TEST_DISPOSE") == poweroff ]]
+  exec 5<&- 6>&-
+  rm -- "$VM_TEST_DISPOSE"
+}
+step_command='bash "$1" exec step-fixture; exit 99'
+
+# Job 153195246075 was cancelled after disabling automatic updates. Model
+# the next SSH call hanging. Prepare must never publish an interrupted base.
+grep -Eq '^[[:space:]]+exec \./scripts/launcher-vm prepare$' "$workflow" || {
+  echo 'CI must exec the preparation step' >&2; exit 1
+}
+cancel_step 'exec bash "$1" prepare' "$prepare_vm"
+[[ ! -e $base && -e $build ]]
+rm -- "$build" "$build.vars.fd" "$VM_TEST_PREPARE_ARGV" "$VM_TEST_PREPARE_LOG"
+unset VM_TEST_DISPOSE
+
 bash "$prepare_vm" prepare >/dev/null
 grep -Fxq 'sudo -n sh -s -- disable ' "$VM_TEST_PREPARE_LOG" || {
   echo 'prepare did not disable automatic package updates' >&2; exit 1
@@ -389,49 +458,25 @@ fi
 grep -Fq 'cannot identify running VM' <<<"$message" || { echo "wrong identity refusal: $message" >&2; exit 1; }
 [[ ! -e $test_dir/ssh-args ]] || { echo 'unidentifiable VM reached SSH' >&2; exit 1; }
 
-# louiselm-i3k30: model one possible overlap. The hosted lock holder is unknown.
-# Use the actual disposal arguments, never evaluate workflow shell as test code.
-read -r -a dispose_args < <(awk '
-  /- name: Dispose the guest$/ { disposal=1; next }
-  disposal && /^      - |^  [^ ]/ { exit 1 }
-  disposal && $1 == "./scripts/launcher-vm" && $2 == "stop" { $1=""; print; exit }
-' "$script_dir/../.github/workflows/ci.yml")
-dispose() { timeout 20 bash "$vm" "${dispose_args[@]}"; }
-wait_message='launcher-vm: waiting up to 10s for the VM command lock'
 export VM_TEST_DISPOSE="$test_dir/poweroff"
-dispose_during_cancel() {
-  dispose 2>&1 | {
-    read -r event
-    [[ $event == "$wait_message" ]] || {
-      echo "expected disposal to wait during cancellation, got: $event" >&2; exit 1
-    }
-    [[ ! -e $VM_TEST_DISPOSE ]]
-    echo release >&6
-    cat
-  }
-}
+cancel_step "$step_command"
 
-# Model #8287/#8290 with signals to the step shell alone. Restore INT for
-# the background shell and keep a following command to prevent tail exec.
-coproc STEP {
-  exec env --default-signal=INT GITHUB_ACTIONS=true bash -ec 'bash "$1" exec step-fixture; exit 99' _ "$vm"
-}
-step_pid=$STEP_PID
-exec 5<&"${STEP[0]}" 6>&"${STEP[1]}"
-read -r -t 10 event <&5
-[[ $event == ready ]]
-kill -INT "$step_pid"
-kill -TERM "$step_pid"
-result=0
-wait "$step_pid" || result=$?
-[[ $result == 143 ]]
-read -r -t 10 event <&5 && [[ $event == cancelling ]] || {
-  echo 'step cancellation did not reach foreground SSH' >&2; exit 1
-}
-dispose_during_cancel
-[[ $(<"$VM_TEST_DISPOSE") == poweroff ]]
-exec 5<&- 6>&-
-rm -- "$VM_TEST_DISPOSE"
+# A surviving command-substitution shell or recovery coordinator would keep
+# timeout parented after the step dies. Check the workflow uses the same
+# exec forms exercised below, without running arbitrary workflow text.
+awk '
+  /\$\(.*(launcher-vm|controller_guest)/ {
+    if (!/\$\(exec /) { print "missing exec at ci.yml:" NR > "/dev/stderr"; failed=1 }
+    captures++
+  }
+  /bash scripts\/test-consumed-recovery-vm / { recovery=($1 == "exec") }
+  END {
+    if (!captures || !recovery) print "expected guest captures and exec into recovery" > "/dev/stderr"
+    exit (failed || !captures || !recovery)
+  }
+' "$workflow"
+cancel_step 'exec 3>&1; library_test=$(exec bash "$1" exec step-fixture >&3); exit 99'
+cancel_step 'exec bash -ec "$2" _ "$1"'
 
 coproc CANCEL { bash "$vm" exec cancel-fixture; }
 cancel_pid=$CANCEL_PID
