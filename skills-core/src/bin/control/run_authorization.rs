@@ -1,6 +1,8 @@
 //! Bounded operator Run authorization through the installed broker socket.
 
-use louiselm_skills::broker::operator::{self, AuthorizationRequest, InspectError};
+use louiselm_skills::broker::operator::{
+    self, AuthorizationRequest, AuthorizationResponse, InspectError,
+};
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -21,7 +23,7 @@ pub(super) fn cli(arguments: Result<&clap::ArgMatches, ()>) -> u8 {
     {
         return super::rehearsal::cli(verb, arguments);
     }
-    let result = (|| {
+    let result: Result<_, InspectError> = (|| {
         arguments.map_err(|()| InspectError::InvalidRequest)?;
         let mut bytes = Vec::new();
         io::stdin()
@@ -38,11 +40,17 @@ pub(super) fn cli(arguments: Result<&clap::ArgMatches, ()>) -> u8 {
             &request,
             operator::TIMEOUT,
         )?;
-        serde_json::to_vec(&response).map_err(|_| InspectError::StatusUnavailable)
+        let status = if matches!(response, AuthorizationResponse::RehearsalRefused { .. }) {
+            InspectError::StatusUnavailable.exit_code()
+        } else {
+            0
+        };
+        let bytes = serde_json::to_vec(&response).map_err(|_| InspectError::StatusUnavailable)?;
+        Ok((bytes, status))
     })();
     match result {
-        Ok(bytes) => match io::stdout().lock().write_all(&bytes) {
-            Ok(()) => 0,
+        Ok((bytes, status)) => match io::stdout().lock().write_all(&bytes) {
+            Ok(()) => status,
             Err(_) => InspectError::StatusUnavailable.exit_code(),
         },
         Err(error) => {

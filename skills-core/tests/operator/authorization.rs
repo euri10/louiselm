@@ -187,3 +187,39 @@ fn provider_status_is_bound_to_the_exact_run_and_envelope() {
         }
     }
 }
+
+#[test]
+fn rehearsal_preparation_refusals_are_closed_and_never_grants() {
+    let parse = |s: &str| serde_json::from_str::<AuthorizationResponse>(s);
+    let valid = r#"{"kind":"rehearsal_refused","check":"tracker_import","code":"refused"}"#;
+    let response = parse(valid).unwrap();
+    assert_eq!(serde_json::to_string(&response).unwrap(), valid);
+    assert!(parse(&valid.replace("tracker_import", "private path")).is_err());
+    assert!(parse(&valid.replace("\"refused\"", "\"private stderr\"")).is_err());
+    assert!(parse(&valid.replace('}', ",\"plan\":{}}")).is_err());
+}
+
+#[test]
+fn rehearsal_deadline_is_distinct_from_a_missing_broker() {
+    use louiselm_skills::broker::rehearsal::Operation;
+    use std::os::unix::net::UnixListener;
+    let root = private_root();
+    let path = root.path().join("inspect.sock");
+    let uid = rustix::process::geteuid().as_raw();
+    let request = AuthorizationRequest::Rehearsal {
+        request: Box::new(Operation::Begin {
+            selection: serde_json::json!({}),
+            plugin_digest: Digest::of(b"plugin").to_string(),
+            manifest_id: Digest::of(b"manifest").to_string(),
+        }),
+    };
+    let send = || authorization(&path, uid, &request, Duration::from_millis(50));
+    assert!(matches!(send(), Err(InspectError::BrokerUnavailable)));
+    // A bound socket with no reader deterministically stalls the ready frame.
+    let _listener = UnixListener::bind(&path).unwrap();
+    let response = send().unwrap();
+    assert_eq!(
+        serde_json::to_string(&response).unwrap(),
+        r#"{"kind":"rehearsal_refused","check":"transport","code":"timeout"}"#
+    );
+}

@@ -1,5 +1,6 @@
 //! Exact-input startup rehearsals with independently denied Provider spending.
 
+use super::operator::AuthorizationResponse;
 use super::{
     BrokerError, GrantRequest, InstalledBroker, lock, read_record, record_name, sync_directory,
     write_new_record,
@@ -63,6 +64,90 @@ pub enum Operation {
 impl std::fmt::Debug for Operation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("RehearsalOperation { selection: [redacted] }")
+    }
+}
+
+/// Bounded location of an unsuccessful rehearsal preparation.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// Local frame deadline expired. Broker outcome remains unknown.
+    Transport,
+    /// Validate the Run ID and invalidate any previous pass.
+    Invalidate,
+    /// Reopen the current Enforced release.
+    Authority,
+    /// Decode the selection and validate its scope.
+    Selection,
+    /// Validate the inactive execution limit at broker time.
+    Draft,
+    /// Match the operator and tracker project.
+    Operator,
+    /// Exclude prior Sessions and active envelopes.
+    Unstarted,
+    /// Read and verify the selected plan.
+    Plan,
+    /// Load the staged manifest.
+    InputLoad,
+    /// Inspect the staged source.
+    InputInspect,
+    /// Match the manifest and base commit.
+    InputBinding,
+    /// Bind the current boot.
+    Boot,
+    /// Export the canonical tracker.
+    TrackerExport,
+    /// Build the native private database.
+    TrackerImport,
+    /// Capture the generated files.
+    TrackerCapture,
+    /// Create and persist the denied trial Runs.
+    Trial,
+    /// Revalidate the latest passing result.
+    Readback,
+}
+
+/// Safe preparation causes. No external error text crosses the operator socket.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    /// Validation or a native command refused the operation.
+    Refused,
+    /// Selected and observed identities differ.
+    Mismatch,
+    /// A required file was absent.
+    NotFound,
+    /// The broker could not access a required resource.
+    PermissionDenied,
+    /// A bounded operation exceeded its deadline.
+    Timeout,
+    /// Other filesystem or process I/O failure.
+    Io,
+    /// No more specific bounded cause is known.
+    Unavailable,
+}
+
+impl Code {
+    pub(super) fn from_error(error: &BrokerError) -> Self {
+        match error {
+            BrokerError::Storage(error)
+            | BrokerError::TrackerInvocation(error)
+            | BrokerError::Workspace(crate::workspace::WorkspaceError::Io(error)) => {
+                match error.kind() {
+                    std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+                    std::io::ErrorKind::NotFound => Self::NotFound,
+                    std::io::ErrorKind::TimedOut => Self::Timeout,
+                    _ => Self::Io,
+                }
+            }
+            BrokerError::RequestMismatch | BrokerError::ControllerMismatch => Self::Mismatch,
+            BrokerError::TrackerConfiguration(_)
+            | BrokerError::InvalidGrant
+            | BrokerError::Expired
+            | BrokerError::DuplicateAuthorization
+            | BrokerError::Workspace(_) => Self::Refused,
+            _ => Self::Unavailable,
+        }
     }
 }
 
@@ -251,16 +336,55 @@ impl Rehearsals {
     }
 }
 
+fn verify_plan(path: &Path, expected: &str) -> Result<(), BrokerError> {
+    let plan_root = crate::workspace::filesystem::open_directory(
+        path.parent().ok_or(BrokerError::InvalidGrant)?,
+    )?;
+    let plan_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(BrokerError::InvalidGrant)?;
+    let plan = crate::workspace::filesystem::read_source(&plan_root, plan_name, 65536)?
+        .ok_or(BrokerError::InvalidGrant)?;
+    if Digest::of(&plan.bytes).to_string() != expected {
+        return Err(BrokerError::RequestMismatch);
+    }
+    Ok(())
+}
+
 impl InstalledBroker {
     /// Rehearses only startup; the original supervisors own signing and cleanup.
     /// Blocking I/O belongs on the authenticated operator worker.
+    /// Begin and Check refusals carry only the failing check and a closed cause.
     /// # Errors
-    /// Refuses malformed/changed inputs, missing current proof or unavailable storage.
+    /// Other operations return their original broker errors for normal operator handling.
+    pub fn rehearsal(&self, operation: &Operation) -> Result<AuthorizationResponse, BrokerError> {
+        let mut check = Check::Invalidate;
+        match self.rehearsal_report(operation, &mut check) {
+            Ok(report) => Ok(AuthorizationResponse::Rehearsal {
+                report: Box::new(report),
+            }),
+            Err(error)
+                if matches!(operation, Operation::Begin { .. } | Operation::Check { .. }) =>
+            {
+                Ok(AuthorizationResponse::RehearsalRefused {
+                    check,
+                    code: Code::from_error(&error),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "The authenticated phases share one serialized durable rehearsal transaction."
     )]
-    pub fn rehearsal(&self, operation: &Operation) -> Result<Report, BrokerError> {
+    fn rehearsal_report(
+        &self,
+        operation: &Operation,
+        check: &mut Check,
+    ) -> Result<Report, BrokerError> {
         let _serial = lock(&self.rehearsals.serial);
         match operation {
             Operation::Invalidate { selection } => {
@@ -304,7 +428,8 @@ impl InstalledBroker {
                 // Do not rely on the client's separate pre-preparation invalidation.
                 self.rehearsals.publish_current(paid, "unprepared")?;
                 let (selection, binding) =
-                    self.rehearsal_binding(selection, manifest_id, plugin_digest)?;
+                    self.rehearsal_binding(selection, manifest_id, plugin_digest, check)?;
+                *check = Check::Trial;
                 let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid")
                     .map_err(BrokerError::Storage)?;
                 let id = format!("rehearsal-{}", uuid.trim());
@@ -369,7 +494,7 @@ impl InstalledBroker {
             Operation::Finish { id, observations } | Operation::Inspect { id, observations } => {
                 let record: Record =
                     read_record(&self.rehearsals.path(id)?)?.ok_or(BrokerError::InvalidGrant)?;
-                let mut report = self.rehearsal_result(&record, observations)?;
+                let mut report = self.rehearsal_result(&record, observations, check)?;
                 if matches!(operation, Operation::Finish { .. }) {
                     write_new_record(&self.rehearsals.path(&format!("{id}-result"))?, &report)?;
                 } else {
@@ -382,7 +507,9 @@ impl InstalledBroker {
                 selection,
                 manifest_id,
             } => {
-                let (_, binding) = self.rehearsal_binding(selection, manifest_id, plugin_digest)?;
+                let (_, binding) =
+                    self.rehearsal_binding(selection, manifest_id, plugin_digest, check)?;
+                *check = Check::Readback;
                 let id: String = read_record(&self.rehearsals.current(&binding.paid_run_id))?
                     .ok_or(BrokerError::InvalidGrant)?;
                 let record: Record =
@@ -398,7 +525,8 @@ impl InstalledBroker {
                     .into_iter()
                     .map(|worker| worker.observation)
                     .collect::<Vec<_>>();
-                let report = self.rehearsal_result(&record, &observations)?;
+                let report = self.rehearsal_result(&record, &observations, check)?;
+                *check = Check::Readback;
                 if report.status != "passed" {
                     return Err(BrokerError::InvalidGrant);
                 }
@@ -412,7 +540,9 @@ impl InstalledBroker {
         value: &serde_json::Value,
         manifest_id: &str,
         plugin_digest: &str,
+        check: &mut Check,
     ) -> Result<(Selection, Binding), BrokerError> {
+        *check = Check::Authority;
         let current = crate::launcher_install::public_runtime_config(&self.preparation_paths)
             .map_err(BrokerError::InstallationAuthority)?;
         if current.release_id != self.verifier.config().release_id
@@ -420,6 +550,7 @@ impl InstalledBroker {
         {
             return Err(BrokerError::InvalidGrant);
         }
+        *check = Check::Selection;
         let selection: Selection =
             serde_json::from_value(value.clone()).map_err(|_| BrokerError::InvalidGrant)?;
         Digest::parse(plugin_digest).map_err(|_| BrokerError::InvalidGrant)?;
@@ -434,7 +565,9 @@ impl InstalledBroker {
             envelope: selection.envelope.clone(),
             execution: selection.execution.clone(),
         };
+        *check = Check::Draft;
         draft.activate(super::now_ms()?)?;
+        *check = Check::Selection;
         if selection.schema != "louiselm.operator.bead-run/2"
             || !(3..=5).contains(&ids.len())
             || ids.windows(2).any(|pair| pair[0] == pair[1])
@@ -449,7 +582,9 @@ impl InstalledBroker {
         {
             return Err(BrokerError::InvalidGrant);
         }
+        *check = Check::Operator;
         self.check_run_operator(&selection.envelope)?;
+        *check = Check::Unstarted;
         self.check_unstarted_run(&selection.envelope.run_id)?;
         if self
             .run_envelopes
@@ -458,19 +593,12 @@ impl InstalledBroker {
         {
             return Err(BrokerError::InvalidGrant);
         }
-        let plan_root = crate::workspace::filesystem::open_directory(
-            selection.plan.parent().ok_or(BrokerError::InvalidGrant)?,
+        *check = Check::Plan;
+        verify_plan(
+            &selection.plan,
+            &selection.envelope.verification_plan_digest,
         )?;
-        let plan_name = selection
-            .plan
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(BrokerError::InvalidGrant)?;
-        let plan = crate::workspace::filesystem::read_source(&plan_root, plan_name, 65536)?
-            .ok_or(BrokerError::InvalidGrant)?;
-        if Digest::of(&plan.bytes).to_string() != selection.envelope.verification_plan_digest {
-            return Err(BrokerError::RequestMismatch);
-        }
+        *check = Check::InputLoad;
         let digest = Digest::parse(manifest_id).map_err(|_| BrokerError::InvalidGrant)?;
         let input = self
             .service
@@ -480,7 +608,9 @@ impl InstalledBroker {
             .join("workspace-inputs")
             .join(digest.hex());
         let loaded = crate::workspace::launch_inputs::load(&input, &digest)?;
+        *check = Check::InputInspect;
         let preview = crate::workspace::launch_inputs::inspect(&input, &digest)?;
+        *check = Check::InputBinding;
         let mut expected = selection.manifest.clone();
         expected
             .source_snapshot_digest
@@ -493,6 +623,7 @@ impl InstalledBroker {
         {
             return Err(BrokerError::RequestMismatch);
         }
+        *check = Check::Boot;
         let binding = Binding {
             paid_run_id: selection.envelope.run_id.clone(),
             plugin_digest: plugin_digest.into(),
@@ -506,7 +637,7 @@ impl InstalledBroker {
                 .trim()
                 .into(),
             manifest_id: manifest_id.into(),
-            tracker_digest: self.service.rehearsal_tracker_digest()?.to_string(),
+            tracker_digest: self.service.rehearsal_tracker_digest(check)?.to_string(),
         };
         Ok((selection, binding))
     }
@@ -515,6 +646,7 @@ impl InstalledBroker {
         &self,
         record: &Record,
         observations: &[Observation],
+        check: &mut Check,
     ) -> Result<Report, BrokerError> {
         if observations.len() > record.workers
             || observations
@@ -558,7 +690,7 @@ impl InstalledBroker {
                     .map_err(BrokerError::Storage)?
                     .trim()
             && record.binding.tracker_digest
-                == self.service.rehearsal_tracker_digest()?.to_string();
+                == self.service.rehearsal_tracker_digest(check)?.to_string();
         Ok(Report {
             schema: "louiselm.run-rehearsal/1".into(),
             status: if recovery {
@@ -746,6 +878,23 @@ mod tests {
                 .as_deref(),
             Some("other-pass")
         );
+    }
+
+    #[test]
+    #[allow(
+        clippy::unwrap_used,
+        reason = "Private plan fixture and expected failures."
+    )]
+    fn preparation_distinguishes_plan_mismatch_storage_and_native_deadline() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = root.path().join("plan");
+        fs::write(&plan, b"changed").unwrap();
+        let mismatch = verify_plan(&plan, &Digest::of(b"reviewed").to_string()).unwrap_err();
+        assert!(matches!(Code::from_error(&mismatch), Code::Mismatch));
+        let inaccessible = verify_plan(&root.path().join("missing/plan"), "unused").unwrap_err();
+        assert!(matches!(Code::from_error(&inaccessible), Code::NotFound));
+        let timeout = BrokerError::TrackerInvocation(std::io::ErrorKind::TimedOut.into());
+        assert!(matches!(Code::from_error(&timeout), Code::Timeout));
     }
 
     #[test]

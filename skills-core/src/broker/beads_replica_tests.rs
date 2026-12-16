@@ -267,3 +267,47 @@ fn real_br_replica_preserves_native_reads_after_refresh() {
         "Replica target"
     );
 }
+
+#[test]
+fn rehearsal_separates_native_export_and_import_refusals() {
+    use crate::broker::{operator::AuthorizationResponse, rehearsal::Code};
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir_all(source.join(".beads")).unwrap();
+    let program = fixture.path().join("br");
+    for (flag, expected) in [
+        ("--flush-only", "tracker_export"),
+        ("--import-only", "tracker_import"),
+    ] {
+        // The latter models installed stock case 12, before any worker exists.
+        fs::write(
+            &program,
+            format!(
+                r#"#!/bin/sh
+echo 'private tracker diagnostic' >&2
+if [ "$2" = "{flag}" ]; then exit 1; fi
+printf issues > "$BEADS_JSONL"
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let tracker = TrackerConfig {
+            program_digest: Digest::of(&fs::read(&program).unwrap()),
+            program: program.clone(),
+            workspace_root: source.clone(),
+            scratch: fixture.path().into(),
+            trusted_group: None,
+        };
+        let mut check = Check::TrackerExport;
+        let error = export_checked(&tracker, "rehearsal/controller", &mut check).unwrap_err();
+        let response = AuthorizationResponse::RehearsalRefused {
+            check,
+            code: Code::from_error(&error),
+        };
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            serde_json::json!({"kind":"rehearsal_refused","check":expected,"code":"refused"})
+        );
+    }
+}

@@ -1,5 +1,6 @@
 //! Upstream-produced read generations, isolated from canonical mutation storage.
 
+use super::rehearsal::Check;
 use super::tracker_runner::{SystemTrackerRunner, TrackerInvocation, TrackerRunner};
 use super::{BrokerError, BrokerService, beads_mutation::TrackerConfig};
 use crate::{
@@ -34,9 +35,13 @@ impl Drop for Input {
 }
 
 impl BrokerService {
-    pub(super) fn rehearsal_tracker_digest(&self) -> Result<crate::Digest, BrokerError> {
+    pub(super) fn rehearsal_tracker_digest(
+        &self,
+        check: &mut Check,
+    ) -> Result<crate::Digest, BrokerError> {
+        *check = Check::TrackerExport;
         let tracker = self.tracker.as_ref().ok_or(BrokerError::InvalidGrant)?;
-        let files = export(tracker, "rehearsal/controller")?;
+        let files = export_checked(tracker, "rehearsal/controller", check)?;
         let mut bytes = tracker.project_digest().into_bytes();
         bytes.extend_from_slice(tracker.program_digest.to_string().as_bytes());
         // Native exported records/policy are stable; imported SQLite bytes and locks are not.
@@ -213,6 +218,14 @@ fn write_private(root: &Path, files: &Files) -> Result<(), crate::workspace::Wor
 }
 
 fn export(tracker: &TrackerConfig, actor: &str) -> Result<Files, BrokerError> {
+    export_checked(tracker, actor, &mut Check::TrackerExport)
+}
+
+fn export_checked(
+    tracker: &TrackerConfig,
+    actor: &str,
+    check: &mut Check,
+) -> Result<Files, BrokerError> {
     let staging = tempfile::tempdir_in(&tracker.scratch).map_err(BrokerError::Storage)?;
     let directory = staging.path().join(".beads");
     fs::create_dir(&directory).map_err(BrokerError::Storage)?;
@@ -262,6 +275,7 @@ fn export(tracker: &TrackerConfig, actor: &str) -> Result<Files, BrokerError> {
         br#"{"database":"beads.db","jsonl_export":"issues.jsonl"}"#,
         0o600,
     )?;
+    *check = Check::TrackerImport;
     let invocation = TrackerInvocation {
         arguments: vec![
             "sync".into(),
@@ -291,6 +305,7 @@ fn export(tracker: &TrackerConfig, actor: &str) -> Result<Files, BrokerError> {
     // The pinned upstream process and its descendants have exited. Its lock
     // files carry the broker UID, not data, and must be created anew by the
     // Session. Preserve the database, WAL, journal and durability certificates.
+    *check = Check::TrackerCapture;
     let mut files = beads_replica::read_generated(root)?;
     files.retain(|name, _| {
         name.contains('/')

@@ -321,6 +321,17 @@ unverified or nonterminal evidence reports `recovery_required`; no recovery or
 retry is automatic. The separately reviewed exact saved-evidence delivery
 operation may finish delivery without making new cleanup claims.
 
+For a `tracker_prepare` refusal, retain the report's `check` and `code` together.
+Begin and Check both verify the installation, selection, inactive Run, plan,
+staged inputs and boot before measuring the tracker. For example, `plan` with
+`permission_denied` means the broker could not read the selected plan.
+`tracker_export`, `tracker_import` and `tracker_capture` distinguish the canonical
+export, private database rebuild and generated-file readback. A `timeout` on
+either native command identifies its own deadline. A `transport` timeout means
+the operator exchange expired and the broker outcome is unknown. Preserve the
+evidence and stop. An `unprepared` marker alone only establishes invalidation,
+which can precede Begin.
+
 Before opening the paid draft and again on Start, the shipped first-Run script
 remeasures the inputs and asks the broker to require the latest passing result,
 including re-verification of every terminal chain and the zero-attempt ledger.
@@ -637,9 +648,10 @@ runs the unchanged production daemon through a fourth stock ACP initialization,
 Running receipt and real capture attachment, disposing before a prompt.
 Cases 12 and 13 inject replica-import and pre-ACP workspace failures through a
 fixture-only wrapper around native Beads. They characterize the Nov 16 and
-Nov 23 failure classes, not the lost historical cause: the first refuses before
-consumption, the second retains the original `workspace_prepare/unavailable`
-failure with a verified terminal failed-launch chain. Both refuse paid dispatch.
+Nov 23 failure classes. Case 12 requires `tracker_prepare` with `tracker_import`
+and `refused` before consumption. Case 13 retains the original
+`workspace_prepare/unavailable` failure with a verified terminal failed-launch
+chain. Both refuse paid dispatch.
 Case 10 compiles the actual daemon dispatcher into the library test;
 only this test process supplies the private TLS CA through the existing test-root
 setter. No installed CLI flag, production trust override or real Provider

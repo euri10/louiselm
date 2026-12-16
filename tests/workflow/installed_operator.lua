@@ -52,7 +52,10 @@ if startup_only then
     local report = nvim.json.decode(result.stdout)
     if fault == "replica" then
       assert(
-        report.status == "refused" and report.phase == "tracker_prepare" and report.code == "unavailable",
+        report.status == "refused"
+          and report.phase == "tracker_prepare"
+          and report.check == "tracker_import"
+          and report.code == "refused",
         result.stdout
       )
     else

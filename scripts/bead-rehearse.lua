@@ -33,11 +33,12 @@ local function output(report)
   nvim.cmd(report.status == "passed" and "qa!" or "cquit 1")
 end
 
-local function refused()
+local function refused(failed_check)
   output({
     schema = "louiselm.run-rehearsal/1",
     status = plan and "recovery_required" or "refused",
     phase = phase,
+    check = failed_check,
     code = code,
   })
 end
@@ -50,6 +51,45 @@ nvim.defer_fn(function()
   end
 end, 600000)
 
+-- Only closed broker values may cross into the operator report. Never forward
+-- stderr, raw replies, or arbitrary strings from the child process.
+local checks = {
+  "transport",
+  "invalidate",
+  "authority",
+  "selection",
+  "draft",
+  "operator",
+  "unstarted",
+  "plan",
+  "input_load",
+  "input_inspect",
+  "input_binding",
+  "boot",
+  "tracker_export",
+  "tracker_import",
+  "tracker_capture",
+  "trial",
+  "readback",
+}
+local causes = { "refused", "mismatch", "not_found", "permission_denied", "timeout", "io", "unavailable" }
+local function preparation_failure(exit, response)
+  if
+    exit == 6
+    and type(response) == "table"
+    and response.kind == "rehearsal_refused"
+    and nvim.tbl_count(response) == 3
+    and nvim.tbl_contains(checks, response.check)
+    and nvim.tbl_contains(causes, response.code)
+  then
+    code = response.code
+    return refused(response.check)
+  end
+  -- run authorize's stable operator exit codes apply even without a reply.
+  local errors = { [2] = "request", [3] = "transport", [4] = "authentication", [6] = "response" }
+  return refused(errors[exit] or "coordinator")
+end
+
 local function call(request, callback)
   nvim.system({ "louiselm-control", "run", "authorize", "--json" }, {
     text = true,
@@ -61,7 +101,10 @@ local function call(request, callback)
         return
       end
       local decoded, response = pcall(nvim.json.decode, result.stdout)
-      if result.code ~= 0 or not decoded or type(response) ~= "table" then
+      if result.code ~= 0 or result.signal ~= 0 or not decoded or type(response) ~= "table" then
+        if phase == "tracker_prepare" then
+          return preparation_failure(result.code, decoded and response)
+        end
         refused()
       else
         callback(response)
@@ -77,7 +120,7 @@ local function rehearsal(request, callback)
       or type(response.report) ~= "table"
       or response.report.schema ~= "louiselm.run-rehearsal/1"
     then
-      return refused()
+      return refused(phase == "tracker_prepare" and "response" or nil)
     end
     callback(response.report)
   end)
@@ -258,7 +301,7 @@ local function prepare()
         return output(report)
       end
       if report.status ~= "ready" or type(report.plan) ~= "table" then
-        return refused()
+        return refused("response")
       end
       plan = report
       next_worker()

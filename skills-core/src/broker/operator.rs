@@ -532,6 +532,13 @@ pub enum AuthorizationResponse {
         /// A ready plan grants no paid Run authority; only passed satisfies the prerequisite.
         report: Box<super::rehearsal::Report>,
     },
+    /// A failed Begin or Check has no plan, receipt or authority.
+    RehearsalRefused {
+        /// Check that failed before startup or during readback.
+        check: super::rehearsal::Check,
+        /// Redacted cause, never a path or process diagnostic.
+        code: super::rehearsal::Code,
+    },
     /// Exact activated policy and its one-time approval.
     Dispatch {
         /// Broker-time activation of the reviewed intent.
@@ -572,6 +579,8 @@ pub enum AuthorizationResponse {
 
 /// Sends one authenticated authorization request to the installed broker.
 /// The caller may run this blocking exchange on a Lua `vim.system` worker.
+/// Begin and Check can return an explicit refusal, including a local transport
+/// timeout with unknown broker outcome. Only a matching report can advance them.
 /// # Errors
 /// Refuses a foreign broker, malformed response, mismatched digest or policy denial.
 pub fn authorization(
@@ -580,20 +589,55 @@ pub fn authorization(
     authorization: &AuthorizationRequest,
     timeout: Duration,
 ) -> Result<AuthorizationResponse, InspectError> {
-    let bytes = exchange(
+    let bytes = match exchange_document(
         path,
         broker_uid,
         &Request::Authorization {
             authorization: Box::new(authorization.clone()),
         },
         timeout,
-    )?;
+        crate::launch_protocol::MAX_PROTOCOL_MESSAGE_BYTES,
+    ) {
+        Ok(bytes) => bytes,
+        // A connected, blocking Unix stream can report SO_RCVTIMEO/SO_SNDTIMEO
+        // as EAGAIN. A connect refusal (including backlog EAGAIN) is separate.
+        Err(ExchangeError::Frame(error))
+            if prepares_rehearsal(authorization)
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+        {
+            return Ok(AuthorizationResponse::RehearsalRefused {
+                check: super::rehearsal::Check::Transport,
+                code: super::rehearsal::Code::Timeout,
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    authorization_response(authorization, &bytes)
+}
+
+fn prepares_rehearsal(request: &AuthorizationRequest) -> bool {
+    use super::rehearsal::Operation;
+    matches!(request, AuthorizationRequest::Rehearsal { request }
+        if matches!(request.as_ref(), Operation::Begin { .. } | Operation::Check { .. }))
+}
+
+fn authorization_response(
+    authorization: &AuthorizationRequest,
+    bytes: &[u8],
+) -> Result<AuthorizationResponse, InspectError> {
     let response: AuthorizationResponse =
-        serde_json::from_slice(&bytes).map_err(|_| InspectError::StatusUnavailable)?;
+        serde_json::from_slice(bytes).map_err(|_| InspectError::StatusUnavailable)?;
     if serde_json::to_vec(&response).map_err(|_| InspectError::StatusUnavailable)? != bytes {
         return Err(InspectError::StatusUnavailable);
     }
     let matches = match (authorization, &response) {
+        (_, AuthorizationResponse::RehearsalRefused { check, .. }) => {
+            prepares_rehearsal(authorization)
+                && !matches!(check, super::rehearsal::Check::Transport)
+        }
         (AuthorizationRequest::Rehearsal { .. }, AuthorizationResponse::Rehearsal { report }) => {
             report.schema == "louiselm.run-rehearsal/1"
         }
@@ -1202,7 +1246,27 @@ fn exchange(
     } else {
         crate::launch_protocol::MAX_PROTOCOL_MESSAGE_BYTES
     };
-    exchange_document(path, broker_uid, request, timeout, max)
+    exchange_document(path, broker_uid, request, timeout, max).map_err(Into::into)
+}
+
+enum ExchangeError {
+    Operator(InspectError),
+    Frame(io::Error),
+}
+
+impl From<InspectError> for ExchangeError {
+    fn from(error: InspectError) -> Self {
+        Self::Operator(error)
+    }
+}
+
+impl From<ExchangeError> for InspectError {
+    fn from(error: ExchangeError) -> Self {
+        match error {
+            ExchangeError::Operator(error) => error,
+            ExchangeError::Frame(_) => Self::BrokerUnavailable,
+        }
+    }
 }
 
 fn exchange_document(
@@ -1211,7 +1275,7 @@ fn exchange_document(
     request: &impl Serialize,
     timeout: Duration,
     max: usize,
-) -> Result<Vec<u8>, InspectError> {
+) -> Result<Vec<u8>, ExchangeError> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(InspectError::InvalidRequest)?;
@@ -1223,21 +1287,20 @@ fn exchange_document(
         }
     })?;
     if peer_uid(&stream)? != broker_uid {
-        return Err(InspectError::AuthenticationRefused);
+        return Err(InspectError::AuthenticationRefused.into());
     }
-    let ready = wire::read(&mut stream, deadline).map_err(|_| InspectError::BrokerUnavailable)?;
+    let ready = wire::read(&mut stream, deadline).map_err(ExchangeError::Frame)?;
     if let Some(error) = InspectError::parse(&ready) {
-        return Err(error);
+        return Err(error.into());
     }
     if ready != READY {
-        return Err(InspectError::BrokerUnavailable);
+        return Err(InspectError::BrokerUnavailable.into());
     }
     let bytes = serde_json::to_vec(&request).map_err(|_| InspectError::InvalidRequest)?;
-    wire::write(&mut stream, &bytes, deadline).map_err(|_| InspectError::BrokerUnavailable)?;
-    let bytes = wire::read_bounded(&mut stream, deadline, max)
-        .map_err(|_| InspectError::BrokerUnavailable)?;
+    wire::write(&mut stream, &bytes, deadline).map_err(ExchangeError::Frame)?;
+    let bytes = wire::read_bounded(&mut stream, deadline, max).map_err(ExchangeError::Frame)?;
     if let Some(error) = InspectError::parse(&bytes) {
-        return Err(error);
+        return Err(error.into());
     }
     Ok(bytes)
 }
