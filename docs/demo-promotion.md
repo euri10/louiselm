@@ -87,12 +87,13 @@ For each row, start in a fresh browser context and verify:
    Neovim. The static mobile/unsupported fallback may scroll normally.
 
 The required GitLab `playwright` job downloads the candidate `site-build`
-artifact and runs the layout regression before `site-deploy` can be started.
+artifact and runs eight browser tests before `site-deploy` can be started.
 It uses the mirrored to-be-continuous component at
-`c9ddc28361794d4103989501b6658f47f96236f3` (1.10.0), with Playwright Test
-1.63.0 and the matching digest-pinned browser image. The component owns npm
-installation, caching and JUnit reporting. Job rules require it on branch
-and merge-request pipelines, including drafts; failure blocks deployment.
+`c9ddc28361794d4103989501b6658f47f96236f3` (1.10.0), with the Playwright Test
+version in `package.json` and the matching digest-pinned browser image in
+`.gitlab-ci.yml`. The component handles npm installation, caching and JUnit
+reporting. The job must pass on branch and merge-request pipelines,
+including drafts, before deployment.
 
 To run the same check locally against a built artifact:
 
@@ -108,12 +109,20 @@ Playwright starts and stops `scripts/serve-demo.mjs` on loopback, serving only
 to an extracted CI artifact directory when testing a downloaded build.
 The tests never use the component's environment URL or the production site.
 
-The four profile/language tests walk guide steps using Skip at all three
-sizes: 132 layout checks, including completion. They assert real Neovim startup,
-document overflow, guide controls, and rendered Neovim rows/columns. Failures
-exit nonzero and produce JUnit, screenshots and traces under `reports/`, kept
-as GitLab artifacts. This gate supplements the real-action journey above;
-Skip does not certify prompting, permissions, Resume or Handoff behavior.
+Each profile and language pair runs two tests against the artifact.
+
+- The journey uses **Type it for me** and Enter, waits for the calculator
+  review and the Reject instruction, then rejects and verifies the file is
+  unchanged. It retries, accepts the edit, checks the exact file change and
+  continues through Resume, Session creation and switching, Limits, Handoff
+  and return to the original Session. It reaches completion without Skip.
+- The layout test freezes automatic progress and uses Skip to measure all
+  11 guide states at all three sizes (132 checks across the four pairs).
+  It checks Neovim startup, document overflow, guide controls and grid fit.
+
+Failures exit nonzero and produce JUnit, screenshots and traces under
+`reports/`, kept as GitLab artifacts. Keep the deployed journey matrix
+pending until each row passes on the deployed route.
 
 ## Privacy and fallback audit
 
