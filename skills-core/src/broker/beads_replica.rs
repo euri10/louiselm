@@ -91,7 +91,9 @@ impl BrokerService {
     pub(super) fn stage_beads_replica(
         &self,
         authorization: &LaunchAuthorization,
+        check: &mut Check,
     ) -> Result<Option<Input>, BrokerError> {
+        *check = Check::TrackerStage;
         let Some(paths) = &self.beads_replicas else {
             return Ok(None);
         };
@@ -107,10 +109,14 @@ impl BrokerService {
         if permission.project_digest != tracker.project_digest() {
             return Err(BrokerError::InvalidGrant);
         }
-        let files = export(
+        *check = Check::TrackerExport;
+        let files = export_checked(
             tracker,
             &format!("{}/{}", pending.agent_id, pending.session_id),
+            Export::Replica,
+            check,
         )?;
+        *check = Check::TrackerStage;
         let input = paths.inputs.join(&authorization.session_id);
         fs::DirBuilder::new()
             .mode(0o700)

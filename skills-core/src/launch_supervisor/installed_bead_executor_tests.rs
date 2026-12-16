@@ -280,7 +280,7 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
         .expect("explicit installed case")
         .parse()
         .unwrap();
-    assert!((1..=15).contains(&index));
+    assert!((1..=16).contains(&index));
     let saved_refresh = index == 14;
     let saved_review = index == 15;
     let send_coexistence = std::env::var_os("LOUISELM_TEST_SEND_COEXIST").is_some();
@@ -300,10 +300,11 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
     let rehearsal_fault = match index {
         12 => "replica",
         13 => "pre_acp",
+        16 => "consumed_import",
         _ => "",
     };
-    let stock_operator = matches!(index, 10..=13);
-    let startup_only = matches!(index, 11..=13);
+    let stock_operator = matches!(index, 10..=13 | 16);
+    let startup_only = matches!(index, 11..=13 | 16);
     let startup_failure = index == 9;
     // Case 8 reuses the passing promotion fixture, with an actual human-review
     // delay crossing the original Run expiry before Accept reaches the real CLI.
@@ -1125,6 +1126,22 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
                 .unwrap(),
             0
         );
+        if rehearsal_fault == "consumed_import" {
+            let worker = &report["workers"][2];
+            let id = worker["session_id"].as_str().unwrap();
+            let held = store.consumed_for_session(id).unwrap().unwrap();
+            assert_eq!(held.run_id, worker["run_id"]);
+            let retention = crate::workspace::retention::Store::lock(
+                &Path::new(STATE).join("authorizations/workspace-retention"),
+                (config.broker_uid, config.broker_gid),
+            )
+            .unwrap()
+            .read(id)
+            .unwrap();
+            assert!(retention.evidence.inputs.is_some());
+            assert!(retention.evidence.launch_receipts.is_empty());
+            assert!(!Path::new(STATE).join("receipts/sessions").join(id).exists());
+        }
         eprintln!("REHEARSAL_CHARACTERIZATION fault={rehearsal_fault} no_paid_authority=true");
     } else if startup_only {
         let run_id = selected["envelope"]["run_id"].as_str().unwrap();

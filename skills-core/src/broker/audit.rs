@@ -45,6 +45,14 @@ pub enum AuditDecision {
     },
     /// A pending authorization was atomically spent by the launcher.
     AuthorizationConsumed,
+    /// The broker consumed the grant but could not return the launch authorization.
+    /// This decision conveys neither a receipt nor permission to reuse the slot.
+    LaunchPreparationFailed {
+        /// Last attempted broker operation.
+        phase: super::rehearsal::Check,
+        /// Bounded cause without filesystem or native command output.
+        code: super::rehearsal::Code,
+    },
     /// The launcher's request did not consume an authorization.
     AuthorizationRefused {
         /// Stable code the supervisor also received.

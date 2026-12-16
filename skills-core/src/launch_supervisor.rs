@@ -1061,15 +1061,21 @@ impl SupervisorError {
             | Self::StartupKeyCleanupPending { failure } => failure.diagnostic_parts(),
             Self::PreparationFailed { phase, code } => (phase, code),
             Self::BrokerTimeout => ("authorization", "timeout"),
+            Self::BrokerUnavailable => ("broker_transport", "unavailable"),
+            Self::IdentityUnavailable => ("identity_acquire", "unavailable"),
+            Self::IdentityAssignmentInvalid => ("identity_acquire", "refused"),
+            Self::CapabilityUnavailable => ("capability_create", "unavailable"),
+            Self::ResolutionFailed => ("launch_resolve", "unavailable"),
+            Self::IsolationRejected => ("sandbox_prepare", "refused"),
             Self::AuthorizationRejected | Self::LaunchDocumentRejected => {
                 ("authorization", "refused")
             }
             Self::ConformanceUnavailable | Self::ConformanceRefused(_) => {
                 ("conformance", "unavailable")
             }
-            Self::SigningUnavailable | Self::ReceiptInvalid | Self::AcknowledgementMismatch => {
-                ("receipt", "unavailable")
-            }
+            Self::SigningUnavailable => ("receipt_sign", "unavailable"),
+            Self::DurabilityUnavailable => ("receipt_store", "unavailable"),
+            Self::ReceiptInvalid | Self::AcknowledgementMismatch => ("receipt", "refused"),
             Self::CleanupUnproven => ("launcher", "cleanup_unproven"),
             Self::SpawnFailed => ("sandbox_prepare", "spawn_failed"),
             _ => ("launcher", "unavailable"),

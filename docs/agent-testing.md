@@ -115,10 +115,14 @@ terminal chains and zero exact-Session Provider reservations; it checks a fresh
 same-input pass and refuses changed selection. Cases 12 and 13 characterize
 replica-import and pre-ACP workspace failures: both refuse paid dispatch, and
 the consumed pre-ACP failure requires the signed failed-launch terminal chain.
-Only these disposable negative fixtures wrap the native tracker to inject the
-failure; production has no fault or TLS trust override. The shipped first-Run
-script refuses a valid selection without a current exact rehearsal before
-dispatch and rechecks on Start. A refusal is not a pass for any boot or release.
+Case 16 stalls worker 3's private import after consumption and workspace
+retention. Require two attached terminal chains, no third startup, attachment
+or receipt, `tracker_import/timeout`, zero reservations, `recovery_required`
+and refusal of the same-input check. Only cases 12, 13 and 16 wrap the
+native tracker to inject faults. Production has no fault or TLS trust
+override. The shipped first-Run script refuses a valid selection without a
+current exact rehearsal before dispatch and rechecks on Start. A refusal
+is not a pass for any boot or release.
 Keep unset/empty fixture coverage; do not replace it with the
 stock variant. Provisioning and exact bounds are in the linked gate recipe.
 A skipped unprivileged Rust fixture is not installed acceptance.

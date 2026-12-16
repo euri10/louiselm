@@ -178,6 +178,8 @@ pub struct SessionInspection {
     pub broker_head: Option<ReceiptHead>,
     /// Latest stable failure the broker recorded for this Session.
     pub last_failure: Option<ProtocolError>,
+    /// Broker preparation failure for this exact consumption before any receipt.
+    pub preparation_failure: Option<(super::rehearsal::Check, super::rehearsal::Code)>,
     /// Sequence-zero prerequisites fixed before restricted initialization.
     pub launch_evidence: Option<LaunchEvidence>,
     /// Initial signed Agent/isolation proof; never a current liveness claim.
@@ -198,6 +200,51 @@ pub enum LaunchObservation {
         /// Whether that owned channel is locally open, not a peer liveness proof.
         channel_open: bool,
     },
+}
+
+fn preparation_failure(
+    audit: &[AuditEntry],
+    held: &super::PendingAuthorization,
+) -> Option<(super::rehearsal::Check, super::rehearsal::Code)> {
+    audit.iter().find_map(|entry| {
+        if entry.session_id == held.session_id
+            && entry.run_id == held.run_id
+            && entry.authorization_id == held.authorization_id
+            && entry.identity_slot == held.identity.slot
+            && let AuditDecision::LaunchPreparationFailed { phase, code } = entry.decision
+        {
+            Some((phase, code))
+        } else {
+            None
+        }
+    })
+}
+
+fn last_failure(
+    audit: Vec<AuditEntry>,
+    session_id: &str,
+    head: Option<&crate::launch_receipt::SignedReceipt>,
+) -> Option<ProtocolError> {
+    let last_failure = audit
+        .into_iter()
+        .filter(|entry| entry.session_id == session_id)
+        .filter_map(|entry| match entry.decision {
+            AuditDecision::AuthorizationRefused { error }
+            | AuditDecision::ReceiptRefused { error } => {
+                Some(ProtocolError::new(error, None, None))
+            }
+            _ => None,
+        })
+        .next_back();
+    if head.is_some_and(|receipt| receipt.payload.outcome.is_failed_launch()) {
+        Some(ProtocolError::new(
+            ErrorCode::LaunchFailed,
+            Some(SessionState::Terminal),
+            head.map(|receipt| receipt.payload.sequence),
+        ))
+    } else {
+        last_failure
+    }
 }
 
 /// The Control broker's local-only rendezvous service.
@@ -404,28 +451,13 @@ impl BrokerService {
         } else {
             false
         };
-        let last_failure = self
-            .audit()?
-            .into_iter()
-            .filter(|entry| entry.session_id == session_id)
-            .filter_map(|entry| match entry.decision {
-                AuditDecision::AuthorizationRefused { error }
-                | AuditDecision::ReceiptRefused { error } => {
-                    Some(ProtocolError::new(error, None, None))
-                }
-                _ => None,
-            })
-            .next_back();
-        let last_failure = if head.is_some_and(|receipt| receipt.payload.outcome.is_failed_launch())
-        {
-            Some(ProtocolError::new(
-                ErrorCode::LaunchFailed,
-                Some(SessionState::Terminal),
-                head.map(|receipt| receipt.payload.sequence),
-            ))
+        let audit = self.audit()?;
+        let preparation_failure = if head.is_none() {
+            preparation_failure(&audit, &authorization)
         } else {
-            last_failure
+            None
         };
+        let last_failure = last_failure(audit, session_id, head);
         Ok(Some(SessionInspection {
             session_id: authorization.session_id.clone(),
             run_id: authorization.run_id.clone(),
@@ -444,6 +476,7 @@ impl BrokerService {
                 digest: receipt.digest().to_string(),
             }),
             last_failure,
+            preparation_failure,
             launch_evidence: chain
                 .first()
                 .and_then(|receipt| match &receipt.payload.outcome {
@@ -723,17 +756,8 @@ impl BrokerService {
                 }
             };
         self.record_for(&authorization, now_ms, AuditDecision::AuthorizationConsumed)?;
-        self.retain_workspace_inputs(request)?;
-        let _replica_input = self.stage_beads_replica(&authorization)?;
-        send(
-            channel,
-            response(
-                &request.request_id,
-                ResponseResult::LaunchAuthorization {
-                    authorization: authorization.clone(),
-                },
-            ),
-        )?;
+        let _replica_input =
+            self.prepare_launch(channel, request, &authorization, now_ms, clock)?;
 
         let pending = self
             .authorizations
@@ -853,6 +877,47 @@ impl BrokerService {
             commands,
             skill_quarantine: crate::broker::skill_quarantine::SkillQuarantineWatch::default(),
         })
+    }
+
+    // A closed channel alone cannot tell the supervisor which step failed.
+    // Keep the exact cause in the broker audit before closing without an ACK.
+    fn prepare_launch(
+        &self,
+        channel: &SeqpacketChannel,
+        request: &crate::launch::LaunchRequest,
+        authorization: &LaunchAuthorization,
+        now_ms: u64,
+        clock: Instant,
+    ) -> Result<Option<super::beads_replica::Input>, BrokerError> {
+        use super::rehearsal::{Check, Code};
+        let mut phase = Check::WorkspaceRetention;
+        let result = (|| {
+            self.retain_workspace_inputs(request)?;
+            let input = self.stage_beads_replica(authorization, &mut phase)?;
+            phase = Check::AuthorizationReply;
+            send(
+                channel,
+                response(
+                    &request.request_id,
+                    ResponseResult::LaunchAuthorization {
+                        authorization: authorization.clone(),
+                    },
+                ),
+            )?;
+            Ok(input)
+        })();
+        if let Err(error) = &result {
+            self.record_for(
+                authorization,
+                now_ms
+                    .saturating_add(u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                AuditDecision::LaunchPreparationFailed {
+                    phase,
+                    code: Code::from_error(error),
+                },
+            )?;
+        }
+        result
     }
 
     /// Stores exact signed bytes; the caller sends the ACK after policy setup.

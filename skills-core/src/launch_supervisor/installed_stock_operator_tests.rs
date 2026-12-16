@@ -164,6 +164,11 @@ native = @NATIVE@
 fault = @FAULT@
 if fault == 'replica' and '--import-only' in sys.argv:
     sys.exit(1)
+if fault == 'consumed_import' and '--import-only' in sys.argv and sys.argv[-1].endswith('-worker-3'):
+    # Exercise the real broker deadline after two successful launches.
+    import time
+    time.sleep(60)
+    sys.exit(1)
 if fault == 'pre_acp' and 'BEADS_JSONL' in os.environ:
     counter = Path(@STATE@, 'rehearsal-fault-count')
     count = int(counter.read_text()) + 1 if counter.exists() else 1

@@ -6,6 +6,12 @@ local nvim = vim
 local failure_phases = {
   "launcher",
   "authorization",
+  "identity_acquire",
+  "broker_transport",
+  "capability_create",
+  "launch_resolve",
+  "receipt_store",
+  "receipt_sign",
   "workspace_prepare",
   "integration_measure",
   "tracker_prepare",

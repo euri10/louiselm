@@ -69,7 +69,7 @@ impl std::fmt::Debug for Operation {
 }
 
 /// Bounded location of an unsuccessful rehearsal preparation.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Check {
     /// Local frame deadline expired. Broker outcome remains unknown.
@@ -96,6 +96,12 @@ pub enum Check {
     InputBinding,
     /// Bind the current boot.
     Boot,
+    /// Bind workspace inputs to the consumed Session.
+    WorkspaceRetention,
+    /// Validate or publish the broker-private replica staging area.
+    TrackerStage,
+    /// Send the consumed grant to the waiting supervisor.
+    AuthorizationReply,
     /// Export the canonical tracker.
     TrackerExport,
     /// Build the native private database.
@@ -109,7 +115,7 @@ pub enum Check {
 }
 
 /// Safe preparation causes. No external error text crosses the operator socket.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     /// Validation or a native command refused the operation.
@@ -786,6 +792,15 @@ impl InstalledBroker {
                             worker.observation.failure = Some(failure.clone());
                         }
                     }
+                    Ok(chain) if chain.is_empty() => {
+                        worker.recovery_required = true;
+                        if let Some((phase, code)) = view.preparation_failure {
+                            worker.observation.failure = Some(LaunchFailure {
+                                phase: diagnostic_name(phase)?,
+                                code: diagnostic_name(code)?,
+                            });
+                        }
+                    }
                     _ => worker.recovery_required = true,
                 }
             }
@@ -806,6 +821,14 @@ impl InstalledBroker {
             });
         }
         Ok(worker)
+    }
+}
+
+// Use the same closed wire names as Begin and Check.
+fn diagnostic_name(value: impl Serialize) -> Result<String, BrokerError> {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => Ok(name),
+        _ => Err(BrokerError::InvalidGrant),
     }
 }
 
@@ -836,6 +859,12 @@ fn valid_observation(observation: &Observation) -> bool {
                 failure.phase.as_str(),
                 "launcher"
                     | "authorization"
+                    | "identity_acquire"
+                    | "broker_transport"
+                    | "capability_create"
+                    | "launch_resolve"
+                    | "receipt_store"
+                    | "receipt_sign"
                     | "workspace_prepare"
                     | "integration_measure"
                     | "tracker_prepare"

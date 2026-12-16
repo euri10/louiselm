@@ -23,6 +23,21 @@ T["launcher diagnostics retain only matching closed payload-free categories"] = 
     code = "timeout",
     next_step = "recovery_required",
   })
+  for _, phase in ipairs({
+    "identity_acquire",
+    "broker_transport",
+    "capability_create",
+    "launch_resolve",
+    "receipt_store",
+    "receipt_sign",
+  }) do
+    local failure = nvim.tbl_extend("force", record, { phase = phase, code = "unavailable" })
+    MiniTest.expect.equality(Launch.decode_failure(message(failure), selected), {
+      phase = phase,
+      code = "unavailable",
+      next_step = "recovery_required",
+    })
+  end
   local mismatch = nvim.tbl_extend("force", record, { phase = "host_uid_map", code = "refused" })
   MiniTest.expect.equality(Launch.decode_failure(message(mismatch), selected), {
     phase = "host_uid_map",

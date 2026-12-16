@@ -472,7 +472,7 @@ jobs:
           # First the unchanged production daemon through real capture attach,
           # without a prompt; then the same dispatcher with test-only TLS roots
           # through three stock workers, real promotions and six terminal chains.
-          for stock_case in 11 12 13 10; do
+          for stock_case in 11 12 13 16 10; do
             "${controller_guest[@]}" sudo -n env LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE="$stock_case" \
               LOUISELM_STOCK_CODEX_DIR=/var/tmp/louiselm-stock-chain \
               LOUISELM_TEST_BR=/var/tmp/louiselm-native-br \

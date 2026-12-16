@@ -58,6 +58,22 @@ if startup_only then
           and report.code == "refused",
         result.stdout
       )
+    elseif fault == "consumed_import" then
+      assert(report.status == "recovery_required" and #report.workers == 3, result.stdout)
+      for i, worker in ipairs(report.workers) do
+        assert(worker.provider_attempts == 0)
+        if i < 3 then
+          assert(worker.startup_verified and worker.observation.started and worker.observation.attached)
+          assert(worker.terminal_head.sequence == 3 and not worker.recovery_required)
+        else
+          assert(not worker.startup_verified and not worker.observation.started and not worker.observation.attached)
+          assert(worker.terminal_head == nvim.NIL and worker.recovery_required)
+          assert(
+            nvim.deep_equal(worker.observation.failure, { phase = "tracker_import", code = "timeout" }),
+            result.stdout
+          )
+        end
+      end
     else
       assert(report.status == "failed" and #report.workers == 1, result.stdout)
       local worker = report.workers[1]

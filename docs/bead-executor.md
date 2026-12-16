@@ -332,6 +332,18 @@ the operator exchange expired and the broker outcome is unknown. Preserve the
 evidence and stop. An `unprepared` marker alone only establishes invalidation,
 which can precede Begin.
 
+After consumption, the broker retains workspace inputs, prepares the private
+tracker replica and only then replies to the Launch supervisor. If a step
+fails, the broker records `launch_preparation_failed` in its audit. For an
+empty receipt chain the worker's `observation.failure` reports the matching
+phase and code for that Run, Session, authorization and identity slot.
+`workspace_retention`, `tracker_stage`, `tracker_export`, `tracker_import`,
+`tracker_capture` and `authorization_reply` locate this failure. For example,
+`tracker_import/timeout` means the private import exceeded its deadline.
+Without that audit evidence, `broker_transport/unavailable` only establishes
+loss of the exchange. Keep the consumed grant spent and preserve the refusal.
+Neither a diagnostic nor an empty slot proves cleanup.
+
 Receipt inspection verifies cleanup progress without building a tracker replica.
 Finish compares a fresh canonical export with the original tracker binding before
 recording a pass. If the coordinator reports `receipt/cleanup_unproven` without
@@ -543,7 +555,7 @@ done
     --exact --nocapture' bash /path/to/current/louiselm_skills-test-executable
 
 # Required combined stock-runtime gate; see provisioning below.
-for stock_case in 11 12 13 10; do
+for stock_case in 11 12 13 16 10; do
   ./scripts/launcher-vm exec sudo -n env \
     LOUISELM_REQUIRE_BEAD_EXECUTOR=1 LOUISELM_BEAD_EXECUTOR_CASE="$stock_case" \
     LOUISELM_STOCK_CODEX_DIR=/var/tmp/louiselm-stock-chain \
@@ -638,7 +650,7 @@ case against a snapshot of the tracked repository. Capture uses the installed
 The source-sized operator case has a bounded three-minute aggregate wait and
 five-minute fixture approval, based on measured complete three-task cycles;
 all production per-operation deadlines and spending caps remain unchanged.
-Cases 10–13 require the combined stock/native/operator configuration; missing
+Cases 10–13 and 16 require the combined stock/native/operator configuration. Missing
 inputs fail rather than substitute a double. Provision the four artifacts and
 discovery inventory with `scripts/fetch-stock-codex-chain`, then verify them
 offline with `scripts/fetch-stock-codex-chain --check DIRECTORY`. Their hashes
@@ -665,6 +677,11 @@ Nov 23 failure classes. Case 12 requires `tracker_prepare` with `tracker_import`
 and `refused` before consumption. Case 13 retains the original
 `workspace_prepare/unavailable` failure with a verified terminal failed-launch
 chain. Both refuse paid dispatch.
+Case 16 stalls only worker 3's private import after two complete workers.
+It requires the consumed grant and retained inputs, `tracker_import/timeout`,
+no third startup, attachment or receipt, zero reservations, `recovery_required`
+and refusal of the same-input check. The disposable fixture exercises one
+possible cause of louiselm-ngfkw. The historical trigger remains unknown.
 Case 10 compiles the actual daemon dispatcher into the library test;
 only this test process supplies the private TLS CA through the existing test-root
 setter. No installed CLI flag, production trust override or real Provider

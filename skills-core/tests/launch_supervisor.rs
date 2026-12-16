@@ -9599,13 +9599,18 @@ fn local_identity_unavailability_remains_distinct_from_broker_exhaustion() {
         SUPERVISOR_TIMEOUT,
     );
     let (receiver, _) = begin_launch(&setup, CONTROLLER_UID);
+    let error = receiver
+        .recv_timeout(CALLBACK_TIMEOUT)
+        .expect("identity failure completes")
+        .err()
+        .expect("identity acquisition must fail");
     assert_eq!(
-        receiver
-            .recv_timeout(CALLBACK_TIMEOUT)
-            .expect("identity failure completes")
-            .err()
-            .expect("identity acquisition must fail"),
-        recovery_required(SupervisorError::IdentityUnavailable),
+        error,
+        recovery_required(SupervisorError::IdentityUnavailable)
+    );
+    assert_eq!(
+        error.diagnostic_parts(),
+        ("identity_acquire", "unavailable")
     );
     assert_eq!(
         event_snapshot(&setup.events),

@@ -392,3 +392,68 @@ fn disconnected_supervisor_releases_its_waiting_launch_worker() {
     ));
     worker.join().unwrap();
 }
+
+#[test]
+fn consumed_launch_retains_its_pre_receipt_failure_without_granting_replay() {
+    let root = TempDir::new().unwrap();
+    let socket = root.path().join("broker.sock");
+    let request = request("worker-3");
+    let store = AuthorizationStore::open(&root.path().join("authorizations"), pool(1)).unwrap();
+    let held = store.authorize(&grant(&request), 1_000).unwrap();
+    let service = BrokerService::bind(
+        &socket,
+        store,
+        ReceiptStore::open(&root.path().join("receipts"), trusted_release()).unwrap(),
+        AuditLog::open(&root.path().join("audit")).unwrap(),
+        local_pin(),
+    )
+    .unwrap();
+    // Staged inputs exist, but retention cannot verify a missing manifest.
+    fs::create_dir_all(
+        root.path()
+            .join("workspace-inputs")
+            .join(Digest::of(b"input").hex()),
+    )
+    .unwrap();
+    let launch = request.clone();
+    let peer = thread::spawn(move || {
+        let connector = SeqpacketConnector::new().unwrap();
+        let channel = settle(|done| connector.connect(&socket, local_pin(), done));
+        settle(|done| channel.send(launch.canonical_bytes(), done));
+        expect_disconnect(&channel);
+    });
+    assert!(matches!(
+        service.serve_launch(2_000, verify_fixture_signature),
+        Err(BrokerError::InvalidGrant)
+    ));
+    peer.join().unwrap();
+    let view = service.inspect(&request.session_id).unwrap().unwrap();
+    assert_eq!(view.state, SessionState::Starting);
+    assert_eq!(view.broker_head, None);
+    assert_eq!(
+        serde_json::to_value(view.preparation_failure).unwrap(),
+        serde_json::json!(["workspace_retention", "refused"])
+    );
+    assert!(matches!(
+        service
+            .authorizations()
+            .consume_for_launcher(&request, 2_500),
+        Err(BrokerError::UnknownAuthorization)
+    ));
+    let audit = AuditLog::open(&root.path().join("audit"))
+        .unwrap()
+        .entries()
+        .unwrap();
+    assert_eq!(audit[0].decision, AuditDecision::AuthorizationConsumed);
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[1].authorization_id, held.authorization_id);
+    assert_eq!(audit[1].session_id, request.session_id);
+    assert_eq!(audit[1].run_id, request.run_id);
+    assert_eq!(audit[1].identity_slot, held.identity.slot);
+    assert_eq!(
+        serde_json::to_value(audit[1].decision).unwrap(),
+        serde_json::json!({
+            "kind":"launch_preparation_failed","phase":"workspace_retention","code":"refused"
+        })
+    );
+}
