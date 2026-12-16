@@ -702,7 +702,7 @@ manifest bytes: registered arguments and environment can contain secrets.
 
 ### Inactive Run preparation
 
-The separate [no-Provider conformance QA recipe](https://github.com/euri10/louiselm/blob/main/docs/conformance-qa.md)
+The separate [no-Provider conformance QA recipe](../docs/conformance-qa.md)
 uses measured deterministic runtime proposals, genuine skills-off inputs and
 explicitly denied Run capabilities. Its foreground coordinator does not change
 desktop policy, sign/install releases or establish unobserved acceptance.

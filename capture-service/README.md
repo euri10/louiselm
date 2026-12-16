@@ -55,7 +55,7 @@ are forwarded to Beads unchanged.
 returns bounded package and interface identity without opening any state.
 Plugin clients prefix commands with `--require-interface=1`; incompatible
 interfaces fail before mutations. Run and Attention socket snapshots advertise
-the same identity. See `docs/releases.md` for exact capture download pins and
+the same identity. See `../docs/releases.md` for exact capture download pins and
 safe service updates; release numbers need not match the plugin version.
 
 ```text
@@ -64,6 +64,7 @@ metadata
 configure-network --profile lan|overlay|private --bind IP:PORT --url HTTPS_URL
 serve
 pair
+pairing-status
 revoke-device DEVICE_UUID
 retry-notifications
 ingest-local --file PATH --recorded-at-ms N --duration-ms N --mime TYPE [--id UUID]
@@ -91,10 +92,12 @@ phone-control inspect-run-checkout --run-id UUID
 phone-control publish-prepared --run-id UUID --source-id HEX16 --checkout-id HEX16 --selection /private/selection.json [--registration-id HEX16 --expected-revision N]
 phone-control list-prepared
 phone-control inspect-prepared --registration-id HEX16 --revision N
+phone-control open-prepared --registration-id HEX16 --revision N
+phone-control admit-prepared --registration-id HEX16 --revision N --selection-sha256 HEX64 --generated-work-max N --park-ttl-ms N
 phone-control unpublish-prepared --registration-id HEX16 --expected-revision N
 phone-control inspect-grant --device-id DEVICE_UUID
 phone-control remove-action-details --operation-id HEX16
-phone-control approve-legacy-scope --device-id DEVICE_UUID --grant-id HEX16 --grant-revision N --scope-digest HEX32 --enrolled-key HEX65 --project /absolute/project --agent AGENT --group read --confirm-complete-scope
+phone-control approve-legacy-scope --device-id DEVICE_UUID --grant-id HEX16 --grant-revision N --scope-digest HEX32 --enrolled-key HEX65 [--project /absolute/project ...] [--agent AGENT ...] [--group read ...] --confirm-complete-scope
 phone-control confirm-legacy-project --device-id DEVICE_UUID --grant-id HEX16 --grant-revision N --scope-digest HEX32 --project-id HEX16
 phone-control recover-legacy-project --device-id DEVICE_UUID --grant-id HEX16 --grant-revision N --scope-digest HEX32 --project-id HEX16 --discard-damaged-confirmations
 phone-control disable --device-id DEVICE_UUID
@@ -401,7 +404,7 @@ Override XDG roots for tests or deployments with
 `LOUISELM_CAPTURE_STATE_DIR`. These overrides are roots; the service still
 appends `louiselm/...`.
 
-The [phone host reference candidate](https://github.com/euri10/louiselm/blob/main/docs/phone-host-reference.md) provides
+The [phone host reference candidate](../docs/phone-host-reference.md) provides
 fixture provisioning and diagnostics for a separate managed profile. It is not
 required for the trusted personal-desktop initialization described above.
 Recovery of lost or ambiguous admission evidence remains unavailable without
