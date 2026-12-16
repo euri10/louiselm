@@ -3718,7 +3718,9 @@ class PhoneControlActivityTest {
                     ReflectionHelpers.setField(created, "networkExecutor", replacementExecutor)
                 }
             }
-            override fun onActivityCreated(created: Activity, savedInstanceState: Bundle?) {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            // PhoneControlActivity initializes its store after super.onCreate returns.
+            override fun onActivityPostCreated(created: Activity, savedInstanceState: Bundle?) {
                 if (created is PhoneControlActivity) ReflectionHelpers.setField(created, "pendingActionsStore", pending)
             }
             override fun onActivityPostSaveInstanceState(created: Activity, outState: Bundle) {
@@ -3742,6 +3744,7 @@ class PhoneControlActivityTest {
             activity = controller.get()
             executor = ReflectionHelpers.getField(activity, "networkExecutor")
             assertTrue("Rotation must create a new Activity", previous !== activity)
+            assertSame(pending, activity.pendingActionsStore)
             assertEquals(orientation, activity.resources.configuration.orientation)
         } finally {
             app.unregisterActivityLifecycleCallbacks(callbacks)
@@ -5213,7 +5216,7 @@ class PhoneControlActivityTest {
         assertTrue(button(R.string.phone_send).isEnabled)
     }
 
-    private fun openBusyFixture(): PendingPhoneActionStore {
+    private fun openBusyFixture(fromSessionList: Boolean = false): PendingPhoneActionStore {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionStatus = "running"
@@ -5222,7 +5225,43 @@ class PhoneControlActivityTest {
             PhoneQueueEntry("01".repeat(16), "first waiting", false),
             PhoneQueueEntry("02".repeat(16), "second waiting", false),
         ), PhoneQueueActive(PhoneQueueEntry("03".repeat(16), "current work", false), "dispatched"), null)
-        return openTextDraftSession(textDraftIntent())
+        return if (fromSessionList) openRotationSession() else openTextDraftSession(textDraftIntent())
+    }
+
+    @Test
+    @Config(sdk = [34, 37], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun busySendDetailsNamesTheSelectedSessionAfterRestoringAnEditedDraft() {
+        val store = openBusyFixture(fromSessionList = true)
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        draftInput(R.string.phone_send_hint).setText("saved draft")
+        repeat(5) { drainBackground() }
+        assertEquals(setOf("saved draft"), durableEditorTexts())
+        rotateSession(Configuration.ORIENTATION_LANDSCAPE, store)
+        repeat(10) { drainBackground() }
+        draftInput(R.string.phone_send_hint).append(" plus example")
+        repeat(5) { drainBackground() }
+        val state = rotateSession(Configuration.ORIENTATION_PORTRAIT, store)
+        assertNoSavedContent(state, "Selected Session", "saved draft")
+        repeat(10) { drainBackground() }
+        val draft = durableDraftListing()
+        assertEquals("saved draft plus example", draft.drafts.single().text)
+        val dialog = openBusySendReview()
+        val root = requireNotNull(dialog.window).decorView
+        openSendDetails(root)
+        val heading = views(root).filterIsInstance<TextView>().single {
+            it.isShown && it.text.startsWith("Review what will be sent to ")
+        }
+        assertEquals("Review what will be sent to Selected Session\nController: ${"aa".repeat(16)}\nSession: ${"bb".repeat(16)}",
+            heading.createAccessibilityNodeInfo().text.toString())
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        repeat(4) { drainBackground() }
+        assertFalse(dialog.isShowing)
+        assertEquals("saved draft plus example", draftInput(R.string.phone_send_hint).text.toString())
+        assertEquals(draft, durableDraftListing())
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.prompts + PhoneScreenFixture.sendCalls + PhoneScreenFixture.queueCalls +
+            PhoneScreenFixture.stopCalls + PhoneScreenFixture.replacementCalls + PhoneScreenFixture.replacementDispatches)
     }
 
     private fun assertBlockedInterruptionDetails(root: View, reason: String) {

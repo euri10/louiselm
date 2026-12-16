@@ -36,7 +36,13 @@ internal data class PhoneSendReview(
     val period: PhoneControlPeriod, val target: PhoneControlTarget, val page: PhoneControlReply.SessionPage,
     val draft: PhoneDraft, val text: String, val mutation: Long, val destination: PhoneOfflineSource?,
     val detached: PhoneOfflineSource?, val choices: PhoneSendChoices,
-)
+) {
+    // Recreation restores the target without the row. A detached draft can belong elsewhere.
+    val destinationName: String?
+        get() = listOfNotNull(destination, draft.source).firstOrNull {
+            it.receiver == period.grant.receiverIdentity && it.target == target && it.name.isNotBlank()
+        }?.name
+}
 
 /**
  * Owns the visible composer, detached drafts and selected context for one Activity.
@@ -1289,8 +1295,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         chooseSend(review, interrupt = false)
     }
 
-    private fun reviewTitle(review: PhoneSendReview): String = activity.getString(R.string.phone_send_review_title,
-        review.destination?.name.orEmpty(), review.target.controllerId, review.target.subjectId)
+    private fun reviewTitle(review: PhoneSendReview): String {
+        val target = review.target
+        val name = review.destinationName
+            ?: return activity.getString(R.string.phone_session_identity, target.controllerId, target.subjectId)
+        return activity.getString(R.string.phone_send_review_title, name, target.controllerId, target.subjectId)
+    }
 
     private fun showBusySendReview(review: PhoneSendReview) {
         val spacing = (16 * activity.resources.displayMetrics.density).toInt()
