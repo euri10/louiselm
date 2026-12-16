@@ -8,6 +8,7 @@ use crate::{
         VERIFICATION_SCHEMA, VerificationOperation, VerificationRequest, VerificationStep,
     },
     launch_receipt::SessionState,
+    launch_supervisor::ConformanceAdmission,
 };
 
 const VERIFY_WORKER: &str =
@@ -402,7 +403,7 @@ fn run_job(
             input_digest: input.to_string(),
         },
     };
-    let other_plan = root.join(format!("plan-{}.json", (index + 1) % 5));
+    let other_plan = root.join(format!("plan-{}.json", (index + 2) % 6));
     let other_input_id = format!("unapproved-input-{index}");
     let other_input = broker
         .stage_verification(
@@ -501,7 +502,7 @@ fn run_job(
         );
     }
     let outcome = broker.run_verification(&mut verifier, caller, &run);
-    if index >= 3 {
+    if matches!(index, 3 | 4) {
         assert!(
             outcome.is_err(),
             "tamper and lost verifier lifetime cannot pass"
@@ -516,7 +517,10 @@ fn run_job(
     let record = outcome.unwrap();
     assert_eq!(record.execution.commands_passed(), index == 0);
     assert!(record.execution.cleanup_proven);
-    assert_eq!(record.terminal_head.sequence, 2);
+    assert_eq!(
+        record.terminal_head.sequence,
+        if index == 5 { 3 } else { 2 }
+    );
     if index == 1 {
         assert_eq!(
             record.execution.steps,
@@ -534,6 +538,9 @@ fn run_job(
                 ..
             }
         ));
+    }
+    if index == 5 {
+        assert!(record.execution.interrupted);
     }
     assert_eq!(
         broker.verification_status(&run.launch.session_id).unwrap(),
@@ -602,6 +609,9 @@ fn prepare_inputs(root: &Path) {
         vec![
             serde_json::json!({"argv":["sh","-c","touch started; sleep 30"],"cwd":".","timeout_ms":45000}),
         ],
+        vec![
+            serde_json::json!({"argv":["sh","-c","touch started; sleep 30"],"cwd":".","timeout_ms":45000}),
+        ],
     ];
     for (index, commands) in plans.into_iter().enumerate() {
         write_json(
@@ -648,6 +658,98 @@ fn worker(root: &Path, index: usize) -> (BrokerChild, mpsc::Receiver<String>) {
     (BrokerChild(child), rx)
 }
 
+struct VerificationConformancePlatform {
+    inner: SystemLaunchPlatform,
+    fault: PathBuf,
+    evidence: crate::launch_receipt::ConformanceEvidence,
+    monitored: bool,
+}
+
+impl LaunchPlatform for VerificationConformancePlatform {
+    fn seal_failed_launch_storage(
+        &self,
+        request: &LaunchRequest,
+        sessions_root: &Path,
+        complete: SupervisorCompletion<crate::launch_recovery::RetainedStorage>,
+    ) -> Result<(), SupervisorError> {
+        self.inner
+            .seal_failed_launch_storage(request, sessions_root, complete)
+    }
+
+    fn revalidate_conformance(
+        &self,
+        _authorization: &LaunchAuthorization,
+        _now_ms: u64,
+        _deadline: Instant,
+        complete: SupervisorCompletion<crate::launch_receipt::ConformanceEvidence>,
+    ) -> Result<(), SupervisorError> {
+        complete(if self.fault.exists() {
+            Err(SupervisorError::ConformanceUnavailable)
+        } else {
+            Ok(self.evidence.clone())
+        });
+        Ok(())
+    }
+
+    fn inspect_conformance(
+        &self,
+        authorization: &LaunchAuthorization,
+        now_ms: u64,
+        complete: SupervisorCompletion<ConformanceAdmission>,
+    ) -> Result<(), SupervisorError> {
+        if self.monitored {
+            self.inner
+                .inspect_conformance(authorization, now_ms, complete)
+        } else {
+            complete(Ok(ConformanceAdmission {
+                evidence: crate::launch_receipt::ConformanceEvidence::Unevaluated,
+                report_bytes: None,
+            }));
+            Ok(())
+        }
+    }
+
+    fn check_integration(
+        &self,
+        request: &LaunchRequest,
+        complete: SupervisorCompletion<()>,
+    ) -> Result<(), SupervisorError> {
+        self.inner.check_integration(request, complete)
+    }
+
+    fn verify_tool_isolation(
+        &self,
+        request: &LaunchRequest,
+        agent: &AgentAuthentication,
+        complete: SupervisorCompletion<Digest>,
+    ) -> Result<(), SupervisorError> {
+        self.inner.verify_tool_isolation(request, agent, complete)
+    }
+
+    fn acquire_identity(
+        &self,
+        assigned: Identity,
+    ) -> Result<Box<dyn IdentityGuard>, SupervisorError> {
+        self.inner.acquire_identity(assigned)
+    }
+
+    fn create_capability(
+        &self,
+        request: &LaunchRequest,
+        assigned: Identity,
+    ) -> Result<Box<dyn CapabilityGate>, SupervisorError> {
+        self.inner.create_capability(request, assigned)
+    }
+
+    fn prepare(
+        &self,
+        request: &LaunchRequest,
+        plan: ConfinementPlan,
+    ) -> Result<Box<dyn PreparedAgent>, SupervisorError> {
+        self.inner.prepare(request, plan)
+    }
+}
+
 fn launch_real(
     paths: &LauncherPaths,
     config: &LauncherConfig,
@@ -655,13 +757,33 @@ fn launch_real(
     sessions: &Path,
     request: LaunchRequest,
 ) -> crate::launch_supervisor::LaunchedSession {
+    launch_real_with_conformance(paths, config, registry_root, sessions, request, None)
+}
+
+fn launch_real_with_conformance(
+    paths: &LauncherPaths,
+    config: &LauncherConfig,
+    registry_root: &Path,
+    sessions: &Path,
+    request: LaunchRequest,
+    conformance: Option<(PathBuf, crate::launch_receipt::ConformanceEvidence, bool)>,
+) -> crate::launch_supervisor::LaunchedSession {
     let mut platform =
         SystemLaunchPlatform::new(paths.clone(), config.clone(), Duration::from_secs(5)).unwrap();
     platform.registry_root = registry_root.into();
+    let platform: Arc<dyn LaunchPlatform> = match conformance {
+        None => Arc::new(platform),
+        Some((fault, evidence, monitored)) => Arc::new(VerificationConformancePlatform {
+            inner: platform,
+            fault,
+            evidence,
+            monitored,
+        }),
+    };
     let supervisor = LaunchSupervisor::new(
         connect_control_broker(config, Duration::from_secs(5)).unwrap(),
         Arc::new(InstalledLaunchSigner::open(paths, Duration::from_secs(5)).unwrap()),
-        Arc::new(platform),
+        platform,
         Arc::new(Registry::open_trusted(registry_root).unwrap()),
         sessions.into(),
         Duration::from_secs(5),
@@ -694,7 +816,11 @@ fn privileged_installed_exact_job_verification() {
             .eq(["0", "0", "4294967295"])
     );
     let _account = BrokerAccount::create();
-    for index in 0..5 {
+    if let Ok(index) = std::env::var("LOUISELM_VERIFICATION_CASE") {
+        privileged_verification_case(index.parse().unwrap());
+        return;
+    }
+    for index in 0..6 {
         privileged_verification_case(index);
     }
 }
@@ -709,7 +835,45 @@ fn privileged_verification_case(index: usize) {
         .tempdir_in("/var/lib")
         .unwrap();
     // Broker identity reconciliation is separate work: each consumed launch keeps its slot reserved.
-    let (paths, config, registry) = install_fixture_with_slots(root.path(), 2);
+    let (paths, mut config, registry) =
+        install_fixture_with_slots(root.path(), if index == 5 { 3 } else { 2 });
+    let conformance_fault = root.path().join("verification-conformance-fault");
+    let conformance = if index == 5 {
+        config.conformance = crate::conformance::admission::Enforcement::Enforced;
+        write_json(&paths.state_root.join("config.json"), &config);
+        write_json(&paths.state_root.join("public-config.json"), &config);
+        let parent = rustix::process::getppid()
+            .unwrap()
+            .as_raw_nonzero()
+            .get()
+            .cast_unsigned();
+        crate::conformance::installed::measure(
+            &paths,
+            &config,
+            Instant::now() + Duration::from_mins(3),
+        )
+        .unwrap();
+        let certificate = crate::conformance::installed::certify(
+            &paths,
+            Instant::now() + Duration::from_mins(3),
+            parent,
+        )
+        .unwrap();
+        assert_eq!(
+            certificate.observations.result().unwrap(),
+            crate::conformance::ReportResult::Passed,
+            "{:?}",
+            certificate.observations
+        );
+        Some((
+            conformance_fault.clone(),
+            crate::launch_receipt::ConformanceEvidence::Certified {
+                report_digest: certificate.observations.digest().unwrap().to_string(),
+            },
+        ))
+    } else {
+        None
+    };
     prepare_operator_socket(root.path());
     fs::copy(
         std::env::current_exe().unwrap(),
@@ -770,11 +934,22 @@ fn privileged_verification_case(index: usize) {
     );
     fs::write(root.path().join("operator-producer-approved"), b"").unwrap();
     marker(&lines, "PRODUCER_READY");
-    let producer = launch_real(&paths, &config, &registry, &sessions, request());
+    let producer = launch_real_with_conformance(
+        &paths,
+        &config,
+        &registry,
+        &sessions,
+        request(),
+        // Only the verifier is under test here. Keep the producer on the
+        // fixture's existing unevaluated path so setup traffic is unchanged.
+        conformance
+            .as_ref()
+            .map(|(fault, evidence)| (fault.clone(), evidence.clone(), false)),
+    );
     let (mut input, controller_input) = std::os::unix::net::UnixStream::pair().unwrap();
     let (controller_output, output) = std::os::unix::net::UnixStream::pair().unwrap();
     output
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(if index == 5 { 20 } else { 10 })))
         .unwrap();
     let relay = thread::spawn(move || {
         producer.relay_stdio(
@@ -800,7 +975,8 @@ fn privileged_verification_case(index: usize) {
     let mut output = BufReader::new(output);
     let response = exchange(&mut input, &mut output, &command.canonical_bytes());
     assert!(
-        matches!(response.operation, CommandOperation::Result { outcome: CommandOutcome::Completed { output } } if output.exit_code == 0)
+        matches!(response.operation, CommandOperation::Result { outcome: CommandOutcome::Completed { ref output } } if output.exit_code == 0),
+        "producer command failed: {response:?}"
     );
     marker(&lines, &format!("VERIFIER_AUTH_READY_{index}"));
     let verifier_grant: GrantRequest = serde_json::from_slice(
@@ -838,17 +1014,20 @@ fn privileged_verification_case(index: usize) {
         )
         .unwrap();
     }
-    let verifier = launch_real(
+    let verifier = launch_real_with_conformance(
         &paths,
         &config,
         &registry,
         &sessions,
         verifier_launch(index),
+        conformance.map(|(fault, evidence)| (fault, evidence, true)),
     );
-    if index == 4 {
+    if matches!(index, 4 | 5) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !sessions
-            .join("verifier-4/verification-run/workspace/started")
+            .join(format!(
+                "verifier-{index}/verification-run/workspace/started"
+            ))
             .exists()
         {
             assert!(
@@ -857,6 +1036,8 @@ fn privileged_verification_case(index: usize) {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+    if index == 4 {
         let crate::launch_receipt::ReceiptOutcome::Start { evidence, .. } =
             &verifier.receipt().payload.outcome
         else {
@@ -867,6 +1048,9 @@ fn privileged_verification_case(index: usize) {
             rustix::process::Signal::TERM,
         )
         .unwrap();
+    }
+    if index == 5 {
+        fs::write(&conformance_fault, b"").unwrap();
     }
     if index == 0 {
         marker(&lines, "PROMOTION_READY");
@@ -916,7 +1100,7 @@ fn privileged_verification_case(index: usize) {
         b"authorized"
     );
     relay.join().unwrap().unwrap();
-    for slot in 0..2 {
+    for slot in 0..config.pool.slots {
         crate::launcher_install::acquire_identity(&paths, slot)
             .unwrap()
             .release()

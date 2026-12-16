@@ -1,9 +1,10 @@
 //! Spend job authority once, then require actual verifier disposal before publishing.
 
 use super::{
-    BrokerError, BrokerService, BrokerSession, Digest, Instant, LifecycleCaller, ReceiptHead,
-    ResponseResult, SessionState, VerificationRecord, VerificationRequest, deadline, record_name,
-    send, write_new_record,
+    BrokerConnection, BrokerError, BrokerService, BrokerSession, ChannelState, Digest, Instant,
+    LifecycleCaller, ReceiptHead, ResponseResult, SessionState, VerificationRecord,
+    VerificationRequest, deadline, is_verifier_conformance_park, record_name, send,
+    write_new_record,
 };
 use crate::{
     launch::PROTOCOL_VERSION,
@@ -65,7 +66,6 @@ impl BrokerService {
             self.validate_execution_with_history(request, &producer, &evidence, false)?;
             // Record partial/nonzero outcomes before asking for whole-Session cleanup.
             write_new_record(&directory.join(format!("execution-{name}")), &evidence)?;
-            self.verification_current(session, request, &mut verify)?;
             let terminal_head =
                 self.dispose_verifier(session, caller, request, now_ms, &mut verify)?;
             let record = VerificationRecord {
@@ -108,6 +108,50 @@ impl BrokerService {
     where
         F: FnMut(&str, &[u8], &str) -> bool,
     {
+        let status = match self.supervisor_status(session, &mut *verify) {
+            Err(BrokerError::InvalidGrant)
+                if self
+                    .receipts()
+                    .chain(&request.launch.session_id)?
+                    .last()
+                    .is_some_and(|receipt| is_verifier_conformance_park(request, receipt)) =>
+            {
+                // The receipt can become durable before the supervisor consumes
+                // its ACK. One fresh query observes that exact acknowledged Park.
+                self.supervisor_status(session, &mut *verify)?
+            }
+            result => result?,
+        };
+        if status.broker_connection != BrokerConnection::Connected
+            || status.pending_operation.is_some()
+            || status.pending_receipt_count != 0
+            || status.launcher_head != status.broker_head
+        {
+            return Err(BrokerError::RequestMismatch);
+        }
+        let current_head = status
+            .broker_head
+            .as_ref()
+            .ok_or(BrokerError::RequestMismatch)?;
+        let expected_state =
+            if status.state == SessionState::Running && current_head == &request.head {
+                SessionState::Running
+            } else if status.state == SessionState::Parked
+                && status.channel_state == ChannelState::Revoked
+                && self
+                    .receipts()
+                    .chain(&request.launch.session_id)?
+                    .last()
+                    .is_some_and(|receipt| {
+                        receipt.payload.sequence == current_head.sequence
+                            && receipt.digest().to_string() == current_head.digest
+                            && is_verifier_conformance_park(request, receipt)
+                    })
+            {
+                SessionState::Parked
+            } else {
+                return Err(BrokerError::RequestMismatch);
+            };
         let disposal = LifecycleRequest {
             schema: LIFECYCLE_REQUEST_SCHEMA.into(),
             protocol_version: PROTOCOL_VERSION,
@@ -122,8 +166,8 @@ impl BrokerService {
                 Digest::of(&request.canonical_bytes()).hex()
             ),
             action: LifecycleAction::Disposal,
-            expected_state: SessionState::Running,
-            expected_receipt_sequence: Some(request.head.sequence),
+            expected_state,
+            expected_receipt_sequence: Some(current_head.sequence),
             envelope_revision: request.launch.envelope_revision,
         };
         let terminal = self.request_lifecycle(session, caller, &disposal, now_ms, verify)?;

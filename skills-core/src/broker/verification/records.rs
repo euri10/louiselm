@@ -3,7 +3,7 @@
 use super::{
     BrokerError, BrokerService, ReceiptOutcome, SessionState, VerificationExecution,
     VerificationExport, VerificationOperation, VerificationRecord, VerificationRequest,
-    VerificationStatus, read_record, record_name,
+    VerificationStatus, is_verifier_conformance_park, read_record, record_name,
 };
 
 impl BrokerService {
@@ -155,10 +155,19 @@ impl BrokerService {
             historical,
         )?;
         let receipts = self.receipts().chain(&request.launch.session_id)?;
+        let direct_sequence = request.head.sequence.checked_add(1);
+        let conformance_sequence = request.head.sequence.checked_add(2);
         if !receipts.last().is_some_and(|receipt| {
+            let sequence_is_authorized = direct_sequence == Some(receipt.payload.sequence)
+                || (conformance_sequence == Some(receipt.payload.sequence)
+                    && receipts
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|park| is_verifier_conformance_park(request, park)));
             receipt.payload.sequence == record.terminal_head.sequence
                 && receipt.digest().to_string() == record.terminal_head.digest
-                && receipt.payload.sequence == request.head.sequence + 1
+                && sequence_is_authorized
                 && receipt.payload.resulting_state == SessionState::Terminal
                 && receipt.payload.request_id
                     == format!(

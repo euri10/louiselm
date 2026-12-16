@@ -16,7 +16,9 @@ use crate::{
         BrokerConnection, ChannelState, ResponseResult, VerificationExecution, VerificationExport,
         VerificationOperation, VerificationRequest,
     },
-    launch_receipt::{ReceiptHead, ReceiptOutcome, SessionState},
+    launch_receipt::{
+        ReceiptAuthority, ReceiptCause, ReceiptHead, ReceiptOutcome, SessionState, SignedReceipt,
+    },
     launch_transport::LauncherPacket,
     workspace::provenance::OutputProvenance,
 };
@@ -55,6 +57,24 @@ pub enum VerificationStatus {
     },
     /// The observed command prefix and verifier disposal have durable actual outcomes.
     Completed(Box<VerificationRecord>),
+}
+
+fn is_verifier_conformance_park(request: &VerificationRequest, receipt: &SignedReceipt) -> bool {
+    let payload = &receipt.payload;
+    request.head.sequence.checked_add(1) == Some(payload.sequence)
+        && payload.previous_receipt_digest.as_ref() == Some(&request.head.digest)
+        && payload.session_id == request.launch.session_id
+        && payload.run_id == request.launch.run_id
+        && payload.envelope_revision == request.launch.envelope_revision
+        && payload.resulting_state == SessionState::Parked
+        && matches!(
+            &payload.outcome,
+            ReceiptOutcome::Park {
+                authority: ReceiptAuthority::Cause {
+                    cause: ReceiptCause::ConformanceInvalid
+                }
+            }
+        )
 }
 
 impl BrokerService {
