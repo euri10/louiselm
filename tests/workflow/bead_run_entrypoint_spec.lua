@@ -138,7 +138,19 @@ T["rehearsal Begin preserves only bounded broker refusals before worker one"] = 
   end)
   assert(nvim.fn.setfperm(dir, "rwxr-x---") == 1)
   local owner = assert(nvim.uv.fs_stat(dir))
-  selection.envelope.controller_uid, selection.input_group = owner.uid, owner.gid
+  local command = {}
+  if owner.uid == 0 or owner.gid == 0 then
+    -- The confined verifier runs as namespace root. Map the real owner to the
+    -- fixture's nonzero operator IDs so stat and chgrp see the same selection.
+    command = {
+      "/usr/bin/unshare",
+      "--map-user=" .. selection.envelope.controller_uid,
+      "--map-group=" .. selection.input_group,
+      "--",
+    }
+  else
+    selection.envelope.controller_uid, selection.input_group = owner.uid, owner.gid
+  end
   selection.worktree.path, selection.snapshot_parent = dir, dir
   local path = selection_file(nvim.json.encode(selection))
   local init = nvim.system({ "/usr/bin/git", "init", "-q", "-b", "run/" .. selection.envelope.run_id, dir }):wait()
@@ -164,21 +176,22 @@ case "$1:$input" in
   *) touch "$LOUISELM_REHEARSAL_PARENT/unexpected"; exit 1 ;;
 esac]]
   )
+  nvim.list_extend(command, {
+    nvim.v.progpath,
+    "--headless",
+    "--noplugin",
+    "-u",
+    "NONE",
+    "-i",
+    "NONE",
+    "--cmd",
+    "set runtimepath^=" .. nvim.fn.fnameescape(nvim.fn.getcwd()),
+    "-c",
+    "luafile scripts/bead-rehearse.lua",
+  })
   local function attempt(reply, exit, check, code)
     local result = nvim
-      .system({
-        nvim.v.progpath,
-        "--headless",
-        "--noplugin",
-        "-u",
-        "NONE",
-        "-i",
-        "NONE",
-        "--cmd",
-        "set runtimepath^=" .. nvim.fn.fnameescape(nvim.fn.getcwd()),
-        "-c",
-        "luafile scripts/bead-rehearse.lua",
-      }, {
+      .system(command, {
         text = true,
         timeout = 5000,
         env = {
