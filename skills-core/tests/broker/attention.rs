@@ -198,6 +198,48 @@ fn outbox_restarts_without_reordering_or_reopening_an_acknowledged_change() {
 }
 
 #[test]
+fn outbox_refuses_replay_over_malformed_published_records() {
+    for directory in ["entries", "acks"] {
+        let root = TempDir::new().unwrap();
+        let outbox = Outbox::open(root.path()).unwrap();
+        let entry = outbox
+            .enqueue("create", ProjectionChange::Upsert(condition()))
+            .unwrap();
+        if directory == "acks" {
+            outbox.acknowledge(entry.sequence, &entry.digest()).unwrap();
+        }
+        drop(outbox);
+
+        let path = root
+            .path()
+            .join(directory)
+            .join(format!("{:020}.json", entry.sequence));
+        let published = fs::read(&path).unwrap();
+        let malformed = &published[..published.len() / 2];
+        fs::write(&path, malformed).unwrap();
+
+        let restarted = Outbox::open(root.path()).unwrap();
+        assert!(matches!(
+            restarted.next(),
+            Err(BrokerError::Storage(error)) if error.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert_eq!(fs::read(&path).unwrap(), malformed);
+        let replay = if directory == "acks" {
+            restarted.acknowledge(entry.sequence, &entry.digest())
+        } else {
+            restarted
+                .enqueue(&entry.mutation_id, entry.change)
+                .map(drop)
+        };
+        assert!(matches!(
+            replay,
+            Err(BrokerError::Storage(error)) if error.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert_eq!(fs::read(&path).unwrap(), malformed);
+    }
+}
+
+#[test]
 fn direct_socket_delivery_retains_failed_entries_and_matches_the_exact_ack() {
     use louiselm_skills::broker::attention::AttentionEndpoint;
     use std::{
