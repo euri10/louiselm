@@ -123,3 +123,5 @@ if "$check" "$work_dir/skills" >/dev/null 2>&1; then
 fi
 
 echo "check-public-skills: all cases pass"
+
+python3 "$script_dir/test-skill-links.py"

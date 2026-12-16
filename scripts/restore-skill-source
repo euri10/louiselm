@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Restore only the shared checkout behind the installed LouiseLM helpers."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+
+
+HELPERS = {
+    "louiselm-verify-chat": ("first-chat.lua",),
+    "louiselm-usage-reflect": ("query.lua", "test_query.py"),
+}
+REMOTE = "https://github.com/euri10/louiselm.git"
+
+
+def check_mapping(catalog):
+    skills = json.loads((catalog / "catalog.json").read_text())["skills"]
+    roots = {Path(skill["source"]["resolved_path"]).parent.parent
+             for skill in skills if skill["id"] in HELPERS}
+    if len(roots) != 1:
+        raise ValueError("expected one shared helper checkout")
+    root = roots.pop()
+    if root == Path.home() or not root.is_relative_to(Path.home()) or root.resolve() != root:
+        raise ValueError(f"{root}: expected a real checkout path under home")
+    pins = set()
+    found = set()
+    for skill in skills:
+        name = skill["id"]
+        source = skill.get("source") or {}
+        path = Path(source.get("resolved_path", ""))
+        if name not in HELPERS and not path.is_relative_to(root):
+            continue
+        subdir = f"skills/{name}"
+        if (source.get("remote") != REMOTE or source.get("subdirectory") != subdir
+                or path != root / subdir or skill["directory"] != name or name in found):
+            raise ValueError(f"{name}: unexpected source mapping")
+        pins.add(source["commit"])
+        found.add(name)
+        if name in HELPERS:
+            scripts = catalog / "generated" / name / "scripts"
+            for link, target in [(catalog / name, path), (scripts, path / "scripts")]:
+                if not link.is_symlink() or link.resolve() != target:
+                    raise ValueError(f"{link}: unexpected link, check the catalog installation")
+    if not HELPERS.keys() <= found:
+        raise ValueError("missing helper in catalog")
+    if len(pins) != 1 or not re.fullmatch("[0-9a-f]{40}", next(iter(pins))):
+        raise ValueError("invalid or conflicting checkout pins")
+    return root, pins.pop()
+
+
+def verify_checkout(catalog, root, pin):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", root, *args])
+
+    if (git("rev-parse", "--show-toplevel").decode().strip() != str(root)
+            or git("rev-parse", "HEAD").decode().strip() != pin
+            or git("status", "--porcelain")):
+        raise ValueError(f"{root}: wrong checkout or dirty worktree, left untouched")
+    for name, files in HELPERS.items():
+        for file in files:
+            relative = f"{name}/scripts/{file}"
+            installed = catalog / "generated" / relative
+            if (installed.resolve() != root / "skills" / relative
+                    or installed.read_bytes() != git("show", f"{pin}:skills/{relative}")):
+                raise ValueError(f"{relative}: installed file differs from pin")
+            print(f"{relative} OK @ {pin}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("installer", type=Path, help="trusted dotfiles install/bootstrap/skill-sources.py")
+    args = parser.parse_args()
+    catalog = Path.home() / ".config/agentskills"
+    try:
+        root, pin = check_mapping(catalog)
+        if not root.exists():
+            # The bootstrap CLI also restores unrelated sources and rebuilds generated/.
+            restore = runpy.run_path(str(args.installer))["restore"]
+            problem = restore(root, REMOTE, pin)
+            if problem:
+                raise ValueError(problem)
+
+        verify_checkout(catalog, root, pin)
+    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
