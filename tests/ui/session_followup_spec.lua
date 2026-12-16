@@ -152,6 +152,31 @@ local function proposal(f)
   return assert(f.owner:review(f.req.id))
 end
 
+T["declared IDs cannot cross owners or survive replacement and ambiguity"] = function()
+  local f, other = fixture(), fixture()
+  local request = f.start("fresh")
+  request.coordination = { acp_session_id = other.parent.acp_session_id, issue = "test-1", scope = "read" }
+  refusal("coordinator belongs to a different Session owner", f.owner:request(request))
+  local id, saved = assert(f.parent.acp_session_id), other.parent.acp_session_id
+  request.coordination.acp_session_id = id
+  local proof = assert(require("louiselm.ui.coordination").declared(f.owner, id))
+  assert(proof.valid())
+  other.reset = function()
+    other.parent.acp_session_id = saved
+  end
+  other.parent.acp_session_id = id
+  refusal("2 live Sessions have ACP session id " .. id .. "; ask which one is calling", f.owner:request(request))
+  eq(proof.valid(), false)
+  other.reset()
+  local child_id = f.child.acp_session_id
+  f.reset = function()
+    f.parent.acp_session_id, f.child.acp_session_id = id, child_id
+  end
+  f.parent.acp_session_id, f.child.acp_session_id = child_id, id
+  eq(proof.valid(), false)
+  eq(f.owner:knows(request.id), false)
+end
+
 T["a rejected origin or assignment cannot fall back to an ordinary launch"] = function()
   local f = fixture()
   local request = f.start("fresh")

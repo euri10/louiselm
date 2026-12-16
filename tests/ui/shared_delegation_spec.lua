@@ -171,7 +171,7 @@ T["only opted-in delegated Sessions share a process and keep it until the last c
   MiniTest.expect.equality(nvim.uv.kill(coordinator_pid, 0), 0)
 end
 
-T["a coordinated worker always gets a dedicated process and shared Sessions cannot be appointed"] = function(share)
+T["coordination follows individual Sessions under either process policy"] = function(share)
   -- Synthetic assignment proof. Each peer reports its actual PID.
   local caller
   local api, control, directory, permissions = fixture(share, {
@@ -217,26 +217,28 @@ T["a coordinated worker always gets a dedicated process and shared Sessions cann
   local ordinary = complete("ordinary")
   caller = coordinator
   local left, right = complete("one"), complete("two")
-  local seen = {}
-  for _, session in ipairs({ coordinator, ordinary, left, right }) do
-    local process = pid(session:inspect())
-    assert(not seen[process], "coordinated launch reused a process")
-    seen[process] = true
+  local pool = pid(ordinary:inspect())
+  for _, worker in ipairs({ left, right }) do
+    MiniTest.expect.equality(pid(worker:inspect()) == pool, share == true)
   end
-  if share then
-    local function refused(result, reason)
-      MiniTest.expect.equality(result, nil)
-      MiniTest.expect.equality(reason, "coordination requires dedicated Agent processes")
-    end
-    refused(control:coordinate("ordinary", "appoint", coordinator, "test-1", "Read"))
-    refused(control:coordinate("one", "transfer", ordinary, "test-1", "Read"))
-    caller = ordinary
-    refused(launch("rejected"))
-    MiniTest.expect.equality(#api:list_sessions(), 4)
-    local snapshot = assert(control:request({ action = "inspect", id = "one" }))
-    local assignment = assert(snapshot.live and snapshot.live.coordination)
-    MiniTest.expect.equality(assignment.coordinator, "mock/" .. coordinator.acp_session_id)
-  end
+  assert(control:coordinate("ordinary", "appoint", coordinator, "test-1", "Read"))
+  assert(control:coordinate("one", "transfer", ordinary, "test-1", "Read"))
+  caller = right
+  local snapshot = assert(control:request({ action = "inspect", id = "one" }))
+  local assignment = assert(snapshot.live.coordination)
+  MiniTest.expect.equality(assignment.coordinator, "mock/" .. ordinary.acp_session_id)
+  local sent, reason = control:request({
+    action = "followup",
+    id = "sibling",
+    target = "one",
+    if_revision = assignment.revision,
+    prompt = "Read",
+  })
+  MiniTest.expect.equality(sent, nil)
+  MiniTest.expect.equality(reason, "different coordinator")
+  caller = ordinary
+  local another = complete("third")
+  MiniTest.expect.equality(pid(another:inspect()) == pool, share == true)
 end
 
 return T

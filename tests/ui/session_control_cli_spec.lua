@@ -482,14 +482,16 @@ local function progress_server()
   end)
   child.lua(
     [[
-    local root = ...
+    local root, directory = ...
     vim.opt.runtimepath:prepend(root)
-    assert(require("louiselm").setup({ agents = { mock = {
+    local mock = {
       provider = "test-service", command = "python3",
       args = { root .. "/tests/fixtures/session_progress_agent.py" },
-    } } }))
+      env = { LOUISELM_SYNTHETIC_COUNTS = directory },
+    }
+    assert(require("louiselm").setup({ agents = { mock = mock, codex = vim.deepcopy(mock) } }))
   ]],
-    { root }
+    { root, directory }
   )
   local function inspect(id, result)
     return child.lua(
@@ -572,8 +574,36 @@ return M
   MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. sent.acp_session_id), 2)
 end
 
+local function start_parent(directory, agent)
+  local result =
+    run(directory, { "start", "-" }, nvim.json.encode({ id = agent, agent = agent, cwd = directory, prompt = "first" }))
+  assert(result.code == 0, result.stdout)
+  local watch = run(directory, { "watch", agent, "--timeout-ms", "5000" })
+  assert(watch.code == 0, watch.stdout)
+  local rows = records(watch)
+  return rows[#rows].acp_session_id
+end
+
+T["a declared coordinator requires this editor's exact live Session and approval"] = function()
+  local child, directory = progress_server()
+  local assignment = { issue = "test-1", scope = "read" }
+  local request = { id = "worker", agent = "mock", cwd = directory, prompt = "read", coordination = assignment }
+  local function submit()
+    return records(run(directory, { "start", "-" }, nvim.json.encode(request)))[1]
+  end
+  MiniTest.expect.equality(submit().error, "coordination requires a live ACP session id")
+  assignment.acp_session_id = "missing"
+  MiniTest.expect.equality(submit().error, "no live Session has ACP session id missing")
+  for _, agent in ipairs({ "codex", "mock" }) do
+    assignment.acp_session_id = start_parent(directory, agent)
+    request.id = agent .. "-child"
+    MiniTest.expect.equality(submit().error, "initial assignment requires operator approval")
+  end
+  MiniTest.expect.equality(child.lua_get("#require('louiselm.session').exit_verdict()"), 2)
+end
+
 local unavailable =
-  "Protected delegation is unavailable over shared editor RPC. Both Sessions need protected startup. Do not retry as an ordinary launch."
+  "Protected delegation is unavailable over shared editor RPC. Ordinary coordination trusts the desktop and declared Session ID. Do not retry as an ordinary launch."
 
 T["a protected start or batch never reaches even an older editor"] = function()
   local child, directory = server(stub)

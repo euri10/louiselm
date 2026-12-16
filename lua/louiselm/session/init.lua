@@ -74,6 +74,7 @@ end
 ---@param acp_session_id string ACP session id exposed by the calling interaction.
 ---@return string? session_id Agent-scoped identity, `<agent>/<acp session id>`.
 ---@return string? error_message Why no single live Session answered for this caller.
+---@return louiselm.session.Session? session Exact live instance for owner membership checks.
 function M.identity(acp_session_id)
   return Registry.identity(acp_session_id)
 end

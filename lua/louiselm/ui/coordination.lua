@@ -1,19 +1,16 @@
--- Only the owner can supply independent evidence. Nothing decoded from RPC
--- participates in sender verification, including the operation and turn IDs.
 local Session = require("louiselm.session")
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns the Chat buffers.
 local nvim = vim
 local M = {}
-M.SHARED = "coordination requires dedicated Agent processes"
 
 ---@class louiselm.ui.CoordinatorProof
----@field session louiselm.session.Session Independently identified origin of this request.
+---@field session louiselm.session.Session Original live Session for this request.
 ---@field valid fun(): boolean Live, non-revivable evidence for that origin.
 ---@field issue? string Verified launch assignment only.
 ---@field scope? string Verified launch instructions only.
 
 ---@class louiselm.ui.CoordinationAuthority
----@field caller fun(): louiselm.ui.CoordinatorProof? Current inbound request, never reconstructed from request data.
+---@field caller fun(): louiselm.ui.CoordinatorProof? Synthetic authority for follow-up tests.
 ---@field operator fun(action:string, id:string, assignment?:table): boolean Verify this exact decision in this registration. No ambient operator mode.
 
 ---@class louiselm.ui.Appointment
@@ -28,8 +25,37 @@ local function identity(owner, session)
     return
   end
   if session.acp_session_id and session.option_observer_id then
-    return Session.identity(session.acp_session_id)
+    local actor, _, live = Session.identity(session.acp_session_id)
+    if live == session then
+      return actor
+    end
   end
+end
+
+---Match a declared ACP ID across all registries, then pin this owner's ordinary Session.
+---An editor client can impersonate a caller. The ID never authorizes a launch.
+---@param owner louiselm.ui.SessionControl
+---@param id string
+---@return louiselm.ui.CoordinatorProof? proof
+---@return string? error_message Unknown, ambiguous, foreign or managed Session.
+function M.declared(owner, id)
+  local actor, err, session = Session.identity(id)
+  if not session then
+    return nil, err
+  end
+  if owner.api:get_session(session.state.id) ~= session then
+    return nil, "coordinator belongs to a different Session owner"
+  end
+  if session.state.broker_session_id or not session.option_observer_id then
+    return nil, "ordinary coordinator required"
+  end
+  local subject = session.option_observer_id
+  return {
+    session = session,
+    valid = function()
+      return not owner.disposed and session.option_observer_id == subject and identity(owner, session) == actor
+    end,
+  }
 end
 
 ---Resolve the current authenticated origin, or refuse absent or stale evidence.
@@ -45,9 +71,6 @@ function M.caller(owner)
   if proof.valid() == true then
     local actor = identity(owner, proof.session)
     if actor then
-      if proof.session.shared_member then
-        return nil, nil, M.SHARED
-      end
       return proof, actor
     end
   end

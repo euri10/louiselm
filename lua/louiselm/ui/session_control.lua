@@ -57,11 +57,12 @@ M.NOT_RECEIVED =
   "no operation with this id has reached this editor; only retry identical starts or resumes in the original editor; never replay an uncertain follow-up"
 M.REREGISTERED = "Session controls were registered again; this child stopped with its previous owner"
 M.PROTECTION_BLOCKER =
-  "Protected delegation is unavailable over shared editor RPC. Both Sessions need protected startup. Do not retry as an ordinary launch."
+  "Protected delegation is unavailable over shared editor RPC. Ordinary coordination trusts the desktop and declared Session ID. Do not retry as an ordinary launch."
 local Control = {}
 Control.__index = Control
 local START_FIELDS = {
   action = true,
+  coordination = true,
   id = true,
   agent = true,
   cwd = true,
@@ -203,6 +204,23 @@ function M.validate(value)
       return "followup requires a distinct launch target and live revision"
     end
   elseif value.action == "start" then
+    local assignment = value.coordination
+    if assignment ~= nil then
+      err = fields(assignment, { acp_session_id = true, issue = true, scope = true }, "coordination")
+      if err then
+        return err
+      end
+      local id = assignment.acp_session_id
+      if not text(id, 1024) or not id:find("%S") or id:find("[\r\n]") then
+        return "coordination requires a live ACP session id"
+      end
+      if not text(assignment.issue, 128) or not assignment.issue:find("%S") or assignment.issue:find("[\r\n]") then
+        return "coordination requires a single-line issue of at most 128 bytes"
+      end
+      if not text(assignment.scope, 65536) or not assignment.scope:find("%S") then
+        return "coordination requires a scope of at most 65536 bytes"
+      end
+    end
     if not text(value.agent, 128) then
       return "agent must be a configured Agent name"
     end
@@ -829,7 +847,7 @@ local function start(self, op)
     return
   end
   local session, err = self.api:create_session(op.request.agent, {
-    delegated = op.appointment == nil,
+    delegated = true,
     cwd = op.request.cwd,
     name = op.request.name,
   }, function(ready, failure)
@@ -1001,8 +1019,6 @@ function Control:coordinate(target, action, coordinator, issue, scope)
     launch.appointment = nil
   elseif not child or child.state.broker_session_id or child.state.source ~= "new" or not launch.terminal then
     return nil, "ordinary child unavailable"
-  elseif child.shared_member or (coordinator and coordinator.shared_member) then
-    return nil, Coordination.SHARED
   elseif action == "handback" then
     if not previous or child.state.status ~= "ready" then
       return nil, "idle appointment required"
@@ -1244,6 +1260,10 @@ function Control:request(request)
         truncated = false,
       }
       if request.action == "start" then
+        if request.coordination then
+          local _, reason = Coordination.declared(self, request.coordination.acp_session_id)
+          return nil, reason or "initial assignment requires operator approval"
+        end
         local proof, _, refusal = Coordination.caller(self)
         if refusal then
           return nil, refusal

@@ -1698,18 +1698,18 @@ T["identity"]["answers each caller separately instead of naming one current Sess
   local processes, original_system = fake_processes()
   local first_api = assert(new_api({ claude = { provider = "test-service", command = "claude", args = {} } }))
   local second_api = assert(new_api({ codex = { provider = "test-service", command = "codex", args = {} } }))
-  assert(first_api:create_session("claude"))
+  local first = assert(first_api:create_session("claude"))
   respond(processes[1], 1, { protocolVersion = 1, agentCapabilities = {} })
   respond(processes[1], 2, { sessionId = "claude-acp" })
-  assert(second_api:create_session("codex"))
+  local second = assert(second_api:create_session("codex"))
   respond(processes[2], 1, { protocolVersion = 1, agentCapabilities = {} })
   respond(processes[2], 2, { sessionId = "codex-acp" })
 
   -- Both answers are correct at the same instant across both headless APIs.
   -- Nothing here is "current", so no UI focus change can alias one caller onto
   -- the other's identity (louiselm-hmmc).
-  MiniTest.expect.equality({ Session.identity("claude-acp") }, { "claude/claude-acp" })
-  MiniTest.expect.equality({ Session.identity("codex-acp") }, { "codex/codex-acp" })
+  MiniTest.expect.equality({ Session.identity("claude-acp") }, { "claude/claude-acp", nil, first })
+  MiniTest.expect.equality({ Session.identity("codex-acp") }, { "codex/codex-acp", nil, second })
 
   assert(Session.dispose_all())
   MiniTest.expect.equality({ Session.identity("claude-acp") }, { nil, "no live Session has ACP session id claude-acp" })

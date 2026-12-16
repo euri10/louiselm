@@ -60,6 +60,7 @@ louiselm.SessionControlPhase:
 - `action: "cancel"|"followup"|"inspect"|"resume"|"start"...(+1)`
 - `agent: string?` -- Configured Agent; required for start and resume.
 - `context: { name: string, text: string }[]?` -- Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
+- `coordination: { acp_session_id: string, issue: string, scope: string }?` -- Request initial assignment review with the caller's own live ACP ID. Omit for an immediate ordinary start.
 - `cwd: string?` -- Absolute working directory; required for start.
 - `id: string` -- Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
 - `if_revision: string?` -- Exact live coordination revision required for a follow-up.

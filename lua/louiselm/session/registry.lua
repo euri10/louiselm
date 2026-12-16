@@ -399,24 +399,25 @@ end
 ---@param acp_session_id string ACP session id exposed by the calling interaction.
 ---@return string? session_id Agent-scoped identity, `<agent>/<acp session id>`.
 ---@return string? error_message Why no single live Session answered for this caller.
+---@return louiselm.session.Session? session Exact live instance for owner membership checks.
 function M.identity(acp_session_id)
   if type(acp_session_id) ~= "string" or acp_session_id == "" then
     return nil, "acp_session_id must be a non-empty string"
   end
-  local agents = {}
+  local matches = {}
   each_live_session(function(session)
     if session.state.status ~= "disposing" and session.acp_session_id == acp_session_id then
-      agents[#agents + 1] = session.state.agent
+      matches[#matches + 1] = session
     end
   end)
-  if #agents == 0 then
+  if #matches == 0 then
     return nil, "no live Session has ACP session id " .. acp_session_id
   end
-  if #agents > 1 then
+  if #matches > 1 then
     return nil,
-      string.format("%d live Sessions have ACP session id %s; ask which one is calling", #agents, acp_session_id)
+      string.format("%d live Sessions have ACP session id %s; ask which one is calling", #matches, acp_session_id)
   end
-  return agents[1] .. "/" .. acp_session_id
+  return matches[1].state.agent .. "/" .. acp_session_id, nil, matches[1]
 end
 
 ---Collect Forensics for a subject Session owned by any headless API in this process.

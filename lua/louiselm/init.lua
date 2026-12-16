@@ -12,6 +12,7 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlRequest
 ---@field action louiselm.SessionControlAction
+---@field coordination? {acp_session_id: string, issue: string, scope: string} Request initial assignment review with the caller's own live ACP ID. Omit for an immediate ordinary start.
 ---@field require_protection? true Require protected startup on start. Shared editor RPC always refuses this request.
 ---@field id string Caller-chosen key, at most 128 bytes; launches at most once per editor process, across repeated setup.
 ---@field target? string Original start operation for a follow-up. Never identifies the caller.

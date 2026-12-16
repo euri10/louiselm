@@ -65,7 +65,7 @@ depends on that missing local transcript entry. Resumed history was not tested.
 
 The helper launches ordinary Sessions. Run `:checkhealth louiselm` or read
 `protection_blocker` in `session-control discover` for the limitation of the
-shared editor connection. The installed protection service is still pending.
+shared editor connection.
 
 If a task requires protection, put `"require_protection": true` on the
 top-level `start` request or `batch` manifest. The helper refuses the entire
@@ -73,6 +73,13 @@ request locally, before contacting the editor or starting any children.
 The Lua API also refuses a protected start before reserving its operation ID.
 Keep the requirement on retries. Omitting it requests an ordinary launch.
 No pairing, password or change to Agent permissions is involved.
+
+A start with `coordination` must include the caller’s own `acp_session_id`,
+`issue` and `scope` inside that object. The owner checks for one live ordinary
+Session in this editor. Missing or stale IDs and assignments without approval
+fail before launch. The ID cannot authenticate a caller. Scope describes work
+and changes no permissions. Omit the object for immediate uncoordinated work,
+including when your Agent exposes no ID.
 
 ### Launch an ordinary Session
 
@@ -195,8 +202,8 @@ or a relative working directory keep dedicated processes.
 
 For an ordinary Session with an ACP connection, `discover` reports
 `sessions[].process` as `shared` or `dedicated`. A shared process can have
-just one worker. The controller excludes shared participants from coordination,
-including later appointments. A dedicated process alone proves no authority.
+just one worker. Shared and dedicated Sessions can coordinate. Each appointment
+belongs to one live Session. A sibling in the same process gains no authority.
 
 Use this only for trusted workers with the same account and process settings.
 The Agent must support concurrent ACP Sessions. Startup fails if it does not
@@ -407,8 +414,8 @@ it says `unverified coordinator`. The helper accepts `followup FILE|-` and
 an approval request. There is no setup flag that enables them. A supplied
 ACP identity, operation key, active window, claim or conversational reply
 cannot prove who is acting. Even an editor mapping is callable over RPC.
-The decision in louiselm-0cyww still needs the service and protected startup
-tracked in louiselm-6twgs.10.
+Ordinary coordination trusts the existing desktop. A program with editor
+access can impersonate a Session or operate the controls.
 
 For a safe example, run `./scripts/test-lua tests/ui/session_followup_spec.lua`
 in a development checkout with test dependencies. It runs in a disposable
