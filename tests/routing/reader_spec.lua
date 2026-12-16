@@ -133,7 +133,7 @@ local function fixture(settings)
     local done
     approval:decide({
       action = "approve",
-      economics = settings.bulk and {
+      economics = settings.bulk and not settings.no_budget and {
         {
           route = "baseline",
           kind = "estimated",
@@ -506,6 +506,8 @@ local function bulk_fixture(settings)
   wait_for(function()
     return ready ~= nil
   end)
+  job.limits.input_bytes = settings.input_bytes or job.limits.input_bytes
+  job.limits.timeout_ms = settings.timeout_ms or job.limits.timeout_ms
   parent.reader_policy = {
     enabled = true,
     paths = { "/project/source.rs" },
@@ -589,6 +591,82 @@ T["unapproved and unsupported readers cannot launch a worker"] = function()
     assert(ask().reason)
     MiniTest.expect.equality(#processes, 1)
   end
+end
+
+T["failed jobs bypass only that snapshot and question in the same parent turn"] = function()
+  local parent, ask, _, processes, prompt, _, submit, id =
+    bulk_fixture({ output = { answer = "unproven", references = {}, missing_context = { "unknown" } } })
+  MiniTest.expect.equality(ask().reason, "missing_evidence")
+  local status = parent:inspect().reader_outcome
+  assert(status and status.parent_turn_id == id and status.helper_turn_id and status.attempts == 1 and not status.usage)
+  MiniTest.expect.equality(ask().reason, "already_failed")
+  MiniTest.expect.equality(#processes, 2)
+  MiniTest.expect.equality(ask({ content = string.rep("new", 200) }).reason, "missing_evidence")
+  MiniTest.expect.equality(ask({ question = "Another?" }).reason, "request_limit")
+  MiniTest.expect.equality(#processes, 3)
+  processes[1].send(Protocol.response(prompt.id, { stopReason = "end_turn" }))
+  wait_for(function()
+    return parent.state.status == "ready"
+  end)
+  assert(submit() ~= id)
+  MiniTest.expect.equality(ask().reason, "missing_evidence")
+  MiniTest.expect.equality(#processes, 4)
+end
+
+T["exact fallback on input, output, evidence, budget and deadline refusals"] = function()
+  for _, case in ipairs({
+    { input_bytes = 600, expected = "input_limit" },
+    { output = { answer = string.rep("x", 1300), references = {}, missing_context = {} }, expected = "output_limit" },
+    {
+      output = {
+        answer = "forged",
+        references = { { source_id = "read", first_line = 1, last_line = 2 } },
+        missing_context = {},
+      },
+      expected = "invalid_answer",
+    },
+    { pending = true, timeout_ms = 500, expected = "deadline" },
+    { no_budget = true, expected = "economics_unknown" },
+  }) do
+    local _, ask, _, processes = bulk_fixture(case)
+    MiniTest.expect.equality(ask().reason, case.expected)
+    local count = #processes
+    assert(ask().reason)
+    MiniTest.expect.equality(#processes, count)
+  end
+end
+
+T["overlapping reads and late replies cannot outlive the parent"] = function()
+  local parent, ask, writes, processes, _, request = bulk_fixture({ pending = true, late = true })
+  request()
+  wait_for(function()
+    return #processes == 2 and writes[#writes].method == "session/prompt"
+  end)
+  local worker_prompt = writes[#writes]
+  MiniTest.expect.equality(ask().reason, "busy")
+  assert(parent:cancel())
+  assert(processes[2].closed)
+  local count = #writes
+  local worker = assert(processes[2])
+  local delivered = assert(worker.deliveries)
+  worker.send(Protocol.response(worker_prompt.id, { stopReason = "end_turn" }))
+  wait_for(function()
+    return assert(worker.deliveries) > delivered
+  end)
+  MiniTest.expect.equality(#writes, count)
+  local status = parent:inspect().reader_outcome
+  assert(status and status.reason == "cancelled" and status.attempts == 1 and not status.usage)
+end
+
+T["parent disposal retires the bridge and active helper"] = function()
+  local parent, _, writes, processes, _, request = bulk_fixture({ pending = true })
+  request()
+  wait_for(function()
+    return #processes == 2 and writes[#writes].method == "session/prompt"
+  end)
+  assert(parent:dispose())
+  assert(processes[2].closed and processes[1].closed)
+  MiniTest.expect.equality(assert(parent:inspect().reader_outcome).reason, "cancelled")
 end
 
 return T

@@ -249,6 +249,7 @@ string|table
 - `manual_pair: { model: (boolean|string)?, effort: (boolean|string)? }?` -- Whole effective pair protected after an operator option change.
 - `mcp: louiselm.session.McpState` -- Safe snapshot of configured MCP servers and ACP forwarding, never connection health.
 - `name: string` -- User-facing session name.
+- `reader_outcome: (louiselm.session.ReaderOutcome)?` -- Last automatic reader job in this turn. Absent usage is unknown.
 - `recording_error: (louiselm.session.RecordingError)?` -- Storage failure or unresolved current Provider; subsequent dispatch requires recovery.
 - `recording_pending: boolean` -- Whether the registry has unacknowledged writes.
 - `resume_permission_modes: louiselm.session.ResumePermissionMode[]?` -- Explicit replacement choices after a refused load; no mode has been selected.
@@ -1108,6 +1109,7 @@ fun(report?: louiselm.session.ImportApplyReport, error?: louiselm.session.Import
 - `revision: integer?` -- Captured qualification revision.
 - `session: (louiselm.session.Session)?` -- Owned distinct worker.
 - `sources: table<string, louiselm.routing.ReaderSource>`
+- `started_ns: number` -- Monotonic job start.
 - `timer: (louiselm.routing.ReaderTimer)?`
 
 ### louiselm.routing.ReaderTimer

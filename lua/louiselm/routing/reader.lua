@@ -48,6 +48,7 @@ Reader.__index = Reader
 ---@field cleanup_error? string Retained disposal failure.
 ---@field output string Memory-only answer chunks.
 ---@field output_bytes integer Answer plus thought bytes.
+---@field started_ns number Monotonic job start.
 ---@field deadline_ns number Monotonic whole-job deadline, checked again before dispatch and success.
 ---@field revision? integer Captured qualification revision.
 ---@field report_id? string Captured report identifier.
@@ -405,6 +406,7 @@ function M.start(api, job, callback, automatic)
   if api.disposed or type(callback) ~= "function" or owned == nil then
     return nil, { code = "invalid_job", message = err or "reader requires a live owner and completion callback" }
   end
+  local started_ns = nvim.uv.hrtime()
   local self = setmetatable({
     api = api,
     job = owned,
@@ -414,7 +416,8 @@ function M.start(api, job, callback, automatic)
     done = false,
     output = "",
     output_bytes = 0,
-    deadline_ns = nvim.uv.hrtime() + owned.limits.timeout_ms * 1000000,
+    started_ns = started_ns,
+    deadline_ns = started_ns + owned.limits.timeout_ms * 1000000,
   }, Reader)
   for _, source in ipairs(owned.sources) do
     self.sources[source.id] = source

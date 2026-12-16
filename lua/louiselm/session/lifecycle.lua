@@ -55,6 +55,7 @@ local nvim = vim
 ---@field auto_mode? "auto"|"manual" Durable Session authority; absent for ordinary Sessions without routing preferences.
 ---@field auto_available? boolean Whether this Agent configures a baseline for explicit return to Auto.
 ---@field manual_pair? { model?: string|boolean, effort?: string|boolean } Whole effective pair protected after an operator option change.
+---@field reader_outcome? louiselm.session.ReaderOutcome Last automatic reader job in this turn. Absent usage is unknown.
 ---@field routing_recovery? louiselm.session.RoutingRecovery Next authorized continuation uses baseline in Auto; retained until a continuation completes.
 ---@field context? louiselm.session.ContextUsage Latest agent-reported context state.
 ---@field cost? louiselm.session.Cost Latest agent-reported cumulative cost.
@@ -2782,6 +2783,7 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
     self.queue.phone_queue_turn_id = turn_id
   end
   self.state.turn_identity = nil
+  self.state.reader_outcome = nil
   self.state.turn_options_changed = false
   self.state.usage = nil
   self.turn_done_turn = nil

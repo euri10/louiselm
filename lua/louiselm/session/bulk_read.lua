@@ -18,6 +18,16 @@ local M = { key = "io.github.euri10.louiselm.bulkRead" }
 ---@field id string
 ---@field worker? louiselm.routing.Reader
 ---@field attempts integer
+---@field failed table<string,boolean> Turn-local digests only.
+
+---@class louiselm.session.ReaderOutcome
+---@field parent_turn_id string
+---@field helper_turn_id? string
+---@field attempts integer Jobs started, including interrupted jobs.
+---@field status "running"|"completed"|"fallback"|"cancelled"
+---@field reason? string
+---@field usage? louiselm.session.TurnUsage
+---@field duration_ms? integer
 
 ---Only dedicated, unmanaged main Sessions on the advertised v1 contract qualify.
 ---@param session louiselm.session.Session
@@ -51,8 +61,22 @@ function M.begin(session)
   if not id then
     return nil
   end
-  session.read_turn = { id = id, policy = nvim.deepcopy(policy), attempts = 0 }
+  session.read_turn = { id = id, policy = nvim.deepcopy(policy), attempts = 0, failed = {} }
   return { [M.key] = { version = 1, turnId = id, paths = policy.paths, minBytes = policy.min_bytes } }
+end
+
+local function outcome(session, turn, status, reason, result)
+  local worker = turn.worker
+  local helper = worker and worker.session and worker.session.state
+  session.state.reader_outcome = {
+    parent_turn_id = turn.id,
+    helper_turn_id = helper and helper.turn_id,
+    attempts = turn.attempts,
+    status = status,
+    reason = reason,
+    usage = result and result.usage or (helper and helper.usage),
+    duration_ms = worker and math.floor((nvim.uv.hrtime() - worker.started_ns) / 1000000) or nil,
+  }
 end
 
 ---Retire transport authority before cancelling its owned job.
@@ -61,6 +85,7 @@ function M.stop(session)
   local turn = session.read_turn
   session.read_turn = nil
   if turn and turn.worker then
+    outcome(session, turn, "cancelled", "cancelled")
     local ok, err = turn.worker:dispose()
     if not ok then
       session.disposal_local_failure = err or "reader disposal failed"
@@ -108,12 +133,25 @@ function M.request(session, p, reply)
   if not turn or not M.supported(session) or not selected(session, turn, p) or session.state.turn_options_changed then
     return reply({ reason = "ineligible" })
   end
-  if turn.worker or turn.attempts >= turn.policy.requests then
-    return reply({ reason = "request_limit" })
+  if turn.worker then
+    return reply({ reason = "busy" })
+  end
+  -- Length-delimited to keep distinct source/question boundaries unambiguous.
+  local key = nvim.fn.sha256(#p.path .. ":" .. p.path .. #p.question .. ":" .. p.question .. p.content)
+  local function fallback(reason)
+    outcome(session, turn, "fallback", reason)
+    turn.worker = nil
+    reply({ reason = reason })
+  end
+  if turn.failed[key] then
+    return fallback("already_failed")
+  end
+  if turn.attempts >= turn.policy.requests then
+    return fallback("request_limit")
   end
   local identity = session.state.turn_identity
   if not identity or not identity.model then
-    return reply({ reason = "unknown_route" })
+    return fallback("unknown_route")
   end
   local baseline = nvim.deepcopy(identity)
   for _, opt in ipairs(session.state.config_options) do
@@ -138,6 +176,9 @@ function M.request(session, p, reply)
   if #source.lines >= 200 then
     return reply({ reason = "ineligible" })
   end
+  if #p.content > policy.limits.input_bytes then
+    return fallback("input_limit")
+  end
   local job = {
     scope = scope,
     question = p.question,
@@ -150,21 +191,24 @@ function M.request(session, p, reply)
     if session.read_turn ~= turn then
       return
     end
-    turn.worker = nil
     if not result or #result.references == 0 or #result.missing_context > 0 or not result.answer:find("%S") then
-      return reply({ reason = failure and failure.code or "missing_evidence" })
+      turn.failed[key] = true
+      return fallback(failure and failure.code or "missing_evidence")
     end
     local references = {}
     for _, ref in ipairs(result.references) do
       references[#references + 1] = { first = ref.first_line, last = ref.last_line }
     end
+    outcome(session, turn, "completed", nil, result)
+    turn.worker = nil
     reply({ answer = result.answer, references = references })
   end, true)
   if not worker then
-    return reply({ reason = err and err.code or "invalid_job" })
+    return fallback(err and err.code or "invalid_job")
   end
   turn.worker = worker
   turn.attempts = turn.attempts + 1
+  outcome(session, turn, "running")
 end
 
 return M

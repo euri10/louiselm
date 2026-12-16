@@ -112,3 +112,17 @@ Explicit ranges, required instructions and their references, reads with no
 question, editor filesystem reads, shell, MCP and unadvertised runtimes stay
 direct. ACP notifications alone provide no interception. Contained, Run-owned,
 shared-process and helper Sessions cannot acquire this bridge.
+
+Each parent counts jobs started, including qualification and interrupted
+attempts. A worker gets one attempt. Matching failed jobs stay direct for
+the rest of that turn. The in-memory key covers the exact approved path,
+normalized snapshot and question. It grants no filesystem authority. Another
+turn starts fresh. A busy worker, exhausted request cap, deadline, lost
+allowance, missing context, empty evidence or invalid response falls back
+without replaying the parent. See `session:inspect().reader_outcome` for the
+parent and available helper admission IDs, job count, duration and reason.
+A cancelled job can still incur charges. Unobserved usage stays unknown.
+
+The adapter rechecks the original read after waiting. Changed content
+replaces a stale answer with the current direct result. Changed path identity
+or lost access fails the read. The usual permission and output limits apply.
