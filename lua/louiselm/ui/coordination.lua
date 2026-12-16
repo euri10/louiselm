@@ -6,8 +6,6 @@ local M = {}
 ---@class louiselm.ui.CoordinatorProof
 ---@field session louiselm.session.Session Original live Session for this request.
 ---@field valid fun(): boolean Live, non-revivable evidence for that origin.
----@field issue? string Verified launch assignment only.
----@field scope? string Verified launch instructions only.
 
 ---@class louiselm.ui.CoordinationAuthority
 ---@field caller fun(): louiselm.ui.CoordinatorProof? Synthetic authority for follow-up tests.
@@ -240,7 +238,7 @@ end
 function M.inspect(owner, launch, child)
   local a = launch.appointment
   local result = { proposal = launch.outstanding }
-  if not owner.authority then
+  if not owner.authority and not a then
     result.blocker = "unverified coordinator"
   elseif not a then
     result.blocker = "appointment required"
@@ -250,6 +248,10 @@ function M.inspect(owner, launch, child)
       result.blocker = "coordinator unavailable"
     else
       result.coordinator, result.issue = a.coordinator, a.issue
+      if not owner.authority then
+        result.blocker = "follow-up approval unavailable"
+        return result
+      end
       local evidence, err = eligible(child, a)
       if not launch.terminal then
         err = "launch active"
@@ -313,6 +315,71 @@ local function label(session)
   return session.id .. "  " .. nvim.json.encode(session.name) .. "  " .. nvim.json.encode(session.identity)
 end
 
+local function present(lines, title, decide, done)
+  local prompt = require("louiselm.ui.decision_prompt").new()
+  local opened, failure = prompt:inspect(lines, title, function() end)
+  if not opened or not prompt.buffer then
+    prompt:dispose()
+    return nil, failure or "review unavailable"
+  end
+  local function bind(key, action)
+    nvim.keymap.set("n", key, function()
+      if not prompt:contains_current() then
+        return
+      end
+      if not nvim.deep_equal(lines, nvim.api.nvim_buf_get_lines(prompt.buffer, 0, -1, false)) then
+        prompt:dispose()
+        done("review contents changed")
+        return
+      end
+      local applied, reason = decide(action)
+      prompt:dispose()
+      done(not applied and reason or nil)
+    end, { buffer = prompt.buffer, silent = true, nowait = true })
+  end
+  bind("A", "approve_once")
+  bind("R", "reject")
+  return prompt
+end
+
+---Display the exact assignment only when requested in the owning editor.
+---@param owner louiselm.ui.SessionControl
+---@param id? string Operation key or oldest pending assignment.
+---@param done fun(error_message?: string) Receives any decision failure.
+---@return louiselm.ui.DecisionPrompt? prompt Caller disposes the review on retirement.
+---@return string? error_message No pending assignment or presentation failure.
+function M.present_assignment(owner, id, done)
+  local review, err = owner:review_assignment(id)
+  if not review then
+    return nil, err
+  end
+  local encode = nvim.json.encode
+  local request = review.request
+  local assignment = request.coordination
+  if not assignment then
+    return nil, "assignment changed"
+  end
+  local lines = {
+    "Coordinator  " .. encode(review.coordinator),
+    "Approve the initial instruction only. Agent permissions stay unchanged.",
+    "",
+    "Worker  " .. encode(request.name or request.id) .. "  Agent  " .. encode(request.agent),
+    "Operation  " .. encode(request.id) .. "  Issue  " .. encode(assignment.issue),
+    "Permitted work  " .. encode(assignment.scope),
+    "Directory  " .. encode(request.cwd),
+    "Requested options  " .. encode(request.options or {}),
+    "Timeout (ms)  " .. encode(request.timeout_ms == nil and 300000 or request.timeout_ms),
+    "Parent turn  " .. encode(request.parent_turn_id),
+    "Attached context  " .. #(request.context or {}),
+  }
+  for _, item in ipairs(request.context or {}) do
+    lines[#lines + 1] = encode(item.name) .. "  " .. encode(item.text)
+  end
+  lines[#lines + 1] = "Exact instruction  " .. encode(request.prompt)
+  lines[#lines + 1] = "[A] Approve once and launch    [R] Reject    [q] Leave pending"
+  return present(lines, "Review assignment", review.decide, done)
+end
+
 ---Show a dedicated read-only review in an independently verified operator context.
 ---The caller owns the returned prompt. Closing it leaves the proposal pending.
 ---@param owner louiselm.ui.SessionControl
@@ -347,25 +414,7 @@ function M.present(owner, id, done)
   end
   lines[#lines + 1] = "Exact instruction  " .. encode(review.prompt)
   lines[#lines + 1] = "[A] Approve once and send now    [R] Reject    [q] Leave pending"
-  local prompt = require("louiselm.ui.decision_prompt").new()
-  local opened, failure = prompt:inspect(lines, "Review follow-up", function() end)
-  if not opened or not prompt.buffer then
-    prompt:dispose()
-    return nil, failure or "review unavailable"
-  end
-  local function bind(key, action)
-    nvim.keymap.set("n", key, function()
-      if not prompt:contains_current() then
-        return
-      end
-      local applied, reason = review.decide(action)
-      prompt:dispose()
-      done(not applied and reason or nil)
-    end, { buffer = prompt.buffer, silent = true, nowait = true })
-  end
-  bind("A", "approve_once")
-  bind("R", "reject")
-  return prompt
+  return present(lines, "Review follow-up", review.decide, done)
 end
 
 return M

@@ -182,8 +182,6 @@ T["coordination follows individual Sessions under either process policy"] = func
           valid = function()
             return true
           end,
-          issue = "test-1",
-          scope = "Read",
         }
       end
     end,
@@ -192,10 +190,20 @@ T["coordination follows individual Sessions under either process policy"] = func
     end,
   })
   local function launch(id)
-    return control:request({ action = "start", id = id, agent = "mock", cwd = directory, prompt = id })
+    return control:request({
+      action = "start",
+      id = id,
+      agent = "mock",
+      cwd = directory,
+      prompt = id,
+      coordination = caller and { acp_session_id = caller.acp_session_id, issue = "test-1", scope = "Read" },
+    })
   end
   local function complete(id)
     assert(launch(id))
+    if caller then
+      assert(assert(control:review_assignment(id)).decide("approve_once"))
+    end
     local function inspect()
       local snapshot = assert(control:request({ action = "inspect", id = id }))
       assert(snapshot.phase ~= "failed", snapshot.error)

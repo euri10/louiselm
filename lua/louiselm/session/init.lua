@@ -40,7 +40,7 @@
 ---@class louiselm.session.Module
 ---@field new fun(definitions: unknown, default_skills_policy?: unknown, options?: louiselm.session.ApiOptions): louiselm.session.Api?, louiselm.agent.ConfigError[] Create a headless session API.
 ---@field exit_verdict fun(): louiselm.session.ExitVerdict[] Inspect live Sessions across every headless API.
----@field identity fun(acp_session_id: string): string?, string? Resolve the calling Session's `<agent>/<acp session id>` identity.
+---@field identity fun(acp_session_id: string): string?, string?, louiselm.session.Session? Resolve the calling Session's `<agent>/<acp session id>` identity.
 ---@field collect_forensics fun(agent_name: string, acp_session_id: string, options?: louiselm.session.ForensicsOptions, callback?: louiselm.session.ForensicsCallback): boolean, string? Collect Forensics for any live Session in this process.
 ---@field dispose_all fun(callback?: fun(disposed: boolean, error_message?: string)): boolean, string? Dispose every live Session in this Neovim process.
 ---@field abandon_all fun(): boolean, string? Stop this editor's Sessions and retain saved queues.

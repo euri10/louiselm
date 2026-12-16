@@ -37,6 +37,7 @@ local nvim = vim
 ---@class louiselm.ui.SessionControl
 ---@field authority? louiselm.ui.CoordinationAuthority
 ---@field coordinate fun(self: louiselm.ui.SessionControl, target: string, action: string, coordinator?: louiselm.session.Session, issue?: string, scope?: string): boolean?, string?
+---@field review_assignment fun(self: louiselm.ui.SessionControl, id?: string): louiselm.ui.AssignmentReview?, string?
 ---@field review fun(self: louiselm.ui.SessionControl, id: string): louiselm.ui.FollowupReview?, string?
 ---@field api louiselm.session.Api
 ---@field attach fun(session: louiselm.session.Session): integer?, string?, (fun())?
@@ -317,6 +318,7 @@ function M.discover(api, definitions, request)
     availability = "unavailable",
     truncated = false,
     protection_blocker = M.PROTECTION_BLOCKER,
+    assignment_review = ":LouiselmReviewAssignments",
   }
   for name in pairs(definitions) do
     if not request.agent or name == request.agent then
@@ -513,6 +515,10 @@ local function finish(op, phase, err, cleanup, reason)
       op.launch.outstanding = nil
     end
     op.evidence = nil
+  elseif phase == "failed" and cleanup == nil and before_dispatch(op) then
+    cleanup = "discard"
+  end
+  if op.launch or op.request.coordination then
     local delivery = op.snapshot.delivery
     if op.admission_result == "uncertain" or (op.admission_result == "dispatched" and not op.peer_reply) then
       delivery = "uncertain"
@@ -522,8 +528,9 @@ local function finish(op, phase, err, cleanup, reason)
       delivery = "not_sent"
     end
     update(op, { delivery = delivery })
-  elseif phase == "failed" and cleanup == nil and before_dispatch(op) then
-    cleanup = "discard"
+    if not op.launch and delivery ~= "sent" then
+      op.appointment = nil
+    end
   end
   op.finishing = true
   release(op)
@@ -705,7 +712,7 @@ local function observe(self, op, event)
       return
     end
     op.admission_result = event.data.result
-    if op.launch and event.data.result == "dispatched" then
+    if (op.launch or op.request.coordination) and event.data.result == "dispatched" then
       update(op, { delivery = "sent" })
     end
   end
@@ -766,7 +773,20 @@ local function submit(self, op)
     end
   elseif op.proof then
     veto = function()
-      return Coordination.verified(self, op), "verification lost"
+      if not Coordination.verified(self, op) then
+        return false, "verification lost"
+      end
+      local _, child = live_child(self, op)
+      if child ~= session or session.state.current_turn ~= 1 then
+        return false, "child changed"
+      end
+      local confirmed = values(session.state.config_options)
+      for _, option in ipairs(op.request.options or {}) do
+        if confirmed[option.id] ~= option.value then
+          return false, "reviewed options changed"
+        end
+      end
+      return true
     end
   end
   update(op, { phase = "admitting", delivery = op.launch and "preparing" or nil })
@@ -811,6 +831,10 @@ end
 ---@param op louiselm.ui.SessionControlOperation
 ---@param index integer
 local function configure(self, op, index)
+  if op.proof and not Coordination.verified(self, op) then
+    finish(op, "failed", "verification lost")
+    return
+  end
   local option = (op.request.options or {})[index]
   if not option then
     submit(self, op)
@@ -1165,7 +1189,7 @@ function Control:review(id)
     return nil, "operator verification required"
   end
   local op = self.operations[id]
-  if not op or op.snapshot.phase ~= "pending" then
+  if not op or not op.launch or op.snapshot.phase ~= "pending" then
     return nil, "no pending proposal"
   end
   local launch = op.launch
@@ -1219,6 +1243,94 @@ function Control:review(id)
   }
 end
 
+---@param self louiselm.ui.SessionControl
+---@param created louiselm.ui.SessionControlOperation
+local function begin(self, created)
+  local request = created.request
+  if request.action == "start" and request.timeout_ms ~= false then
+    local timeout_ms = request.timeout_ms or 300000
+    created.timer = nvim.defer_fn(function()
+      if self.disposed or created.terminal or created.completion_received then
+        return
+      end
+      local reason = deadline_reason(timeout_ms)
+      local owned = not created.session or owns_current_turn(created, created.session:inspect())
+      finish(created, "timed_out", reason, owned and "retain" or nil, reason)
+    end, timeout_ms)
+  end
+  scheduled(self, created, function()
+    if created.request.action == "resume" then
+      resume(self, created)
+    else
+      start(self, created)
+    end
+  end)
+end
+
+---@class louiselm.ui.AssignmentReview
+---@field coordinator string
+---@field request louiselm.SessionControlRequest
+---@field decide fun(action:"approve_once"|"reject"): boolean?, string?
+
+---Open an exact pending assignment for the local decision surface only.
+---@param id? string Operation to review. Defaults to the oldest pending launch.
+---@return louiselm.ui.AssignmentReview? review
+---@return string? error_message No such pending request or original coordinator.
+function Control:review_assignment(id)
+  local op
+  for key, candidate in pairs(self.operations) do
+    if
+      candidate.snapshot.phase == "pending"
+      and candidate.request.coordination
+      and (not id or id == key)
+      and (not op or candidate.created_ns < op.created_ns)
+    then
+      op = candidate
+    end
+  end
+  if not op or not op.proof then
+    return nil, "no pending assignment"
+  end
+  local proof = op.proof
+  if not proof.valid() then
+    finish(op, "failed", "verification lost")
+    return nil, "verification lost"
+  end
+  local reviewed = nvim.deepcopy(op.request)
+  return {
+    coordinator = proof.session.state.agent .. "/" .. reviewed.coordination.acp_session_id,
+    request = reviewed,
+    decide = function(action)
+      if self.disposed or op.snapshot.phase ~= "pending" then
+        return nil, "assignment already decided"
+      end
+      if action == "reject" then
+        update(op, { delivery = "rejected" })
+        finish(op, "cancelled")
+        return true
+      end
+      if action ~= "approve_once" then
+        return nil, "explicit decision required"
+      end
+      if not nvim.deep_equal(op.request, reviewed) then
+        finish(op, "failed", "assignment changed")
+        return nil, "assignment changed"
+      end
+      local assignment = reviewed.coordination
+      local appointment = proof.valid()
+        and Coordination.appoint(self, proof.session, assignment.issue, assignment.scope)
+      if not appointment then
+        finish(op, "failed", "verification lost")
+        return nil, "verification lost"
+      end
+      op.appointment = appointment
+      update(op, { phase = "starting", delivery = "preparing" })
+      begin(self, op)
+      return true
+    end,
+  }
+end
+
 ---Apply a validated data request. Exact start or resume retries return the original operation.
 ---Keys and bounded result tails live as long as this controller object; no disk logs.
 ---After disposal, known keys answer read-only and unknown keys are refused.
@@ -1259,44 +1371,20 @@ function Control:request(request)
         output = "",
         truncated = false,
       }
-      if request.action == "start" then
-        if request.coordination then
-          local _, reason = Coordination.declared(self, request.coordination.acp_session_id)
-          return nil, reason or "initial assignment requires operator approval"
+      if request.coordination then
+        local proof, reason = Coordination.declared(self, request.coordination.acp_session_id)
+        if not proof then
+          return nil, reason
         end
-        local proof, _, refusal = Coordination.caller(self)
-        if refusal then
-          return nil, refusal
-        end
-        if proof then
-          op.proof = proof
-          op.appointment = Coordination.appoint(self, proof.session, proof.issue, proof.scope)
-          if not op.appointment then
-            return nil, "invalid appointment"
-          end
-        end
+        op.proof = proof
+        op.created_ns = nvim.uv.hrtime()
+        op.snapshot.phase, op.snapshot.delivery = "pending", "pending"
       end
       self.operations[request.id] = op
       self.count = self.count + 1
-      local created = op
-      if request.action == "start" and request.timeout_ms ~= false then
-        local timeout_ms = request.timeout_ms or 300000
-        created.timer = nvim.defer_fn(function()
-          if self.disposed or created.terminal or created.completion_received then
-            return
-          end
-          local reason = deadline_reason(timeout_ms)
-          local owned = not created.session or owns_current_turn(created, created.session:inspect())
-          finish(created, "timed_out", reason, owned and "retain" or nil, reason)
-        end, timeout_ms)
+      if op.snapshot.phase ~= "pending" then
+        begin(self, op)
       end
-      scheduled(self, created, function()
-        if created.request.action == "resume" then
-          resume(self, created)
-        else
-          start(self, created)
-        end
-      end)
     end
   elseif not op then
     return nil, M.NOT_RECEIVED

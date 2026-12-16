@@ -32,6 +32,7 @@
 :LouiselmRejectComparison	louiselm.txt	/*:LouiselmRejectComparison*
 :LouiselmResume	louiselm.txt	/*:LouiselmResume*
 :LouiselmResumePark	louiselm.txt	/*:LouiselmResumePark*
+:LouiselmReviewAssignments	louiselm.txt	/*:LouiselmReviewAssignments*
 :LouiselmSendSelection	louiselm.txt	/*:LouiselmSendSelection*
 :LouiselmSessionClose	louiselm.txt	/*:LouiselmSessionClose*
 :LouiselmSessionId	louiselm.txt	/*:LouiselmSessionId*

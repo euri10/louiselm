@@ -81,6 +81,32 @@ fail before launch. The ID cannot authenticate a caller. Scope describes work
 and changes no permissions. Omit the object for immediate uncoordinated work,
 including when your Agent exposes no ID.
 
+### Review one initial assignment
+
+Use `scripts/session-control start -` with a fresh operation ID. For example,
+after resolving your own exposed ACP ID, supply the raw ID in the object.
+
+```json
+{
+  "id": "review-docs-1", "agent": "codex", "cwd": "/absolute/project",
+  "coordination": {
+    "acp_session_id": "<your own raw ACP ID>",
+    "issue": "demo-1", "scope": "Read the tutorial only. No edits."
+  },
+  "name": "Tutorial reviewer", "prompt": "Report one unclear step in the tutorial."
+}
+```
+
+A `pending` receipt leaves the current window and drafts alone. Tell the
+operator which operation is waiting. The operator opens
+`:LouiselmReviewAssignments` for the oldest request or supplies an operation
+ID. Check the exact inputs. Press **A** to approve once, **R** to reject or
+**q** to leave pending. A chat reply cannot approve. The launch deadline
+starts on approval. The worker keeps the declared Session as sole coordinator.
+This grants no follow-up. Inspect the same operation to check `delivery` and
+`live.coordination`. Cancel before approval to withdraw. Never replay an
+uncertain send. Identical retries return the original receipt in this editor.
+
 ### Launch an ordinary Session
 
 Resolve your own exposed ACP ID for attribution. This lookup cannot
@@ -408,8 +434,9 @@ Chat before dropping or resending it.
 
 **The shared editor connection cannot authenticate a coordinator or a human.**
 Ordinary starts, batch launches, observation and human Chat submission still
-work. Inspect a launch and look at `live.coordination.blocker`. On shared RPC
-it says `unverified coordinator`. The helper accepts `followup FILE|-` and
+work. Inspect a launch and look at `live.coordination.blocker`. For a reviewed worker it says
+`follow-up approval unavailable`. An unassigned worker reports
+`unverified coordinator`. The helper accepts `followup FILE|-` and
 `withdraw ID` as data, but the configured owner refuses both before creating
 an approval request. There is no setup flag that enables them. A supplied
 ACP identity, operation key, active window, claim or conversational reply

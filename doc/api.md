@@ -72,7 +72,7 @@ louiselm.SessionControlPhase:
 - `result: boolean?` -- Include the bounded assistant-text tail on inspect only.
 - `resume_mode: string?` -- Explicit Agent-advertised replacement permissions for resume; never inferred.
 - `target: string?` -- Original start operation for a follow-up. Never identifies the caller.
-- `timeout_ms: (integer|false)?` -- Whole-operation deadline, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
+- `timeout_ms: (integer|false)?` -- Deadline from approval or immediate launch, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
 
 ### louiselm.SessionControlDiscoveryRequest
 
@@ -84,6 +84,7 @@ louiselm.SessionControlPhase:
 ### louiselm.SessionControlDiscovery
 
 - `agents: string[]` -- Sorted configured names, at most 128; no commands, environments or credentials.
+- `assignment_review: string` -- Editor command for pending initial assignments.
 - `availability: "available"|"select_session"|"unavailable"` -- Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
 - `options: louiselm.session.ConfigOption[]?` -- Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.
 - `protection_blocker: string` -- Why protected delegation cannot use shared editor RPC.
@@ -113,7 +114,7 @@ louiselm.SessionControlPhase:
 - `buffer: integer?` -- Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
 - `code: ("already_live"|"needs_resume_mode")?` -- Structured resume refusal.
 - `current_turn: integer?` -- Latest observed local attempt ordinal.
-- `delivery: ("not_sent"|"pending"|"preparing"|"rejected"|"sent"...(+2))?` -- Follow-up delivery. Never automatically replay an uncertain send.
+- `delivery: ("not_sent"|"pending"|"preparing"|"rejected"|"sent"...(+2))?` -- Coordinated launch or follow-up delivery. Never automatically replay an uncertain send.
 - `error: string?` -- Failure description, at most 1024 bytes.
 - `id: string` -- Operation key, not a Session identity.
 - `live: (louiselm.SessionControlLive)?` -- Fresh on inspect, independent of the frozen receipt.
@@ -190,7 +191,7 @@ fun(path?: string, error_message?: string)
 - `collect_forensics: fun(agent_name: string, acp_session_id: string, options?: louiselm.session.ForensicsOptions, callback?: fun(path?: string, error_message?: string)):boolean, string?` -- Collect Forensics for any live Session in this process.
 - `dispose_all: fun(callback?: fun(disposed: boolean, error_message?: string)):boolean, string?` -- Dispose every live Session in this Neovim process.
 - `exit_verdict: fun():louiselm.session.ExitVerdict[]` -- Inspect live Sessions across every headless API.
-- `identity: fun(acp_session_id: string):string?, string?` -- Resolve the calling Session's `<agent>/<acp session id>` identity.
+- `identity: fun(acp_session_id: string):string?, string?, (louiselm.session.Session)?` -- Resolve the calling Session's `<agent>/<acp session id>` identity.
 - `new: fun(definitions: unknown, default_skills_policy?: unknown, options?: louiselm.session.ApiOptions):(louiselm.session.Api)?, louiselm.agent.ConfigError[]` -- Create a headless session API.
 
 ### louiselm.session.ResumePermissionMode

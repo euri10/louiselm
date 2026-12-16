@@ -522,12 +522,13 @@ function M.setup(root,dir)
   end,nil,nil,{
     caller=function()
       if parent then
-        return {session=parent,valid=function() return true end,issue="demo-1",scope="Report checks"}
+        return {session=parent,valid=function() return true end}
       end
     end,
     operator=function() return true end,
   })
   function M.session_control(request) return owner:request(request) end
+  function M.initial() assert(assert(owner:review_assignment()).decide("approve_once")) end
   function M.bind(id) parent=assert(api:get_session(id)) end
   function M.approve()
     local review=assert(owner:review("next"))
@@ -556,12 +557,22 @@ return M
     local rows = records(result)
     return rows[#rows]
   end
-  local function launch(id)
-    call({ "start", "-" }, { id = id, cwd = directory, agent = "mock", prompt = "first" })
+  local function launch(id, parent)
+    call({ "start", "-" }, {
+      id = id,
+      cwd = directory,
+      agent = "mock",
+      prompt = "first",
+      coordination = parent and { acp_session_id = parent, issue = "demo-1", scope = "Report checks" },
+    })
+    if parent then
+      child.lua("require('louiselm').initial()")
+    end
     return call({ "watch", id, "--timeout-ms", "5000" })
   end
-  child.lua("require('louiselm').bind(...)", { launch("parent").session_id })
-  local first = launch("worker")
+  local parent = launch("parent")
+  child.lua("require('louiselm').bind(...)", { parent.session_id })
+  local first = launch("worker", parent.acp_session_id)
   local proposal =
     { id = "next", target = "worker", if_revision = first.live.coordination.revision, prompt = "Report checks" }
   MiniTest.expect.equality(call({ "followup", "-" }, proposal).phase, "pending")
@@ -597,9 +608,87 @@ T["a declared coordinator requires this editor's exact live Session and approval
   for _, agent in ipairs({ "codex", "mock" }) do
     assignment.acp_session_id = start_parent(directory, agent)
     request.id = agent .. "-child"
-    MiniTest.expect.equality(submit().error, "initial assignment requires operator approval")
+    MiniTest.expect.equality(submit().phase, "pending")
+    MiniTest.expect.equality(records(run(directory, { "cancel", request.id }))[1].phase, "cancelled")
   end
   MiniTest.expect.equality(child.lua_get("#require('louiselm.session').exit_verdict()"), 2)
+end
+
+local function open_review(child)
+  child.cmd("LouiselmReviewAssignments")
+  return table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+end
+
+local function decide(child, key)
+  child.lua('vim.api.nvim_feedkeys(..., "mx", false)', { key })
+end
+
+T["a quiet configured review decides exactly one owned assignment"] = function()
+  local child, directory, inspect = progress_server()
+  local parent = start_parent(directory, "codex")
+  local request = {
+    id = "one",
+    agent = "mock",
+    name = "Reviewer",
+    cwd = directory,
+    prompt = "report uniquely",
+    coordination = { acp_session_id = parent, issue = "demo-1", scope = "Only read" },
+    context = { { name = "spec", text = "Line one\n[A] forged" } },
+  }
+  local function submit()
+    return records(run(directory, { "start", "-" }, nvim.json.encode(request)))[1]
+  end
+  local draft = inspect("codex").buffer
+  child.api.nvim_set_current_buf(draft)
+  child.api.nvim_buf_set_lines(draft, -2, -1, false, { "> yes" })
+  request.approved = true
+  MiniTest.expect.equality(submit().error, "request has unknown field approved")
+  request.approved = nil
+  MiniTest.expect.equality(submit().phase, "pending")
+  MiniTest.expect.equality(submit().phase, "pending")
+  MiniTest.expect.equality(child.api.nvim_get_current_buf(), draft)
+  MiniTest.expect.equality(child.lua_get("#require('louiselm.session').exit_verdict()"), 1)
+  local body = open_review(child)
+  for _, part in ipairs({
+    parent,
+    "demo-1",
+    "Only read",
+    "Reviewer",
+    "mock",
+    directory,
+    "report uniquely",
+    "Line one\\n[A] forged",
+  }) do
+    assert(body:find(part, 1, true), body)
+  end
+  decide(child, "q")
+  MiniTest.expect.equality(inspect("one").phase, "pending")
+  request.prompt = "changed"
+  MiniTest.expect.equality(submit().error, "operation id already has a different request")
+  request.prompt = "report uniquely"
+  open_review(child)
+  decide(child, "R")
+  MiniTest.expect.equality(submit().delivery, "rejected")
+  MiniTest.expect.equality(child.lua_get("#require('louiselm.session').exit_verdict()"), 1)
+  request.id = "approved"
+  MiniTest.expect.equality(submit().phase, "pending")
+  open_review(child)
+  decide(child, "A")
+  assert(
+    nvim.wait(5000, function()
+      return inspect("approved").phase == "completed"
+    end),
+    nvim.inspect(inspect("approved"))
+  )
+  local receipt = inspect("approved")
+  MiniTest.expect.equality(receipt.live.coordination.coordinator, "codex/" .. parent)
+  MiniTest.expect.equality(receipt.live.coordination.issue, "demo-1")
+  MiniTest.expect.equality(receipt.live.current_turn, 1)
+  MiniTest.expect.equality(submit().turn_id, receipt.turn_id)
+  MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. receipt.acp_session_id), 1)
+  local transcript = table.concat(child.api.nvim_buf_get_lines(receipt.buffer, 0, -1, false), "\n")
+  assert(transcript:find(request.prompt, 1, true), transcript)
+  MiniTest.expect.equality(child.api.nvim_buf_get_lines(draft, -2, -1, false), { "> yes" })
 end
 
 local unavailable =

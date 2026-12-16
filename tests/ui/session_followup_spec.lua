@@ -44,8 +44,6 @@ local function fixture(unbound)
             valid = function()
               return f.valid
             end,
-            issue = "test-1",
-            scope = f.scope or "Report checks",
           }
         end
       end,
@@ -77,6 +75,8 @@ local function fixture(unbound)
   function f.start(id)
     return {
       action = "start",
+      coordination = f.caller
+        and { acp_session_id = f.caller.acp_session_id, issue = "test-1", scope = "Report checks" },
       id = id,
       agent = "mock",
       cwd = dir,
@@ -86,7 +86,10 @@ local function fixture(unbound)
     }
   end
   local function launch(id)
-    assert(owner:request(f.start(id)))
+    local result = assert(owner:request(f.start(id)))
+    if result.phase == "pending" then
+      assert(assert(owner:review_assignment(id)).decide("approve_once"))
+    end
     await(function()
       return f.inspect(id).phase == "completed"
     end)
@@ -180,12 +183,14 @@ end
 T["a rejected origin or assignment cannot fall back to an ordinary launch"] = function()
   local f = fixture()
   local request = f.start("fresh")
-  f.valid = false
-  refusal("unverified coordinator", f.owner:request(request))
-  f.valid, f.scope = true, ""
-  refusal("invalid appointment", f.owner:request(request))
-  f.scope = nil
+  request.coordination.acp_session_id = "missing"
+  refusal("no live Session has ACP session id missing", f.owner:request(request))
+  request.coordination.acp_session_id = f.parent.acp_session_id
+  request.coordination.scope = ""
+  refusal("coordination requires a scope of at most 65536 bytes", f.owner:request(request))
+  request.coordination.scope = "Read"
   assert(f.owner:request(request))
+  assert(assert(f.owner:review_assignment()).decide("approve_once"))
   request.action = "resume"
   await(function()
     local snapshot = f.inspect("fresh")
@@ -195,38 +200,75 @@ T["a rejected origin or assignment cannot fall back to an ordinary launch"] = fu
   eq(f.inspect("fresh").live.coordination.coordinator, f.inspect("parent").live.identity)
 end
 
-T["lost launch proof prevents child creation and the last transport write"] = function()
-  local f = fixture()
-  local attached, prompting
-  f.on_attach = function(session)
-    attached = true
-    session:on(function(event)
-      if event.type == "state_changed" and event.data.status == "prompting" then
-        prompting = true
-        f.valid = false
-      end
-    end)
-  end
-  for _, id in ipairs({ "before-start", "before-write" }) do
-    f.valid = true
-    local request = f.start(id)
-    assert(f.owner:request(request))
-    f.valid = id == "before-write"
-    await(function()
-      local snapshot = f.inspect(id)
-      return snapshot.phase == "failed" or snapshot.phase == "completed"
-    end)
-    local result = f.inspect(id)
-    eq(result.phase, "failed")
-    eq(result.error, "verification lost")
-    if id == "before-start" then
-      eq(attached, nil)
-      eq(result.session_id, nil)
-    else
-      eq(prompting, true)
-      eq(result.admission, "not_sent")
-      eq(nvim.fn.filereadable(request.cwd .. "/" .. result.acp_session_id), 0)
+T["assignment review pins the live coordinator through creation and transport"] = function()
+  for _, stage in ipairs({ "pending", "creation", "writing", "uncertain" }) do
+    local f = fixture()
+    local request = f.start(stage)
+    request.coordination = { acp_session_id = f.parent.acp_session_id, issue = "demo-1", scope = "Read" }
+    if stage == "uncertain" then
+      request.prompt = "lose reply"
     end
+    eq(assert(f.owner:request(request)).phase, "pending")
+    local review = assert(f.owner:review_assignment())
+    local subject = f.parent.option_observer_id
+    f.reset = function()
+      f.parent.option_observer_id = subject
+    end
+    local function replace()
+      f.parent.option_observer_id = "replacement"
+    end
+    f.on_attach = function(session)
+      session:on(function(event)
+        if stage == "writing" and event.type == "state_changed" and event.data.status == "prompting" then
+          replace()
+        end
+      end)
+    end
+    if stage == "pending" then
+      replace()
+      refusal("verification lost", review.decide("approve_once"))
+    else
+      assert(review.decide("approve_once"))
+      if stage == "creation" then
+        replace()
+      end
+    end
+    await(function()
+      return f.inspect(stage).phase == "failed"
+    end)
+    local result = f.inspect(stage)
+    if stage == "uncertain" then
+      eq(result.delivery, "uncertain")
+      eq(assert(f.owner:request(request)).turn_id, result.turn_id)
+      eq(#nvim.fn.readfile(request.cwd .. "/" .. result.acp_session_id), 1)
+    else
+      eq(result.error, "verification lost")
+      eq(result.delivery, "not_sent")
+      if stage == "writing" then
+        eq(result.admission, "not_sent")
+        eq(nvim.fn.filereadable(request.cwd .. "/" .. result.acp_session_id), 0)
+      else
+        eq(result.session_id, nil)
+      end
+    end
+    eq(f.owner.operations[stage].appointment, nil)
+  end
+end
+
+T["changed or cancelled reviews never start a child"] = function()
+  local f = fixture()
+  for _, id in ipairs({ "changed", "cancelled" }) do
+    assert(f.owner:request(f.start(id)))
+    local review = assert(f.owner:review_assignment())
+    if id == "changed" then
+      review.request.prompt = "different"
+      refusal("assignment changed", review.decide("approve_once"))
+    else
+      assert(f.owner:request({ action = "cancel", id = id }))
+      refusal("assignment already decided", review.decide("approve_once"))
+    end
+    eq(f.inspect(id).session_id, nil)
+    eq(f.inspect(id).delivery, "not_sent")
   end
 end
 

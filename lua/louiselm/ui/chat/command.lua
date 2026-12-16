@@ -439,6 +439,7 @@ function M.register()
   end
   local chat ---@type louiselm.ui.Chat?
   local control ---@type louiselm.ui.SessionControl?
+  local assignment_prompt ---@type louiselm.ui.DecisionPrompt?
   local attention_paste = AttentionPaste.new()
   local usage ---@type louiselm.ui.UsageView?
   local attention_view ---@type louiselm.ui.AttentionView?
@@ -809,6 +810,27 @@ function M.register()
   nvim.api.nvim_create_user_command("LouiselmChat", function()
     open_chat()
   end, { desc = "Open the louiselm chat buffer", force = true })
+
+  nvim.api.nvim_create_user_command("LouiselmReviewAssignments", function(options)
+    if decisions:is_active() then
+      report_error("answer the open decision first")
+      return
+    end
+    if not control then
+      report_error("no pending assignment")
+      return
+    end
+    if assignment_prompt then
+      assignment_prompt:dispose()
+    end
+    local err
+    assignment_prompt, err = require("louiselm.ui.coordination").present_assignment(
+      control,
+      options.args ~= "" and options.args or nil,
+      report_error
+    )
+    report_error(err)
+  end, { nargs = "?", desc = "Review the oldest pending worker assignment or a named operation", force = true })
 
   nvim.api.nvim_create_user_command("LouiselmApproveComparison", function(options)
     decide_comparison("approve", options.args)
@@ -1329,6 +1351,9 @@ function M.register()
       if not started then
         finished(false, err)
       end
+    end
+    if assignment_prompt then
+      assignment_prompt:dispose()
     end
     control_request = nil
     phone_subject = nil

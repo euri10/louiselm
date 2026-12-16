@@ -26,7 +26,7 @@ local Mcp = require("louiselm.mcp")
 ---@field context? {name: string, text: string}[] Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
 ---@field options? {id: string, value: string|boolean}[] Up to 32 ordered advertised choices; Model before dependent effort.
 ---@field parent_turn_id? string Actual parent admission/turn identity; correlation does not grant authority.
----@field timeout_ms? integer|false Whole-operation deadline, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
+---@field timeout_ms? integer|false Deadline from approval or immediate launch, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
 ---@field result? boolean Include the bounded assistant-text tail on inspect only.
 
 ---@class louiselm.SessionControlDiscoveryRequest
@@ -36,6 +36,7 @@ local Mcp = require("louiselm.mcp")
 ---@field option_id? string Return only this advertised option; requires session_id.
 
 ---@class louiselm.SessionControlDiscovery
+---@field assignment_review string Editor command for pending initial assignments.
 ---@field protection_blocker string Why protected delegation cannot use shared editor RPC.
 ---@field agents string[] Sorted configured names, at most 128; no commands, environments or credentials.
 ---@field sessions {agent: string, session_id: string, acp_session_id?: string, status: louiselm.session.Status, process?: "shared"|"dedicated", options: table<string, string|boolean>}[] At most 32 live Sessions. Process describes ordinary ACP allocation only and proves no authority.
@@ -66,7 +67,7 @@ local Mcp = require("louiselm.mcp")
 ---@field turn_id? string Stable admission/turn identity; not proof of dispatch.
 ---@field status? louiselm.session.Status Child status observed by this operation through terminal cleanup.
 ---@field current_turn? integer Latest observed local attempt ordinal.
----@field delivery? louiselm.FollowupDelivery Follow-up delivery. Never automatically replay an uncertain send.
+---@field delivery? louiselm.FollowupDelivery Coordinated launch or follow-up delivery. Never automatically replay an uncertain send.
 ---@field admission? string Admission settlement, including explicit uncertainty.
 ---@field options table<string, string|boolean> Confirmed current option values, not an advertised-choice catalog.
 ---@field buffer? integer Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
