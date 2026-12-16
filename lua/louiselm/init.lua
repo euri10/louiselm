@@ -7,7 +7,7 @@ local Keymaps = require("louiselm.ui.keymaps")
 local Mcp = require("louiselm.mcp")
 
 ---@alias louiselm.SessionControlAction "start"|"resume"|"inspect"|"cancel"|"followup"|"withdraw"
----@alias louiselm.FollowupDelivery "pending"|"preparing"|"not_sent"|"rejected"|"withdrawn"|"sent"|"uncertain"
+---@alias louiselm.FollowupDelivery "pending"|"preparing"|"unconfirmed"|"not_sent"|"rejected"|"withdrawn"|"sent"|"uncertain"
 ---@alias louiselm.SessionControlPhase "pending"|"starting"|"configuring"|"admitting"|"running"|"cancelling"|"completed"|"failed"|"cancelled"|"timed_out"
 
 ---@class louiselm.SessionControlRequest
@@ -18,7 +18,7 @@ local Mcp = require("louiselm.mcp")
 ---@field target? string Original start operation for a follow-up. Never identifies the caller.
 ---@field if_revision? string Exact live coordination revision required for a follow-up.
 ---@field agent? string Configured Agent; required for start and resume.
----@field acp_session_id? string Existing Agent-side Session identity; required for resume.
+---@field acp_session_id? string Raw ACP ID of the caller for followup and withdraw, or of the conversation to resume for resume.
 ---@field cwd? string Absolute working directory; required for start.
 ---@field resume_mode? string Explicit Agent-advertised replacement permissions for resume; never inferred.
 ---@field name? string Child display name, at most 256 bytes on one line.
@@ -40,6 +40,8 @@ local Mcp = require("louiselm.mcp")
 ---@field option_id? string Return only this advertised option; requires session_id.
 
 ---@class louiselm.SessionControlDiscovery
+---@field followup_review string Editor command for one pending proposal ID.
+---@field coordination_control string Editor command for appointment changes and handback by launch ID.
 ---@field assignment_review string Editor command for pending initial assignments.
 ---@field protection_blocker string Why protected delegation cannot use shared editor RPC.
 ---@field agents string[] Sorted configured names, at most 128; no commands, environments or credentials.
@@ -71,7 +73,7 @@ local Mcp = require("louiselm.mcp")
 ---@field turn_id? string Stable admission/turn identity; not proof of dispatch.
 ---@field status? louiselm.session.Status Child status observed by this operation through terminal cleanup.
 ---@field current_turn? integer Latest observed local attempt ordinal.
----@field delivery? louiselm.FollowupDelivery Coordinated launch or follow-up delivery. Never automatically replay an uncertain send.
+---@field delivery? louiselm.FollowupDelivery Coordinated launch or follow-up delivery. An unconfirmed follow-up was written and awaits a reply. Never automatically replay an uncertain send.
 ---@field admission? string Admission settlement, including explicit uncertainty.
 ---@field options table<string, string|boolean> Confirmed current option values, not an advertised-choice catalog.
 ---@field buffer? integer Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
@@ -92,7 +94,7 @@ local M = {}
 
 ---Discover existing choices or create, resume, inspect or cancel a Session through the configured owner.
 ---Call on the main loop; asynchronous work is observed through compact snapshots.
----Exact starts and resumes reuse their operation across setup. Follow-up and withdrawal require independent verification unavailable over shared RPC. Never replay a missing follow-up after restart.
+---Exact starts and resumes reuse their operation across setup. Only the appointed live Session may propose or withdraw. Ordinary delegation trusts the declared ID. Only the operator reviews and approves in Neovim. Never replay a missing follow-up after restart.
 ---Failed or cancelled pre-dispatch children are disposed unless a different turn has taken over; dispatched or uncertain children are retained.
 ---@param request louiselm.SessionControlRequest|louiselm.SessionControlBatchRequest|louiselm.SessionControlDiscoveryRequest Data-only operation or read-only discovery request.
 ---@return louiselm.SessionControlSnapshot|louiselm.SessionControlSnapshot[]|louiselm.SessionControlDiscovery|nil snapshot State, not proof of task acceptance.

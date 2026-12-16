@@ -465,71 +465,98 @@ Chat before dropping or resending it.
 
 ### One reviewed follow-up
 
-**The shared editor connection cannot authenticate a coordinator or a human.**
-Ordinary starts, batch launches, observation and human Chat submission still
-work. Inspect a launch and look at `live.coordination.blocker`. For a reviewed worker it says
-`follow-up approval unavailable`. An unassigned worker reports
-`unverified coordinator`. The helper accepts `followup FILE|-` and
-`withdraw ID` as data, but the configured owner refuses both before creating
-an approval request. There is no setup flag that enables them. A supplied
-ACP identity, operation key, active window, claim or conversational reply
-cannot prove who is acting. Even an editor mapping is callable over RPC.
-Ordinary coordination trusts the existing desktop. A program with editor
-access can impersonate a Session or operate the controls.
+Use a fresh configured Neovim with the updated plugin and its own ordinary
+coordinator Session. Leave any older editor running. The steps below use
+a Codex coordinator with its own exposed `CODEX_SESSION_ID`, a configured
+`copilot` worker, the checkout as the working directory and fresh operation
+IDs. The coordinator runs the shell commands through its tools from that
+checkout. Other Agents can use their own raw ACP ID. Never copy an ID from
+focus or another Session. Keep the same editor, coordinator and IDs throughout.
 
-For a safe example, run `./scripts/test-lua tests/ui/session_followup_spec.lua`
-in a development checkout with test dependencies. It runs in a disposable
-editor with synthetic verification and a local mock ACP peer. The review
-shows the current names, local numbers and stable identities of both Sessions,
-the issue, previous turn, age at opening, permitted work, exact instruction
-and ordered context. JSON quoting keeps multiline content inside its field.
-LouiseLM's permission policy and advertised Agent options appear separately.
-Upstream settings the Agent does not advertise remain unknown.
+**1. Create the relationship.** Resolve the coordinator as shown above and
+check `scripts/session-control discover` for the worker and both review commands.
+Use an Agent with automatic Model selection off. Leave its access and permission
+settings alone. Have the coordinator submit this initial request.
 
-In that example the operator can press **A** to approve once and send now,
-**R** to reject the instruction or **q** to leave it pending. The owner
-verifies the decision again. Approval cannot expand scope, change Model,
-effort, YOLO or permission settings, reopen an issue or restore a claim.
-An Agent using automatic Model selection is ineligible because admission
-could change its options. This is separate from automatic permission approval.
-
-In the synthetic example a verified launch binds one coordinator to that
-child, issue and scope. The controller rechecks the original sender before
-creating the child and immediately before sending the initial instruction.
-Only a verified operator can appoint an existing child, transfer, revoke,
-change scope or hand back after human instruction. Renaming, changing display
-numbers, inactivity and assignment completion do not expire an appointment.
-Losing the original binding requires fresh appointment. Neither the appointment
-nor a pending instruction has a timer.
-
-A proposal uses a new action key, the original launch key and the opaque
-`live.coordination.revision` for the reviewed child. For example, the synthetic
-owner receives the following data.
-
-```json
-{
-  "id": "next",
-  "target": "worker",
-  "if_revision": "<revision from the same live launch>",
-  "prompt": "Report checks",
-  "context": [{"name": "selection", "text": "Only the mock test suite"}]
-}
+```sh
+jq -n --arg caller "${CODEX_SESSION_ID:?}" --arg cwd "$PWD" '{
+  id:"worker", agent:"copilot", cwd:$cwd, name:"Review trial",
+  coordination:{acp_session_id:$caller, issue:"demo-1",
+    scope:"Reply with the requested word only. No tools or edits."},
+  prompt:"Reply only READY. No tools or edits."
+}' | scripts/session-control start -
 ```
 
-Only one proposal can be outstanding. Repeat the exact action to read its
-receipt in the same registration. Withdraw before replacing it and use a
-fresh key and review. A draft or Staged context temporarily blocks proposals.
-Discarding input makes fresh review possible. Human submission requires
-explicit handback. Active work, queues, pending decisions and changes during
-preparation prevent dispatch. The controller never interrupts, queues, clears
-input or closes the child to make a follow-up possible.
+Wait for `pending`. In the owning editor run `:LouiselmReviewAssignments worker`,
+check the assignment and press **A**. This approves only the initial prompt.
+Use `scripts/session-control watch worker` until the original turn completes.
+Check `inspect worker` for `delivery=sent`, an idle child, the correct coordinator
+and no `live.coordination.blocker`. Leave the worker’s composer empty. A draft
+or Staged context temporarily blocks proposals. Active turns, queues and
+pending decisions must settle first. Never clear another person’s input.
 
-Inspect or watch the action key separately from the launch. `delivery` can
-be `pending`, `preparing`, `rejected`, `withdrawn`, `not_sent`, `sent` or
-`uncertain`. A local dispatch can still end in uncertainty if the reply is
-lost. A peer refusal proves delivery and can leave the phase `failed`.
-After restart or a missing receipt, reconcile the exact child, turn, recorded
-dispatch and corresponding peer outcome. Never automatically replay.
+**2. Create the pending follow-up.** The same coordinator runs the following.
+Use a fresh proposal ID each time you want a new decision. Keep the exact
+request and the launch ID for reconciliation.
+
+```sh
+revision=$(scripts/session-control inspect worker |
+  jq -er 'select(.live.state == "idle") | .live.coordination |
+          select(.blocker == null) | .revision') &&
+jq -n --arg caller "${CODEX_SESSION_ID:?}" --arg rev "$revision" '{
+  id:"next", target:"worker", acp_session_id:$caller, if_revision:$rev,
+  prompt:"Reply only CHECKED. No tools or edits.",
+  context:[{name:"trial", text:"The requested word is CHECKED."}]
+}' | scripts/session-control followup -
+```
+
+Expect `delivery=pending` for `next`. Run `scripts/session-control inspect worker`
+and check `live.coordination.proposal=next`. Its initial delivery stays `sent`.
+A matching retry returns the original receipt. To replace the proposal,
+run `scripts/session-control withdraw next "$CODEX_SESSION_ID"` while pending,
+then inspect again and propose under a fresh key. Only the appointed live
+Session can propose or withdraw. Ordinary delegation trusts the desktop.
+A program with editor access can impersonate a Session or operate the controls.
+
+**3. Review in the owning Neovim.** Run `:LouiselmReviewFollowup next`.
+Check both names and identities, the issue, previous turn, age at opening,
+permitted work, exact instruction and context. Agent options and LouiseLM
+permission policy appear separately. Unadvertised upstream settings remain
+unknown. Reject wider work and change scope separately. A Chat reply cannot
+approve. **q** leaves the proposal pending, **R** rejects only this instruction
+and **A** sends it once immediately if all checks still pass. Approval changes
+no Model, permission, YOLO setting, issue status or claim.
+
+Run `scripts/session-control watch next` or `scripts/session-control inspect next`.
+The original receipt stays under `worker`. Check the distinct turn and one
+visible instruction on the intended worker. A local write reports
+`admission=dispatched` with `delivery=unconfirmed` until the reply. A peer
+refusal proves delivery (`sent`) even when the operation fails. A lost reply
+can leave `uncertain`. A pre-write conflict gives `not_sent`. Inspect the original
+key after any helper timeout. If the editor restarted, a missing key leaves
+the outcome unknown. Match the exact child ACP ID and recorded turn with
+the outbound prompt and corresponding peer response before deciding what
+happened. Never replay an uncertain instruction.
+
+### Change coordination
+
+Only the operator uses these commands in the owning editor. Replace `worker`
+with the original ordinary start key and `ACP_ID` with the intended live
+coordinator’s raw ACP ID. Each command applies immediately. Inspect the launch
+afterward. No command sends an instruction.
+
+| Command | Effect |
+| --- | --- |
+| `:LouiselmCoordinate worker appoint ACP_ID demo-1 Reply only` | Bind an unassigned worker to one coordinator, issue and scope. |
+| `:LouiselmCoordinate worker transfer ACP_ID` | Replace the coordinator and retain the issue and scope. |
+| `:LouiselmCoordinate worker rescope demo-2 Read the tutorial only` | Set the issue and work separately from transfer. |
+| `:LouiselmCoordinate worker handback` | After a human instruction, wait for idle and explicitly return control. |
+| `:LouiselmCoordinate worker revoke` | Invalidate unsent approval. An earlier write still stands and requires separate cancellation. |
+
+Names and local numbers may change. Inactivity and assignment completion
+expire neither the appointment nor a pending proposal. A lost relationship
+requires fresh appointment. Reusing an ACP ID or loading history cannot
+restore it. Keep the original operation and editor for this trial.
 
 ### Limits and recovery
 
@@ -785,7 +812,7 @@ Executable slices follow `docs/agent-testing.md`: red/green focused Session and
 Chat regressions with the mock ACP Agent, complete Lua suite, StyLua, LuaLS,
 generated API/type/doc checks, and applicable installed gates. The accepted
 initial-turn skill exercise and visible prompt/context checks are recorded in
-**louiselm-6twgs.2**. The proposed follow-up and close need their own coverage.
+**louiselm-6twgs.2**. Follow-up approval has separate configured-owner tests. Verified close remains a proposal.
 Disposable mock-Agent checks are not evidence of live Provider behavior or the
 maintainer's installed plugin revision. Documentation and generated output need
 no artificial failing behavior test.

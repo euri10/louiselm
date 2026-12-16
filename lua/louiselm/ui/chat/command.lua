@@ -74,11 +74,6 @@ function M.session_control(request)
       return nil, err
     end
   end
-  -- nvim_exec_lua supplies data only. No configured sender or operator proof
-  -- exists on this channel, even for an already-known operation.
-  if request.action == "followup" or request.action == "withdraw" then
-    return nil, "unverified coordinator"
-  end
   if nvim.in_fast_event() then
     return nil, "Session controls require the editor main loop"
   end
@@ -455,7 +450,7 @@ function M.register()
   end
   local chat ---@type louiselm.ui.Chat?
   local control ---@type louiselm.ui.SessionControl?
-  local assignment_prompt ---@type louiselm.ui.DecisionPrompt?
+  local review_prompt ---@type louiselm.ui.DecisionPrompt?
   local attention_paste = AttentionPaste.new()
   local usage ---@type louiselm.ui.UsageView?
   local attention_view ---@type louiselm.ui.AttentionView?
@@ -840,25 +835,39 @@ function M.register()
     open_chat()
   end, { desc = "Open the louiselm chat buffer", force = true })
 
-  nvim.api.nvim_create_user_command("LouiselmReviewAssignments", function(options)
+  local function open_review(present, id)
     if decisions:is_active() then
       report_error("answer the open decision first")
       return
     end
     if not control then
-      report_error("no pending assignment")
+      report_error("no pending assignment or proposal")
       return
     end
-    if assignment_prompt then
-      assignment_prompt:dispose()
+    if review_prompt then
+      review_prompt:dispose()
     end
     local err
-    assignment_prompt, err = require("louiselm.ui.coordination").present_assignment(
-      control,
-      options.args ~= "" and options.args or nil,
-      report_error
-    )
+    review_prompt, err = present(control, id, report_error)
     report_error(err)
+  end
+
+  local coordination = require("louiselm.ui.coordination")
+  nvim.api.nvim_create_user_command("LouiselmReviewFollowup", function(options)
+    open_review(coordination.present, options.args)
+  end, { nargs = 1, desc = "Review one pending coordinator instruction by proposal ID", force = true })
+
+  nvim.api.nvim_create_user_command("LouiselmCoordinate", function(options)
+    if not control then
+      report_error("unknown launch")
+      return
+    end
+    local _, err = coordination.command(control, options.fargs)
+    report_error(err)
+  end, { nargs = "+", desc = "Appoint, transfer, rescope, revoke or hand back a delegated Session", force = true })
+
+  nvim.api.nvim_create_user_command("LouiselmReviewAssignments", function(options)
+    open_review(coordination.present_assignment, options.args ~= "" and options.args or nil)
   end, { nargs = "?", desc = "Review the oldest pending worker assignment or a named operation", force = true })
 
   nvim.api.nvim_create_user_command("LouiselmApproveComparison", function(options)
@@ -1381,8 +1390,8 @@ function M.register()
         finished(false, err)
       end
     end
-    if assignment_prompt then
-      assignment_prompt:dispose()
+    if review_prompt then
+      review_prompt:dispose()
     end
     control_request = nil
     phone_subject = nil

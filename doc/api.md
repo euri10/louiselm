@@ -31,6 +31,7 @@ louiselm.SessionControlAction:
 louiselm.FollowupDelivery:
     | "pending"
     | "preparing"
+    | "unconfirmed"
     | "not_sent"
     | "rejected"
     | "withdrawn"
@@ -56,7 +57,7 @@ louiselm.SessionControlPhase:
 
 ### louiselm.SessionControlRequest
 
-- `acp_session_id: string?` -- Existing Agent-side Session identity; required for resume.
+- `acp_session_id: string?` -- Raw ACP ID of the caller for followup and withdraw, or of the conversation to resume for resume.
 - `action: "cancel"|"followup"|"inspect"|"resume"|"start"...(+1)`
 - `agent: string?` -- Configured Agent; required for start and resume.
 - `context: { name: string, text: string }[]?` -- Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
@@ -91,6 +92,8 @@ louiselm.SessionControlPhase:
 - `agents: string[]` -- Sorted configured names, at most 128; no commands, environments or credentials.
 - `assignment_review: string` -- Editor command for pending initial assignments.
 - `availability: "available"|"select_session"|"unavailable"` -- Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
+- `coordination_control: string` -- Editor command for appointment changes and handback by launch ID.
+- `followup_review: string` -- Editor command for one pending proposal ID.
 - `options: louiselm.session.ConfigOption[]?` -- Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.
 - `protection_blocker: string` -- Why protected delegation cannot use shared editor RPC.
 - `sessions: { agent: string, session_id: string, acp_session_id: string, status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7), process: "dedicated"|"shared", options: table<string, boolean|string> }[]` -- At most 32 live Sessions. Process describes ordinary ACP allocation only and proves no authority.
@@ -119,7 +122,7 @@ louiselm.SessionControlPhase:
 - `buffer: integer?` -- Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
 - `code: ("already_live"|"needs_resume_mode")?` -- Structured resume refusal.
 - `current_turn: integer?` -- Latest observed local attempt ordinal.
-- `delivery: ("not_sent"|"pending"|"preparing"|"rejected"|"sent"...(+2))?` -- Coordinated launch or follow-up delivery. Never automatically replay an uncertain send.
+- `delivery: ("not_sent"|"pending"|"preparing"|"rejected"|"sent"...(+3))?` -- Coordinated launch or follow-up delivery. An unconfirmed follow-up was written and awaits a reply. Never automatically replay an uncertain send.
 - `error: string?` -- Failure description, at most 1024 bytes.
 - `id: string` -- Operation key, not a Session identity.
 - `live: (louiselm.SessionControlLive)?` -- Fresh on inspect, independent of the frozen receipt.

@@ -4,12 +4,9 @@ local nvim = vim
 local M = {}
 
 ---@class louiselm.ui.CoordinatorProof
+---@field identity string Resolved Agent and ACP ID.
 ---@field session louiselm.session.Session Original live Session for this request.
 ---@field valid fun(): boolean Live, non-revivable evidence for that origin.
-
----@class louiselm.ui.CoordinationAuthority
----@field caller fun(): louiselm.ui.CoordinatorProof? Synthetic authority for follow-up tests.
----@field operator fun(action:string, id:string, assignment?:table): boolean Verify this exact decision in this registration. No ambient operator mode.
 
 ---@class louiselm.ui.Appointment
 ---@field coordinator string Stable Agent/ACP identity.
@@ -38,7 +35,7 @@ end
 ---@return string? error_message Unknown, ambiguous, foreign or managed Session.
 function M.declared(owner, id)
   local actor, err, session = Session.identity(id)
-  if not session then
+  if not session or not actor then
     return nil, err
   end
   if owner.api:get_session(session.state.id) ~= session then
@@ -50,29 +47,11 @@ function M.declared(owner, id)
   local subject = session.option_observer_id
   return {
     session = session,
+    identity = actor,
     valid = function()
       return not owner.disposed and session.option_observer_id == subject and identity(owner, session) == actor
     end,
   }
-end
-
----Resolve the current authenticated origin, or refuse absent or stale evidence.
----@param owner louiselm.ui.SessionControl
----@return louiselm.ui.CoordinatorProof? proof
----@return string? actor
----@return string? error_message A rejected proof must never turn into an ordinary launch.
-function M.caller(owner)
-  local proof = owner.authority and owner.authority.caller()
-  if not proof then
-    return
-  end
-  if proof.valid() == true then
-    local actor = identity(owner, proof.session)
-    if actor then
-      return proof, actor
-    end
-  end
-  return nil, nil, "unverified coordinator"
 end
 
 ---Bind a verified launch or a separate operator assignment to this incarnation.
@@ -123,6 +102,41 @@ local function parent(owner, appointment)
   if identity(owner, session) == appointment.coordinator then
     return session
   end
+end
+
+---Apply a dedicated editor command. Transfer keeps the original issue and scope.
+---@param owner louiselm.ui.SessionControl
+---@param args string[] Launch key, action, then the action-specific arguments.
+---@return boolean? applied
+---@return string? error_message Invalid syntax, stale participant or unavailable appointment.
+function M.command(owner, args)
+  local target, action = args[1], args[2]
+  if #args == 2 and (action == "revoke" or action == "handback") then
+    return owner:coordinate(target, action)
+  end
+  local launch = owner.operations[target]
+  local current = launch and launch.appointment
+  if action == "rescope" and #args >= 4 then
+    if not current then
+      return nil, "appointment required"
+    end
+    return owner:coordinate(target, action, parent(owner, current), args[3], table.concat(args, " ", 4))
+  end
+  if (action == "appoint" and #args >= 5) or (action == "transfer" and #args == 3) then
+    local proof, err = M.declared(owner, args[3])
+    if not proof then
+      return nil, err
+    end
+    if action == "appoint" then
+      return owner:coordinate(target, action, proof.session, args[4], table.concat(args, " ", 5))
+    end
+    if not current then
+      return nil, "appointment required"
+    end
+    return owner:coordinate(target, action, proof.session, current.issue, current.scope)
+  end
+  return nil,
+    "expected launch ID then appoint ACP_ID ISSUE SCOPE, transfer ACP_ID, rescope ISSUE SCOPE, revoke or handback"
 end
 
 ---Recheck the original sender without consulting a later inbound request.
@@ -238,9 +252,7 @@ end
 function M.inspect(owner, launch, child)
   local a = launch.appointment
   local result = { proposal = launch.outstanding }
-  if not owner.authority and not a then
-    result.blocker = "unverified coordinator"
-  elseif not a then
+  if not a then
     result.blocker = "appointment required"
   else
     local coordinator = parent(owner, a)
@@ -248,10 +260,6 @@ function M.inspect(owner, launch, child)
       result.blocker = "coordinator unavailable"
     else
       result.coordinator, result.issue = a.coordinator, a.issue
-      if not owner.authority then
-        result.blocker = "follow-up approval unavailable"
-        return result
-      end
       local evidence, err = eligible(child, a)
       if not launch.terminal then
         err = "launch active"
@@ -389,13 +397,13 @@ function M.present_assignment(owner, id, done)
   return present(lines, "Review assignment", review.decide, done)
 end
 
----Show a dedicated read-only review in an independently verified operator context.
+---Show a dedicated read-only review in the owning editor.
 ---The caller owns the returned prompt. Closing it leaves the proposal pending.
 ---@param owner louiselm.ui.SessionControl
 ---@param id string Exact action key.
 ---@param done fun(error_message?: string) Called after an explicit decision attempt.
 ---@return louiselm.ui.DecisionPrompt? prompt
----@return string? error_message Unverified, stale or unavailable review.
+---@return string? error_message Stale or unavailable review.
 function M.present(owner, id, done)
   local review, err = owner:review(id)
   if not review then
@@ -403,6 +411,7 @@ function M.present(owner, id, done)
   end
   local encode = nvim.json.encode
   local lines = {
+    "Proposal  " .. encode(id),
     "Coordinator  " .. label(review.coordinator),
     "Child  " .. label(review.child),
     "Issue  " .. encode(review.issue),

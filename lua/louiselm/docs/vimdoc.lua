@@ -347,6 +347,16 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Use :LouiselmReviewFollowup {proposal} after the appointed Session submits an idle worker’s next instruction with session-control followup. Check the previous turn, scope, exact text, context and Agent settings. A sends once now, R rejects and q leaves it pending. The helper and Chat cannot approve. Do not retry an uncertain send.",
+        context
+      )
+      append_prose(
+        lines,
+        "Use :LouiselmCoordinate {launch} with appoint {ACP-ID} {issue} {scope}, transfer {ACP-ID}, rescope {issue} {scope}, revoke or handback. Use the original worker launch ID and the coordinator’s raw ACP ID. A human instruction requires explicit handback. Revocation does not cancel a sent turn.",
+        context
+      )
+      append_prose(
+        lines,
         "Use :LouiselmSessionClose with no arguments to close the current Session, confirming when active or holding a queued prompt. Supply local IDs, for example :LouiselmSessionClose session-3 session-4, to confirm the whole group once. Tab completes attached IDs. The confirmation lists names and flags active work or queued prompts; Keep is the default. Unknown IDs refuse the whole group; duplicate IDs close once. Closing stops those Agent processes and discards their chat buffers and drafts. If the saved queue cannot be fenced, the local view can still close after local shutdown; a warning says queue disposal is unconfirmed. The fallback does not modify or retry the saved queue.",
         context
       )

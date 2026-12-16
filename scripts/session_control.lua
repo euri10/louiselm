@@ -8,7 +8,7 @@ local REPORT_GRACE_MS = 5000
 local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
 local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
-  "usage: session-control start FILE|- | followup FILE|- | withdraw ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N]"
+  "usage: session-control start FILE|- | followup FILE|- | withdraw ID ACP_SESSION_ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N]"
 
 ---@param value table
 local function emit(value)
@@ -119,7 +119,9 @@ elseif action == "discover" and #arguments <= 4 then
   request = { action = "discover", agent = target, session_id = arguments[3], option_id = arguments[4] }
 elseif action == "inspect" and (#arguments == 2 or (#arguments == 3 and arguments[3] == "--result")) then
   request = { action = "inspect", id = target, result = arguments[3] ~= nil and true or nil }
-elseif (action == "cancel" or action == "withdraw") and #arguments == 2 then
+elseif action == "withdraw" and (#arguments == 2 or #arguments == 3) then
+  request = { action = action, id = target, acp_session_id = arguments[3] }
+elseif action == "cancel" and #arguments == 2 then
   request = { action = action, id = target }
 elseif action == "watch" and (#arguments == 2 or (#arguments == 4 and arguments[3] == "--timeout-ms")) then
   request = { action = "inspect", id = target }

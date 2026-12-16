@@ -36,7 +36,6 @@ local nvim = vim
 ---@field admission_result? string Peer settlement observed before scheduled delivery.
 
 ---@class louiselm.ui.SessionControl
----@field authority? louiselm.ui.CoordinationAuthority
 ---@field coordinate fun(self: louiselm.ui.SessionControl, target: string, action: string, coordinator?: louiselm.session.Session, issue?: string, scope?: string): boolean?, string?
 ---@field assign fun(self: louiselm.ui.SessionControl, rows: louiselm.SessionControlRequest[]): louiselm.SessionControlSnapshot[]?, string?
 ---@field review_assignment fun(self: louiselm.ui.SessionControl, id?: string): louiselm.ui.AssignmentReview?, string?
@@ -121,6 +120,10 @@ local function array(value, limit, label)
   end
 end
 
+local function valid_coordinator_id(id)
+  return text(id, 1024) and id:find("%S") and not id:find("[\r\n]")
+end
+
 ---Validate the untouched request before constructing owners or reserving keys.
 ---@param value unknown Decoded external request.
 ---@return string? error_message
@@ -163,11 +166,13 @@ function M.validate(value)
     or value.action == "followup" and {
       action = true,
       id = true,
+      acp_session_id = true,
       target = true,
       if_revision = true,
       prompt = true,
       context = true,
     }
+    or value.action == "withdraw" and { action = true, id = true, acp_session_id = true }
     or value.action == "resume" and {
       action = true,
       id = true,
@@ -202,7 +207,14 @@ function M.validate(value)
     end
     return
   end
-  if value.action == "followup" then
+  if value.action == "followup" or value.action == "withdraw" then
+    local id = value.acp_session_id
+    if not valid_coordinator_id(id) then
+      return "coordination requires a live ACP session id"
+    end
+    if value.action == "withdraw" then
+      return
+    end
     if not text(value.target, 128) or not text(value.if_revision, 128) or value.id == value.target then
       return "followup requires a distinct launch target and live revision"
     end
@@ -214,7 +226,7 @@ function M.validate(value)
         return err
       end
       local id = assignment.acp_session_id
-      if not text(id, 1024) or not id:find("%S") or id:find("[\r\n]") then
+      if not valid_coordinator_id(id) then
         return "coordination requires a live ACP session id"
       end
       if not text(assignment.issue, 128) or not assignment.issue:find("%S") or assignment.issue:find("[\r\n]") then
@@ -321,6 +333,8 @@ function M.discover(api, definitions, request)
     truncated = false,
     protection_blocker = M.PROTECTION_BLOCKER,
     assignment_review = ":LouiselmReviewAssignments",
+    followup_review = ":LouiselmReviewFollowup",
+    coordination_control = ":LouiselmCoordinate",
   }
   for name in pairs(definitions) do
     if not request.agent or name == request.agent then
@@ -715,7 +729,7 @@ local function observe(self, op, event)
     end
     op.admission_result = event.data.result
     if (op.launch or op.request.coordination) and event.data.result == "dispatched" then
-      update(op, { delivery = "sent" })
+      update(op, { delivery = op.launch and "unconfirmed" or "sent" })
     end
   end
   scheduled(self, op, function()
@@ -996,11 +1010,9 @@ end
 ---@param attach fun(session: louiselm.session.Session): integer?, string?, (fun())? Attach without changing focus; return a view-release callback.
 ---@param skill_catalog? string Existing configured injection catalog; never applied to native-policy children.
 ---@param resumed? fun(acp_session_id: string) Publish successful Session recovery.
----@param authority? louiselm.ui.CoordinationAuthority Independent owner evidence, absent on shared editor RPC.
 ---@return louiselm.ui.SessionControl controller Explicitly disposed by the command registration.
-function M.new(api, attach, skill_catalog, resumed, authority)
+function M.new(api, attach, skill_catalog, resumed)
   return setmetatable({
-    authority = authority,
     api = api,
     attach = attach,
     skill_catalog = skill_catalog,
@@ -1011,11 +1023,7 @@ function M.new(api, attach, skill_catalog, resumed, authority)
   }, Control)
 end
 
-local function operator(self, action, id, assignment)
-  return not self.disposed and self.authority and self.authority.operator(action, id, assignment) == true
-end
-
----Apply a separately authenticated operator decision to an original child.
+---Apply an explicit operator command to an original child. Never exposed as an RPC action.
 ---Appointment and transfer require an exact live coordinator, issue and scope.
 ---@param target string Launch key.
 ---@param action "appoint"|"transfer"|"revoke"|"handback"|"rescope"
@@ -1025,15 +1033,8 @@ end
 ---@return boolean? applied
 ---@return string? error_message Unverified, missing or conflicting assignment.
 function Control:coordinate(target, action, coordinator, issue, scope)
-  if
-    not operator(
-      self,
-      action,
-      target,
-      { subject = coordinator and coordinator.option_observer_id, issue = issue, scope = scope }
-    )
-  then
-    return nil, "operator verification required"
+  if self.disposed then
+    return nil, "Session controls are disposed"
   end
   local launch = self.operations[target]
   if not launch or launch.request.action ~= "start" then
@@ -1083,15 +1084,18 @@ function Control:coordinate(target, action, coordinator, issue, scope)
 end
 
 local function followup(self, request, op)
-  local proof, actor, err = Coordination.caller(self)
+  local proof, err = Coordination.declared(self, request.acp_session_id)
   if not proof then
     return nil, err or "unverified coordinator"
+  end
+  local function matches(appointment)
+    return appointment.subject == proof.session.option_observer_id and appointment.coordinator == proof.identity
   end
   if op then
     if not op.launch or not op.appointment then
       return nil, "not a follow-up"
     end
-    if op.appointment.subject ~= proof.session.option_observer_id then
+    if not matches(op.appointment) then
       return nil, "different coordinator"
     end
     if request.action == "withdraw" then
@@ -1121,7 +1125,7 @@ local function followup(self, request, op)
   if not a then
     return nil, "appointment required"
   end
-  if a.coordinator ~= actor or a.subject ~= proof.session.option_observer_id then
+  if not matches(a) then
     return nil, "different coordinator"
   end
   local live, child = live_child(self, launch)
@@ -1181,14 +1185,14 @@ end
 ---@field permissions {policy:string,advertised:table}
 ---@field decide fun(action:"approve_once"|"reject"): boolean?, string? Recheck the original proposal; no permission survives the decision.
 
----Read one exact proposal on the independent operator surface. A review is
+---Read one exact proposal in the owning editor. A review is
 ---a copy. The decision closure always acts on the original owned instruction.
 ---@param id string Proposal key.
 ---@return louiselm.ui.FollowupReview? review
----@return string? error_message Unverified operator or stale proposal.
+---@return string? error_message Retired owner or stale proposal.
 function Control:review(id)
-  if not operator(self, "review", id) then
-    return nil, "operator verification required"
+  if self.disposed then
+    return nil, "Session controls are disposed"
   end
   local op = self.operations[id]
   if not op or not op.launch or op.snapshot.phase ~= "pending" then
@@ -1215,9 +1219,6 @@ function Control:review(id)
     age_ms = math.floor((nvim.uv.hrtime() - op.created_ns) / 1000000),
     permissions = { policy = op.evidence.policy, advertised = values(op.evidence.options) },
     decide = function(action)
-      if not operator(self, action, id) then
-        return nil, "operator verification required"
-      end
       if op.snapshot.phase ~= "pending" then
         return nil, "proposal already decided"
       end
@@ -1378,7 +1379,7 @@ function Control:review_assignment(id)
     reviewed[index] = nvim.deepcopy(member.request)
   end
   return {
-    coordinator = proof.session.state.agent .. "/" .. proof.session.acp_session_id,
+    coordinator = proof.identity,
     requests = reviewed,
     decide = function(action)
       if self.disposed or op.snapshot.phase ~= "pending" then

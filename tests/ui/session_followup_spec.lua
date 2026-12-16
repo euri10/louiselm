@@ -11,7 +11,7 @@ local function await(predicate)
   assert(nvim.wait(6000, predicate, 5), "mock ACP did not settle")
 end
 
--- Synthetic independent authority, never installed in the configured editor.
+-- Real Session identities with synthetic ACP peers and deterministic races.
 local function fixture(unbound)
   local dir = nvim.fn.tempname()
   assert(nvim.fn.mkdir(dir, "p") == 1)
@@ -24,37 +24,17 @@ local function fixture(unbound)
     },
   }, nil, { usage_directory = dir .. "/usage" }))
   local chat = assert(Chat.new(api, { start_insert_on_switch = false }))
-  local f = { operator = true, valid = true }
-  local owner = Control.new(
-    api,
-    function(session)
-      assert(chat:attach(session, { background = true }))
-      if f.on_attach then
-        local err = f.on_attach(session)
-        if err then
-          return nil, err
-        end
+  local f = {}
+  local owner = Control.new(api, function(session)
+    assert(chat:attach(session, { background = true }))
+    if f.on_attach then
+      local err = f.on_attach(session)
+      if err then
+        return nil, err
       end
-      return chat:buffer(session.state.id)
-    end,
-    nil,
-    nil,
-    {
-      caller = function()
-        if f.caller then
-          return {
-            session = f.caller,
-            valid = function()
-              return f.valid
-            end,
-          }
-        end
-      end,
-      operator = function()
-        return f.operator
-      end,
-    }
-  )
+    end
+    return chat:buffer(session.state.id)
+  end)
   MiniTest.finally(function()
     if f.reset then
       f.reset()
@@ -113,6 +93,7 @@ local function fixture(unbound)
   f.view = chat.views[f.child.state.id]
   f.req = {
     action = "followup",
+    acp_session_id = f.parent.acp_session_id,
     id = "second",
     target = "launch",
     if_revision = f.inspect().live.coordination.revision,
@@ -181,6 +162,36 @@ T["declared IDs cannot cross owners or survive replacement and ambiguity"] = fun
   f.parent.acp_session_id, f.child.acp_session_id = child_id, id
   eq(proof.valid(), false)
   eq(f.owner:knows(request.id), false)
+end
+
+T["follow-up and withdrawal pin the same live coordinator across both requests"] = function()
+  local f, other = fixture(), fixture()
+  local id = f.req.acp_session_id
+  f.req.acp_session_id = other.parent.acp_session_id
+  refusal("coordinator belongs to a different Session owner", f.owner:request(f.req))
+  f.req.acp_session_id = id
+  local review = proposal(f)
+  local withdraw = { action = "withdraw", id = f.req.id, acp_session_id = id }
+  local saved = other.parent.acp_session_id
+  other.reset = function()
+    other.parent.acp_session_id = saved
+  end
+  other.parent.acp_session_id = id
+  for _, request in ipairs({ f.req, withdraw }) do
+    refusal("2 live Sessions have ACP session id " .. id .. "; ask which one is calling", f.owner:request(request))
+  end
+  other.reset()
+  local subject = f.parent.option_observer_id
+  f.reset = function()
+    f.parent.option_observer_id = subject
+  end
+  f.parent.option_observer_id = "replacement"
+  for _, request in ipairs({ f.req, withdraw }) do
+    refusal("different coordinator", f.owner:request(request))
+  end
+  refusal("verification lost", review.decide("approve_once"))
+  eq(f.inspect(f.req.id).delivery, "not_sent")
+  eq(f.count(), 1)
 end
 
 T["a rejected origin or assignment cannot fall back to an ordinary launch"] = function()
@@ -323,24 +334,14 @@ T["unbound launch needs explicit operator assignment, transfer, rescope and revo
   local f = fixture(true)
   f.req.if_revision = "unbound"
   refusal("appointment required", f.owner:request(f.req))
-  f.operator = false
-  refusal(
-    "operator verification required",
-    f.owner:coordinate("launch", "appoint", f.parent, "test-1", "Report checks")
-  )
-  f.operator = true
   assert(f.owner:coordinate("launch", "appoint", f.parent, "test-1", "Report checks"))
   f.req.if_revision = f.inspect().live.coordination.revision
-  f.caller = nil
-  refusal("unverified coordinator", f.owner:request(f.req))
-  f.caller = f.child
+  f.req.acp_session_id = nil
+  refusal("coordination requires a live ACP session id", f.owner:request(f.req))
+  f.req.acp_session_id = f.child.acp_session_id
   refusal("different coordinator", f.owner:request(f.req))
-  f.caller = f.parent
+  f.req.acp_session_id = f.parent.acp_session_id
   local review = proposal(f)
-  f.operator = false
-  refusal("operator verification required", f.owner:review(f.req.id))
-  refusal("operator verification required", review.decide("approve_once"))
-  f.operator = true
   refusal("explicit decision required", review.decide("yes"))
   local other = f.launch("other")
   refusal("separate scope decision required", f.owner:coordinate("launch", "transfer", other, "test-1", "Change files"))
@@ -349,7 +350,7 @@ T["unbound launch needs explicit operator assignment, transfer, rescope and revo
   eq(f.inspect("second").delivery, "not_sent")
   f.req.id = "third"
   refusal("different coordinator", f.owner:request(f.req))
-  f.caller = other
+  f.req.acp_session_id = other.acp_session_id
   refusal("stale revision", f.owner:request(f.req))
   assert(f.owner:coordinate("launch", "rescope", other, "test-2", "Review"))
   f.req.if_revision = f.inspect().live.coordination.revision
@@ -404,7 +405,10 @@ T["withdrawal and rejection retain exact receipts and no permission"] = function
   refusal("operation id already has a different request", f.owner:request(f.req))
   f.req.id = "replacement"
   refusal("proposal outstanding", f.owner:request(f.req))
-  eq(assert(f.owner:request({ action = "withdraw", id = "second" })).delivery, "withdrawn")
+  eq(
+    assert(f.owner:request({ action = "withdraw", id = "second", acp_session_id = f.parent.acp_session_id })).delivery,
+    "withdrawn"
+  )
   refusal("proposal already decided", review.decide("approve_once"))
   local replacement = proposal(f)
   eq(replacement.prompt, "changed")
@@ -547,7 +551,7 @@ local races = {
   {
     "verification lost",
     function(f)
-      f.valid = false
+      f.parent.option_observer_id = "lost"
     end,
   },
   {
@@ -672,11 +676,12 @@ T["dedicated review escapes payloads and binds a single verified approval"] = fu
   nvim.api.nvim_feedkeys("q", "mx!", false)
   eq(f.inspect("second").phase, "pending")
   show()
-  f.operator = false
+  local buffer = nvim.api.nvim_get_current_buf()
+  nvim.bo[buffer].modifiable = true
+  nvim.api.nvim_buf_set_lines(buffer, 0, 1, false, { "tampered" })
   nvim.api.nvim_feedkeys("A", "mx!", false)
-  eq(f.decision_error, "operator verification required")
+  eq(f.decision_error, "review contents changed")
   eq(f.count(), 1)
-  f.operator = true
   show()
   nvim.api.nvim_feedkeys("A", "mx!", false)
   await(function()

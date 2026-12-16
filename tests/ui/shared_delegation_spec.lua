@@ -13,7 +13,7 @@ local function pid(state)
   return assert(tonumber(state.acp_session_id:match("^(%d+)%-")))
 end
 
-local function fixture(share, authority)
+local function fixture(share, with_chat)
   local directory = nvim.fn.tempname()
   nvim.fn.mkdir(directory, "p")
   local api, err = Session.new({
@@ -25,7 +25,7 @@ local function fixture(share, authority)
     },
   }, nil, { usage_directory = directory .. "/usage" })
   assert(api, nvim.inspect(err))
-  local chat = authority and assert(require("louiselm.ui.chat").new(api))
+  local chat = with_chat and assert(require("louiselm.ui.chat").new(api))
   local permissions, chunks = {}, {}
   local control = Control.new(api, function(session)
     local id = session:inspect().id
@@ -41,7 +41,7 @@ local function fixture(share, authority)
       return chat:buffer(id)
     end
     return 100 + #api:list_sessions()
-  end, nil, nil, authority)
+  end)
   MiniTest.finally(function()
     control:dispose()
     if chat then
@@ -172,23 +172,8 @@ T["only opted-in delegated Sessions share a process and keep it until the last c
 end
 
 T["coordination follows individual Sessions under either process policy"] = function(share)
-  -- Synthetic assignment proof. Each peer reports its actual PID.
   local caller
-  local api, control, directory, permissions = fixture(share, {
-    caller = function()
-      if caller then
-        return {
-          session = caller,
-          valid = function()
-            return true
-          end,
-        }
-      end
-    end,
-    operator = function()
-      return true
-    end,
-  })
+  local api, control, directory, permissions = fixture(share, true)
   local function launch(id)
     return control:request({
       action = "start",
@@ -238,12 +223,33 @@ T["coordination follows individual Sessions under either process policy"] = func
   local sent, reason = control:request({
     action = "followup",
     id = "sibling",
+    acp_session_id = caller.acp_session_id,
     target = "one",
     if_revision = assignment.revision,
     prompt = "Read",
   })
   MiniTest.expect.equality(sent, nil)
   MiniTest.expect.equality(reason, "different coordinator")
+  local request = {
+    action = "followup",
+    id = "approved",
+    target = "one",
+    acp_session_id = ordinary.acp_session_id,
+    if_revision = assignment.revision,
+    prompt = "Read",
+  }
+  assert(control:request(request))
+  permissions[left.state.id] = nil
+  assert(assert(control:review("approved")).decide("approve_once"))
+  wait_for("second permission", function()
+    return permissions[left.state.id] ~= nil
+  end)
+  assert(permissions[left.state.id].respond({ outcome = { outcome = "selected", optionId = "allow" } }))
+  wait_for("follow-up delivered", function()
+    return assert(control:request({ action = "inspect", id = "approved" })).phase == "completed"
+  end)
+  MiniTest.expect.equality(left.state.current_turn, 2)
+  MiniTest.expect.equality(right.state.current_turn, 1)
   caller = ordinary
   local another = complete("third")
   MiniTest.expect.equality(pid(another:inspect()) == pool, share == true)

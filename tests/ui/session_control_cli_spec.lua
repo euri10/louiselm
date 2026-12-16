@@ -504,89 +504,6 @@ local function progress_server()
   return child, directory, inspect
 end
 
-T["real helper with synthetic owner proof addresses one exact follow-up through mock ACP"] = function()
-  -- Only this disposable module supplies the origin. No request field selects
-  -- it. The configured shared RPC refusal is exercised separately below.
-  local child, directory = server(
-    [[
-local M={}
-function M.setup(root,dir)
-  vim.opt.runtimepath:append(root)
-  local api=assert(require("louiselm.session").new({
-    mock={provider="test",command="python3",args={root.."/tests/fixtures/session_progress_agent.py"},
-      env={LOUISELM_SYNTHETIC_COUNTS=dir}},
-  },nil,{usage_directory=dir.."/usage"}))
-  local chat=assert(require("louiselm.ui.chat").new(api))
-  local parent
-  local owner=require("louiselm.ui.session_control").new(api,function(session)
-    assert(chat:attach(session,{background=true}))
-    return chat:buffer(session.state.id)
-  end,nil,nil,{
-    caller=function()
-      if parent then
-        return {session=parent,valid=function() return true end}
-      end
-    end,
-    operator=function() return true end,
-  })
-  function M.session_control(request) return owner:request(request) end
-  function M.initial() assert(assert(owner:review_assignment()).decide("approve_once")) end
-  function M.bind(id) parent=assert(api:get_session(id)) end
-  function M.approve()
-    local review=assert(owner:review("next"))
-    assert(review.prompt=="Report checks")
-    assert(review.decide("approve_once"))
-  end
-  function M.close()
-    owner:dispose()
-    chat:dispose()
-    assert(api:dispose())
-    local flushed
-    api:flush_recording(function(err) assert(not err) flushed=true end)
-    assert(vim.wait(6000,function() return flushed end))
-  end
-end
-return M
-]],
-    function(editor)
-      editor.lua("require('louiselm').close()")
-    end
-  )
-  child.lua("require('louiselm').setup(...)", { root, directory })
-  local function call(args, body)
-    local result = run(directory, args, body and nvim.json.encode(body))
-    assert(result.code == 0, result.stdout)
-    local rows = records(result)
-    return rows[#rows]
-  end
-  local function launch(id, parent)
-    call({ "start", "-" }, {
-      id = id,
-      cwd = directory,
-      agent = "mock",
-      prompt = "first",
-      coordination = parent and { acp_session_id = parent, issue = "demo-1", scope = "Report checks" },
-    })
-    if parent then
-      child.lua("require('louiselm').initial()")
-    end
-    return call({ "watch", id, "--timeout-ms", "5000" })
-  end
-  local parent = launch("parent")
-  child.lua("require('louiselm').bind(...)", { parent.session_id })
-  local first = launch("worker", parent.acp_session_id)
-  local proposal =
-    { id = "next", target = "worker", if_revision = first.live.coordination.revision, prompt = "Report checks" }
-  MiniTest.expect.equality(call({ "followup", "-" }, proposal).phase, "pending")
-  child.lua("require('louiselm').approve()")
-  local sent = call({ "watch", "next", "--timeout-ms", "5000" })
-  MiniTest.expect.equality(sent.delivery, "sent")
-  MiniTest.expect.equality(sent.acp_session_id, first.acp_session_id)
-  assert(sent.turn_id ~= first.turn_id)
-  MiniTest.expect.equality(call({ "followup", "-" }, proposal).turn_id, sent.turn_id)
-  MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. sent.acp_session_id), 2)
-end
-
 local function start_parent(directory, agent)
   local result =
     run(directory, { "start", "-" }, nvim.json.encode({ id = agent, agent = agent, cwd = directory, prompt = "first" }))
@@ -623,6 +540,203 @@ end
 
 local function decide(child, key)
   child.lua('vim.api.nvim_feedkeys(..., "mx", false)', { key })
+end
+
+T["configured follow-up requires the appointed Session and one quiet operator decision"] = function()
+  local child, directory, inspect = progress_server()
+  local eq = MiniTest.expect.equality
+  local parent = start_parent(directory, "codex")
+  local function call(args, body)
+    local result = records(run(directory, args, body and nvim.json.encode(body)))
+    return result[#result]
+  end
+  eq(
+    call({ "start", "-" }, {
+      id = "worker",
+      cwd = directory,
+      agent = "mock",
+      prompt = "first",
+      coordination = { acp_session_id = parent, issue = "demo-1", scope = "Report checks" },
+    }).phase,
+    "pending"
+  )
+  open_review(child)
+  decide(child, "A")
+  local first = call({ "watch", "worker", "--timeout-ms", "5000" })
+  eq(first.delivery, "sent")
+  local worker = first.acp_session_id
+  local request = {
+    id = "next",
+    target = "worker",
+    acp_session_id = parent,
+    if_revision = first.live.coordination.revision,
+    prompt = "Report checks",
+    context = { { name = "sample", text = "Exact context" } },
+  }
+  local function propose()
+    return call({ "followup", "-" }, request)
+  end
+  local function count()
+    return #nvim.fn.readfile(directory .. "/" .. worker)
+  end
+  request.acp_session_id = "absent"
+  eq(propose().error, "no live Session has ACP session id absent")
+  request.acp_session_id = worker
+  eq(propose().error, "different coordinator")
+  request.acp_session_id = parent
+  request.approved = true
+  eq(propose().error, "request has unknown field approved")
+  request.approved = nil
+  local discovered = call({ "discover" })
+  eq(discovered.followup_review, ":LouiselmReviewFollowup")
+  eq(discovered.coordination_control, ":LouiselmCoordinate")
+  local draft = inspect("codex").buffer
+  child.api.nvim_set_current_buf(draft)
+  child.api.nvim_buf_set_lines(draft, -2, -1, false, { "> yes" })
+  eq(propose().delivery, "pending")
+  eq(child.api.nvim_get_current_buf(), draft)
+  eq(call({ "withdraw", "next", worker }).error, "different coordinator")
+  eq(call({ "withdraw", "next", parent }).delivery, "withdrawn")
+  eq(propose().delivery, "withdrawn")
+  request.id = "decline"
+  eq(propose().delivery, "pending")
+  child.cmd("LouiselmReviewFollowup decline")
+  decide(child, "R")
+  eq(propose().delivery, "rejected")
+  request.id = "approve"
+  eq(propose().delivery, "pending")
+  eq(propose().delivery, "pending")
+  child.cmd("LouiselmReviewFollowup approve")
+  local body = table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  for _, part in ipairs({
+    parent,
+    worker,
+    first.turn_id,
+    "demo-1",
+    "Report checks",
+    "Exact context",
+    "permission policy",
+    "Request age",
+  }) do
+    assert(body:find(part, 1, true), body)
+  end
+  decide(child, "q")
+  eq(count(), 1)
+  eq(inspect("worker").live.coordination.proposal, "approve")
+  child.cmd("LouiselmReviewFollowup approve")
+  decide(child, "A")
+  local sent = call({ "watch", "approve", "--timeout-ms", "5000" })
+  eq(sent.delivery, "sent")
+  eq(sent.acp_session_id, worker)
+  assert(sent.turn_id ~= first.turn_id)
+  eq(propose().turn_id, sent.turn_id)
+  eq(inspect("worker").turn_id, first.turn_id)
+  eq(count(), 2)
+  eq(child.api.nvim_buf_get_lines(draft, -2, -1, false), { "> yes" })
+  local transcript = table.concat(child.api.nvim_buf_get_lines(first.buffer, 0, -1, false), "\n")
+  eq(select(2, transcript:gsub("Report checks", "")), 1)
+end
+
+T["configured revocation on either side of the write and lost replies never replay"] = function()
+  local child, directory, inspect = progress_server()
+  local eq = MiniTest.expect.equality
+  local parent = start_parent(directory, "codex")
+  local worker = start_parent(directory, "mock")
+  local function count()
+    return #nvim.fn.readfile(directory .. "/" .. worker)
+  end
+  local function approve(id, prompt)
+    child.cmd("LouiselmCoordinate mock appoint " .. parent .. " test Report checks")
+    local body = nvim.json.encode({
+      id = id,
+      target = "mock",
+      prompt = prompt,
+      acp_session_id = parent,
+      if_revision = inspect("mock").live.coordination.revision,
+    })
+    eq(records(run(directory, { "followup", "-" }, body))[1].delivery, "pending")
+    child.cmd("LouiselmReviewFollowup " .. id)
+    decide(child, "A")
+    return body
+  end
+  child.lua(
+    [[
+    local _,_,session=require("louiselm.session").identity(...)
+    local off
+    off=session:on(function(event)
+      if event.type=="state_changed" and event.data.status=="prompting" then
+        off()
+        vim.cmd("LouiselmCoordinate mock revoke")
+      end
+    end)
+  ]],
+    { worker }
+  )
+  approve("before", "never")
+  assert(nvim.wait(5000, function()
+    return inspect("before").phase == "failed"
+  end))
+  eq(inspect("before").error, "appointment changed")
+  eq(inspect("before").delivery, "not_sent")
+  eq(count(), 1)
+  approve("after", "quiet")
+  assert(nvim.wait(5000, function()
+    return inspect("after").admission == "dispatched" and count() == 2
+  end))
+  child.cmd("LouiselmCoordinate mock revoke")
+  eq(inspect("after").delivery, "unconfirmed")
+  eq(inspect("mock").live.coordination.blocker, "appointment required")
+  assert(nvim.fn.writefile({}, directory .. "/finish") == 0)
+  assert(nvim.wait(5000, function()
+    return inspect("after").phase == "completed"
+  end))
+  eq(inspect("after").delivery, "sent")
+  local body = approve("lost", "lose reply")
+  assert(nvim.wait(5000, function()
+    return inspect("lost").phase == "failed"
+  end))
+  eq(inspect("lost").delivery, "uncertain")
+  eq(records(run(directory, { "followup", "-" }, body))[1].delivery, "uncertain")
+  eq(count(), 3)
+  local NOT_RECEIVED = require("louiselm.ui.session_control").NOT_RECEIVED
+  local _, fresh = progress_server()
+  eq(records(run(fresh, { "inspect", "lost" }))[1].error, NOT_RECEIVED)
+  eq(records(run(fresh, { "followup", "-" }, body))[1].error, NOT_RECEIVED)
+  eq(count(), 3)
+end
+
+T["operator can appoint, transfer, rescope, hand back and revoke an existing worker"] = function()
+  local child, directory, inspect = progress_server()
+  local parent = start_parent(directory, "codex")
+  local other = start_parent(directory, "choices")
+  local worker = start_parent(directory, "mock")
+  local eq = MiniTest.expect.equality
+  local function status()
+    return inspect("mock").live.coordination
+  end
+  eq(status().blocker, "appointment required")
+  local reason = child.lua([[local _,err=require("louiselm").session_control({action="appoint",id="mock"}) return err]])
+  eq(reason, "action must be start, followup, withdraw, resume, inspect, cancel or discover")
+  child.cmd("LouiselmCoordinate mock appoint " .. parent .. " demo Read checks")
+  eq(status().coordinator, "codex/" .. parent)
+  child.cmd("LouiselmCoordinate mock transfer " .. other)
+  eq(status().coordinator, "choices/" .. other)
+  child.cmd("LouiselmCoordinate mock rescope narrowed Read only")
+  eq(status().issue, "narrowed")
+  child.lua(
+    [[local _,_,s=require("louiselm.session").identity(...)
+    assert(s:prompt("human"))]],
+    { worker }
+  )
+  assert(nvim.wait(5000, function()
+    return inspect("mock").live.state == "idle"
+  end))
+  eq(status().blocker, "handback required")
+  child.cmd("LouiselmCoordinate mock handback")
+  assert(status().revision)
+  child.cmd("LouiselmCoordinate mock revoke")
+  eq(status().blocker, "appointment required")
+  eq(#nvim.fn.readfile(directory .. "/" .. worker), 2)
 end
 
 T["a quiet configured review decides exactly one owned assignment"] = function()
@@ -787,7 +901,7 @@ T["one configured review binds the full batch and never replays any member"] = f
     local row = inspect(task.id)
     MiniTest.expect.equality(row.live.coordination.coordinator, "mock/" .. parent)
     MiniTest.expect.equality(row.live.coordination.issue, task.issue)
-    MiniTest.expect.equality(row.live.coordination.blocker, "follow-up approval unavailable")
+    assert(row.live.coordination.revision)
     MiniTest.expect.equality(row.live.current_turn, 1)
     MiniTest.expect.equality(#nvim.fn.readfile(directory .. "/" .. row.acp_session_id), 1)
     local transcript = table.concat(child.api.nvim_buf_get_lines(row.buffer, 0, -1, false), "\n")
@@ -905,7 +1019,7 @@ T["shared RPC refuses protection before reserving an operation or creating a Ses
   MiniTest.expect.equality(inspect(start.id).live.current_turn, 1)
 end
 
-T["shared RPC cannot propose, withdraw or impersonate an operator"] = function()
+T["missing and invented callers cannot propose, withdraw or impersonate an operator"] = function()
   local _, directory, inspect = progress_server()
   local start = run(
     directory,
@@ -919,12 +1033,15 @@ T["shared RPC cannot propose, withdraw or impersonate an operator"] = function()
   local live = inspect("unbound").live
   local request = { id = "next", target = "unbound", prompt = "never", if_revision = "forged" }
   local reply = run(directory, { "followup", "-" }, nvim.json.encode(request))
-  MiniTest.expect.equality(records(reply)[1].error, "unverified coordinator")
-  MiniTest.expect.equality(live.coordination.blocker, "unverified coordinator")
+  MiniTest.expect.equality(records(reply)[1].error, "coordination requires a live ACP session id")
+  MiniTest.expect.equality(live.coordination.blocker, "appointment required")
   request.caller = live.identity
   reply = run(directory, { "followup", "-" }, nvim.json.encode(request))
   MiniTest.expect.equality(records(reply)[1].error, "request has unknown field caller")
-  MiniTest.expect.equality(records(run(directory, { "withdraw", "next" }))[1].error, "unverified coordinator")
+  MiniTest.expect.equality(
+    records(run(directory, { "withdraw", "next" }))[1].error,
+    "coordination requires a live ACP session id"
+  )
   MiniTest.expect.equality(inspect("unbound").live.current_turn, 1)
 end
 
