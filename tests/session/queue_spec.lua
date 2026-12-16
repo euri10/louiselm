@@ -767,6 +767,75 @@ T["Session Disposal completes only after its saved waiting work is fenced"] = fu
   MiniTest.expect.equality(session:inspect().status, "disposed")
 end
 
+for _, outcome in ipairs({ "absent", "hardlinked", "unlinked again" }) do
+  T["Disposal rechecks an unlinked rollback journal once: " .. outcome] = function()
+    local _, session = fixture()
+    -- Other consumers can inspect the same database through the API store.
+    -- Only this queue's save should observe the simulated unlink.
+    local store = require("louiselm.session.queue_store").new(session.owner.queue_store.directory)
+    session.queue = assert(require("louiselm.session.queue").new(session, store))
+    session.queue:pause("review")
+    assert(admit(session, "waiting"))
+    local revision = session:queue_inspect().revision
+
+    -- Linux lstat can finish on the inode SQLite just unlinked. Return that
+    -- metadata asynchronously while the pathname reflects the next lookup.
+    local journal = store.path .. "-journal"
+    local fd = assert(nvim.uv.fs_open(journal, "wx", 384))
+    MiniTest.finally(function()
+      assert(nvim.uv.fs_close(fd))
+    end)
+    assert(nvim.uv.fs_unlink(journal))
+    assert(nvim.uv.fs_fstat(fd).nlink == 0)
+    if outcome == "hardlinked" then
+      assert(nvim.uv.fs_close(assert(nvim.uv.fs_open(journal, "wx", 384))))
+      assert(nvim.uv.fs_link(journal, journal .. ".link"))
+    end
+    local probes = 0
+    store.lstat_sidecar = function(path, callback)
+      if path == journal then
+        probes = probes + 1
+        if probes == 1 or (probes == 2 and outcome == "unlinked again") then
+          return nvim.uv.fs_fstat(fd, callback)
+        end
+      end
+      return nvim.uv.fs_lstat(path, callback)
+    end
+    local calls, disposed, failure = 0, nil, nil
+    assert(session:dispose(nil, function(ok, err)
+      assert(not nvim.in_fast_event())
+      calls, disposed, failure = calls + 1, ok, err
+    end))
+    MiniTest.expect.equality(calls, 0)
+    wait_for(function()
+      return calls > 0
+    end)
+    local accepted = outcome == "absent"
+    if accepted then
+      assert(disposed, failure)
+    else
+      MiniTest.expect.equality(
+        { disposed, failure },
+        { false, "queue storage requires an owned private directory and file" }
+      )
+      assert(session:abandon())
+    end
+    local query = nvim
+      .system({
+        "sqlite3",
+        "-readonly",
+        "-init",
+        "/dev/null",
+        store.path,
+        "SELECT revision,coalesce(json_extract(payload,'$.state.disposed'),0) FROM queues;",
+      }, { text = true })
+      :wait()
+    assert(query.code == 0, query.stderr)
+    MiniTest.expect.equality(query.stdout, accepted and (revision + 1) .. "|1\n" or revision .. "|0\n")
+    MiniTest.expect.equality({ probes, calls }, { 2, 1 })
+  end
+end
+
 T["a failed Disposal fence is reported and never claims the queue was disposed"] = function()
   local _, session = fixture()
   local permission

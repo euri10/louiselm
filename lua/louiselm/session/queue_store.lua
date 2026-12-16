@@ -5,6 +5,7 @@ local M = {}
 ---@class louiselm.session.QueueStore
 ---@field directory string
 ---@field path string
+---@field lstat_sidecar fun(path: string, callback: fun(err: string?, stat: table?)) Asynchronous non-following sidecar lookup.
 ---@field owner? { pid: integer, boot?: string, namespace?: string }
 ---@field identity_waiters? fun(owner: { pid: integer, boot?: string, namespace?: string })[]
 ---@field save fun(self: louiselm.session.QueueStore, id: string, expected: integer, snapshot: table, callback: fun(error_message?: string))
@@ -16,7 +17,7 @@ local M = {}
 ---@field record_phone_report fun(self: louiselm.session.QueueStore, id: string, revision: integer, report: table, callback: fun(error_message?: string))
 ---@field next_phone_recovery fun(self: louiselm.session.QueueStore, after: string, callback: fun(snapshot: table?, error_message?: string))
 
-local Store = {}
+local Store = { lstat_sidecar = nvim.uv.fs_lstat }
 Store.__index = Store
 
 -- Queues this editor process holds, by store path. A saved owner that is this
@@ -88,22 +89,27 @@ local function private_store(self, create, callback)
       callback(ok, journal)
     end)
   end
-  local function private_file(stat)
+  local function private_file(stat, links)
     return stat ~= nil
       and stat.type == "file"
       and stat.uid == nvim.uv.getuid()
-      and stat.nlink == 1
+      and stat.nlink == links
       and stat.mode % 512 == 384
   end
   local suffixes = { "-journal", "-wal", "-shm" }
-  local function sidecars(index)
+  local function sidecars(index, rechecked)
     if index > #suffixes then
       finish(true)
       return
     end
-    nvim.uv.fs_lstat(self.path .. suffixes[index], function(err, stat)
-      if (err == nil and private_file(stat)) or has_code(err, "ENOENT") then
-        if suffixes[index] == "-journal" then
+    local suffix = suffixes[index]
+    self.lstat_sidecar(self.path .. suffix, function(err, stat)
+      -- SQLite DELETE can unlink the journal during lstat. Check the name
+      -- once more, never authorize the zero-link inode or retry a write.
+      if suffix == "-journal" and not rechecked and err == nil and private_file(stat, 0) then
+        sidecars(index, true)
+      elseif (err == nil and private_file(stat, 1)) or has_code(err, "ENOENT") then
+        if suffix == "-journal" then
           journal = err == nil
         end
         sidecars(index + 1)
@@ -114,7 +120,7 @@ local function private_store(self, create, callback)
   end
   local function check_file()
     nvim.uv.fs_lstat(self.path, function(err, stat)
-      if err ~= nil or not private_file(stat) then
+      if err ~= nil or not private_file(stat, 1) then
         finish(false)
         return
       end
