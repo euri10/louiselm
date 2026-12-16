@@ -361,6 +361,8 @@ string|table
 - `queue_replace: fun(self: louiselm.session.Session, id: string, revision: integer, prompt: string|table, callback: fun(changed: boolean, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?`
 - `queue_resolve_active: fun(self: louiselm.session.Session, id: string, revision: integer, choice: "drop"|"resend", callback: fun(changed: boolean, error_message?: string)):boolean, string?`
 - `read_history: fun(self: louiselm.session.Session, request: louiselm.session.HistoryRequest, callback: fun(page?: louiselm.session.HistoryPage, error_code?: string)):fun()`
+- `read_turn: (louiselm.session.ReadTurn)?`
+- `reader_policy: (louiselm.session.ReaderPolicy)?`
 - `ready_callback: fun(session?: louiselm.session.Session, error?: string)?` -- Session startup callback.
 - `ready_callback_called: boolean` -- Whether startup callback ran.
 - `recording_turn: { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response: boolean? }?` -- Active recording identity.

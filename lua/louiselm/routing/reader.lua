@@ -397,9 +397,10 @@ end
 ---@param api louiselm.session.Registry
 ---@param job unknown louiselm.routing.ReaderJob
 ---@param callback fun(result?: louiselm.routing.ReaderResult, error?: louiselm.routing.ReaderError)
+---@param automatic? boolean Enforce comparison economics for adapter redirection.
 ---@return louiselm.routing.Reader? reader
 ---@return louiselm.routing.ReaderError? error
-function M.start(api, job, callback)
+function M.start(api, job, callback, automatic)
   local owned, prompt, err = validate(job)
   if api.disposed or type(callback) ~= "function" or owned == nil then
     return nil, { code = "invalid_job", message = err or "reader requires a live owner and completion callback" }
@@ -441,6 +442,13 @@ function M.start(api, job, callback)
       if approval == nil then
         finish(self, "unqualified", "reader route and workload lack an approved comparison")
         return
+      end
+      if automatic then
+        local decision = require("louiselm.routing.routing").select(owned.scope, approval)
+        if decision.reason ~= "qualified" then
+          finish(self, decision.fallback_reason or "unqualified", "reader economics do not authorize this job")
+          return
+        end
       end
       self.revision, self.report_id = approval.revision, approval.report_id
       local route = owned.scope.candidate

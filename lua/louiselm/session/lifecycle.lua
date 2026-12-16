@@ -11,6 +11,7 @@ local Validation = require("louiselm.session.validation")
 local Compaction = require("louiselm.session.compaction")
 local Provider = require("louiselm.agent.provider")
 local Routing = require("louiselm.routing.routing")
+local BulkRead = require("louiselm.session.bulk_read")
 local SelectedContent = require("louiselm.session.selected_content")
 local ResumePermissions = require("louiselm.session.resume_permissions")
 local Queue = require("louiselm.session.queue")
@@ -108,6 +109,8 @@ local nvim = vim
 ---@field history_incomplete? boolean Whether its display projection omitted information.
 
 ---@class louiselm.session.Session
+---@field reader_policy? louiselm.session.ReaderPolicy
+---@field read_turn? louiselm.session.ReadTurn
 ---@field state louiselm.session.State Internal mutable state.
 ---@field emitter louiselm.session.EventEmitter Event subscribers.
 ---@field transcript louiselm.session.Transcript Conversation owned for this Session's lifetime.
@@ -385,6 +388,9 @@ local function set_status(self, status)
   end
   local previous_status = self.state.status
   self.state.status = status
+  if status == "disposed" or status == "disposing" or status == "error" or status == "cancelling" then
+    BulkRead.stop(self)
+  end
   emit(self, "state_changed", { status = status, previous_status = previous_status, activity = self.state.activity })
 end
 
@@ -550,6 +556,7 @@ local function complete_turn(self, result, turn_error)
   if self.state.status == "disposed" or self.state.status == "disposing" or self.state.status == "error" then
     return
   end
+  BulkRead.stop(self)
   local completing = self.turn_done_turn ~= self.state.current_turn
   self.turn_done_turn = self.state.current_turn
   local interaction_error = cancel_interactions(self)
@@ -1065,6 +1072,15 @@ end
 ---@param request louiselm.acp.JsonRpcRequest
 ---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
 local function handle_request(self, request, respond)
+  if request.method == "_louiselm/bulkRead" then
+    BulkRead.request(self, request.params, function(result)
+      local sent, err = respond(result)
+      if not sent then
+        fail(self, err or "could not answer bulk read")
+      end
+    end)
+    return
+  end
   if request.method ~= "session/request_permission" then
     local data, parse_error = Interactions.parse(request, self.acp_session_id)
     if data == nil then
@@ -2469,7 +2485,7 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         end
       end
       local request_id, request_error = client:prompt(
-        { sessionId = self.acp_session_id, prompt = prompt },
+        { sessionId = self.acp_session_id, prompt = prompt, _meta = BulkRead.begin(self) },
         function(result, rpc_error)
           handle_prompt_result(self, result, rpc_error)
         end

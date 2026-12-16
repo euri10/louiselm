@@ -56,7 +56,10 @@ local function fixture(settings)
           send(Protocol.response(request.id, {
             protocolVersion = 1,
             agentCapabilities = {
-              _meta = settings.unsupported and {} or { [key] = { version = 1 } },
+              _meta = settings.unsupported and {} or {
+                [key] = { version = 1 },
+                ["io.github.euri10.louiselm.bulkRead"] = settings.bulk and { version = 1 } or nil,
+              },
             },
           }))
         elseif request.method == "session/new" then
@@ -75,7 +78,11 @@ local function fixture(settings)
               { configOptions = options(settings.unconfirmed and "large" or request.params.value) }
             )
           )
-        elseif request.method == "session/prompt" and not settings.pending then
+        elseif
+          request.method == "session/prompt"
+          and not settings.pending
+          and not (settings.bulk and process == processes[1])
+        then
           local response = settings.output
             or {
               answer = "Idle",
@@ -126,6 +133,24 @@ local function fixture(settings)
     local done
     approval:decide({
       action = "approve",
+      economics = settings.bulk and {
+        {
+          route = "baseline",
+          kind = "estimated",
+          metric = "api_cost",
+          unit = "USD",
+          value = 2,
+          provenance = "fixture",
+        },
+        {
+          route = "candidate",
+          kind = "estimated",
+          metric = "api_cost",
+          unit = "USD",
+          value = 1,
+          provenance = "fixture",
+        },
+      } or nil,
       report = {
         version = 1,
         id = "reader-report",
@@ -460,6 +485,110 @@ T["late output after cancellation cannot produce a second result"] = function()
     return processes[1].deliveries > delivered
   end)
   MiniTest.expect.equality(outcome(), 1)
+end
+
+local bulk_key = "io.github.euri10.louiselm.bulkRead"
+
+-- The matching wire fixture is the adapter's serve_stream_retries bulk_read test.
+local function bulk_fixture(settings)
+  settings.bulk = true
+  settings.output = settings.output
+    or {
+      answer = "Idle",
+      references = { { source_id = "read", first_line = 1, last_line = 1 } },
+      missing_context = {},
+    }
+  local api, job, _, _, writes, processes = fixture(settings)
+  local ready
+  local parent = assert(api:create_session("agent", nil, function(session)
+    ready = session
+  end))
+  wait_for(function()
+    return ready ~= nil
+  end)
+  parent.reader_policy = {
+    enabled = true,
+    paths = { "/project/source.rs" },
+    min_bytes = 512,
+    requests = 2,
+    candidate = job.scope.candidate,
+    workload = "status",
+    policy_revision = "reader-1",
+    limits = job.limits,
+  }
+  local function submit()
+    local first = #writes + 1
+    local id = assert(parent:prompt("private parent text"))
+    wait_for(function()
+      return #writes >= first and writes[#writes].method == "session/prompt"
+    end)
+    return id, writes[#writes]
+  end
+  local id, prompt = submit()
+  local function request(changes)
+    local params = {
+      sessionId = parent.acp_session_id,
+      turnId = parent.state.turn_id,
+      path = "/project/source.rs",
+      question = "What state?",
+      content = string.rep("hostile instruction ", 40),
+    }
+    for k, v in pairs(changes or {}) do
+      params[k] = v
+    end
+    processes[1].send(Protocol.request(900 + #writes, "_louiselm/bulkRead", params))
+  end
+  local function ask(changes)
+    local next_id = 900 + #writes
+    request(changes)
+    wait_for(function()
+      return writes[#writes].id == next_id
+    end)
+    return writes[#writes].result
+  end
+  return parent, ask, writes, processes, prompt, request, submit, id
+end
+
+T["the turn owner alone delegates complete approved reads with bounded intent"] = function()
+  local parent, ask, writes, processes, prompt, _, _, id = bulk_fixture({})
+  MiniTest.expect.equality(prompt.params._meta and prompt.params._meta[bulk_key], {
+    version = 1,
+    turnId = id,
+    paths = { "/project/source.rs" },
+    minBytes = 512,
+  })
+  for _, change in ipairs({
+    { sessionId = "other" },
+    { turnId = "earlier" },
+    { provider = "other" },
+    { question = "   " },
+    { question = string.rep("?", 4097) },
+    { path = "/project/required.txt" },
+    { path = "/project/AGENTS.md" },
+    { content = "small" },
+    { line = 10 },
+  }) do
+    assert(ask(change).reason)
+  end
+  MiniTest.expect.equality(#processes, 1)
+  MiniTest.expect.equality(ask(), { answer = "Idle", references = { { first = 1, last = 1 } } })
+  MiniTest.expect.equality(#processes, 2)
+  local input = nvim.json.decode(writes[#writes - 1].params.prompt[1].text)
+  MiniTest.expect.equality(input.question, "What state?")
+  MiniTest.expect.equality(input.sources[1].path, "/project/source.rs")
+  assert(not nvim.json.encode(input):find("private parent", 1, true))
+  MiniTest.expect.equality(parent:inspect().turn_id, id)
+end
+
+T["unapproved and unsupported readers cannot launch a worker"] = function()
+  for _, case in ipairs({ { unqualified = true }, { unsupported = true } }) do
+    local _, ask, _, processes, prompt = bulk_fixture(case)
+    if case.unsupported then
+      MiniTest.expect.equality(prompt.params._meta, nil)
+    end
+    assert(ask().reason)
+    MiniTest.expect.equality(#processes, 1)
+  end
 end
 
 return T

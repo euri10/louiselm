@@ -87,10 +87,28 @@ remains unknown, and cancellation is not evidence of zero billing.
 Caller/API disposal releases the owned timer and worker, settling once. Late
 callbacks cannot revive it; cleanup failure prevents success and remains
 visible on repeated reader disposal. Main Model, pin, history and permissions
-are untouched. There is no automatic interception, UI or retry.
+are untouched. The explicit API never retries.
 
 `tests/routing/reader_spec.lua` exercises the actual headless consumer with
 asynchronous ACP doubles; the adapter's `selected_content` tests exercise actual
 turn and registry boundaries with a fake Provider. Full suites, static analysis
 and generated docs checks remain required. These offline gates neither certify
 paid Model quality nor authorize a live paid call or Provider disclosure.
+
+## Adapter interception
+
+Only the maintained ACP v1 adapter's advertised
+`io.github.euri10.louiselm.bulkRead` version 1 contract can intercept a
+local `read_file` before Model consumption. The parent admission owns the
+extension request and checks the exact Session and turn IDs, selected path
+and question. The route and comparison scope come from the editor. A fresh
+comparison must match the effective main tuple and worker tuple and pass
+the automatic economics checks. Only the complete normalized read and
+bounded question go to the helper. The adapter receives numbered references
+and inserts its own resolved path. The question and response remain part of
+ordinary main tool history.
+
+Explicit ranges, required instructions and their references, reads with no
+question, editor filesystem reads, shell, MCP and unadvertised runtimes stay
+direct. ACP notifications alone provide no interception. Contained, Run-owned,
+shared-process and helper Sessions cannot acquire this bridge.
