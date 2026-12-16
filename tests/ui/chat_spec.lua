@@ -8944,7 +8944,7 @@ T["chat"]["picker distinguishes total turns metric coverage and query failures"]
     "Medium (observed: 4 turns · "
       .. displayed
       .. " tokens/turn · token data for 2 · 2 EUR/turn · cost data for 1 · 1.23456789e-05 USD/turn · cost data for 2)",
-    "High (observed: 1 turns · No total-token data)",
+    "High (observed: 1 turn · No total-token data)",
   })
   MiniTest.expect.equality(summary, original_summary)
   labels = {}

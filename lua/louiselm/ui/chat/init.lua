@@ -941,7 +941,7 @@ local function usage_details(summary)
   if summary == nil or summary.turns == 0 then
     return " (No matching history)"
   end
-  local details = { summary.turns .. " turns" }
+  local details = { summary.turns .. (summary.turns == 1 and " turn" or " turns") }
   local tokens = summary.tokens.total_tokens
   if tokens ~= nil then
     details[#details + 1] = string.format("%.0f", tokens.average) .. " tokens/turn · token data for " .. tokens.samples
