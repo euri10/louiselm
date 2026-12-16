@@ -99,6 +99,10 @@ impl CacheBase {
         })
     }
 
+    pub(crate) fn file_sizes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.files.iter().map(|file| file.entry.size)
+    }
+
     /// Exact paths, executable bits, sizes and content hashes of captured bytes.
     #[must_use]
     pub fn digest(&self) -> &Digest {

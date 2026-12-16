@@ -41,14 +41,14 @@ pub(super) enum Export {
 }
 
 impl BrokerService {
-    pub(super) fn rehearsal_tracker_digest(
+    pub(super) fn rehearsal_tracker(
         &self,
         export: Export,
         check: &mut Check,
-    ) -> Result<crate::Digest, BrokerError> {
+    ) -> Result<(crate::Digest, Files), BrokerError> {
         *check = Check::TrackerExport;
         let tracker = self.tracker.as_ref().ok_or(BrokerError::InvalidGrant)?;
-        rehearsal_digest(tracker, export, check)
+        rehearsal_export(tracker, export, check)
     }
 
     pub(super) fn enable_beads_replicas(
@@ -216,11 +216,11 @@ fn write_private(root: &Path, files: &Files) -> Result<(), crate::workspace::Wor
     Ok(())
 }
 
-fn rehearsal_digest(
+fn rehearsal_export(
     tracker: &TrackerConfig,
     export: Export,
     check: &mut Check,
-) -> Result<crate::Digest, BrokerError> {
+) -> Result<(crate::Digest, Files), BrokerError> {
     let files = export_checked(tracker, "rehearsal/controller", export, check)?;
     let mut bytes = tracker.project_digest().into_bytes();
     bytes.extend_from_slice(tracker.program_digest.to_string().as_bytes());
@@ -235,7 +235,7 @@ fn rehearsal_digest(
             bytes.extend_from_slice(crate::Digest::of(value).to_string().as_bytes());
         }
     }
-    Ok(crate::Digest::of(&bytes))
+    Ok((crate::Digest::of(&bytes), files))
 }
 
 fn export(tracker: &TrackerConfig, actor: &str) -> Result<Files, BrokerError> {

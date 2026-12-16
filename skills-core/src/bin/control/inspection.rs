@@ -31,6 +31,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn staging_error(error: BrokerError) -> InspectError {
+    match error {
+        BrokerError::InvalidGrant => InspectError::InvalidRequest,
+        BrokerError::Storage(io)
+        | BrokerError::Workspace(louiselm_skills::workspace::WorkspaceError::Io(io))
+            if io.kind() == io::ErrorKind::StorageFull =>
+        {
+            InspectError::StagingEnospc
+        }
+        _ => InspectError::StatusUnavailable,
+    }
+}
+
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE_SLICE: Duration = Duration::from_millis(50);
 
@@ -312,7 +325,7 @@ impl Queries {
                     .map(|digest| Response::Staged {
                         input_digest: digest.to_string(),
                     })
-                    .map_err(|_| InspectError::StatusUnavailable)
+                    .map_err(staging_error)
             }
             Request::Status { session_id } => {
                 operator::validate_subject(session_id)?;
@@ -413,12 +426,9 @@ impl Queries {
                     if let Err(error) = endpoint.serve_once(
                         |request, deadline| owner.lifecycle(&broker, request, deadline),
                         |request| {
-                            broker.stage_operator_launch_inputs(request).map_err(
-                                |error| match error {
-                                    BrokerError::InvalidGrant => InspectError::InvalidRequest,
-                                    _ => InspectError::StatusUnavailable,
-                                },
-                            )
+                            broker
+                                .stage_operator_launch_inputs(request)
+                                .map_err(staging_error)
                         },
                         |request, deadline| owner.verification(&broker, request, deadline),
                         |request| {
@@ -427,7 +437,16 @@ impl Queries {
                             };
                             let result = match request {
                                 AuthorizationRequest::Rehearsal { request } => {
-                                    broker.rehearsal(request)
+                                    match broker.rehearsal(request) {
+                                        Err(error @ BrokerError::InputSpace { .. }) => {
+                                            eprintln!("{error}");
+                                            Ok(AuthorizationResponse::RehearsalRefused {
+                                                check: louiselm_skills::broker::rehearsal::Check::InputSpace,
+                                                code: louiselm_skills::broker::rehearsal::Code::Enospc,
+                                            })
+                                        }
+                                        result => result,
+                                    }
                                 }
                                 AuthorizationRequest::ProviderStatus {
                                     run_id,
@@ -875,6 +894,22 @@ fn report_transition(succeeded: bool, failing: &mut bool, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_preserves_only_the_known_space_refusal() {
+        let write = BrokerError::Workspace(louiselm_skills::workspace::WorkspaceError::Io(
+            rustix::io::Errno::NOSPC.into(),
+        ));
+        assert_eq!(staging_error(write), InspectError::StagingEnospc);
+        assert_eq!(
+            staging_error(BrokerError::Storage(rustix::io::Errno::NOSPC.into())),
+            InspectError::StagingEnospc
+        );
+        assert_eq!(
+            staging_error(BrokerError::Storage(io::ErrorKind::PermissionDenied.into())),
+            InspectError::StatusUnavailable
+        );
+    }
 
     #[test]
     #[allow(

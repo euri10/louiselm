@@ -55,7 +55,15 @@ authority pre_cutover install.json
 # Bind the exclusive cutover to the reviewed fresh install. No active Sessions.
 sudo -n "$skills" launcher qa-policy --reviewed-policy "sha256:$(digest "$config")" \
   --to enforced --exclusive-no-contained-sessions --robot-json >policy.json
+# Keep private, boot-scoped copies off the guest's shared 392 MiB /run.
+# Three full site-cache workspaces plus three verifier baselines need ~650 MiB.
+[[ ! -e /run/louiselm && ! -L /run/louiselm ]] || die 'unexpected broker runtime directory'
+printf '\ntmpfs /run/louiselm tmpfs nodev,nosuid,noexec,mode=0700,uid=1500,gid=1500,size=1G 0 0\n' |
+  sudo -n tee -a /etc/fstab >/dev/null
 sudo -n systemctl daemon-reload
+sudo -n systemctl start run-louiselm.mount
+[[ $(stat -c '%u:%g:%a' /run/louiselm) == 1500:1500:700 &&
+   $(findmnt -bn -M /run/louiselm -o SIZE) == 1073741824 ]] || die 'broker input tmpfs unavailable'
 sudo -n systemctl enable --now louiselm-broker.socket louiselm-broker.service
 sudo -n "$launcher" certify >certificate.json
 cert=$(digest certificate.json)

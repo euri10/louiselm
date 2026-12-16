@@ -286,6 +286,10 @@ function M.new(selection, options)
             return
           end
           if type(result) ~= "table" or result.code ~= 0 then
+            local rehearsal = require("louiselm.workflow.rehearsal")
+            if argv[2] == "launch-inputs" and rehearsal.staging_full(result) then
+              return finish(nil, rehearsal.space_error)
+            end
             finish(nil, "operator preparation refused or outcome uncertain; inspect before any new Run")
           else
             callback(result.stdout)

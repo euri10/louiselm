@@ -42,7 +42,8 @@ assert(
 )
 assert(nvim.uv.fs_lstat(check_copies[1]) == nil, "readiness selection copy leaked after completion")
 assert(#require("louiselm.session").exit_verdict() == 0, "paid entrypoint started a Session")
-if startup_only then
+local site = nvim.env.LOUISELM_TEST_SITE_PLAN == "1"
+if startup_only or site then
   local argv =
     { "louiselm-control", "run", "rehearse", "--selection", private_selection, "--plugin", nvim.fn.getcwd(), "--json" }
   local result = nvim.system(argv, { text = true }):wait(240000)
@@ -165,8 +166,16 @@ controller = assert(require("louiselm.workflow.operator").new(selection, {
     end)
   end,
 }))
+local site_passes = 0
 local on_worker = controller.options.on_worker
 controller.options.on_worker = function(result, continue)
+  if site then
+    local steps = nvim.tbl_get(result.verification or {}, "detail", "execution", "steps") or {}
+    progress("verification-steps-" .. #steps .. "-passed-" .. tostring(result.verification_passed))
+    if #steps == 10 and result.verification_passed then
+      site_passes = site_passes + 1
+    end
+  end
   progress("worker-result")
   on_worker(result, continue)
 end
@@ -175,9 +184,13 @@ assert(controller:start(function(ok, err, result)
   failure, summary, completed = not ok and err or nil, result, true
 end))
 assert(
-  nvim.wait(stock and 270000 or nvim.env.LOUISELM_TEST_SOURCE_SIZED == "1" and 180000 or 90000, function()
-    return completed
-  end, 10),
+  nvim.wait(
+    site and 1790000 or stock and 270000 or nvim.env.LOUISELM_TEST_SOURCE_SIZED == "1" and 180000 or 90000,
+    function()
+      return completed
+    end,
+    10
+  ),
   "operator Run timed out"
 )
 assert(controller:dispose())
@@ -191,6 +204,7 @@ if startup_only then
   return
 end
 assert(not failure, failure)
+assert(not site or site_passes == 3, "expected three passing ten-command verifications")
 assert(summary and #summary.accepted == 3 and #summary.failed == 0)
 assert(approvals == 3 and #heads == 4, "expected three approvals and commits: " .. summary.text)
 assert(summary.branch == "run/" .. selection.envelope.run_id)

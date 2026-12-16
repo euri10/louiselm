@@ -112,6 +112,34 @@ impl LoadedInputs {
         })
     }
 
+    /// Estimated additional blocks at today's HEAD. The first launch tree
+    /// already exists. Every verifier needs a separate private baseline.
+    pub(crate) fn remaining_blocks(
+        &self,
+        heads: u32,
+        plan_bytes: u64,
+        block: u64,
+    ) -> Result<u128, WorkspaceError> {
+        let blocks = |bytes: u64| u128::from(bytes.div_ceil(block));
+        let snapshot = self
+            .record
+            .files
+            .iter()
+            .map(|file| blocks(file.size))
+            .sum::<u128>()
+            + blocks(serde_json::to_vec(&self.record)?.len() as u64);
+        let launch = snapshot
+            + self.cache.file_sizes().map(blocks).sum::<u128>()
+            + blocks(self.manifest.canonical_bytes().len() as u64)
+            + self
+                .operator_profile
+                .as_ref()
+                .map_or(0, |bytes| blocks(bytes.len() as u64));
+        // inputs.json holds two fixed length digests in one tmpfs page.
+        let verification = snapshot + blocks(plan_bytes) + 1;
+        Ok(launch * u128::from(heads.saturating_sub(1)) + verification * u128::from(heads))
+    }
+
     pub(crate) fn preview(&self) -> Result<InputPreview, WorkspaceError> {
         Ok(InputPreview {
             schema: "louiselm.workspace.launch-input-preview/1",

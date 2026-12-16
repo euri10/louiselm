@@ -353,6 +353,22 @@ T["brokered worker requires valid current installed policy without changing it"]
   assert(f.controller:dispose())
 end
 
+T["launch input ENOSPC stops before granting a worker"] = function()
+  local f = fixture()
+  f.controller = assert(require("louiselm.workflow.operator").new(f.selection, f.options))
+  f:prepare("b-1", HEAD)
+  f:stage(HEAD)
+  table.remove(f.callbacks, 1)({
+    code = 7,
+    stderr = '{"schema":"louiselm.operator-error/1","error":"staging_enospc","next_action":"check_input_space"}',
+  })
+  assert(nvim.wait(1000, function()
+    return f.done
+  end))
+  assert(f.controller:dispose())
+  assert(not f.prepared and f.error:find("ENOSPC", 1, true), f.error)
+end
+
 T["prepares exact HEAD and fresh scoped worker/verifier grants"] = function()
   local f = fixture()
   f.controller = assert(require("louiselm.workflow.operator").new(f.selection, f.options))

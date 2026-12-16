@@ -121,6 +121,29 @@ fn manifest_fixture(
 }
 
 #[test]
+fn rehearsal_counts_every_new_private_tree_after_the_first_launch_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (_, agent, runtime) = registry_fixture(root);
+    let mut manifest = manifest_fixture(root, agent, &runtime);
+    let cache = root.join("cache");
+    fs::write(cache.join("first"), [0; 4097]).unwrap();
+    fs::write(cache.join("second"), [1]).unwrap();
+    manifest.cache_base_digest = CacheBase::capture(&cache).unwrap().digest().to_string();
+    let output = root.join("staged");
+    launch_inputs::stage(&manifest, &root.join("snapshot"), &cache, None, &output).unwrap();
+    let inputs = launch_inputs::load(&output, &manifest.digest()).unwrap();
+
+    // Each new launch uses three cache pages plus manifest and snapshot.json.
+    // Each verification needs snapshot.json, inputs.json and two plan pages.
+    assert_eq!(inputs.remaining_blocks(1, 4097, 4096).unwrap(), 4);
+    assert_eq!(
+        inputs.remaining_blocks(3, 4097, 4096).unwrap(),
+        2 * 5 + 3 * 4
+    );
+}
+
+#[test]
 fn launch_loader_uses_canonical_runtime_and_rejects_foreign_bindings() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

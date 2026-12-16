@@ -215,6 +215,7 @@ esac]]
     })
     assert(not nvim.uv.fs_stat(dir .. "/unexpected"))
   end
+  attempt('{"kind":"rehearsal_refused","check":"input_space","code":"enospc"}', 6, "input_space", "enospc")
   attempt('{"kind":"rehearsal_refused","check":"tracker_import","code":"refused"}', 6, "tracker_import", "refused")
   attempt('{"kind":"rehearsal_refused","check":"tracker_export","code":"timeout"}', 6, "tracker_export", "timeout")
   attempt('{"kind":"rehearsal_refused","check":"plan","code":"permission_denied"}', 6, "plan", "permission_denied")

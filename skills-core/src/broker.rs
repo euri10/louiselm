@@ -135,6 +135,18 @@ pub enum BrokerError {
     /// Retained trusted evidence could not form a consistent posture.
     #[error("broker posture evidence is invalid")]
     Posture(#[from] crate::posture::PostureError),
+    /// Current free space cannot hold the remaining private Run inputs.
+    #[error(
+        "Control broker staging ENOSPC (errno 28) required_blocks={required} available_blocks={available} block_bytes={block_bytes}"
+    )]
+    InputSpace {
+        /// Additional filesystem blocks at the current HEAD.
+        required: u64,
+        /// Free blocks available to the broker.
+        available: u64,
+        /// Filesystem allocation unit.
+        block_bytes: u64,
+    },
     /// Approved verification inputs could not be validated or durably copied.
     #[error("verification workspace is unavailable")]
     Workspace(#[from] crate::workspace::WorkspaceError),

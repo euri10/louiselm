@@ -602,6 +602,35 @@ T["failed result publication preserves producer and stops before review"] = func
   MiniTest.expect.equality(f.ok, false)
 end
 
+T["verification staging reports only canonical ENOSPC before dispatch"] = function()
+  for _, suffix in ipairs({ "", "private" }) do
+    local f = fixture()
+    f.hold_prepare = true
+    f.options.envelope.expires_at_ms = 0
+    f.options.draft = {
+      schema = "louiselm.broker.run-draft/1",
+      envelope = nvim.deepcopy(f.options.envelope),
+      execution = { kind = "duration", duration_ms = 1800000 },
+    }
+    f.options.system = function(argv, _, done)
+      MiniTest.expect.equality(argv[2], "verification")
+      later(done, { code = 7, stderr = diagnostic("staging_enospc", "check_input_space") .. suffix })
+      return { kill = function() end }
+    end
+    f:start()
+    f.prepare_done()
+    wait(function()
+      return f.finished == 1
+    end)
+    MiniTest.expect.equality(f.workers, {})
+    if suffix == "" then
+      assert(f.error:find("ENOSPC", 1, true) and f.error:find("verification", 1, true), f.error)
+    else
+      MiniTest.expect.equality(f.error, "Control broker staged unavailable")
+    end
+  end
+end
+
 T["draft dispatch waits for current inputs and activates one fixed deadline"] = function()
   local f = fixture()
   f.hold_prepare = true

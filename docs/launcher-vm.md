@@ -225,6 +225,20 @@ UID 2000000 and GID 3000000. Only an empty first installation moves from
 `pre_cutover` to `enforced` using the installed policy command and its exclusive
 idle-pool check. No policy waiver or change to Agent approval choices is implied.
 
+The fresh installer mounts a separate 1 GiB tmpfs at `/run/louiselm` on
+each boot. It keeps mode 0700, broker ownership and the guest's
+`nodev,nosuid,noexec` restrictions. This is a ceiling. It reserves no memory
+and leaves the shared `/run` limit unchanged. Existing guests are unchanged.
+
+Before reviewing a new Run, measure `df -B1 /run/louiselm /var/lib/louiselm`
+and check available memory on the intended guest. Allow for every retained
+Session, including rehearsal and verifier scratch data, on the second volume.
+The December three-worker site gate used 7,215,964,160 bytes of retained
+state on a private test filesystem (louiselm-dcpqi). Allow headroom for
+growth and existing data. The broker's estimate covers only staging. A 1 GiB ceiling
+can accommodate three heads of the December site workload. Larger selections
+or other retained inputs on that boot can still exceed it.
+
 ### Build, inspect and retire
 
 Wait until the default unit and port 22554 are free. Use a new absolute path

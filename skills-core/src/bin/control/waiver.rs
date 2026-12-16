@@ -91,8 +91,8 @@ fn execute(
         operator::InspectError::AuthenticationRefused => WaiverError::WrongOperator,
         operator::InspectError::InvalidRequest => WaiverError::InvalidRequest,
         operator::InspectError::UnknownSession => WaiverError::Unknown,
-        operator::InspectError::BrokerUnavailable | operator::InspectError::StatusUnavailable => {
-            WaiverError::Unavailable
-        }
+        operator::InspectError::BrokerUnavailable
+        | operator::InspectError::StatusUnavailable
+        | operator::InspectError::StagingEnospc => WaiverError::Unavailable,
     })?
 }

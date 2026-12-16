@@ -61,8 +61,8 @@ fn execute(arguments: Result<&clap::ArgMatches, ()>) -> Result<ExtensionOutcome,
         operator::InspectError::AuthenticationRefused => ExtensionError::WrongOperator,
         operator::InspectError::InvalidRequest => ExtensionError::InvalidRequest,
         operator::InspectError::UnknownSession => ExtensionError::Unknown,
-        operator::InspectError::BrokerUnavailable | operator::InspectError::StatusUnavailable => {
-            ExtensionError::Unavailable
-        }
+        operator::InspectError::BrokerUnavailable
+        | operator::InspectError::StatusUnavailable
+        | operator::InspectError::StagingEnospc => ExtensionError::Unavailable,
     })?
 }

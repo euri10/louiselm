@@ -428,6 +428,10 @@ local function control(self, argv, request, expected, callback)
   end
   local done = response(self, function(result)
     if type(result) ~= "table" or result.code ~= 0 then
+      local rehearsal = require("louiselm.workflow.rehearsal")
+      if expected == "staged" and rehearsal.staging_full(result) then
+        return callback(nil, "Cannot stage verification inputs. " .. rehearsal.space_error)
+      end
       callback(nil, "Control broker " .. expected .. " unavailable")
       return
     end

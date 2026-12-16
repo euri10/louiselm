@@ -94,6 +94,8 @@ pub enum Check {
     InputInspect,
     /// Match the manifest and base commit.
     InputBinding,
+    /// Estimate private staging space for all distinct successive heads.
+    InputSpace,
     /// Bind the current boot.
     Boot,
     /// Bind workspace inputs to the consumed Session.
@@ -128,6 +130,8 @@ pub enum Code {
     PermissionDenied,
     /// A bounded operation exceeded its deadline.
     Timeout,
+    /// Staging capacity exhausted (ENOSPC).
+    Enospc,
     /// Other filesystem or process I/O failure.
     Io,
     /// No more specific bounded cause is known.
@@ -144,6 +148,7 @@ impl Code {
                     std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
                     std::io::ErrorKind::NotFound => Self::NotFound,
                     std::io::ErrorKind::TimedOut => Self::Timeout,
+                    std::io::ErrorKind::StorageFull => Self::Enospc,
                     _ => Self::Io,
                 }
             }
@@ -350,7 +355,7 @@ fn boot_id() -> Result<String, BrokerError> {
         .into())
 }
 
-fn verify_plan(path: &Path, expected: &str) -> Result<(), BrokerError> {
+fn verify_plan(path: &Path, expected: &str) -> Result<u64, BrokerError> {
     let plan_root = crate::workspace::filesystem::open_directory(
         path.parent().ok_or(BrokerError::InvalidGrant)?,
     )?;
@@ -363,13 +368,47 @@ fn verify_plan(path: &Path, expected: &str) -> Result<(), BrokerError> {
     if Digest::of(&plan.bytes).to_string() != expected {
         return Err(BrokerError::RequestMismatch);
     }
+    Ok(plan.bytes.len() as u64)
+}
+
+// Only one temporary replica (including binding.json) overlaps the retained
+// inputs. Its last allocation follows consumption of the final worker grant.
+fn tracker_blocks(files: &crate::beads_replica::Files, block: u64) -> u128 {
+    1 + files
+        .values()
+        .map(|bytes| u128::from((bytes.len() as u64).div_ceil(block)))
+        .sum::<u128>()
+}
+
+fn check_space(
+    input: &Path,
+    loaded: &crate::workspace::launch_inputs::LoadedInputs,
+    heads: u32,
+    plan_bytes: u64,
+    replica: &crate::beads_replica::Files,
+) -> Result<(), BrokerError> {
+    let space = rustix::fs::statvfs(input).map_err(|error| BrokerError::Storage(error.into()))?;
+    let block = space.f_frsize;
+    if block == 0 {
+        return Err(BrokerError::InvalidGrant);
+    }
+    let required =
+        loaded.remaining_blocks(heads, plan_bytes, block)? + tracker_blocks(replica, block);
+    if required > u128::from(space.f_bavail) {
+        return Err(BrokerError::InputSpace {
+            required: u64::try_from(required).unwrap_or(u64::MAX),
+            available: space.f_bavail,
+            block_bytes: block,
+        });
+    }
     Ok(())
 }
 
 impl InstalledBroker {
     /// Rehearses only startup; the original supervisors own signing and cleanup.
     /// Blocking I/O belongs on the authenticated operator worker.
-    /// Begin and Check refusals carry only the failing check and a closed cause.
+    /// Begin and Check refusals carry the failing check and a closed cause.
+    /// Capacity failures preserve numeric measurements for the daemon journal.
     /// # Errors
     /// Other operations return their original broker errors for normal operator handling.
     pub fn rehearsal(&self, operation: &Operation) -> Result<AuthorizationResponse, BrokerError> {
@@ -378,6 +417,7 @@ impl InstalledBroker {
             Ok(report) => Ok(AuthorizationResponse::Rehearsal {
                 report: Box::new(report),
             }),
+            Err(error @ BrokerError::InputSpace { .. }) => Err(error),
             Err(error)
                 if matches!(operation, Operation::Begin { .. } | Operation::Check { .. }) =>
             {
@@ -547,6 +587,52 @@ impl InstalledBroker {
         }
     }
 
+    fn check_inputs(
+        &self,
+        selection: &Selection,
+        manifest_id: &str,
+        plan_bytes: u64,
+        check: &mut Check,
+    ) -> Result<Digest, BrokerError> {
+        *check = Check::InputLoad;
+        let digest = Digest::parse(manifest_id).map_err(|_| BrokerError::InvalidGrant)?;
+        let input = self
+            .service
+            .verification_inputs
+            .parent()
+            .ok_or(BrokerError::InvalidGrant)?
+            .join("workspace-inputs")
+            .join(digest.hex());
+        let loaded = crate::workspace::launch_inputs::load(&input, &digest)?;
+        *check = Check::InputInspect;
+        let preview = crate::workspace::launch_inputs::inspect(&input, &digest)?;
+        *check = Check::InputBinding;
+        let mut expected = selection.manifest.clone();
+        expected
+            .source_snapshot_digest
+            .clone_from(&preview.source.snapshot_digest);
+        expected
+            .source_base_digest
+            .clone_from(&preview.source.base_digest);
+        if expected.canonical_bytes() != loaded.manifest.canonical_bytes()
+            || preview.source.base_commit != selection.worktree.head
+        {
+            return Err(BrokerError::RequestMismatch);
+        }
+        let (tracker_digest, replica) = self.service.rehearsal_tracker(Export::Replica, check)?;
+        // Both Begin and Check remeasure before allocating trial authority or
+        // accepting a pass. Growth and competing writers can still exhaust space.
+        *check = Check::InputSpace;
+        check_space(
+            &input,
+            &loaded,
+            selection.envelope.max_sessions / 2,
+            plan_bytes,
+            &replica,
+        )?;
+        Ok(tracker_digest)
+    }
+
     fn rehearsal_binding(
         &self,
         value: &serde_json::Value,
@@ -606,35 +692,11 @@ impl InstalledBroker {
             return Err(BrokerError::InvalidGrant);
         }
         *check = Check::Plan;
-        verify_plan(
+        let plan_bytes = verify_plan(
             &selection.plan,
             &selection.envelope.verification_plan_digest,
         )?;
-        *check = Check::InputLoad;
-        let digest = Digest::parse(manifest_id).map_err(|_| BrokerError::InvalidGrant)?;
-        let input = self
-            .service
-            .verification_inputs
-            .parent()
-            .ok_or(BrokerError::InvalidGrant)?
-            .join("workspace-inputs")
-            .join(digest.hex());
-        let loaded = crate::workspace::launch_inputs::load(&input, &digest)?;
-        *check = Check::InputInspect;
-        let preview = crate::workspace::launch_inputs::inspect(&input, &digest)?;
-        *check = Check::InputBinding;
-        let mut expected = selection.manifest.clone();
-        expected
-            .source_snapshot_digest
-            .clone_from(&preview.source.snapshot_digest);
-        expected
-            .source_base_digest
-            .clone_from(&preview.source.base_digest);
-        if expected.canonical_bytes() != loaded.manifest.canonical_bytes()
-            || preview.source.base_commit != selection.worktree.head
-        {
-            return Err(BrokerError::RequestMismatch);
-        }
+        let tracker_digest = self.check_inputs(&selection, manifest_id, plan_bytes, check)?;
         *check = Check::Boot;
         let binding = Binding {
             paid_run_id: selection.envelope.run_id.clone(),
@@ -646,10 +708,7 @@ impl InstalledBroker {
             release_id: self.verifier.config().release_id.clone(),
             boot_id: boot_id()?,
             manifest_id: manifest_id.into(),
-            tracker_digest: self
-                .service
-                .rehearsal_tracker_digest(Export::Replica, check)?
-                .to_string(),
+            tracker_digest: tracker_digest.to_string(),
         };
         Ok((selection, binding))
     }
@@ -706,7 +765,8 @@ impl InstalledBroker {
             && record.binding.tracker_digest
                 == self
                     .service
-                    .rehearsal_tracker_digest(Export::Canonical, check)?
+                    .rehearsal_tracker(Export::Canonical, check)?
+                    .0
                     .to_string();
         Ok(Report {
             schema: "louiselm.run-rehearsal/1".into(),
@@ -937,6 +997,23 @@ mod tests {
         assert!(matches!(Code::from_error(&inaccessible), Code::NotFound));
         let timeout = BrokerError::TrackerInvocation(std::io::ErrorKind::TimedOut.into());
         assert!(matches!(Code::from_error(&timeout), Code::Timeout));
+    }
+
+    #[test]
+    fn temporary_tracker_replica_adds_one_binding_and_each_rounded_file_once() {
+        let files = crate::beads_replica::Files::from([
+            ("issues".into(), vec![0; 4097]),
+            ("db".into(), vec![0; 1]),
+        ]);
+        assert_eq!(tracker_blocks(&files, 4096), 4);
+    }
+
+    #[test]
+    fn staging_space_errno_is_distinct_from_unavailable_storage() {
+        let error = BrokerError::Workspace(crate::workspace::WorkspaceError::Io(
+            rustix::io::Errno::NOSPC.into(),
+        ));
+        assert_eq!(Code::from_error(&error), Code::Enospc);
     }
 
     #[test]

@@ -300,7 +300,7 @@ printf issues > "$BEADS_JSONL"
             trusted_group: None,
         };
         let mut check = Check::TrackerExport;
-        let error = rehearsal_digest(&tracker, Export::Replica, &mut check).unwrap_err();
+        let error = rehearsal_export(&tracker, Export::Replica, &mut check).unwrap_err();
         let response = AuthorizationResponse::RehearsalRefused {
             check,
             code: Code::from_error(&error),
@@ -346,10 +346,14 @@ esac
     };
     fs::write(source.join("history"), b"original").unwrap();
     let mut check = Check::TrackerExport;
-    let prepared = rehearsal_digest(&tracker, Export::Replica, &mut check).unwrap();
+    let (prepared, files) = rehearsal_export(&tracker, Export::Replica, &mut check).unwrap();
+    assert_eq!(files[".beads/beads.db"], b"database");
     fs::write(fixture.path().join("no-more-replicas"), b"").unwrap();
-    let recheck =
-        || rehearsal_digest(&tracker, Export::Canonical, &mut Check::TrackerExport).unwrap();
+    let recheck = || {
+        rehearsal_export(&tracker, Export::Canonical, &mut Check::TrackerExport)
+            .unwrap()
+            .0
+    };
     assert_eq!(recheck(), prepared);
     fs::write(source.join("history"), b"changed").unwrap();
     assert_ne!(recheck(), prepared);

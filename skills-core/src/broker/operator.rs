@@ -58,6 +58,8 @@ pub enum InspectError {
     UnknownSession,
     /// Current status cannot be obtained without guessing from durable history.
     StatusUnavailable,
+    /// Private launch or verification staging ran out of space (ENOSPC).
+    StagingEnospc,
 }
 
 impl InspectError {
@@ -70,6 +72,7 @@ impl InspectError {
             Self::AuthenticationRefused => 4,
             Self::UnknownSession => 5,
             Self::StatusUnavailable => 6,
+            Self::StagingEnospc => 7,
         }
     }
 
@@ -82,6 +85,7 @@ impl InspectError {
             Self::AuthenticationRefused => ("authentication_refused", "use_configured_operator"),
             Self::UnknownSession => ("unknown_session", "check_session_id"),
             Self::StatusUnavailable => ("status_unavailable", "retry_inspection"),
+            Self::StagingEnospc => ("staging_enospc", "check_input_space"),
         };
         format!("{{\"schema\":\"louiselm.operator-error/1\",\"error\":\"{code}\",\"next_action\":\"{action}\"}}").into_bytes()
     }
@@ -93,6 +97,7 @@ impl InspectError {
             Self::AuthenticationRefused,
             Self::UnknownSession,
             Self::StatusUnavailable,
+            Self::StagingEnospc,
         ]
         .into_iter()
         .find(|error| error.canonical_bytes() == bytes)

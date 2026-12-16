@@ -194,7 +194,7 @@ fn recovery_output(
         RecoveryError::Installation(_) => "recovery installation or durability unavailable; retain evidence and retry the same authorization",
         RecoveryError::Broker(InspectError::UnknownSession) => "unknown consumed authorization; check the authorization ID",
         RecoveryError::Broker(InspectError::InvalidRequest) => "invalid or conflicting recovery evidence; preserve the original history",
-        RecoveryError::Broker(InspectError::StatusUnavailable) => "recovery history or proof unavailable; inspect preserved evidence",
+        RecoveryError::Broker(InspectError::StatusUnavailable | InspectError::StagingEnospc) => "recovery history or proof unavailable; inspect preserved evidence",
         RecoveryError::Broker(InspectError::AuthenticationRefused) => "recovery authentication refused; use the configured operator and broker",
         RecoveryError::Broker(InspectError::BrokerUnavailable) => "recovery broker unavailable; check the broker service",
     })?;

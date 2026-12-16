@@ -73,7 +73,7 @@ fn binding(request: &LaunchInputsRequest) -> LaunchInputBinding {
 #[test]
 fn launch_inputs_client_requires_every_exact_binding_and_authenticates_the_operator() {
     for scenario in [
-        "valid", "schema", "manifest", "snapshot", "source", "cache", "head", "foreign",
+        "valid", "schema", "manifest", "snapshot", "source", "cache", "head", "foreign", "full",
     ] {
         let root = private_root();
         let path = root.path().join("inspect.sock");
@@ -89,6 +89,7 @@ fn launch_inputs_client_requires_every_exact_binding_and_authenticates_the_opera
                         let mut reply = binding(received);
                         let replacement = Digest::of(b"substituted").to_string();
                         match scenario {
+                            "full" => return Err(InspectError::StagingEnospc),
                             "schema" => reply.schema = "wrong".into(),
                             "manifest" => reply.manifest_digest = replacement,
                             "snapshot" => reply.source_snapshot_digest = replacement,
@@ -116,6 +117,7 @@ fn launch_inputs_client_requires_every_exact_binding_and_authenticates_the_opera
         worker.join().unwrap();
         match scenario {
             "valid" => assert_eq!(result.unwrap(), binding(&input)),
+            "full" => assert_eq!(result.unwrap_err(), InspectError::StagingEnospc),
             "foreign" => assert_eq!(result.unwrap_err(), InspectError::AuthenticationRefused),
             _ => assert_eq!(result.unwrap_err(), InspectError::StatusUnavailable),
         }

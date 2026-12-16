@@ -65,6 +65,7 @@ local checks = {
   "input_load",
   "input_inspect",
   "input_binding",
+  "input_space",
   "boot",
   "tracker_export",
   "tracker_import",
@@ -72,7 +73,7 @@ local checks = {
   "trial",
   "readback",
 }
-local causes = { "refused", "mismatch", "not_found", "permission_denied", "timeout", "io", "unavailable" }
+local causes = { "refused", "mismatch", "not_found", "permission_denied", "timeout", "io", "enospc", "unavailable" }
 local function preparation_failure(exit, response)
   if
     exit == 6
@@ -285,8 +286,12 @@ if not controller then
   return refused()
 end
 local function prepare()
-  local started = controller.options.prepare(selection.beads[1].id, function(value, _)
+  local started = controller.options.prepare(selection.beads[1].id, function(value, message)
     if not value then
+      if message == require("louiselm.workflow.rehearsal").space_error then
+        code = "enospc"
+        return refused("input_space")
+      end
       return refused()
     end
     prepared = value

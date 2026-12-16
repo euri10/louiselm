@@ -296,6 +296,19 @@ the coordinator. It uses the installed verifier Neovim, production launcher,
 Control broker and capture CLI, and the selected stock runtime. It stages the
 exact current clean Run HEAD and cache without changing the paid Run's inputs.
 
+Before granting rehearsal authority and when checking a pass, the broker
+measures available blocks at the staged input. With N selected workers the
+first workspace is already present. Budget N−1 additional workspaces (each
+includes the cache) and N independent verification snapshots with their plans.
+The last worker also needs one temporary tracker replica and its binding.
+The estimate rounds each file to a filesystem block at the current HEAD.
+It assumes a distinct HEAD after each promotion. It cannot reserve capacity
+or predict growth. A shortfall reports `input_space` and `enospc` before
+dispatch. The broker journal gives required and available blocks and block
+size. Actual launch or verification staging can also fail with
+`staging_enospc` (exit 7, Linux errno 28) before that worker's grant.
+Preserve existing inputs and inspect capacity before considering a new Run.
+
 Rehearsal creates one independent UUID Run per worker, with the same identity
 in the broker and capture ledger. Before granting these Runs any authority, the
 broker durably denies all their Provider attempts before reservation or upstream
@@ -696,6 +709,26 @@ chains, Certified conformance, runtime/source bindings and the durable spent
 count, then checks guard cleanup. Its aggregate Lua wait is 270 seconds, inside
 the five-minute fixture approval; production deadlines are unchanged. These
 offline checks do not identify the lost live failure or close paid-Run acceptance.
+
+For the full offline site workload, run case 10 with
+`LOUISELM_TEST_STOCK_SITE` pointing to a private fixture directory in the
+disposable guest. Supply the reviewed ten-command `plan.json` and the three
+measured files under `cache/` (`site-checks.sh`, `site-inputs.tar.gz` and
+`site-tools-addon.tar.gz`). The gate pins both digests. Use a 2300-second
+outer watchdog for rehearsal and the 30-minute fixture Run. Launch the
+command in a transient guest unit with `systemd-run` and collect its exit
+status and journal separately. A single `launcher-vm --slot exec` connection
+times out after 900 seconds. On the 4 GiB guest, provision 10 GiB of
+disposable swap for the private Session tmpfs before this test. The full
+site builds retain several GiB. The passing disposable boot used
+`vm.swappiness=100` and `vm.watermark_scale_factor=500` for earlier memory
+reclamation. These settings apply only to that test guest. The ordinary
+case keeps its shorter budget.
+
+Require the same-boot rehearsal, three `verification-steps-10-passed-true`
+observations, three promotions, all six terminal chains, six local requests
+and the final measurements for staging and retained state.
+
 Cases 4 and 8 remove both disposed Session trees with the real retention
 collector, reopen by saved ID, refuse changed rule bytes before application and
 reuse the unchanged evidence after restoration. Case 8 waits beyond the original

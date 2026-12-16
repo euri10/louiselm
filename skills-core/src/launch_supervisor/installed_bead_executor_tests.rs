@@ -303,6 +303,8 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
         16 => "consumed_import",
         _ => "",
     };
+    let site = std::env::var_os("LOUISELM_TEST_STOCK_SITE").map(PathBuf::from);
+    assert!(site.is_none() || index == 10);
     let stock_operator = matches!(index, 10..=13 | 16);
     let startup_only = matches!(index, 11..=13 | 16);
     let startup_failure = index == 9;
@@ -323,6 +325,9 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
         .tempdir_in("/var/lib")
         .unwrap();
     mounts(root.path());
+    if site.is_some() {
+        stock::site_storage();
+    }
     if stock_operator && !startup_only {
         // The 4 GiB guest OOM-killed the broker at verifier 3 (louiselm-ubsgg).
         // Keep the large installed binaries on reclaimable disk-backed pages.
@@ -719,6 +724,9 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
             ));
         }
     }
+    if let Some(site) = &site {
+        stock::site_inputs(&config, site, &mut selected);
+    }
     write_json(&input, &selected);
     if startup_failure {
         // Exact private fixture input, never system or retained live storage.
@@ -839,6 +847,10 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
         ])
         .current_dir(&project)
         .env_clear()
+        .env(
+            "LOUISELM_TEST_SITE_PLAN",
+            if site.is_some() { "1" } else { "0" },
+        )
         .env("LOUISELM_TEST_REHEARSAL_FAILURE", rehearsal_fault)
         .env(
             "LOUISELM_TEST_STOCK_OPERATOR",

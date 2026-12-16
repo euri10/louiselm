@@ -87,6 +87,16 @@ local function launch(controller, phone_owner)
           or report.status ~= "passed"
           or report.schema ~= "louiselm.run-rehearsal/1"
         then
+          if
+            decoded
+            and type(report) == "table"
+            and report.schema == "louiselm.run-rehearsal/1"
+            and report.status == "refused"
+            and report.check == "input_space"
+            and report.code == "enospc"
+          then
+            return callback(false, require("louiselm.workflow.rehearsal").space_error)
+          end
           callback(
             false,
             "Paid Run requires a passing rehearsal on this boot, release and exact inputs; run louiselm-control run rehearse --selection FILE --plugin PLUGIN --json"

@@ -130,6 +130,54 @@ pub(super) fn install(
     (!startup_only).then(|| Upstream::start(root))
 }
 
+// Keep the gate's fsync-heavy Session fixture on its usual private tmpfs.
+// Provision disposable swap for the three retained site builds.
+pub(super) fn site_storage() {
+    assert!(
+        Command::new("/usr/bin/mount")
+            .args(["-o", "remount,size=10G", "/var/lib/louiselm"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Match the fresh guest's separate, boot-scoped broker mount.
+    fs::create_dir("/run/louiselm").unwrap();
+    let options =
+        format!("nodev,nosuid,noexec,mode=0700,uid={BROKER_UID},gid={BROKER_UID},size=1G");
+    assert!(
+        Command::new("/usr/bin/mount")
+            .args(["-t", "tmpfs", "-o", &options, "tmpfs", "/run/louiselm"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+pub(super) fn site_inputs(config: &LauncherConfig, site: &Path, selection: &mut serde_json::Value) {
+    let cache = Path::new(selection["cache"].as_str().unwrap());
+    for name in [
+        "site-checks.sh",
+        "site-inputs.tar.gz",
+        "site-tools-addon.tar.gz",
+    ] {
+        let dest = cache.join(name);
+        fs::copy(site.join("cache").join(name), &dest).unwrap();
+        chown(&dest, Some(config.operator_uid), Some(config.broker_gid)).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o440)).unwrap();
+    }
+    selection["manifest"]["cache_base_digest"] =
+        "sha256:78ddbded547e509b8b79e9b296b12dfd2b58e43a37963f49cce31a5099745a2a".into();
+    let plan = fs::read(site.join("plan.json")).unwrap();
+    let digest = Digest::of(&plan).to_string();
+    assert_eq!(
+        digest,
+        "sha256:7b4389135662cccb3c57199859c90e38150f69c3a634c7373c968e9a854950e6"
+    );
+    fs::write(selection["plan"].as_str().unwrap(), plan).unwrap();
+    selection["envelope"]["verification_plan_digest"] = digest.into();
+    selection["execution"]["duration_ms"] = 1_800_000.into();
+}
+
 pub(super) fn provision_credential() {
     // Called between the first pristine startup and the serving startup.
     let custody = ProviderCredentialStore::root_in(Path::new(STATE));
@@ -325,6 +373,15 @@ pub(super) fn verify_run(
     } else {
         0
     };
+    if std::env::var_os("LOUISELM_TEST_STOCK_SITE").is_some() {
+        let space = rustix::fs::statvfs("/run/louiselm").unwrap();
+        let state = rustix::fs::statvfs("/var/lib/louiselm").unwrap();
+        eprintln!(
+            "STOCK_OPERATOR staging_available_bytes={} retained_state_bytes={}",
+            space.f_bavail * space.f_frsize,
+            (state.f_blocks - state.f_bfree) * state.f_frsize
+        );
+    }
     assert_eq!(spent, if startup_only { 0 } else { 6 });
     eprintln!(
         "STOCK_OPERATOR verified_terminal_chains={chains} certified=true current_head_bindings=true provider_attempts={spent}"
