@@ -76,17 +76,52 @@ No pairing, password or change to Agent permissions is involved.
 
 ### Launch an ordinary Session
 
-Resolve your Session for attribution with `require("louiselm.session").identity(own_acp_id)`.
-This lookup cannot authenticate an RPC caller.
+Resolve your own exposed ACP ID for attribution. This lookup cannot
+authenticate an RPC caller. Only a unique `<agent>/<ACP-session-id>` result
+identifies your Session. On an unknown or ambiguous ID, stop and ask the
+maintainer. Never infer identity from focus.
+
+The control request's deadline starts after these read-only lookups. Use
+GNU `timeout` on each headless client. First check your identity.
+
+```sh
+timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr \
+  'luaeval("(function() local id, err = require(\"louiselm.session\").identity(_A) return id or err end)()", "<your ACP session id>")' || {
+  rc=$?
+  case $rc in
+    124|137) echo 'Editor busy. Retry this lookup after recovery.' >&2 ;;
+  esac
+  exit "$rc"
+}
+```
+
 Choose one objective, workspace, configured Agent, permitted effects, deliverable
 and stopping condition. A one-off QA delegation needs one child and one initial
 turn, retained for human follow-up. Keep the operation ID before dispatch.
 
-Find the installed helper once, through the editor named by `$NVIM`:
+Find the installed helper once through the same editor.
 
 ```sh
-control=$(nvim --headless --server "$NVIM" --remote-expr 'luaeval("vim.api.nvim_get_runtime_file(\"scripts/session-control\", false)[1] or \"\"")')
+control=$(timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr \
+  'luaeval("vim.api.nvim_get_runtime_file(\"scripts/session-control\", false)[1] or \"\"")') || {
+  rc=$?
+  case $rc in
+    124|137) echo 'Editor busy. Retry this lookup after recovery.' >&2 ;;
+  esac
+  exit "$rc"
+}
+[ -f "$control" ] && [ -x "$control" ] || {
+  echo 'Installed session-control unavailable.' >&2
+  exit 1
+}
 ```
+
+If either read times out, report the editor busy. Leave focus and keyboard
+alone. Retry the same read after recovery with the original socket and ACP ID.
+Stop if the lookup or timeout tool is unavailable. Never apply this timeout
+to `start`, `batch` or workers. If dispatch was already attempted, inspect
+the original operation IDs first. Only resend identical requests in the same
+editor process. A missing record after restart leaves the outcome unknown.
 
 Create `request.json` as data with the file-edit tool:
 
