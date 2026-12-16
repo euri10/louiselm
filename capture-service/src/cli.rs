@@ -79,6 +79,9 @@ pub enum CliError {
     /// Pairing operation failed.
     #[error(transparent)]
     Pairing(#[from] PairingError),
+    /// Status could not obtain the pairing registry lock.
+    #[error("{0}. Run status again when the registry is idle")]
+    StatusLocked(#[source] PairingError),
     /// Phone revocation could not be confirmed.
     #[error("phone revocation unconfirmed: {0}")]
     RevocationUnconfirmed(&'static str),
@@ -213,11 +216,13 @@ async fn execute(command: Command, paths: Paths) -> Result<(), CliError> {
             mime,
         ),
         Command::List => list(&Store::new(paths.captures())?),
-        Command::Status => status(
-            &Store::new(paths.captures())?,
-            &attention_store(&paths)?,
-            &paths,
-        ),
+        Command::Status => tokio::task::spawn_blocking(move || status(&paths))
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(|error| match error {
+                CliError::Pairing(source @ PairingError::Lock) => CliError::StatusLocked(source),
+                other => other,
+            }),
         Command::PairingStatus => {
             let root = paths.state.join("louiselm/capture");
             let status = tokio::task::spawn_blocking(move || managed_pairings::query(&root))
@@ -923,7 +928,9 @@ fn list(store: &Store) -> Result<(), CliError> {
     Ok(())
 }
 
-fn status(store: &Store, attention: &AttentionStore, paths: &Paths) -> Result<(), CliError> {
+fn status(paths: &Paths) -> Result<(), CliError> {
+    let store = Store::new(paths.captures())?;
+    let attention = attention_store(paths)?;
     let captures = store.list()?;
     let pairing = PairingRegistry::open(paths.pairing())?;
     let pairing_status = pairing.status()?;

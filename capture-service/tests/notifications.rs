@@ -13,8 +13,8 @@ use axum::{
     http::{Request, StatusCode},
 };
 use louiselm_capture::{
-    AttentionStore, DeviceCredential, NotificationFailure, NotificationHealth, PairingRegistry,
-    Receiver, Store,
+    AttentionStore, DeviceCredential, NotificationFailure, NotificationHealth, PairingError,
+    PairingRegistry, Receiver, Store,
 };
 use serde_json::json;
 use tower::ServiceExt;
@@ -244,6 +244,63 @@ fn malformed_persisted_registration_is_rejected_without_exposing_its_token() {
     }
 }
 
+fn capture_command(root: &std::path::Path, argument: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_louiselm-capture"))
+        .env_clear()
+        .env("LOUISELM_CAPTURE_CONFIG_DIR", root)
+        .env("LOUISELM_CAPTURE_STATE_DIR", root)
+        .env("LOUISELM_CAPTURE_DATA_DIR", root)
+        .arg(argument)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn status_refuses_a_live_delivery_lock_then_reports_the_completed_submission() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = PairingRegistry::open(root.path().join("louiselm/capture/pairing")).unwrap();
+    let device = pair(&registry, "phone");
+    registry
+        .register_notification_installation(&device.credential, "cprivatetoken000000000")
+        .unwrap();
+    registry
+        .configure_notifications(NotificationHealth::Ready)
+        .unwrap();
+    let status = || capture_command(root.path(), "status");
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let bound = std::time::Duration::from_secs(5);
+    std::thread::scope(|scope| {
+        let deliver = move |_: &str, _: u64| {
+            entered.send(()).unwrap();
+            resume.recv_timeout(bound).unwrap();
+            Ok(())
+        };
+        let delivery =
+            scope.spawn(|| registry.deliver_notifications(|| Ok(Some(7)), 3_000, deliver));
+        started.recv_timeout(bound).unwrap();
+        let cli = scope.spawn(status);
+        let read = registry.notification_status();
+        let refused = cli.join().unwrap();
+        release.send(()).unwrap();
+        assert_eq!(delivery.join().unwrap().unwrap(), 1);
+        assert!(matches!(read, Err(PairingError::Lock)));
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap().trim(),
+            "louiselm-capture: pairing registry lock is unavailable. Run status again when the registry is idle"
+        );
+    });
+    let output = status();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["notifications"]["devices"][0]["submitted_generation"],
+        7
+    );
+}
+
 #[test]
 fn cli_status_and_explicit_retry_expose_only_safe_delivery_state() {
     let root = tempfile::tempdir().unwrap();
@@ -252,16 +309,7 @@ fn cli_status_and_explicit_retry_expose_only_safe_delivery_state() {
     registry
         .register_notification_installation(&device.credential, "cprivatetoken000000000")
         .unwrap();
-    let command = |argument: &str| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_louiselm-capture"))
-            .env_clear()
-            .env("LOUISELM_CAPTURE_CONFIG_DIR", root.path())
-            .env("LOUISELM_CAPTURE_STATE_DIR", root.path())
-            .env("LOUISELM_CAPTURE_DATA_DIR", root.path())
-            .arg(argument)
-            .output()
-            .unwrap()
-    };
+    let command = |argument| capture_command(root.path(), argument);
     assert!(!command("retry-notifications").status.success());
     registry
         .configure_notifications(NotificationHealth::ConfigurationError)

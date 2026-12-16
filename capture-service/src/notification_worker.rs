@@ -18,6 +18,19 @@ pub(super) async fn run(
     credentials: Option<PathBuf>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), CliError> {
+    run_with_wait(attention, pairing, credentials, stop, async || {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    })
+    .await
+}
+
+async fn run_with_wait(
+    attention: AttentionStore,
+    pairing: Arc<PairingRegistry>,
+    credentials: Option<PathBuf>,
+    stop: Arc<AtomicBool>,
+    wait_for_next_pass: impl AsyncFn(),
+) -> Result<(), CliError> {
     let registry = pairing.clone();
     let mut sender = tokio::task::spawn_blocking(move || {
         let (sender, health) = match credentials {
@@ -64,7 +77,7 @@ pub(super) async fn run(
         .await
         .map_err(|_| CliError::NotificationWorker)??;
         if !stop.load(Ordering::Acquire) {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            wait_for_next_pass().await;
         }
     }
     // reqwest's blocking client owns a runtime; also destroy it off the executor.
@@ -100,28 +113,32 @@ mod tests {
             let before = attention.snapshot().unwrap();
             let stop = Arc::new(AtomicBool::new(false));
             let path = configured.then(|| root.path().join("absent-credential.json"));
-            let task = tokio::spawn(run(attention.clone(), pairing.clone(), path, stop.clone()));
             let expected = if configured {
                 NotificationHealth::ConfigurationError
             } else {
                 NotificationHealth::Unconfigured
             };
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    if pairing.notification_status().unwrap().health == expected {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+            // Request shutdown between passes, after the worker releases the
+            // registry. Read the persisted health once the worker has exited.
+            let status = tokio::time::timeout(Duration::from_secs(5), async {
+                run_with_wait(
+                    attention.clone(),
+                    pairing.clone(),
+                    path,
+                    stop.clone(),
+                    async || stop.store(true, Ordering::Release),
+                )
+                .await
+                .unwrap();
+                tokio::task::spawn_blocking(move || pairing.notification_status())
+                    .await
+                    .unwrap()
+                    .unwrap()
             })
             .await
             .unwrap();
-            stop.store(true, Ordering::Release);
-            tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
+            assert!(stop.load(Ordering::Acquire));
+            assert_eq!(status.health, expected);
             assert_eq!(attention.snapshot().unwrap(), before);
         }
     }

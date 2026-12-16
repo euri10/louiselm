@@ -677,6 +677,10 @@ Update the receiver and APK together; the old token endpoint is removed. Capture
 storage and pairing QR formats are unchanged. The upstream contract is documented
 in [FCM HTTP v1 Message](https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages#Message).
 
+A delivery holds the pairing lock during submission. If `status` cannot acquire
+that lock within two seconds, it exits with an error and prints no partial
+report. Run `status` again when the registry is idle.
+
 `status.notifications` is a versioned record containing sender health, a fixed
 next action, and each registered device's enabled flag, confirmed generation,
 attempt count, and retry deadline. It never contains FIDs or raw provider
