@@ -5,8 +5,46 @@ local Controller = require("louiselm.phone_control.controller")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
 local Session = require("louiselm.session")
+local owner_reports = require("tests.fixtures.phone_owner_reports")
 
 local T = MiniTest.new_set()
+
+local function reported(directory, operation, kind)
+  for _, report in ipairs(owner_reports(directory)) do
+    if
+      report.identity.operation_id == operation
+      and type(report.outcome) == "table"
+      and type(report.outcome[kind]) == "table"
+    then
+      return true
+    end
+  end
+  return false
+end
+
+T["queued Send requires a complete owner report for the matching operation"] = function()
+  local directory = nvim.fn.tempname()
+  assert(nvim.fn.mkdir(directory, "p") == 1)
+  MiniTest.finally(function()
+    nvim.fn.delete(directory, "rf")
+  end)
+  local path = directory .. "/owner-reports.jsonl"
+  MiniTest.expect.equality(owner_reports(directory), {})
+  local other = '{"identity":{"operation_id":"other"},"outcome":{"completed":{}}}'
+  local prefix = '{"identity":{"operation_id":"send"},"outcome":'
+  local queued = '{"identity":{"operation_id":"send"},"outcome":{"queued":{}}}'
+  assert(nvim.fn.writefile({ other, queued, prefix }, path, "b") == 0)
+  MiniTest.expect.equality(reported(directory, "send", "completed"), false)
+  MiniTest.expect.equality(reported(directory, "other", "completed"), true)
+  assert(nvim.fn.writefile({ '{"completed":{}}}' }, path, "ab") == 0)
+  MiniTest.expect.equality(reported(directory, "send", "completed"), false)
+  assert(nvim.fn.writefile({ "" }, path, "a") == 0)
+  MiniTest.expect.equality(reported(directory, "send", "completed"), true)
+  assert(nvim.fn.writefile({ prefix }, path, "a") == 0)
+  MiniTest.expect.error(function()
+    owner_reports(directory)
+  end, "Expected value")
+end
 
 T["registered queue changes use the reviewed queue revision and durable owner journal"] = function()
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
@@ -205,17 +243,7 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
   end) and removed)
   assert(
     nvim.wait(6000, function()
-      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-        local report = nvim.json.decode(line)
-        if
-          report.identity.operation_id == send_operation
-          and type(report.outcome) == "table"
-          and report.outcome.removed
-        then
-          return true
-        end
-      end
-      return false
+      return reported(directory, send_operation, "removed")
     end),
     "removed queued Send has no durable owner outcome"
   )
@@ -276,17 +304,7 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
   assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
   assert(
     nvim.wait(6000, function()
-      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-        local report = nvim.json.decode(line)
-        if
-          report.identity.operation_id == send.request.operation_id
-          and type(report.outcome) == "table"
-          and report.outcome.completed
-        then
-          return true
-        end
-      end
-      return false
+      return reported(directory, send.request.operation_id, "completed")
     end),
     "completed queued Send has no durable owner outcome"
   )

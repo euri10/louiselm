@@ -1,6 +1,7 @@
 local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
+local owner_reports = require("tests.fixtures.phone_owner_reports")
 local Controller = require("louiselm.phone_control.controller")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
@@ -169,12 +170,7 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   MiniTest.expect.equality(queue.paused, true)
   MiniTest.expect.equality(queue.entries[1].display_text, "desktop waiting")
   assert(nvim.wait(6000, function()
-    local path = directory .. "/owner-reports.jsonl"
-    if nvim.uv.fs_stat(path) == nil then
-      return false
-    end
-    for _, line in ipairs(nvim.fn.readfile(path)) do
-      local report = nvim.json.decode(line)
+    for _, report in ipairs(owner_reports(directory)) do
       if report.identity.operation_id == operation and type(report.outcome) == "table" and report.outcome.completed then
         return true
       end
@@ -272,12 +268,7 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   MiniTest.expect.equality(replacement.status, "acknowledged")
   MiniTest.expect.equality(dispatched, next_target)
   assert(nvim.wait(6000, function()
-    local path = directory .. "/owner-reports.jsonl"
-    if nvim.uv.fs_stat(path) == nil then
-      return false
-    end
-    for _, line in ipairs(nvim.fn.readfile(path)) do
-      local report = nvim.json.decode(line)
+    for _, report in ipairs(owner_reports(directory)) do
       if
         report.identity.operation_id == replacement_operation
         and type(report.outcome) == "table"
@@ -516,8 +507,7 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   MiniTest.expect.equality(read(queued_commit).type, "queued_dispatched")
   assert(
     nvim.wait(6000, function()
-      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-        local report = nvim.json.decode(line)
+      for _, report in ipairs(owner_reports(directory)) do
         if
           report.identity.operation_id == queued_phone.phone_origin.action_identity.operation_id
           and type(report.outcome) == "table"
@@ -541,8 +531,7 @@ T["a registered phone Stops the exact turn and preserves the desktop queue"] = f
   assert(session:cancel())
   assert(
     nvim.wait(6000, function()
-      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-        local report = nvim.json.decode(line)
+      for _, report in ipairs(owner_reports(directory)) do
         if
           report.identity.operation_id == queued_phone.phone_origin.action_identity.operation_id
           and report.outcome == "unknown"

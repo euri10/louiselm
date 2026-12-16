@@ -1,6 +1,7 @@
 local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
+local owner_reports = require("tests.fixtures.phone_owner_reports")
 local Controller = require("louiselm.phone_control.controller")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
@@ -167,10 +168,12 @@ local function create_session(startup_failure)
     assert(result.state == "accepted" or result.code == "unavailable")
     local reports = directory .. "/owner-reports.jsonl"
     assert(nvim.wait(6000, function()
-      if nvim.fn.filereadable(reports) ~= 1 then
-        return false
+      for _, report in ipairs(owner_reports(directory)) do
+        if report.outcome == "unknown" then
+          return true
+        end
       end
-      return table.concat(nvim.fn.readfile(reports), "\n"):find('"outcome":"unknown"', 1, true) ~= nil
+      return false
     end))
     MiniTest.expect.equality(api:list_sessions(), {})
     assert(not table.concat(nvim.fn.readfile(reports), "\n"):find('"completed"', 1, true))

@@ -1,6 +1,7 @@
 local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
+local owner_reports = require("tests.fixtures.phone_owner_reports")
 local Controller = require("louiselm.phone_control.controller")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
@@ -222,12 +223,7 @@ T["registered Send enters the real Session once and keeps its later evidence and
   MiniTest.expect.equality(recovered:queue_inspect().active.id, interrupted.active.id)
   MiniTest.expect.equality(recovered:queue_inspect().recovery_review, true)
   assert(nvim.wait(6000, function()
-    local path = directory .. "/owner-reports.jsonl"
-    if not nvim.uv.fs_stat(path) then
-      return false
-    end
-    for _, line in ipairs(nvim.fn.readfile(path)) do
-      local report = nvim.json.decode(line)
+    for _, report in ipairs(owner_reports(directory)) do
       if
         report.identity.operation_id == recovery_message.request.operation_id
         and type(report.outcome) == "table"
@@ -326,15 +322,13 @@ T["registered Send enters the real Session once and keeps its later evidence and
   MiniTest.expect.equality(other_session:inspect().current_turn, 1)
   assert(nvim.fn.delete(directory .. "/hold-completion") == 0)
   assert(nvim.wait(6000, function()
-    local path = directory .. "/owner-reports.jsonl"
-    if not nvim.uv.fs_stat(path) or not nvim.uv.fs_stat(directory .. "/owner-failures") then
+    if not nvim.uv.fs_stat(directory .. "/owner-failures") then
       return false
     end
     if not table.concat(nvim.fn.readfile(directory .. "/owner-failures"), "\n"):find(operation, 1, true) then
       return false
     end
-    for _, line in ipairs(nvim.fn.readfile(path)) do
-      local report = nvim.json.decode(line)
+    for _, report in ipairs(owner_reports(directory)) do
       if report.identity.operation_id == operation and type(report.outcome) == "table" then
         if report.outcome.completed ~= nil then
           return true
@@ -344,8 +338,7 @@ T["registered Send enters the real Session once and keeps its later evidence and
     return false
   end))
   local records = {}
-  for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-    local report = nvim.json.decode(line)
+  for _, report in ipairs(owner_reports(directory)) do
     if report.outcome and report.identity.operation_id == operation then
       records[#records + 1] = report.outcome
     end
@@ -423,8 +416,7 @@ T["registered Send enters the real Session once and keeps its later evidence and
     return controller.uncertain_sessions[cancelled] == true
   end))
   local cancelled_phases = {}
-  for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-    local report = nvim.json.decode(line)
+  for _, report in ipairs(owner_reports(directory)) do
     if report.outcome and report.identity.operation_id == cancelled_message.request.operation_id then
       cancelled_phases[#cancelled_phases + 1] = report.outcome
     end
@@ -447,8 +439,7 @@ T["registered Send enters the real Session once and keeps its later evidence and
   assert(nvim.wait(6000, function()
     return nvim.uv.fs_stat(directory .. "/fence-started") ~= nil
   end))
-  for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-    local report = nvim.json.decode(line)
+  for _, report in ipairs(owner_reports(directory)) do
     MiniTest.expect.equality(
       report.identity.operation_id == fenced.request.operation_id and report.outcome ~= nil,
       false
@@ -469,8 +460,7 @@ T["registered Send enters the real Session once and keeps its later evidence and
     then
       return false
     end
-    for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-      local report = nvim.json.decode(line)
+    for _, report in ipairs(owner_reports(directory)) do
       if report.identity.operation_id == fenced.request.operation_id and report.outcome then
         return report.outcome.fenced_no_effect ~= nil
       end

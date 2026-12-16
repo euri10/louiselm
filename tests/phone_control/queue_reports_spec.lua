@@ -1,6 +1,7 @@
 local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
+local owner_reports = require("tests.fixtures.phone_owner_reports")
 local T = MiniTest.new_set()
 
 T["queue reports retry after restart without blocking independent Sends"] = function()
@@ -83,11 +84,7 @@ T["queue reports retry after restart without blocking independent Sends"] = func
   assert(guard_error ~= nil, "a stale queue revision accepted recovery evidence")
   assert(nvim.fn.writefile({ first.operation_id }, directory .. "/fail-once-removed") == 0)
   local function reported(operation, kind)
-    if nvim.uv.fs_stat(directory .. "/owner-reports.jsonl") == nil then
-      return false
-    end
-    for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-      local report = nvim.json.decode(line)
+    for _, report in ipairs(owner_reports(directory)) do
       if report.identity.operation_id == operation and type(report.outcome) == "table" and report.outcome[kind] then
         return true
       end
@@ -232,11 +229,7 @@ T["restart marks a dead owner's active phone Send unknown without reopening its 
   reporter:kick()
   assert(
     nvim.wait(6000, function()
-      if nvim.uv.fs_stat(directory .. "/owner-reports.jsonl") == nil then
-        return false
-      end
-      for _, line in ipairs(nvim.fn.readfile(directory .. "/owner-reports.jsonl")) do
-        local report = nvim.json.decode(line)
+      for _, report in ipairs(owner_reports(directory)) do
         if report.identity.operation_id == action.operation_id and report.outcome == "unknown" then
           return true
         end

@@ -1,6 +1,7 @@
 local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
+local owner_reports = require("tests.fixtures.phone_owner_reports")
 local Controller = require("louiselm.phone_control.controller")
 local Clock = require("louiselm.phone_control.boot_clock")
 local Process = require("louiselm.phone_control.process_identity")
@@ -167,12 +168,7 @@ T["a registered phone changes only the reviewed Session option and records its a
   end))
   MiniTest.expect.equality({ blocked_change, blocked_turn }, { "session is not idle", "session is not ready" })
   assert(nvim.wait(6000, function()
-    local path = directory .. "/owner-reports.jsonl"
-    if nvim.uv.fs_stat(path) == nil then
-      return false
-    end
-    for _, line in ipairs(nvim.fn.readfile(path)) do
-      local report = nvim.json.decode(line)
+    for _, report in ipairs(owner_reports(directory)) do
       if
         report.identity.operation_id == request.request.operation_id
         and type(report.outcome) == "table"
