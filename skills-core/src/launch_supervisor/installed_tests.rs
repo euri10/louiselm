@@ -1056,6 +1056,22 @@ fn installed_effects(
     }
     if skills_off {
         assert!(!sessions.join("session/instruction-mask/current").exists());
+        // Only fresh mask directories need group access. Keep the existing
+        // workspace parent private to its assigned owner.
+        for (path, uid, mode) in [
+            ("instruction-mask", 0, 0o710),
+            ("instruction-mask/views", 0, 0o710),
+            ("home/.agents", 0, 0o750),
+            ("workspace/.agents", AGENT_UID, 0o700),
+        ] {
+            let meta = fs::symlink_metadata(sessions.join("session").join(path)).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!(
+                (meta.uid(), meta.gid(), meta.mode() & 0o7777),
+                (uid, config.pool.gid_start, mode),
+                "{path}"
+            );
+        }
         assert_eq!(
             crate::instruction_view::empty_digest().to_string(),
             skill_masks::request(root.path()).skills.view_digest()

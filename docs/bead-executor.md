@@ -641,7 +641,12 @@ into private broker custody. These cases require a full source snapshot, Skills
 off, Brokered networking and an Enforced installation with a passing real
 certificate, never a waiver or PreCutover evidence.
 
-Case 11 first runs the production rehearsal CLI for all three selected workers:
+Case 11 keeps fixture provisioning at umask `022` and runs the operator with
+umask `077`. Bubblewrap must reach the empty Instruction view and prepare the
+Skills-off mounts after dropping to the assigned identity. It does this before
+installing the final UID map, so a permission failure can surface as
+`host_uid_map/timeout` (louiselm-lxbvc).
+The production rehearsal CLI checks all three selected workers:
 three real capture attachments, three verified terminal chains, zero Provider
 reservations, same-input pass readback and changed-selection refusal. It then
 runs the unchanged production daemon through a fourth stock ACP initialization,

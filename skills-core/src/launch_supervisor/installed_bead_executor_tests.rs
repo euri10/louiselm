@@ -806,7 +806,15 @@ fn installed_lua_bead_executor(failure: Option<&FailureObservation>) {
     } else {
         vec!["--clear-groups".to_owned()]
     };
-    let mut command = Command::new("/usr/bin/setpriv");
+    // Keep provisioning separate from the operator's private rehearsal umask.
+    // The launcher must still prepare Skills-off mounts for a different UID.
+    let mut command = if startup_only && rehearsal_fault.is_empty() {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", r#"umask 077; exec /usr/bin/setpriv "$@""#, "operator"]);
+        shell
+    } else {
+        Command::new("/usr/bin/setpriv")
+    };
     command
         .args([
             "--reuid",

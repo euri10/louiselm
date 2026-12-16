@@ -4,7 +4,7 @@
 #[path = "skill_masks_tests.rs"]
 mod tests;
 
-use super::{Channel, ConfinementPlan, SandboxError};
+use super::{Channel, ConfinementPlan, IdentityPlan, SandboxError};
 use crate::{
     Digest, Store,
     discovery::Inventory,
@@ -15,6 +15,7 @@ use crate::{
 use std::{
     collections::BTreeSet,
     fs,
+    os::unix::fs::{PermissionsExt, chown},
     path::{Path, PathBuf},
 };
 
@@ -56,6 +57,8 @@ impl SkillMasks {
         masks
     }
 
+    /// The store is fresh and private to this Session. The supervisor still
+    /// holds the Session root at 0700 throughout preparation.
     pub(crate) fn prepare(
         store: &Store,
         runtime: &RuntimePackage,
@@ -66,6 +69,14 @@ impl SkillMasks {
         runtime.measure().map_err(|_| refused())?;
         let inventory = Inventory::load(runtime).map_err(|_| refused())?;
         let view = instruction_view::empty(store).map_err(|_| refused())?;
+        // Bubblewrap resolves the source and opens mountpoint parents after
+        // dropping privileges, before installing its final UID map. A private
+        // operator umask would leave both paths accessible only to root.
+        if let IdentityPlan::HostIdentity { gid, .. } = plan.identity {
+            for path in [store.root(), view.root().parent().ok_or_else(refused)?] {
+                mask_access(path, gid, 0o710).map_err(|_| refused())?;
+            }
+        }
         let sources: Vec<Source> = inventory
             .sources
             .iter()
@@ -129,6 +140,9 @@ impl SkillMasks {
                             && matches!(source.root, SourceRoot::Home | SourceRoot::Workspace) =>
                     {
                         fs::create_dir(&current).map_err(|_| refused())?;
+                        if let IdentityPlan::HostIdentity { gid, .. } = plan.identity {
+                            mask_access(&current, gid, 0o750).map_err(|_| refused())?;
+                        }
                     }
                     _ => return Err(refused()),
                 }
@@ -193,6 +207,11 @@ impl SkillMasks {
     pub(super) fn evidence(&self) -> SkillMaskEvidence {
         self.evidence.clone()
     }
+}
+
+fn mask_access(path: &Path, gid: u32, mode: u32) -> std::io::Result<()> {
+    chown(path, Some(0), Some(gid))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
 fn target(source: &Source, plan: &ConfinementPlan) -> Result<PathBuf, SandboxError> {
