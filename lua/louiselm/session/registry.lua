@@ -271,7 +271,10 @@ function M.new(definitions, default_skills_policy, options)
   for _, err in ipairs(mcp_errors) do
     errors[#errors + 1] = err
   end
-  if normalized == nil or mcp == nil then
+  for _, err in ipairs(require("louiselm.agent.reader").references(definitions)) do
+    errors[#errors + 1] = err
+  end
+  if normalized == nil or mcp == nil or #errors > 0 then
     return nil, errors
   end
   local permission_store = options and options.permission_store or Permission.store()

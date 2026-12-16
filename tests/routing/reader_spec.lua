@@ -17,7 +17,7 @@ local function fixture(settings)
   local original = nvim.system
   local writes, processes = {}, {}
   local function options(model)
-    return {
+    local result = {
       {
         id = "model",
         name = "Model",
@@ -27,6 +27,17 @@ local function fixture(settings)
         options = { { value = "large", name = "Large" }, { value = "small", name = "Small" } },
       },
     }
+    if settings.effort then
+      result[2] = {
+        id = "effort",
+        category = "thought_level",
+        name = "Effort",
+        type = "select",
+        currentValue = settings.effort,
+        options = { { value = "high", name = "High" } },
+      }
+    end
+    return result
   end
   rawset(nvim, "system", function(argv, opts, on_exit)
     if argv[1] ~= "reader-test-agent" then
@@ -119,7 +130,7 @@ local function fixture(settings)
       provider = "OpenAI",
       model = model,
       model_option_id = "model",
-      options = { model = model },
+      options = { model = model, effort = settings.effort },
     }
   end
   local scope = {
@@ -176,13 +187,32 @@ local function fixture(settings)
       return done
     end)
   end
-  local api = assert(
-    Session.new(
-      { agent = { command = "reader-test-agent", provider = "OpenAI", auto = { model = "large" } } },
-      nil,
-      { usage_directory = directory, qualification_path = directory .. "/qualification.json" }
-    )
-  )
+  local reader = settings.bulk
+      and not settings.unset
+      and {
+        enabled = settings.enabled,
+        paths = { "/project/source.rs" },
+        min_bytes = 512,
+        requests = 2,
+        candidate = scope.candidate,
+        workload = "status",
+        policy_revision = "reader-1",
+        limits = {
+          input_bytes = settings.input_bytes or 4096,
+          output_bytes = 1024,
+          max_tokens = 256,
+          timeout_ms = settings.timeout_ms,
+        },
+      }
+    or nil
+  local api = assert(Session.new({
+    agent = {
+      command = "reader-test-agent",
+      provider = "OpenAI",
+      auto = { model = "large", effort = settings.effort, default = not settings.bulk },
+      reader = reader,
+    },
+  }, nil, { usage_directory = directory, qualification_path = directory .. "/qualification.json" }))
   MiniTest.finally(function()
     assert(api:dispose())
     local done
@@ -492,13 +522,16 @@ local bulk_key = "io.github.euri10.louiselm.bulkRead"
 -- The matching wire fixture is the adapter's serve_stream_retries bulk_read test.
 local function bulk_fixture(settings)
   settings.bulk = true
+  if not settings.default_off then
+    settings.enabled = true
+  end
   settings.output = settings.output
     or {
       answer = "Idle",
       references = { { source_id = "read", first_line = 1, last_line = 1 } },
       missing_context = {},
     }
-  local api, job, _, _, writes, processes = fixture(settings)
+  local api, _, _, _, writes, processes = fixture(settings)
   local ready
   local parent = assert(api:create_session("agent", nil, function(session)
     ready = session
@@ -506,18 +539,6 @@ local function bulk_fixture(settings)
   wait_for(function()
     return ready ~= nil
   end)
-  job.limits.input_bytes = settings.input_bytes or job.limits.input_bytes
-  job.limits.timeout_ms = settings.timeout_ms or job.limits.timeout_ms
-  parent.reader_policy = {
-    enabled = true,
-    paths = { "/project/source.rs" },
-    min_bytes = 512,
-    requests = 2,
-    candidate = job.scope.candidate,
-    workload = "status",
-    policy_revision = "reader-1",
-    limits = job.limits,
-  }
   local function submit()
     local first = #writes + 1
     local id = assert(parent:prompt("private parent text"))
@@ -667,6 +688,162 @@ T["parent disposal retires the bridge and active helper"] = function()
   assert(parent:dispose())
   assert(processes[2].closed and processes[1].closed)
   MiniTest.expect.equality(assert(parent:inspect().reader_outcome).reason, "cancelled")
+end
+
+T["closed reader configuration reports all errors before defaults"] = function()
+  local config = {
+    agents = {
+      agent = {
+        command = "agent",
+        provider = "OpenAI",
+        reader = {
+          paths = { "/project/AGENTS.md", "../x" },
+          requests = 0,
+          min_bytes = 1.5,
+          unknown = true,
+          candidate = {
+            agent = "agent",
+            provider = "OpenAI",
+            model = "model",
+            model_option_id = "model",
+            options = {
+              model = "other",
+            },
+          },
+          limits = { input_bytes = 0, output_bytes = 65537, max_tokens = 9000, timeout_ms = 30001 },
+        },
+      },
+    },
+  }
+  local errors = require("louiselm.schema").validate(require("louiselm.config").schema, config)
+  local normalized, headless = require("louiselm.agent.config").normalize(config.agents)
+  assert(not normalized)
+  local function paths(problems)
+    local result = {}
+    for _, problem in ipairs(problems) do
+      result[#result + 1] = problem.path
+    end
+    table.sort(result)
+    return result
+  end
+  local expected = {}
+  for _, field in ipairs({
+    "",
+    "candidate",
+    "limits.input_bytes",
+    "limits.max_tokens",
+    "limits.output_bytes",
+    "limits.timeout_ms",
+    "min_bytes",
+    "paths[1]",
+    "paths[2]",
+    "policy_revision",
+    "requests",
+    "unknown",
+    "workload",
+  }) do
+    expected[#expected + 1] = "agents.agent.reader" .. (field == "" and "" or "." .. field)
+  end
+  MiniTest.expect.equality(paths(errors), expected)
+  MiniTest.expect.equality(paths(headless), expected)
+  config.agents.agent.reader.candidate.agent = "missing"
+  local api, problems = Session.new(config.agents)
+  assert(not api and nvim.tbl_contains(paths(problems), "agents.agent.reader.candidate.agent"))
+  assert(config.agents.agent.reader.enabled == nil)
+end
+
+T["disabled, unset and unsupported readers stay direct"] = function()
+  for _, settings in ipairs({ { default_off = true }, { unset = true }, { unsupported = true } }) do
+    local parent, ask, _, processes, prompt = bulk_fixture(settings)
+    assert(not prompt.params._meta)
+    local state = parent:inspect()
+    if settings.unset then
+      assert(not state.reader and not parent:set_reader(true))
+    elseif settings.unsupported then
+      assert(state.reader and state.reader.runtime == "unsupported")
+    else
+      assert(state.reader and not state.reader.enabled and state.reader.limits.timeout_ms == 30000)
+      assert(parent:set_reader(true))
+    end
+    assert(ask().reason and #processes == 1)
+  end
+end
+
+T["reader toggles and decisions are independent of pinned and Auto routing"] = function()
+  local parent, ask, _, processes, prompt, _, submit = bulk_fixture({ effort = "high" })
+  local state = parent:inspect()
+  assert(state.reader and state.reader.runtime == "verified" and state.auto_mode == "manual")
+  assert(not nvim.json.encode(state.reader):find("source.rs", 1, true))
+  state.reader.limits.input_bytes = 1
+  local seen = {}
+  parent:on(function(event)
+    if event.type == "reader_changed" then
+      seen[#seen + 1] = event.data.outcome and event.data.outcome.status or "idle"
+    end
+  end)
+  assert(ask().answer)
+  MiniTest.expect.equality(seen, { "running", "completed" })
+  assert(parent:set_reader(false))
+  assert(parent:inspect().auto_mode == "manual" and ask().reason == "disabled")
+  MiniTest.expect.equality(parent:inspect().config_options, state.config_options)
+  assert(parent:set_reader(true))
+  assert(ask().reason == "disabled" and #processes == 2)
+  processes[1].send(Protocol.response(prompt.id, { stopReason = "end_turn" }))
+  wait_for(function()
+    return parent.state.status == "ready"
+  end)
+  for _, auto in ipairs({ true, false }) do
+    assert(parent:set_auto(auto))
+    wait_for(function()
+      return parent.state.status == "ready"
+    end)
+    assert(assert(parent:inspect().reader).enabled)
+  end
+  submit()
+  assert(ask().answer)
+end
+
+T["adapter snapshot rejection supersedes an answer without accepting arbitrary status text"] = function()
+  local parent, ask, _, processes = bulk_fixture({})
+  assert(ask().answer)
+  -- Local synthetic v1 adapter capture at 01f4382, after the reply and before end_turn.
+  local function terminal(reason)
+    processes[1].send(Protocol.notification("session/update", {
+      sessionId = parent.acp_session_id,
+      update = {
+        sessionUpdate = "tool_call_update",
+        toolCallId = "read-one",
+        status = "completed",
+        rawOutput = { reader = reason },
+      },
+    }))
+  end
+  local seen = {}
+  parent:on(function(event)
+    if event.type == "reader_changed" then
+      seen[#seen + 1] = event.data.outcome.reason
+    end
+  end)
+  terminal("sensitive text")
+  terminal("source_changed")
+  wait_for(function()
+    return #seen > 0
+  end)
+  MiniTest.expect.equality(seen, { "source_changed" })
+  local outcome = parent:inspect().reader_outcome
+  assert(outcome and outcome.status == "fallback" and outcome.reason == "source_changed")
+end
+
+T["disabling during a job retains ownership until parent disposal"] = function()
+  local parent, ask, writes, processes, _, request = bulk_fixture({ pending = true })
+  request()
+  wait_for(function()
+    return #processes == 2 and writes[#writes].method == "session/prompt"
+  end)
+  assert(parent:set_reader(false))
+  assert(not processes[2].closed and ask().reason == "disabled")
+  assert(parent:dispose())
+  assert(processes[2].closed and not parent:set_reader(true))
 end
 
 return T

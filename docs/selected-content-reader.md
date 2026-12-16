@@ -126,3 +126,69 @@ A cancelled job can still incur charges. Unobserved usage stays unknown.
 The adapter rechecks the original read after waiting. Changed content
 replaces a stale answer with the current direct result. Changed path identity
 or lost access fails the read. The usual permission and output limits apply.
+
+## Enable automatic reading
+
+Leave `agents.<name>.reader` unset for ordinary direct reads with no Reader
+control. A configured reader starts off unless `enabled = true`. Enabling it
+grants standing permission to send each eligible file's **current contents,
+path and main Agent-authored question** to the specified worker Provider
+without another prompt. The question can contain private text from the main
+conversation. Existing tool permission settings still apply.
+
+Here is an example field inside the main Agent definition. Replace the sample
+route with one configured Agent and its complete advertised option tuple.
+Approve the comparison for this workload and policy revision with comparable
+economics as described in [routing qualification](routing-qualification.md).
+Neither the toggle nor an approval alone permits a worker call.
+
+```lua
+reader = {
+  enabled = false,
+  paths = { "/project/src/status.rs" },
+  min_bytes = 4096,
+  requests = 2,
+  workload = "status-summary",
+  policy_revision = "reader-policy-1",
+  candidate = {
+    agent = "worker",
+    provider = "Example",
+    model = "small",
+    model_option_id = "model",
+    options = {
+      model = "small", mode = "ask",
+      reasoning_effort = "default", max_tokens = "default",
+    },
+  },
+  limits = { input_bytes = 65536, output_bytes = 4096, max_tokens = 256 },
+},
+```
+
+Choose 1–64 unique, exact absolute paths of up to 512 bytes each. Exclude
+all required references, even ordinary-looking files named by instructions.
+The adapter cannot infer those roles. A complete local read of the example
+file with a question such as “Which status signals success?” can qualify.
+A line range, a missing question or an unlisted file stays direct. Questions
+are limited to 4096 bytes. Select a minimum read size of 1–131072 bytes and
+1–64 jobs per parent turn. Allow room for the question and encoded envelope
+in the input cap (1–131072 bytes). Answer and thought share 1–65536 bytes.
+The output token cap is 1–8192. Each job gets one attempt and defaults to
+30 seconds. Set `limits.timeout_ms` from 1 to 30000 to shorten that deadline.
+The only supported `limits.version` is 1.
+
+Use **Reader** in `:LouiselmSessionOptions` on an idle Session, or call
+`session:set_reader(true)` or `session:set_reader(false)` and check the returned
+boolean and optional error. The toggle is Session-local. Disabling immediately
+prevents new jobs. A running job can finish with its original limits, and
+parent cancellation or disposal still cancels it. Re-enabling takes effect
+on the next prompt. Pinning the main Model and effort or returning to Auto
+leaves this choice intact. A different main pair needs its own matching approval.
+
+The Chat header and `session:inspect().reader` show the configured route,
+caps and status. “v1 verified” confirms the main adapter handshake only.
+Every helper must separately acknowledge the tool-less contract. A completed
+answer shows the approved route for that job. Unsupported Sessions stay
+direct. Watch `reader_changed` for running, completed, cancelled or fallback
+outcomes. For example, `unqualified` means no matching approval and
+`source_changed` means the adapter discarded a stale answer. The event omits
+source names, contents and questions.

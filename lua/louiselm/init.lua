@@ -130,8 +130,11 @@ function M.setup(config)
     for _, err in ipairs(errors) do
       seen[err.path] = true
     end
-    local _, mcp_errors = Mcp.normalize(config.mcp, config.agents)
-    for _, err in ipairs(mcp_errors) do
+    local _, reference_errors = Mcp.normalize(config.mcp, config.agents)
+    for _, err in ipairs(require("louiselm.agent.reader").references(config.agents)) do
+      reference_errors[#reference_errors + 1] = err
+    end
+    for _, err in ipairs(reference_errors) do
       if not seen[err.path] then
         errors[#errors + 1] = { type = "validation_failed", path = err.path, message = err.message }
         seen[err.path] = true

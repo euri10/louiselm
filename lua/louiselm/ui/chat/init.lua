@@ -966,7 +966,7 @@ open_session_options = function(self, view, initial)
     return
   end
   local state = view.session:inspect()
-  if #state.config_options == 0 or (initial and state.status ~= "ready") then
+  if (#state.config_options == 0 and not state.reader) or (initial and state.status ~= "ready") then
     return
   end
   if initial then
@@ -986,13 +986,20 @@ open_session_options = function(self, view, initial)
       and view.options_revision == revision
       and view.session:inspect().status == "ready"
       and view.session:inspect().auto_mode == state.auto_mode
+      and nvim.deep_equal(view.session:inspect().reader, state.reader)
       and nvim.deep_equal(view.session:inspect().config_options, state.config_options)
   end
   local routing = state.auto_available
       and state.auto_mode ~= nil
       and { id = "", name = "Routing", type = "boolean", current_value = state.auto_mode == "auto" }
     or nil
-  local items = nvim.list_extend(routing and { routing } or {}, state.config_options)
+  local items = routing and { routing } or {}
+  local reader = state.reader and { id = "", name = "Reader", type = "boolean", current_value = state.reader.enabled }
+    or nil
+  if reader then
+    items[#items + 1] = reader
+  end
+  nvim.list_extend(items, state.config_options)
   local function changed(callback_error)
     nvim.schedule(function()
       if self.disposed or self.views[state.id] ~= view or self.current_id ~= state.id then
@@ -1013,6 +1020,13 @@ open_session_options = function(self, view, initial)
         return state.auto_mode == "auto" and "Routing: Auto (select to pin current pair)"
           or "Routing: Pinned (select to return to Auto)"
       end
+      if option == reader and state.reader then
+        return "Reader: "
+          .. Status.reader(state.reader)
+          .. " (select to "
+          .. (state.reader.enabled and "disable" or "enable")
+          .. ")"
+      end
       return option.name .. ": " .. Status.option_display_value(option)
     end,
   }, function(option)
@@ -1024,6 +1038,11 @@ open_session_options = function(self, view, initial)
       if err ~= nil then
         view.renderer:append({ "Error: " .. err })
       end
+      return
+    end
+    if option == reader and state.reader then
+      local _, err = view.session:set_reader(not state.reader.enabled)
+      changed(err)
       return
     end
     view.session:option_usage(option.id, function(candidates, query_error)
@@ -1260,6 +1279,7 @@ local function handle_event(self, view, event, completed_state)
 
   if
     event.type == "state_changed"
+    or event.type == "reader_changed"
     or event.type == "config_options_changed"
     or event.type == "usage_updated"
     or event.type == "recording_changed"
@@ -3074,7 +3094,7 @@ function Chat:session_options()
     return false, "no chat session is attached"
   end
   local state = view.session:inspect()
-  if #state.config_options == 0 then
+  if #state.config_options == 0 and not state.reader then
     return false, "session has no standard ACP options"
   end
   open_session_options(self, view, false)

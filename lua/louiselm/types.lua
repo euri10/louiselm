@@ -19,6 +19,7 @@
 ---@field latest? louiselm.ConfigAgentsValueLatest Optional command that resolves the agent's latest available version, e.g. `npm view <pkg> version`; omission disables the staleness check.
 ---@field mcp_servers? string[] Ordered MCP server names replacing global defaults; omission inherits and an empty list disables LouiseLM-supplied MCP servers.
 ---@field provider string|louiselm.ConfigAgentsValueProviderOption2Item[]|louiselm.ConfigAgentsValueProviderOption3 Required access/quota service: a fixed name, exact typed option routes, or { option, prefixes } mapping literal prefixes of an advertised string option to services. Exactly one route or prefix must match before each prompt; display names never determine Provider.
+---@field reader? louiselm.ConfigAgentsValueReader Standing permission for automatic selected reads on the maintained v1 adapter. Independent of Auto. Requires an approved comparison and eligible economics.
 ---@field share_delegated_process? boolean Allow compatible ordinary delegated workers to share this Agent's process. Enable only for Agents that support concurrent ACP Sessions and advertise session/close. Off by default.
 ---@field skills? louiselm.ConfigAgentsValueSkills Agent-specific Agent Skills policy override; paths remain global and the effective value is fixed when a session is created.
 ---@field transcript_layout? string Optional Provenance layout override for this Agent's historical transcripts: claude, codex, openai-compatible, or copilot; live chat transcripts need no configuration; omission searches all supported layouts.
@@ -49,6 +50,30 @@
 ---@class louiselm.ConfigAgentsValueProviderOption3
 ---@field option string Advertised string-valued option ID to match, not its display name.
 ---@field prefixes table<string, string> Nonempty literal, case-sensitive prefixes mapped to access/quota services. No regex or longest-match precedence; multiple matches are ambiguous even for the same service.
+
+---@class louiselm.ConfigAgentsValueReader
+---@field candidate louiselm.ConfigAgentsValueReaderCandidate The single allowed worker route.
+---@field enabled? boolean Enable for new Sessions. The Session toggle affects only new jobs.
+---@field limits louiselm.ConfigAgentsValueReaderLimits One attempt per read. Cancellation can still incur charges.
+---@field min_bytes number Minimum complete read size in bytes.
+---@field paths string[] 1 to 64 exact absolute source files. Exclude all instructions and their required references.
+---@field policy_revision string Exact approved comparison policy revision.
+---@field requests number Maximum jobs per main turn, including failures (1 to 64).
+---@field workload string Exact approved reader workload ID.
+
+---@class louiselm.ConfigAgentsValueReaderCandidate
+---@field agent string Configured worker Agent.
+---@field model string Approved worker Model.
+---@field model_option_id string Advertised Model option ID.
+---@field options table<string, string|boolean> Complete advertised option values, including Model and effort when present.
+---@field provider string Approved access Provider.
+
+---@class louiselm.ConfigAgentsValueReaderLimits
+---@field input_bytes number Maximum encoded worker prompt bytes (1 to 131072).
+---@field max_tokens number Maximum upstream output tokens (1 to 8192).
+---@field output_bytes number Maximum answer and thought bytes (1 to 65536).
+---@field timeout_ms? number Total job deadline in milliseconds (1 to 30000).
+---@field version? number Selected content contract version.
 
 ---@class louiselm.ConfigAgentsValueSkills
 ---@field policy string Override the global Agent Skills policy: native delegates to the adapter, inject uses LouiseLM discovery, and off disables automation; omission inherits the global policy.

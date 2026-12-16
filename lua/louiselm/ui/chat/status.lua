@@ -321,6 +321,40 @@ local function add_header_highlight(highlights, line, start_col, text, group)
   }
 end
 
+local function reader_summary(reader)
+  local summary = reader.enabled and "on" or "off"
+  if reader.runtime == "unsupported" then
+    summary = summary .. " unsupported"
+  end
+  local outcome = reader.outcome
+  if outcome then
+    summary = summary .. " " .. outcome.status .. (outcome.reason and " " .. outcome.reason or "")
+  end
+  return summary
+end
+
+---Describe configured authority separately from the result of the last attempt.
+---@param reader louiselm.session.ReaderState
+---@return string label
+function M.reader(reader)
+  local limits = reader.limits
+  return string.format(
+    "%s · %s · %s %s/%s/%s · ≥%d B · %d jobs/turn · %d B in, %d B out · %d tokens · %g s",
+    reader_summary(reader),
+    reader.runtime == "verified" and "v1 verified" or "direct",
+    reader.outcome and reader.outcome.status == "completed" and "approved" or "configured",
+    single_line(reader.agent),
+    single_line(reader.provider),
+    single_line(reader.model),
+    reader.min_bytes,
+    reader.requests,
+    limits.input_bytes,
+    limits.output_bytes,
+    limits.max_tokens,
+    limits.timeout_ms / 1000
+  )
+end
+
 ---Render four diagnostic header lines and byte-based highlights without editor mutations.
 ---@param state louiselm.session.State
 ---@return string[] lines
@@ -339,6 +373,9 @@ function M.session_header(state)
   end
   if state.auto_mode ~= nil then
     session_parts[#session_parts + 1] = "routing=" .. (state.auto_mode == "auto" and "Auto" or "Pinned")
+  end
+  if state.reader then
+    session_parts[#session_parts + 1] = "reader=" .. M.reader(state.reader)
   end
   if state.routing_recovery ~= nil then
     session_parts[#session_parts + 1] = "recovery=" .. (state.auto_mode == "auto" and "baseline" or "pinned")
@@ -575,6 +612,9 @@ function M.session_winbar(state, limits, available, allow_resume)
         table.insert(tokens, 1, state.auto_mode == "auto" and "Auto" or "Pinned")
       end
       add(table.concat(tokens, " "), ACP_HIGHLIGHT, OPTIONS_CLICK_TARGET)
+    end
+    if stage < 4 and state.reader then
+      add("Reader " .. reader_summary(state.reader), DERIVED_HIGHLIGHT, OPTIONS_CLICK_TARGET)
     end
     if stage < 2 and state.context ~= nil then
       local _, derived = context_display(state)

@@ -3,37 +3,20 @@
 local nvim = vim
 local M = { key = "io.github.euri10.louiselm.bulkRead" }
 
----@class louiselm.session.ReaderPolicy
----@field enabled boolean
----@field paths string[]
----@field min_bytes integer
----@field requests integer
----@field workload string
----@field policy_revision string
----@field candidate louiselm.routing.ComparisonRoute
----@field limits louiselm.session.SelectedContentLimits
-
 ---@class louiselm.session.ReadTurn
 ---@field policy louiselm.session.ReaderPolicy
 ---@field id string
+---@field disabled? boolean Retired for the remainder of this prompt.
 ---@field worker? louiselm.routing.Reader
 ---@field attempts integer
 ---@field failed table<string,boolean> Turn-local digests only.
-
----@class louiselm.session.ReaderOutcome
----@field parent_turn_id string
----@field helper_turn_id? string
----@field attempts integer Jobs started, including interrupted jobs.
----@field status "running"|"completed"|"fallback"|"cancelled"
----@field reason? string
----@field usage? louiselm.session.TurnUsage
----@field duration_ms? integer
 
 ---Only dedicated, unmanaged main Sessions on the advertised v1 contract qualify.
 ---@param session louiselm.session.Session
 ---@return boolean supported
 function M.supported(session)
-  local meta = session.client and session.client.agent_capabilities._meta
+  local caps = session.client and session.client.agent_capabilities
+  local meta = caps and caps._meta
   local cap = type(meta) == "table" and meta[M.key] or nil
   return type(cap) == "table"
     and cap.version == 1
@@ -42,6 +25,64 @@ function M.supported(session)
     and not session.options.selected_content
     and not session.options.broker_session_id
     and not session.options.launch_request
+end
+
+---Project only the public status, never sources, options or questions.
+---@param session louiselm.session.Session
+---@return louiselm.session.ReaderState? state
+function M.inspect(session)
+  local policy = session.reader_policy
+  if not policy then
+    return nil
+  end
+  local route = policy.candidate
+  return {
+    enabled = policy.enabled,
+    runtime = M.supported(session) and "verified" or "unsupported",
+    agent = route.agent,
+    provider = route.provider,
+    model = route.model,
+    min_bytes = policy.min_bytes,
+    requests = policy.requests,
+    limits = nvim.deepcopy(policy.limits),
+    outcome = nvim.deepcopy(session.state.reader_outcome),
+  }
+end
+
+local function publish(session)
+  local data = M.inspect(session)
+  if data and session.state.status ~= "disposed" then
+    session.emitter:emit({ type = "reader_changed", session_id = session.state.id, data = data })
+  end
+end
+
+---Change Session-local authority. Reject invalid or unsupported enablement.
+---@param session louiselm.session.Session
+---@param enabled boolean
+---@return boolean accepted
+---@return string? error_message
+function M.set(session, enabled)
+  if session.state.status == "disposed" then
+    return false, "Session disposed"
+  end
+  if type(enabled) ~= "boolean" then
+    return false, "reader selection must be a boolean"
+  end
+  local policy = session.reader_policy
+  if not policy then
+    return false, "this Agent has no reader route"
+  end
+  if enabled and not M.supported(session) then
+    return false, "reader unsupported by this Session"
+  end
+  if policy.enabled ~= enabled then
+    policy.enabled = enabled
+    if not enabled and session.read_turn then
+      session.read_turn.disabled = true
+    end
+    publish(session)
+  end
+  return true
 end
 
 ---Bind this adapter prompt to a fresh parent admission. No route is accepted over ACP.
@@ -90,6 +131,7 @@ function M.stop(session)
     if not ok then
       session.disposal_local_failure = err or "reader disposal failed"
     end
+    publish(session)
   end
 end
 
@@ -133,6 +175,9 @@ function M.request(session, p, reply)
   if not turn or not M.supported(session) or not selected(session, turn, p) or session.state.turn_options_changed then
     return reply({ reason = "ineligible" })
   end
+  if turn.disabled then
+    return reply({ reason = "disabled" })
+  end
   if turn.worker then
     return reply({ reason = "busy" })
   end
@@ -141,7 +186,10 @@ function M.request(session, p, reply)
   local function fallback(reason)
     outcome(session, turn, "fallback", reason)
     turn.worker = nil
-    reply({ reason = reason })
+    publish(session)
+    if session.read_turn == turn then
+      reply({ reason = reason })
+    end
   end
   if turn.failed[key] then
     return fallback("already_failed")
@@ -201,7 +249,10 @@ function M.request(session, p, reply)
     end
     outcome(session, turn, "completed", nil, result)
     turn.worker = nil
-    reply({ answer = result.answer, references = references })
+    publish(session)
+    if session.read_turn == turn then
+      reply({ answer = result.answer, references = references })
+    end
   end, true)
   if not worker then
     return fallback(err and err.code or "invalid_job")
@@ -209,6 +260,35 @@ function M.request(session, p, reply)
   turn.worker = worker
   turn.attempts = turn.attempts + 1
   outcome(session, turn, "running")
+  publish(session)
+end
+
+---The adapter can reject a stale snapshot after a successful worker reply.
+---Notifications never authorize delegation or supply free-form status text.
+---@param session louiselm.session.Session
+---@param output unknown
+function M.report(session, output)
+  local turn, last = session.read_turn, session.state.reader_outcome
+  if
+    not turn
+    or turn.worker
+    or not last
+    or last.status ~= "completed"
+    or last.parent_turn_id ~= turn.id
+    or type(output) ~= "table"
+  then
+    return
+  end
+  local reason = output.reader
+  if
+    reason == "source_changed"
+    or reason == "source_unavailable"
+    or reason == "bridge_failed"
+    or reason == "deadline"
+  then
+    last.status, last.reason = "fallback", reason
+    publish(session)
+  end
 end
 
 return M

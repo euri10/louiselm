@@ -443,6 +443,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Set agents.<name>.reader to allow a single qualified route for selected local reads on the maintained v1 adapter. Omission disables the feature. Enabling authorizes disclosure of the selected source and the main Agent's question to the worker Provider without an extra prompt. Exclude instructions and required references. Toggle Reader in :LouiselmSessionOptions independently of Auto or Pinned, or call session:set_reader(enabled). Disable stops new jobs immediately. An active job keeps its limits. See session:inspect().reader, the reader_changed event and docs/selected-content-reader.md.",
+        context
+      )
+      append_prose(
+        lines,
         "Session buffers always install these buffer-local Normal-mode motions, independently of the global keymaps option:",
         context
       )

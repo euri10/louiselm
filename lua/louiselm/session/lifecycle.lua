@@ -55,6 +55,7 @@ local nvim = vim
 ---@field auto_mode? "auto"|"manual" Durable Session authority; absent for ordinary Sessions without routing preferences.
 ---@field auto_available? boolean Whether this Agent configures a baseline for explicit return to Auto.
 ---@field manual_pair? { model?: string|boolean, effort?: string|boolean } Whole effective pair protected after an operator option change.
+---@field reader? louiselm.session.ReaderState
 ---@field reader_outcome? louiselm.session.ReaderOutcome Last automatic reader job in this turn. Absent usage is unknown.
 ---@field routing_recovery? louiselm.session.RoutingRecovery Next authorized continuation uses baseline in Auto; retained until a continuation completes.
 ---@field context? louiselm.session.ContextUsage Latest agent-reported context state.
@@ -178,6 +179,7 @@ local nvim = vim
 ---@field queue_continue fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_resolve_active fun(self: louiselm.session.Session, id: string, revision: integer, choice: "drop"|"resend", callback: fun(changed: boolean, error_message?: string)): boolean, string?
 ---@field queue_phone fun(self: louiselm.session.Session, request: table, revision: integer, gate: table, identity: table, callback: fun(changed: boolean, error_message?: string)): boolean, string? Apply a reviewed phone queue action through its registered gate.
+---@field set_reader fun(self: louiselm.session.Session, enabled: boolean): boolean, string?
 ---@field set_auto fun(self: louiselm.session.Session, enabled: boolean, callback?: fun(error?: string)): boolean, string?
 ---@field cancel fun(self: louiselm.session.Session): boolean, string?
 ---@field stop fun(self: louiselm.session.Session, turn_id: string): boolean, string? Stop an exact reviewed turn.
@@ -813,6 +815,7 @@ local function handle_notification(self, message)
     local status = update.status
     if status == "completed" or status == "failed" or status == "cancelled" then
       self.state.activity = nil
+      BulkRead.report(self, update.rawOutput)
       emit(self, "tool_call_finished", update)
     else
       self.state.activity = type(update.title) == "string" and update.title or "tool"
@@ -1748,6 +1751,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
     transcript = Transcript.new(),
     owner = owner,
     definition = definition,
+    reader_policy = not options.selected_content and definition.reader and nvim.deepcopy(definition.reader) or nil,
     options = options,
     mcp_servers = mcp_servers,
     acp_session_id = load_session_id,
@@ -1873,6 +1877,7 @@ end
 ---@return louiselm.session.State state Copy of current state.
 function Session:inspect()
   local state = nvim.deepcopy(self.state)
+  state.reader = BulkRead.inspect(self)
   state.acp_session_id = self.acp_session_id
   ---@cast state louiselm.session.State
   return state
@@ -3368,6 +3373,16 @@ function Session:set_config_option_phone(id, value, gate, callback)
     return nil, "phone admission unavailable", false
   end
   return set_config_option(self, id, value, callback, gate)
+end
+
+---Toggle automatic reading for this Session. Disable blocks new jobs immediately.
+---An existing job retains its original limits. Enable takes effect on the next prompt.
+---@param self louiselm.session.Session
+---@param enabled boolean
+---@return boolean accepted
+---@return string? error_message
+function Session:set_reader(enabled)
+  return BulkRead.set(self, enabled)
 end
 
 ---Persist Auto baseline admission or pin the current effective pair in this Session.

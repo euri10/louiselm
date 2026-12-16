@@ -8765,6 +8765,20 @@ T["chat"]["routing picker explicitly returns the attached Session to Auto"] = fu
   local session = fake_session("routing", "agent")
   session.state.auto_available, session.state.auto_mode = true, "manual"
   session.state.config_options = { { id = "model", name = "Model", type = "select", current_value = "large" } }
+  session.state.reader = {
+    enabled = true,
+    runtime = "verified",
+    agent = "worker",
+    provider = "OpenAI",
+    model = "small",
+    requests = 2,
+    min_bytes = 512,
+    limits = { version = 1, input_bytes = 4096, output_bytes = 1024, max_tokens = 256, timeout_ms = 30000 },
+  }
+  function session:set_reader(enabled)
+    self.state.reader.enabled = enabled
+    return true
+  end
   local calls, selected, acknowledged = {}, nil, false
   local original_select = nvim.ui.select
   function session:set_auto(enabled, callback)
@@ -8793,15 +8807,23 @@ T["chat"]["routing picker explicitly returns the attached Session to Auto"] = fu
     calls[1].options.format_item(calls[1].items[1]),
     "Routing: Pinned (select to return to Auto)"
   )
-  calls[1].callback(calls[1].items[1])
+  local label = calls[1].options.format_item(calls[1].items[2])
+  assert(label:find("Reader: on", 1, true) and label:find("OpenAI", 1, true) and label:find("4096", 1, true))
+  calls[1].callback(calls[1].items[2])
+  assert(nvim.wait(1000, function()
+    return #calls == 2
+  end))
+  assert(not session.state.reader.enabled and session.state.auto_mode == "manual")
+  calls[2].callback(calls[2].items[1])
   MiniTest.expect.equality(selected, true)
   assert(nvim.wait(1000, function()
-    return acknowledged and #calls == 2
+    return acknowledged and #calls == 3
   end))
   MiniTest.expect.equality(
-    calls[2].options.format_item(calls[2].items[1]),
+    calls[3].options.format_item(calls[3].items[1]),
     "Routing: Auto (select to pin current pair)"
   )
+  assert(not session.state.reader.enabled)
   MiniTest.expect.equality(session.config_changes, {})
 end
 

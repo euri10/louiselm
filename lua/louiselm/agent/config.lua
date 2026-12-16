@@ -1,8 +1,19 @@
+local Reader = require("louiselm.agent.reader")
 local Policy = require("louiselm.skills.policy")
 local Provider = require("louiselm.agent.provider")
 local Routing = require("louiselm.routing.routing")
 local Schema = require("louiselm.schema")
 local MCP = require("louiselm.mcp")
+
+---@class louiselm.session.ReaderPolicy
+---@field enabled boolean
+---@field paths string[]
+---@field min_bytes integer
+---@field requests integer
+---@field workload string
+---@field policy_revision string
+---@field candidate louiselm.routing.ComparisonRoute
+---@field limits louiselm.session.SelectedContentLimits
 
 ---@class louiselm.routing.SelectionRule
 ---@field model string Candidate advertised Model.
@@ -22,6 +33,7 @@ local MCP = require("louiselm.mcp")
 ---@field command string Executable to start.
 ---@field args string[] Arguments passed after the command.
 ---@field provider louiselm.agent.Provider Explicit access/quota service, exact option routes, or literal option prefixes; required before prompting.
+---@field reader? louiselm.session.ReaderPolicy
 ---@field auto? { model: string, effort?: string, default?: boolean, rules?: table<string, louiselm.routing.SelectionRule> } Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 ---@field env? table<string, string> Environment variables for the process.
 ---@field options? table<string, unknown> Agent-specific options. `options._meta`, when present, is threaded
@@ -57,6 +69,7 @@ local M = {}
 local allowed_keys = {
   args = true,
   auto = true,
+  reader = true,
   capabilities = true,
   command = true,
   env = true,
@@ -443,6 +456,31 @@ function M.normalize(definitions, default_skills_policy)
         end
       end
 
+      local reader
+      if definition.reader ~= nil then
+        local problems = Schema.validate(Reader.schema, { reader = definition.reader })
+        for _, problem in ipairs(problems) do
+          add_error(
+            errors,
+            child_path(path, problem.path),
+            provider_error_types[problem.type],
+            problem.message or "invalid reader setting",
+            problem.expected,
+            problem.got
+          )
+        end
+        if #problems == 0 then
+          reader = copy_options(definition.reader)
+          reader.enabled = reader.enabled == true
+          reader.paths = copy_options(reader.paths)
+          reader.candidate = copy_options(reader.candidate)
+          reader.candidate.options = copy_options(reader.candidate.options)
+          reader.limits = copy_options(reader.limits)
+          reader.limits.version = 1
+          reader.limits.timeout_ms = reader.limits.timeout_ms or 30000
+        end
+      end
+
       local mcp_servers
       if definition.mcp_servers ~= nil then
         local selection_errors = Schema.validate(MCP.selection_schema, { mcp_servers = definition.mcp_servers })
@@ -591,6 +629,7 @@ function M.normalize(definitions, default_skills_policy)
         command = process.command,
         provider = provider,
         auto = auto,
+        reader = reader,
         args = process.args,
         env = process.env,
         options = options,

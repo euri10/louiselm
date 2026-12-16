@@ -262,6 +262,16 @@ Workflow                                                   *louiselm-workflow*
   docs/routing-qualification.md for configuration, headless metadata and
   allowance semantics.
 
+  Set agents.<name>.reader to allow a single qualified route for selected
+  local reads on the maintained v1 adapter. Omission disables the feature.
+  Enabling authorizes disclosure of the selected source and the main Agent's
+  question to the worker Provider without an extra prompt. Exclude
+  instructions and required references. Toggle Reader in
+  |:LouiselmSessionOptions| independently of Auto or Pinned, or call
+  session:set_reader(enabled). Disable stops new jobs immediately. An active
+  job keeps its limits. See session:inspect().reader, the reader_changed event
+  and docs/selected-content-reader.md.
+
   Session buffers always install these buffer-local Normal-mode motions,
   independently of the global keymaps option:
 
@@ -728,6 +738,120 @@ agents.<name>.provider.prefixes
     Description: Nonempty literal, case-sensitive prefixes mapped to
     access/quota services. No regex or longest-match precedence; multiple
     matches are ambiguous even for the same service.
+
+------------------------------------------------------------------------------
+agents.<name>.reader                      *louiselm-config-agents-name-reader*
+    Type: table
+    Description: Standing permission for automatic selected reads on the
+    maintained v1 adapter. Independent of Auto. Requires an approved
+    comparison and eligible economics.
+
+------------------------------------------------------------------------------
+agents.<name>.reader.candidate  *louiselm-config-agents-name-reader-candidate*
+    Type: table
+    Description: The single allowed worker route.
+
+------------------------------------------------------------------------------
+                          *louiselm-config-agents-name-reader-candidate-agent*
+agents.<name>.reader.candidate.agent
+    Type: string
+    Description: Configured worker Agent.
+
+------------------------------------------------------------------------------
+                          *louiselm-config-agents-name-reader-candidate-model*
+agents.<name>.reader.candidate.model
+    Type: string
+    Description: Approved worker Model.
+
+------------------------------------------------------------------------------
+                *louiselm-config-agents-name-reader-candidate-model-option-id*
+agents.<name>.reader.candidate.model_option_id
+    Type: string
+    Description: Advertised Model option ID.
+
+------------------------------------------------------------------------------
+                        *louiselm-config-agents-name-reader-candidate-options*
+agents.<name>.reader.candidate.options
+    Type: string-keyed map of one of: string, boolean
+    Description: Complete advertised option values, including Model and effort
+    when present.
+
+------------------------------------------------------------------------------
+                       *louiselm-config-agents-name-reader-candidate-provider*
+agents.<name>.reader.candidate.provider
+    Type: string
+    Description: Approved access Provider.
+
+------------------------------------------------------------------------------
+agents.<name>.reader.enabled      *louiselm-config-agents-name-reader-enabled*
+    Type: boolean
+    Default: false
+    Description: Enable for new Sessions. The Session toggle affects only new
+    jobs.
+
+------------------------------------------------------------------------------
+agents.<name>.reader.limits        *louiselm-config-agents-name-reader-limits*
+    Type: table
+    Description: One attempt per read. Cancellation can still incur charges.
+
+------------------------------------------------------------------------------
+                       *louiselm-config-agents-name-reader-limits-input-bytes*
+agents.<name>.reader.limits.input_bytes
+    Type: number
+    Description: Maximum encoded worker prompt bytes (1 to 131072).
+
+------------------------------------------------------------------------------
+                        *louiselm-config-agents-name-reader-limits-max-tokens*
+agents.<name>.reader.limits.max_tokens
+    Type: number
+    Description: Maximum upstream output tokens (1 to 8192).
+
+------------------------------------------------------------------------------
+                      *louiselm-config-agents-name-reader-limits-output-bytes*
+agents.<name>.reader.limits.output_bytes
+    Type: number
+    Description: Maximum answer and thought bytes (1 to 65536).
+
+------------------------------------------------------------------------------
+                        *louiselm-config-agents-name-reader-limits-timeout-ms*
+agents.<name>.reader.limits.timeout_ms
+    Type: number
+    Default: 30000
+    Description: Total job deadline in milliseconds (1 to 30000).
+
+------------------------------------------------------------------------------
+                           *louiselm-config-agents-name-reader-limits-version*
+agents.<name>.reader.limits.version
+    Type: number
+    Default: 1
+    Description: Selected content contract version.
+
+------------------------------------------------------------------------------
+agents.<name>.reader.min_bytes  *louiselm-config-agents-name-reader-min-bytes*
+    Type: number
+    Description: Minimum complete read size in bytes.
+
+------------------------------------------------------------------------------
+agents.<name>.reader.paths          *louiselm-config-agents-name-reader-paths*
+    Type: array of string
+    Description: 1 to 64 exact absolute source files. Exclude all instructions
+    and their required references.
+
+------------------------------------------------------------------------------
+                          *louiselm-config-agents-name-reader-policy-revision*
+agents.<name>.reader.policy_revision
+    Type: string
+    Description: Exact approved comparison policy revision.
+
+------------------------------------------------------------------------------
+agents.<name>.reader.requests    *louiselm-config-agents-name-reader-requests*
+    Type: number
+    Description: Maximum jobs per main turn, including failures (1 to 64).
+
+------------------------------------------------------------------------------
+agents.<name>.reader.workload    *louiselm-config-agents-name-reader-workload*
+    Type: string
+    Description: Exact approved reader workload ID.
 
 ------------------------------------------------------------------------------
                          *louiselm-config-agents-name-share-delegated-process*

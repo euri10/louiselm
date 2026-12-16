@@ -10,6 +10,7 @@
 ---| "interaction_requested"
 ---| "interaction_cancelled"
 ---| "interaction_retired"
+---| "reader_changed"
 ---| "config_options_changed"
 ---| "commands_changed"
 ---| "usage_updated"
@@ -35,6 +36,30 @@
 ---@class louiselm.session.StateChangedEvent: louiselm.session.EventBase
 ---@field type "state_changed"
 ---@field data louiselm.session.StateChangedData
+
+---@class louiselm.session.ReaderOutcome
+---@field parent_turn_id string
+---@field helper_turn_id? string
+---@field attempts integer Jobs started, including interrupted jobs.
+---@field status "running"|"completed"|"fallback"|"cancelled"
+---@field reason? string
+---@field usage? louiselm.session.TurnUsage
+---@field duration_ms? integer
+
+---@class louiselm.session.ReaderState
+---@field enabled boolean
+---@field runtime "verified"|"unsupported" Main adapter v1 capability only. Worker acknowledgement is required for every job.
+---@field agent string Configured candidate. Approval checked at job time.
+---@field provider string
+---@field model string
+---@field requests integer
+---@field min_bytes integer
+---@field limits louiselm.session.SelectedContentLimits
+---@field outcome? louiselm.session.ReaderOutcome
+
+---@class louiselm.session.ReaderChangedEvent: louiselm.session.EventBase
+---@field type "reader_changed"
+---@field data louiselm.session.ReaderState
 
 ---@class louiselm.session.ConfigOptionsChangedEvent: louiselm.session.EventBase
 ---@field type "config_options_changed"
@@ -213,7 +238,7 @@
 ---`can_continue: boolean`: true permits separately authorized queued work to continue;
 ---false requires operator recovery of the Agent/Session. No failed prompt is replayed.
 
----@alias louiselm.session.Event louiselm.session.StateChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
+---@alias louiselm.session.Event louiselm.session.StateChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
 
 ---@alias louiselm.session.EventCallback fun(event: louiselm.session.Event)
 

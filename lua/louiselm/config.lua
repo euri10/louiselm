@@ -51,6 +51,7 @@ M.schema = assert(Schema.define({
           optional = true,
           description = "Allow compatible ordinary delegated workers to share this Agent's process. Enable only for Agents that support concurrent ACP Sessions and advertise session/close. Off by default.",
         },
+        reader = require("louiselm.agent.reader").schema.fields.reader,
         auto = {
           type = "table",
           optional = true,
