@@ -78,7 +78,8 @@ def build(args):
         raise ValueError("choose a new destination without symlinks, comma or newline")
     root = args.inputs.absolute()
     # Validate exactly the bytes to send, before waiting for admission and boot.
-    with tempfile.TemporaryFile(dir=cache.parent) as stream:
+    # The VM inherits the descriptor offset. A buffered seek can leave it at EOF.
+    with tempfile.TemporaryFile(dir=cache.parent, buffering=0) as stream:
         snapshot(root, stream)
         with tarfile.open(fileobj=stream, mode="r:") as archive:
             review = reviewed_inputs(root, args.release, args.slot, archive)
