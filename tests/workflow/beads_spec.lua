@@ -17,9 +17,11 @@ local function later(callback, first, second)
   end)
 end
 
-local function fixture()
+---@param clock? fun(): integer
+local function fixture(clock)
   local f = { calls = {}, prepared = {}, workers = {}, verifiers = {}, handoffs = {}, finished = 0 }
   f.options = {
+    now_ms = clock,
     agent_id = "codex",
     envelope = {
       run_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -98,7 +100,7 @@ local function fixture()
           table.insert(f[input.kind .. "_requests"], input.request)
           -- Native broker/supervisor verification accepts at most 61 minutes,
           -- not the whole 180-minute expiry from live Run fddd29b9 (1uqo1).
-          local remaining = input.request.expires_at_ms - now_ms()
+          local remaining = input.request.expires_at_ms - (clock or now_ms)()
           if remaining <= 0 or remaining > 3660000 then
             f.deadline_refusal = "expired"
             later(done, { code = 2, stdout = "", stderr = "" })
@@ -943,56 +945,69 @@ T["disposal closes a pending review and ignores its late acceptance"] = function
   MiniTest.expect.equality(f.prepared, { "b-1" })
 end
 
-T["bounds fresh verification operations within a three-hour Run"] = function()
+T["refuses a non-callable clock before starting the Run"] = function()
   local f = fixture()
-  f.options.envelope.expires_at_ms = now_ms() + 10800000
+  f.options.now_ms = false
+  local runner, err = require("louiselm.workflow.beads").new(f.options)
+  MiniTest.expect.equality(runner, nil)
+  MiniTest.expect.equality(err, "now_ms must be a function")
+  MiniTest.expect.equality(f.calls, {})
+end
+
+local function hold_verification_export(clock)
+  local f = fixture(clock)
+  local read_ms = clock or now_ms
+  f.options.envelope.expires_at_ms = read_ms() + 10800000
   f.hold_export = true
   f:start()
   wait(function()
     return #f.workers == 1 and f.workers[1].complete ~= nil
   end)
-  local before_export = now_ms()
+  local before_export = read_ms()
   f.workers[1].complete()
   wait(function()
     return f.export_done ~= nil or #f.handoffs == 1
   end)
   MiniTest.expect.equality(f.deadline_refusal, nil)
-  local export_expiry = f.export_requests[1].expires_at_ms
-  MiniTest.expect.equality(export_expiry >= before_export + 3600000, true)
-  MiniTest.expect.equality(export_expiry <= now_ms() + 3600000, true)
-  -- Cross the export's construction time without changing any global clock.
-  local started = nvim.uv.hrtime()
-  local samples, first, last = 0, nil, nil
-  local advanced, reason = nvim.wait(2000, function()
-    last = now_ms()
-    first = first or last
-    samples = samples + 1
-    return last > export_expiry - 3600000
-  end, 1)
-  if advanced ~= true then
-    error("Export clock wait failed " .. nvim.inspect({
-      reason = reason,
-      elapsed_ms = (nvim.uv.hrtime() - started) / 1e6,
-      samples = samples,
-      before_export = before_export,
-      export_expiry = export_expiry,
-      first = first,
-      last = last,
-      after = now_ms(),
-    }))
-  end
-  local before_run = now_ms()
+  MiniTest.expect.equality(#f.export_requests, 1)
+  return f, before_export
+end
+
+local function finish_verification(f)
   f.export_done()
   wait(function()
     return #f.handoffs == 1
   end)
   MiniTest.expect.equality(f.handoffs[1].verification_passed, true)
-  MiniTest.expect.equality(f.run_requests[1].expires_at_ms >= before_run + 3600000, true)
-  MiniTest.expect.equality(f.run_requests[1].expires_at_ms <= now_ms() + 3600000, true)
-  MiniTest.expect.equality(f.run_requests[1].expires_at_ms > export_expiry, true)
-  MiniTest.expect.equality(f.export_requests[1].expires_at_ms, export_expiry)
   MiniTest.expect.equality(#f.export_requests, 1)
   MiniTest.expect.equality(#f.run_requests, 1)
+  return f.run_requests[1].expires_at_ms
+end
+
+T["bounds verification operations using the default clock"] = function()
+  local f, before_export = hold_verification_export()
+  local export_expiry = f.export_requests[1].expires_at_ms
+  MiniTest.expect.equality(export_expiry >= before_export + 3600000, true)
+  MiniTest.expect.equality(export_expiry <= now_ms() + 3600000, true)
+  local before_run = now_ms()
+  local run_expiry = finish_verification(f)
+  MiniTest.expect.equality(run_expiry >= before_run + 3600000, true)
+  MiniTest.expect.equality(run_expiry <= now_ms() + 3600000, true)
+end
+
+T["bounds fresh verification operations within a three-hour Run"] = function()
+  local now = 1797331706460
+  local f = hold_verification_export(function()
+    return now
+  end)
+  local export_expiry = f.export_requests[1].expires_at_ms
+  MiniTest.expect.equality(export_expiry, now + 3600000)
+  -- Advance only while export is held, so reusing its expiry must fail.
+  now = now + 60000
+  local run_expiry = finish_verification(f)
+  MiniTest.expect.equality(run_expiry, now + 3600000)
+  MiniTest.expect.equality(run_expiry > export_expiry, true)
+  MiniTest.expect.equality(f.export_requests[1].expires_at_ms, export_expiry)
 end
 
 T["verification cannot outlive the remaining Run expiry"] = function()
@@ -1012,12 +1027,16 @@ T["verification cannot outlive the remaining Run expiry"] = function()
 end
 
 T["an expired Run cannot authorize verification or a successor"] = function()
-  local f = fixture()
-  f.options.envelope.expires_at_ms = now_ms() + 100
+  local now = 1797331706460
+  local f = fixture(function()
+    return now
+  end)
+  f.options.envelope.expires_at_ms = now + 100
   f:start()
   wait(function()
-    return #f.workers == 1 and f.workers[1].complete ~= nil and now_ms() >= f.options.envelope.expires_at_ms
+    return #f.workers == 1 and f.workers[1].complete ~= nil
   end)
+  now = f.options.envelope.expires_at_ms
   f.workers[1].complete()
   wait(function()
     return #f.handoffs == 1

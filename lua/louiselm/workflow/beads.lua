@@ -75,6 +75,7 @@ local advance, next_bead
 ---@field on_promotion? fun(preview: table, decide: fun(accepted: boolean?, error_message?: string)): louiselm.workflow.PromotionCancellation? Present exact review; nil decision stops. Optional return cancels UI without deciding.
 ---@field on_progress? fun(progress: louiselm.workflow.BeadProgress) Payload-free phase updates on the main loop; suppressed after completion/disposal.
 ---@field session_api? louiselm.session.Api Testable Session boundary; owned Sessions always join this Run.
+---@field now_ms? fun(): integer Epoch milliseconds for Run deadline checks and verification requests. Defaults to the system clock.
 ---@field system? fun(command: string[], options: table, callback: fun(result: table)): unknown Testable subprocess boundary.
 ---@field prepared? { registration_id: string, revision: integer, selection_sha256: string } Exact owner-selected registration for phone-readable provenance.
 
@@ -450,11 +451,17 @@ local function operation_id(session_id, operation)
   return "verification-" .. operation .. "-" .. nvim.fn.sha256(session_id):sub(1, 32)
 end
 
-local function verification_expiry(self)
+local function now_ms(self)
+  if self.options.now_ms then
+    return self.options.now_ms()
+  end
   local seconds, microseconds = nvim.uv.gettimeofday()
-  local now = seconds * 1000 + math.floor(microseconds / 1000)
+  return seconds * 1000 + math.floor(microseconds / 1000)
+end
+
+local function verification_expiry(self)
   -- Native verification has a one-hour job budget, independent of Run duration.
-  return math.min(self.options.envelope.expires_at_ms, now + 3600000)
+  return math.min(self.options.envelope.expires_at_ms, now_ms(self) + 3600000)
 end
 
 ---@param self louiselm.workflow.BeadExecutor
@@ -615,8 +622,7 @@ local function handoff(self, result)
         return finish(self, false, "Run verification outcome is uncertain")
       end
       local function proceed()
-        local seconds, microseconds = nvim.uv.gettimeofday()
-        if seconds * 1000 + math.floor(microseconds / 1000) >= self.options.envelope.expires_at_ms then
+        if now_ms(self) >= self.options.envelope.expires_at_ms then
           self.summary.continuation_required = self.index < #self.options.bead_ids or nil
           return finish(self, true)
         end
@@ -689,8 +695,7 @@ local function handoff(self, result)
               then
                 return finish(self, false, err or "saved result discard unconfirmed")
               end
-              local seconds, microseconds = nvim.uv.gettimeofday()
-              if seconds * 1000 + math.floor(microseconds / 1000) >= self.options.envelope.expires_at_ms then
+              if now_ms(self) >= self.options.envelope.expires_at_ms then
                 self.summary.continuation_required = self.index < #self.options.bead_ids or nil
                 return finish(self, true)
               end
@@ -1217,6 +1222,7 @@ function M.new(options)
         "on_promotion",
         "on_progress",
         "session_api",
+        "now_ms",
         "system",
         "prepared",
       }, key)
@@ -1261,6 +1267,9 @@ function M.new(options)
     or type(options.on_worker) ~= "function"
   then
     return nil, "Bead executor requires an Agent, prepare and on_worker callbacks"
+  end
+  if options.now_ms ~= nil and type(options.now_ms) ~= "function" then
+    return nil, "now_ms must be a function"
   end
   if options.system ~= nil and type(options.system) ~= "function" then
     return nil, "system must be a function"
