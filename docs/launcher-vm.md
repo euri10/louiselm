@@ -164,6 +164,127 @@ Missing or ambiguous evidence is unknown, never permission to delete. This
 command only visits registered throwaway slots; it cannot clean legacy,
 retained failed, or persistent first-Run VMs.
 
+## Build a fresh signed launcher guest
+
+Use a **new destination for every attempt**. Keep the existing guest stopped
+and intact. The builder starts one restricted overlay, checks automatic updates,
+installs the signed release, configures the Control broker, enables enforcement
+and certifies this boot. It leaves the guest running under the one-hour limit.
+It never requests egress, attaches hardware, signs, imports a Provider credential
+or starts a Run.
+
+### Review once per release and base
+
+Use a trusted checkout and the credential-free, flattened prepared base in
+the [slot pool](#parallel-throwaway-slots). The builder needs an existing pool
+base even for a persistent guest. Prepare and enroll missing inputs separately.
+Review the prepared disk and UEFI provenance as well as their **actual bytes**.
+The provisioning ID in the filename alone does not pin installed packages.
+On the host these commands identify the two files and their SHA-256 hashes
+without starting a guest:
+
+```sh
+base=$(./scripts/launcher-vm --slot plan | jq -er .base_image)
+sha256sum "$base" "$base.vars.fd"
+```
+
+Use a private input directory containing the following files.
+
+- `bundle/` is the standard seven-component clean release with `manifest.json`
+  and `manifest.sig`. If it still needs signing, the maintainer reviews the
+  qualified release and uses the Release key in a private terminal for
+  `release sign` and `release verify` as in the
+  [one-token ceremony](https://github.com/euri10/louiselm/blob/main/docs/recovery-ceremony.md). Use the existing signing store.
+  Rebuilding the same approved release takes no new touch.
+- `primary.pub` and `release.pub` are the two **current public** Ed25519-SK
+  role keys verified independently against the enrolled fingerprints. Keep
+  signing handles, private keys, stores and credentials out of the directory.
+- `review.json` is a separately trusted record. Fill in the exact release ID
+  from the approved release review and the five lowercase SHA-256 hashes
+  (64 hex digits each). `skills` pins the reviewed bootstrap executable
+  `bundle/bin/louiselm-skills` before it can verify any signatures. Obtain it
+  from the independent build review. `primary` and `release` pin the complete
+  public files, including comments and final newlines. Never accept pins
+  supplied only by the bundle being checked.
+
+```json
+{
+  "release_id": "sha256:REVIEWED_RELEASE_ID",
+  "skills": "BOOTSTRAP_HASH",
+  "primary": "PRIMARY_PUBLIC_FILE_HASH",
+  "release": "RELEASE_PUBLIC_FILE_HASH",
+  "base": "PREPARED_DISK_HASH",
+  "firmware": "PREPARED_VARS_HASH",
+  "conformance": "enforced"
+}
+```
+
+Review this exact fresh-install policy before invoking the command. Operator
+`vm` (1000), non-login `louiselm-broker` (1500:1500), four slots starting at
+UID 2000000 and GID 3000000. Only an empty first installation moves from
+`pre_cutover` to `enforced` using the installed policy command and its exclusive
+idle-pool check. No policy waiver or change to Agent approval choices is implied.
+
+### Build, inspect and retire
+
+Wait until the default unit and port 22554 are free. Use a new absolute path
+under an owned private parent on the pool filesystem. The real guest keeps
+hard links to the read-only base and firmware so its backing survives retirement.
+Never write or change permissions through either name.
+
+```sh
+export XDG_CACHE_HOME="$HOME/.local/state/louiselm/guest-NEW-NAME"
+./scripts/build-launcher-guest sha256:REVIEWED_RELEASE_ID /private/reviewed-inputs "$XDG_CACHE_HOME"
+```
+
+Require exit zero and the exact release, boot UUID, certificate digest,
+`policy=enforced checks=47`. The installed certifier must pass and its output
+must match the protected record, with confirmed cleanup, no pending attempt,
+no failures and no occupied identities. Review pins remain in the destination
+and guest evidence in `/home/vm/first-boot` and the protected launcher store.
+The public-key bootstrap store stays provisional forever.
+
+1. For explicit `skills=off`, skip Skill Admission. For Skills on, first require
+   a reviewed USB-capable base (the standard cloud kernel lacks USB). Follow
+   [explicit recovery connections](#explicit-recovery-connections), fresh
+   [production setup](https://github.com/euri10/louiselm/blob/main/docs/recovery-ceremony.md#atomic-production-setup) and
+   [Skill Admission](https://github.com/euri10/louiselm/blob/main/skills-core/README.md#the-manual-ceremony) privately.
+   Review the exact packages and Agent scope, touch the Primary key, witness
+   and activate the Generation. Detach hardware before any egress.
+2. Launcher readiness ends here. Install the separately reviewed workload
+   inputs (runtime, capture, plugin, tracker and source) and prepare a fresh
+   selection using the [Bead executor](https://github.com/euri10/louiselm/blob/main/docs/bead-executor.md). Any reboot, including
+   a switch to an explicitly authorized egress boot, needs current installed
+   certification again and the exact no-Provider rehearsal before dispatch.
+   The maintainer separately authorizes credential provisioning and spending.
+3. On failure stop work. With this destination still selected, run
+   `./scripts/launcher-vm stop` if running. Preserve the whole directory at
+   its original path, including the disk, backing, firmware, keys and logs,
+   plus all snapshots, workspace/source, consumed history, proofs and Run
+   reports. Protect credential-bearing evidence and revoke exposed credentials.
+   No automatic deletion or extraction replaces that evidence
+   (louiselm-agent-scratch-cache-growth-3q2fo, louiselm-dackn.8).
+   Keep unresolved cleanup and accounting open. A replacement grants no
+   recovery, retry, spending or identity-reuse permission. Build at a new path
+   with a fresh selection instead of repairing or resetting the retired guest.
+
+### Disposable signed gate
+
+From an ACP Session, inspect active units and slot capacity first. Use a clean,
+trusted, unsigned standard release build and a new private disk-backed work path:
+
+```sh
+./scripts/test-launcher-guest-vm /private/unsigned-bundle "$HOME/.cache/NEW-GATE-NAME"
+```
+
+The gate signs a copy using disposable software keys, invokes the same builder
+with `--slot`, then cleans only its registered overlay. For inspection, the
+builder's `--slot` form leaves the slot to its owner. Run
+`XDG_CACHE_HOME=/absolute/new-slot ./scripts/launcher-vm --slot cleanup` even
+after failure. The hosted KVM job uses its fresh default VM and the same
+first-boot installer. Neither test establishes physical key acceptance.
+`python3 scripts/test-launcher-guest.py` checks the host command offline.
+
 ## Deliberate package maintenance and measurement drift
 
 Trusted guest preparation disables and masks `unattended-upgrades.service`,

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Sign a clean unsigned bundle with disposable keys for the offline KVM gate.
+set -euo pipefail
+umask 077
+unset SSH_AUTH_SOCK
+ci=false
+if [[ ${1:-} == --ci ]]; then
+  [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+  ci=true
+  shift
+fi
+[[ $# == 2 ]] || { echo 'Usage: test-launcher-guest-vm UNSIGNED_BUNDLE NEW_WORK_DIR' >&2; exit 64; }
+scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+vm=$scripts/launcher-vm
+work=$(realpath -m -- "$2")
+mkdir -- "$work"
+inputs=$work/inputs
+mkdir "$inputs"
+bundle=$inputs/bundle
+cp -R -- "$1" "$bundle"
+[[ ! -e $bundle/manifest.sig && ! -L $bundle/manifest.sig ]]
+tool=$bundle/bin/louiselm-skills
+release=$(jq -er .release_id "$bundle/manifest.json")
+for key in primary release; do
+  ssh-keygen -q -t ed25519 -N '' -C fixture -f "$work/$key"
+  cp "$work/$key.pub" "$inputs/"
+done
+"$tool" trust bootstrap --store "$work/store" --primary "$inputs/primary.pub" \
+  --release "$inputs/release.pub" --trust-domain louiselm/skills
+"$tool" release sign --store "$work/store" --key "$work/release" --bundle "$bundle"
+digest() { sha256sum "$1" | cut -d ' ' -f1; }
+if $ci; then
+  # The hosted runner has no ACP editor or slot pool. Use its newly prepared
+  # default VM for the same first-boot installer, before any other fixtures.
+  state=$("$vm" plan | jq -er .state_dir)
+  [[ ! -e $state/run.qcow2 && ! -L $state/run.qcow2 ]]
+  "$vm" start
+  tar -cf - -C "$inputs" primary.pub release.pub bundle \
+    -C "$scripts" launcher-guest-install launcher-guest-updates |
+    "$vm" exec tar -xf - --one-top-level=/home/vm/first-boot
+  "$vm" exec bash /home/vm/first-boot/launcher-guest-install fixture "$release" \
+    "$(digest "$tool")" "$(digest "$inputs/primary.pub")" "$(digest "$inputs/release.pub")"
+  "$vm" stop
+  "$vm" reset --discard
+  exit
+fi
+base=$("$vm" --slot plan | jq -er .base_image)
+jq -n --arg id "$release" --arg base "$(digest "$base")" --arg firmware "$(digest "$base.vars.fd")" \
+  --arg skills "$(digest "$tool")" --arg primary "$(digest "$inputs/primary.pub")" \
+  --arg release "$(digest "$inputs/release.pub")" \
+  '{release_id:$id,conformance:"enforced",base:$base,firmware:$firmware,skills:$skills,primary:$primary,release:$release}' \
+  >"$inputs/review.json"
+export XDG_CACHE_HOME=$work/cache
+echo "Disposable slot cache: $XDG_CACHE_HOME"
+cleanup() {
+  if [[ -f $XDG_CACHE_HOME/louiselm-launcher-vm/.slot.json ]]; then
+    "$vm" --slot cleanup
+  fi
+}
+trap cleanup EXIT
+"$scripts/build-launcher-guest" --slot "$release" "$inputs" "$XDG_CACHE_HOME"

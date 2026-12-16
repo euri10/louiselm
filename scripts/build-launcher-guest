@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Boot a fresh, restricted launcher VM from a reviewed base and signed bundle."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent
+VM = HERE / "launcher-vm"
+BUNDLE = ("manifest.json", "manifest.sig", "bin/louiselm-skills", "bin/louiselm-launch",
+          "bin/louiselm-control", "bin/louiselm-tool-test-agent", "policy/policy.json",
+          "policy/endorsers.json", "schemas/schemas.json")
+
+
+def check_digest(source, name, review):
+    if hashlib.file_digest(source, "sha256").hexdigest() != review[name]:
+        raise ValueError(f"{name} digest differs from review")
+
+
+def fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return dict(pairs)
+
+
+def snapshot(root, stream):
+    # Fixed names only. A new header for every file prevents archive links.
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name in [*("bundle/" + name for name in BUNDLE), "primary.pub", "release.pub",
+                     "launcher-guest-install", "launcher-guest-updates"]:
+            path = (HERE if name.startswith("launcher-") else root) / name
+            if path.resolve() != path or not path.is_file():
+                raise ValueError(f"expected regular file without symlinks: {name}")
+            with path.open("rb") as handle:
+                member = tarfile.TarInfo(name)
+                member.size = os.fstat(handle.fileno()).st_size
+                member.mode = 0o600
+                archive.addfile(member, handle)
+    stream.seek(0)
+
+
+def reviewed_inputs(root, release, slot, archive):
+    review = json.loads((root / "review.json").read_bytes(), object_pairs_hook=fields)
+    pins = {"skills", "primary", "release", "base", "firmware"}
+    if (not isinstance(review, dict) or review.keys() != pins | {"release_id", "conformance"}
+            or review["conformance"] != "enforced"
+            or any(not isinstance(review[k], str) or not re.fullmatch("[0-9a-f]{64}", review[k])
+                   for k in pins)):
+        raise ValueError("expected exact digest pins and enforced policy in review.json")
+    manifest = json.load(archive.extractfile("bundle/manifest.json"), object_pairs_hook=fields)
+    if (not re.fullmatch("sha256:[0-9a-f]{64}", release) or release != review["release_id"]
+            or not isinstance(manifest, dict) or manifest.get("release_id") != release):
+        raise ValueError("release ID must match review and signed manifest")
+    check_digest(archive.extractfile("bundle/bin/louiselm-skills"), "skills", review)
+    for role in ("primary", "release"):
+        key_file = archive.extractfile(role + ".pub")
+        check_digest(key_file, role, review)
+        key_file.seek(0)
+        key = key_file.read()
+        if not re.fullmatch(rb"(sk-ssh-ed25519@openssh.com|ssh-ed25519) [A-Za-z0-9+/]+=*( [^\r\n]*)?\n?", key):
+            raise ValueError(f"expected one Ed25519 public key for {role}")
+        if not slot and not key.startswith(b"sk-"):
+            raise ValueError("real guests require hardware public keys")
+    return review
+
+
+def build(args):
+    cache = args.destination.absolute()
+    if cache.resolve() != cache or cache.exists() or any(c in str(cache) for c in ",\r\n"):
+        raise ValueError("choose a new destination without symlinks, comma or newline")
+    root = args.inputs.absolute()
+    # Validate exactly the bytes to send, before waiting for admission and boot.
+    with tempfile.TemporaryFile(dir=cache.parent) as stream:
+        snapshot(root, stream)
+        with tarfile.open(fileobj=stream, mode="r:") as archive:
+            review = reviewed_inputs(root, args.release, args.slot, archive)
+        stream.seek(0)
+        first_boot(cache, args.slot, review, stream)
+
+
+def first_boot(cache, slot, review, stream):
+    env = dict(os.environ, XDG_CACHE_HOME=str(cache))
+    # Both modes consume the pool's flattened read-only disk, never a retained VM.
+    plan = json.loads(subprocess.check_output([VM, "--slot", "plan"], env=env))
+    base = Path(plan["base_image"])
+    firmware = Path(str(base) + ".vars.fd")
+    for name, path in (("base", base), ("firmware", firmware)):
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o222 or path.resolve() != path):
+            raise ValueError(f"{name} must be an owned read-only pool file")
+        with path.open("rb") as handle:
+            check_digest(handle, name, review)
+
+    def vm(*command, **kwargs):
+        prefix = [VM, "--slot"] if slot else [VM]
+        subprocess.run([*prefix, *command], check=True, env=env, **kwargs)
+
+    cache.mkdir(mode=0o700)
+    state = cache / "louiselm-launcher-vm"
+    if slot:
+        vm("prepare")
+    else:
+        state.mkdir(mode=0o700)
+        # Keep the backing inodes with the evidence even if the pool is replaced.
+        for path in (base, firmware):
+            os.link(path, state / path.name)
+    (cache / "review.json").write_text(json.dumps(review, indent=2) + "\n")
+    vm("start")
+    try:
+        vm("exec", "tar", "-xf", "-", "--one-top-level=/home/vm/first-boot", stdin=stream)
+        vm("exec", "bash", "/home/vm/first-boot/launcher-guest-install",
+           "fixture" if slot else "hardware", review["release_id"],
+           review["skills"], review["primary"], review["release"])
+    except BaseException:
+        print("first boot failed; retaining evidence at", cache, file=sys.stderr)
+        vm("stop")
+        raise
+    print("Launcher certified on this boot. XDG_CACHE_HOME =", cache)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--slot", action="store_true", help="owned credential-free software-key gate")
+    parser.add_argument("release", help="reviewed sha256: release ID")
+    parser.add_argument("inputs", type=Path, help="review.json, primary.pub, release.pub and bundle/")
+    parser.add_argument("destination", type=Path, help="new private XDG_CACHE_HOME on the pool filesystem")
+    try:
+        build(parser.parse_args())
+    except subprocess.CalledProcessError as error:
+        parser.exit(1, f"build-launcher-guest: VM command failed (exit {error.returncode})\n")
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"build-launcher-guest: {error}\n")

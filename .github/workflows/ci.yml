@@ -220,6 +220,10 @@ jobs:
       - uses: actions/checkout@v7
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qemu-utils
       - run: bash -n scripts/launcher-vm scripts/verifier-toolchain && ./scripts/test-launcher-vm.sh
+      - run: |
+          bash -n scripts/launcher-guest-install
+          bash -n scripts/test-launcher-guest-vm
+          python3 scripts/test-launcher-guest.py
       - run: python3 scripts/test-consumed-recovery-vm.py
 
   sender-guard-vm:
@@ -260,6 +264,13 @@ jobs:
         run: |
           install -d -m 700 "${XDG_CACHE_HOME:-$HOME/.cache}"
           ./scripts/launcher-vm prepare
+      - name: Certify a software-signed release on a fresh offline boot
+        run: |
+          sudo apt-get install -y --no-install-recommends clang linux-libc-dev libbpf-dev libelf-dev
+          cargo build --manifest-path skills-core/Cargo.toml --release --locked --bins
+          skills-core/target/release/louiselm-skills release build \
+            --source "$PWD/skills-core" --output "$RUNNER_TEMP/unsigned"
+          ./scripts/test-launcher-guest-vm --ci "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/first-boot"
       - name: Fetch the hash-pinned stock Codex chain
         run: |
           python3 scripts/test-stock-codex-chain.py
