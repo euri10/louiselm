@@ -196,3 +196,75 @@ fn check_absent(fault: &str) {
     let _ = acknowledgement(&channel);
     assert_eq!(outbox.next().unwrap(), Some(queued));
 }
+
+#[test]
+fn posture_poll_can_lose_its_reply_after_acknowledging_terminal_cleanup() {
+    let root = TempDir::new().unwrap();
+    let socket = root.path().join("control.sock");
+    let request = request("posture-disposal");
+    let service = lifecycle::bound_service(root.path(), &socket, &request);
+    let peer = thread::spawn(move || {
+        let (auth, channel) = fake_supervisor(&socket, &request, 2000);
+        let poll = settle(|done| channel.receive(done));
+        assert!(matches!(
+            poll.packet,
+            LauncherPacket::Request(ProtocolMessage::Status(_))
+        ));
+        let start = start_receipt(&auth, &launch_receipt(&auth));
+        let authority = ReceiptAuthority::Cause {
+            cause: ReceiptCause::ControllerLost,
+        };
+        let park = signed(payload(
+            &auth,
+            "parked",
+            2,
+            Some(start.digest().to_string()),
+            ReceiptOutcome::Park {
+                authority: authority.clone(),
+            },
+            SessionState::Parked,
+        ));
+        settle(|done| channel.send(park.canonical_bytes(), done));
+        assert_eq!(expect_acknowledgement(&channel).sequence, 2);
+        let loss = settlement(
+            &auth,
+            ReceiptHead {
+                sequence: 2,
+                digest: park.digest().to_string(),
+            },
+        );
+        settle(|done| channel.send(loss.canonical_bytes(), done));
+        acknowledgement(&channel).validate_for(&loss).unwrap();
+        let end = signed(payload(
+            &auth,
+            "disposed",
+            3,
+            Some(park.digest().to_string()),
+            ReceiptOutcome::Disposal { authority },
+            SessionState::Terminal,
+        ));
+        settle(|done| channel.send(end.canonical_bytes(), done));
+        assert_eq!(
+            expect_acknowledgement(&channel).receipt_digest,
+            end.digest().to_string()
+        );
+        // The supervisor exits after the terminal ACK without answering the poll.
+    });
+    let mut session = service
+        .serve_launch(2000, verify_fixture_signature)
+        .unwrap();
+    let result = service.project_posture_attention(&mut session, 3000, verify_fixture_signature);
+    peer.join().unwrap();
+    assert!(
+        matches!(
+            result,
+            Err(BrokerError::Transport(
+                louiselm_skills::launch_transport::TransportError::Disconnected
+            ))
+        ),
+        "{result:?}"
+    );
+    let view = service.inspect("posture-disposal").unwrap().unwrap();
+    assert_eq!(view.state, SessionState::Terminal);
+    assert_eq!(view.broker_head.unwrap().sequence, 3);
+}

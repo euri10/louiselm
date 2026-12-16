@@ -34,28 +34,21 @@ impl Drop for Input {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Export {
+    Replica,
+    Canonical,
+}
+
 impl BrokerService {
     pub(super) fn rehearsal_tracker_digest(
         &self,
+        export: Export,
         check: &mut Check,
     ) -> Result<crate::Digest, BrokerError> {
         *check = Check::TrackerExport;
         let tracker = self.tracker.as_ref().ok_or(BrokerError::InvalidGrant)?;
-        let files = export_checked(tracker, "rehearsal/controller", check)?;
-        let mut bytes = tracker.project_digest().into_bytes();
-        bytes.extend_from_slice(tracker.program_digest.to_string().as_bytes());
-        // Native exported records/policy are stable; imported SQLite bytes and locks are not.
-        for name in [
-            ".beads/issues.jsonl",
-            ".beads/issues.history.jsonl",
-            ".beads/policy.yaml",
-        ] {
-            bytes.extend_from_slice(name.as_bytes());
-            if let Some(value) = files.get(name) {
-                bytes.extend_from_slice(crate::Digest::of(value).to_string().as_bytes());
-            }
-        }
-        Ok(crate::Digest::of(&bytes))
+        rehearsal_digest(tracker, export, check)
     }
 
     pub(super) fn enable_beads_replicas(
@@ -217,13 +210,36 @@ fn write_private(root: &Path, files: &Files) -> Result<(), crate::workspace::Wor
     Ok(())
 }
 
+fn rehearsal_digest(
+    tracker: &TrackerConfig,
+    export: Export,
+    check: &mut Check,
+) -> Result<crate::Digest, BrokerError> {
+    let files = export_checked(tracker, "rehearsal/controller", export, check)?;
+    let mut bytes = tracker.project_digest().into_bytes();
+    bytes.extend_from_slice(tracker.program_digest.to_string().as_bytes());
+    // Native exported records/policy are stable; imported SQLite bytes and locks are not.
+    for name in [
+        ".beads/issues.jsonl",
+        ".beads/issues.history.jsonl",
+        ".beads/policy.yaml",
+    ] {
+        bytes.extend_from_slice(name.as_bytes());
+        if let Some(value) = files.get(name) {
+            bytes.extend_from_slice(crate::Digest::of(value).to_string().as_bytes());
+        }
+    }
+    Ok(crate::Digest::of(&bytes))
+}
+
 fn export(tracker: &TrackerConfig, actor: &str) -> Result<Files, BrokerError> {
-    export_checked(tracker, actor, &mut Check::TrackerExport)
+    export_checked(tracker, actor, Export::Replica, &mut Check::TrackerExport)
 }
 
 fn export_checked(
     tracker: &TrackerConfig,
     actor: &str,
+    export: Export,
     check: &mut Check,
 ) -> Result<Files, BrokerError> {
     let staging = tempfile::tempdir_in(&tracker.scratch).map_err(BrokerError::Storage)?;
@@ -270,37 +286,9 @@ fn export_checked(
     if let Some(policy) = filesystem::read_source(&canonical, "policy.yaml", 1024 * 1024)? {
         filesystem::write_file(&root.join("policy.yaml"), &policy.bytes, 0o600)?;
     }
-    filesystem::write_file(
-        &root.join("metadata.json"),
-        br#"{"database":"beads.db","jsonl_export":"issues.jsonl"}"#,
-        0o600,
-    )?;
-    *check = Check::TrackerImport;
-    let invocation = TrackerInvocation {
-        arguments: vec![
-            "sync".into(),
-            "--import-only".into(),
-            "--json".into(),
-            "--actor".into(),
-            actor.into(),
-        ],
-        // This new broker-private database must not inherit canonical sharing.
-        environment: vec![
-            ("TMPDIR".into(), staging.path().as_os_str().to_owned()),
-            ("BEADS_DIR".into(), root.as_os_str().to_owned()),
-        ],
-        current_dir: root.into(),
-        ..invocation
-    };
-    if SystemTrackerRunner::new(Duration::from_secs(20))
-        .run(&invocation)?
-        .exit_code
-        != Some(0)
-        || !root.join("beads.db").is_file()
-    {
-        return Err(BrokerError::TrackerConfiguration(
-            "cannot build local tracker replica",
-        ));
+    if matches!(export, Export::Replica) {
+        *check = Check::TrackerImport;
+        import_replica(root, staging.path(), actor, invocation)?;
     }
     // The pinned upstream process and its descendants have exited. Its lock
     // files carry the broker UID, not data, and must be created anew by the
@@ -319,6 +307,46 @@ fn export_checked(
         .into_iter()
         .map(|(name, bytes)| (format!(".beads/{name}"), bytes))
         .collect())
+}
+
+fn import_replica(
+    root: &Path,
+    staging: &Path,
+    actor: &str,
+    invocation: TrackerInvocation,
+) -> Result<(), BrokerError> {
+    filesystem::write_file(
+        &root.join("metadata.json"),
+        br#"{"database":"beads.db","jsonl_export":"issues.jsonl"}"#,
+        0o600,
+    )?;
+    let invocation = TrackerInvocation {
+        arguments: vec![
+            "sync".into(),
+            "--import-only".into(),
+            "--json".into(),
+            "--actor".into(),
+            actor.into(),
+        ],
+        // This new broker-private database must not inherit canonical sharing.
+        environment: vec![
+            ("TMPDIR".into(), staging.as_os_str().to_owned()),
+            ("BEADS_DIR".into(), root.as_os_str().to_owned()),
+        ],
+        current_dir: root.into(),
+        ..invocation
+    };
+    if SystemTrackerRunner::new(Duration::from_secs(20))
+        .run(&invocation)?
+        .exit_code
+        != Some(0)
+        || !root.join("beads.db").is_file()
+    {
+        return Err(BrokerError::TrackerConfiguration(
+            "cannot build local tracker replica",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

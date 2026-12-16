@@ -300,7 +300,7 @@ printf issues > "$BEADS_JSONL"
             trusted_group: None,
         };
         let mut check = Check::TrackerExport;
-        let error = export_checked(&tracker, "rehearsal/controller", &mut check).unwrap_err();
+        let error = rehearsal_digest(&tracker, Export::Replica, &mut check).unwrap_err();
         let response = AuthorizationResponse::RehearsalRefused {
             check,
             code: Code::from_error(&error),
@@ -310,4 +310,50 @@ printf issues > "$BEADS_JSONL"
             serde_json::json!({"kind":"rehearsal_refused","check":expected,"code":"refused"})
         );
     }
+}
+
+#[test]
+fn rehearsal_completion_rechecks_canonical_inputs_without_rebuilding_a_replica() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir_all(source.join(".beads")).unwrap();
+    let program = fixture.path().join("br");
+    fs::write(
+        &program,
+        br#"#!/bin/sh
+set -eu
+case "$2" in
+  --flush-only)
+    printf issues > "$BEADS_JSONL"
+    cat history > "${BEADS_JSONL%/*}/issues.history.jsonl"
+    ;;
+  --import-only)
+    test ! -f "${TMPDIR%/*}/no-more-replicas"
+    printf database > "$BEADS_DIR/beads.db"
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let tracker = TrackerConfig {
+        program_digest: Digest::of(&fs::read(&program).unwrap()),
+        program,
+        workspace_root: source.clone(),
+        scratch: fixture.path().into(),
+        trusted_group: None,
+    };
+    fs::write(source.join("history"), b"original").unwrap();
+    let mut check = Check::TrackerExport;
+    let prepared = rehearsal_digest(&tracker, Export::Replica, &mut check).unwrap();
+    fs::write(fixture.path().join("no-more-replicas"), b"").unwrap();
+    let recheck =
+        || rehearsal_digest(&tracker, Export::Canonical, &mut Check::TrackerExport).unwrap();
+    assert_eq!(recheck(), prepared);
+    fs::write(source.join("history"), b"changed").unwrap();
+    assert_ne!(recheck(), prepared);
+    fs::write(source.join("history"), b"original").unwrap();
+    fs::write(source.join(".beads/policy.yaml"), b"new policy").unwrap();
+    assert_ne!(recheck(), prepared);
 }

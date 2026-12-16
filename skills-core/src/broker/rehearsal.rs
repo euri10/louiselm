@@ -1,5 +1,6 @@
 //! Exact-input startup rehearsals with independently denied Provider spending.
 
+use super::beads_replica::Export;
 use super::operator::AuthorizationResponse;
 use super::{
     BrokerError, GrantRequest, InstalledBroker, lock, read_record, record_name, sync_directory,
@@ -336,6 +337,13 @@ impl Rehearsals {
     }
 }
 
+fn boot_id() -> Result<String, BrokerError> {
+    Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map_err(BrokerError::Storage)?
+        .trim()
+        .into())
+}
+
 fn verify_plan(path: &Path, expected: &str) -> Result<(), BrokerError> {
     let plan_root = crate::workspace::filesystem::open_directory(
         path.parent().ok_or(BrokerError::InvalidGrant)?,
@@ -494,11 +502,9 @@ impl InstalledBroker {
             Operation::Finish { id, observations } | Operation::Inspect { id, observations } => {
                 let record: Record =
                     read_record(&self.rehearsals.path(id)?)?.ok_or(BrokerError::InvalidGrant)?;
-                let mut report = self.rehearsal_result(&record, observations, check)?;
+                let report = self.rehearsal_result(&record, observations, operation, check)?;
                 if matches!(operation, Operation::Finish { .. }) {
                     write_new_record(&self.rehearsals.path(&format!("{id}-result"))?, &report)?;
-                } else {
-                    report.status = "observed".into();
                 }
                 Ok(report)
             }
@@ -525,7 +531,7 @@ impl InstalledBroker {
                     .into_iter()
                     .map(|worker| worker.observation)
                     .collect::<Vec<_>>();
-                let report = self.rehearsal_result(&record, &observations, check)?;
+                let report = self.rehearsal_result(&record, &observations, operation, check)?;
                 *check = Check::Readback;
                 if report.status != "passed" {
                     return Err(BrokerError::InvalidGrant);
@@ -632,12 +638,12 @@ impl InstalledBroker {
             )
             .to_string(),
             release_id: self.verifier.config().release_id.clone(),
-            boot_id: fs::read_to_string("/proc/sys/kernel/random/boot_id")
-                .map_err(BrokerError::Storage)?
-                .trim()
-                .into(),
+            boot_id: boot_id()?,
             manifest_id: manifest_id.into(),
-            tracker_digest: self.service.rehearsal_tracker_digest(check)?.to_string(),
+            tracker_digest: self
+                .service
+                .rehearsal_tracker_digest(Export::Replica, check)?
+                .to_string(),
         };
         Ok((selection, binding))
     }
@@ -646,6 +652,7 @@ impl InstalledBroker {
         &self,
         record: &Record,
         observations: &[Observation],
+        operation: &Operation,
         check: &mut Check,
     ) -> Result<Report, BrokerError> {
         if observations.len() > record.workers
@@ -674,7 +681,11 @@ impl InstalledBroker {
                 .spent(&trial.envelope.run_id)
                 .map(|count| unspent && count == 0)
         })?;
-        let passed = unspent
+        // Inspect only reports cleanup progress. Finish and Check must remeasure
+        // the canonical export, but no worker consumes another SQLite replica here.
+        let observing = matches!(operation, Operation::Inspect { .. });
+        let passed = !observing
+            && unspent
             && workers.len() == record.workers
             && workers.iter().all(|worker| {
                 worker.startup_verified
@@ -685,15 +696,17 @@ impl InstalledBroker {
                     && worker.terminal_head.is_some()
             })
             && record.binding.release_id == self.verifier.config().release_id
-            && record.binding.boot_id
-                == fs::read_to_string("/proc/sys/kernel/random/boot_id")
-                    .map_err(BrokerError::Storage)?
-                    .trim()
+            && record.binding.boot_id == boot_id()?
             && record.binding.tracker_digest
-                == self.service.rehearsal_tracker_digest(check)?.to_string();
+                == self
+                    .service
+                    .rehearsal_tracker_digest(Export::Canonical, check)?
+                    .to_string();
         Ok(Report {
             schema: "louiselm.run-rehearsal/1".into(),
-            status: if recovery {
+            status: if observing {
+                "observed"
+            } else if recovery {
                 "recovery_required"
             } else if passed {
                 "passed"

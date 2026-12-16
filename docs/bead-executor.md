@@ -332,6 +332,14 @@ the operator exchange expired and the broker outcome is unknown. Preserve the
 evidence and stop. An `unprepared` marker alone only establishes invalidation,
 which can precede Begin.
 
+Receipt inspection verifies cleanup progress without building a tracker replica.
+Finish compares a fresh canonical export with the original tracker binding before
+recording a pass. If the coordinator reports `receipt/cleanup_unproven` without
+a worker list, it received no usable broker report. Preserve the refusal even
+if terminal receipts exist on disk. The daemon logs finished Session errors
+when it accepts the next connection, so a rendezvous warning can belong to
+the preceding worker.
+
 Before opening the paid draft and again on Start, the shipped first-Run script
 remeasures the inputs and asks the broker to require the latest passing result,
 including re-verification of every terminal chain and the zero-attempt ledger.
