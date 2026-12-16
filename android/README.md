@@ -639,6 +639,14 @@ in `louiselm-qbr.9.9`.
 
 ## Physical acceptance checklist
 
+For the Pixel Send, recovery, queue replacement, plan feedback and question
+notes rounds, do not ask the maintainer to operate TalkBack. Automated checks
+must cover meaningful labels, reading and focus order within each visual
+group, access to all **Details** content and usable touch targets. You can
+also record the accessibility hierarchy order from a UI dump. Record the
+operator’s unaided answers separately (`louiselm-bqree.9` #7590,
+`louiselm-ltc88` #7591 and `louiselm-em4c9` #7592).
+
 - Phone-lock local data (steps 1, 7 and 8 of `louiselm-qbr.12.65.6`): update the
   existing QA app without clearing data. Confirm the old-draft warning on first
   launch and that cancellation deletes nothing. Confirm the deletion only for
@@ -658,26 +666,32 @@ in `louiselm-qbr.9.9`.
   two choices, including where two older instructions go, what happens to
   changes already made, and why the earlier stop-and-send disables only the
   interruption. Ask before explaining. Check that the exact IDs and full
-  effects are reachable with TalkBack when **Details** is open. Cancel without
+  effects are reachable when **Details** is open. Cancel without
   acting. Check waiting order and pause with ordinary append,
   a full ordinary list with the reserved interruption, plain Stop, and no
   implicit Continue. Physical understanding is tracked in `louiselm-bqree.9`.
-  Check TalkBack order, the waiting queue, screen-off/reopen and app restart.
-  Repeat the crash mock: accepted/dispatched, then unknown with the Agent no
-  longer live. **Copy to box** must copy the exact previous text into an empty
-  box and create no action. **Remove saved copy**, then **Clear text** and type
-  a different instruction; confirm Send stays off, both reasons are visible,
-  and the operator understands local removal is not cancellation.
-  **Check previous send** must show the affected text if retained, a short
-  status and **Check this Session on your computer.** Queue replacement
-  controls stay in the workspace. Check the same view with a live Session and
-  missing history. Open **Details** with TalkBack and inspect the exact records.
-  Confirm there is no Act prompt or change to action or queue evidence. Ask the
-  operator what they would do next and what removing the saved copy changed.
+  Check the waiting queue, screen-off/reopen and app restart.
+  Use fresh examples for two separate cases. In the crash mock, the Agent
+  stops after dispatch and the Send outcome is unknown. In the second case,
+  the Session stays live but the phone cannot find the Send history.
+  In each case, ask what the operator would do next from the composer.
+  Then open **Check previous send** or the matching **View send history**
+  shortcut. Ask what the screen tells them before explaining or opening
+  **Details**. Check the affected text if retained,
+  the status and the instruction to check the Session on the computer.
+  Queue replacement controls stay in the workspace. Inspect the exact
+  records under **Details**. Confirm that inspection causes no Act prompt
+  or changes to action or queue evidence.
+  In the crash case, **Copy to box** must copy the exact previous text into
+  an empty box and create no action. Have the operator observe **Remove
+  saved copy** and ask what changed while the editable copy is still visible.
+  Use **Clear text** and type a different instruction. Confirm Send stays off,
+  both reasons are visible and the operator understands that local removal
+  leaves the earlier Send unresolved.
   Confirm exact completion or explicit local removal clears only its own card
   and preserves any newer saved edit. Record the APK/build, Session and action
   identities, unchanged phone pending evidence and both native seals, and
-  human answers (including TalkBack order/speech) in `louiselm-bqree.9`. Keep .2/.3/.6 open
+  human answers in `louiselm-bqree.9`. Keep .2/.3/.6 open
   until their exact physical acceptance.
 - Queue Replace previous change (`louiselm-ltc88`): in the isolated QA app,
   replace an exact waiting instruction and repeat with a held/uncertain
@@ -685,7 +699,7 @@ in `louiselm-qbr.9.9`.
   then restart and screen-off/unlock, including when the old entry disappears.
   Ask the operator to identify the previous change, unsent text and actual
   outcome, and explain **Copy to box**, **Remove saved copy** and **Clear text**.
-  Check TalkBack order, the original source/entry identity and unchanged
+  Check the original source/entry identity and unchanged
   action/queue evidence after local edits or cancelled proof. Confirm exact
   completion consumes only the previous copy, not the newer edit, and an
   unknown change cannot be retried merely by removing text. Record the exact
@@ -697,7 +711,7 @@ in `louiselm-qbr.9.9`.
   original source in **Phone drafts** after screen-off and restart, including
   when the target has disappeared. Ask the operator to identify the previous
   text, the next edit, the reported outcome and why answering is unavailable.
-  Check TalkBack order, local copy and removal, and unchanged action evidence.
+  Check local copy and removal and confirm the action evidence is unchanged.
   Record the exact APK, Session and action identities and operator observations
   on the parent issue.
 - Selected Session rotation (`louiselm-bqree.4`): select a live QA Session

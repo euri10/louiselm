@@ -1927,8 +1927,8 @@ class PhoneControlActivityTest {
     private fun previousQueueChange(dialog: AlertDialog, text: String, status: String): ViewGroup {
         val heading = queueDialogText(dialog, "Previous change")
         val card = heading.parent as ViewGroup
-        // Robolectric's AlertDialog decor is unattached. Check the heading property
-        // and order here; the parent Pixel acceptance checks TalkBack speech.
+        // Robolectric's AlertDialog decor is unattached. Check the heading
+        // property and reading order directly on the views.
         assertTrue(heading.isAccessibilityHeading)
         assertTrue(card.background != null)
         val body = views(card).filterIsInstance<TextView>().single { it.text.toString() == text }
