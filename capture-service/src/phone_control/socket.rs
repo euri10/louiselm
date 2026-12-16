@@ -62,7 +62,14 @@ impl Drop for SocketLock {
     }
 }
 
-fn prepare_listener(path: &Path, capability: &Path) -> io::Result<(SocketLock, String, bool)> {
+pub(crate) struct ReservedListener {
+    path: PathBuf,
+    lock: SocketLock,
+    operator_hash: String,
+    occupied: bool,
+}
+
+pub(crate) fn prepare_listener(path: PathBuf, capability: &Path) -> io::Result<ReservedListener> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("socket has no parent"))?;
@@ -80,40 +87,52 @@ fn prepare_listener(path: &Path, capability: &Path) -> io::Result<(SocketLock, S
         .map_err(|_| io::Error::new(io::ErrorKind::AddrInUse, "phone-control socket is owned"))?;
     let lock = SocketLock(lock);
     let token = load_or_create_capability(capability)?;
-    let occupied = match fs::symlink_metadata(path) {
+    let occupied = match fs::symlink_metadata(&path) {
         Ok(_) => true,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
     };
-    Ok((lock, token_sha256(&token), occupied))
+    Ok(ReservedListener {
+        path,
+        lock,
+        operator_hash: token_sha256(&token),
+        occupied,
+    })
 }
 
-impl LockedListener {
-    async fn bind(path: &Path, capability: &Path) -> io::Result<Self> {
-        let owned_path = path.to_owned();
-        let owned_capability = capability.to_owned();
-        let (lock, operator_hash, occupied) =
-            tokio::task::spawn_blocking(move || prepare_listener(&owned_path, &owned_capability))
-                .await
-                .map_err(io::Error::other)??;
+impl ReservedListener {
+    pub(super) async fn reserve(path: &Path, capability: &Path) -> io::Result<Self> {
+        let path = path.to_owned();
+        let capability = capability.to_owned();
+        tokio::task::spawn_blocking(move || prepare_listener(path, &capability))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn bind(self) -> io::Result<LockedListener> {
+        let Self {
+            path,
+            lock,
+            operator_hash,
+            occupied,
+        } = self;
         if occupied {
-            if UnixStream::connect(path).await.is_ok() {
+            if UnixStream::connect(&path).await.is_ok() {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
                     "phone-control socket is live",
                 ));
             }
-            let owned_path = path.to_owned();
+            let owned_path = path.clone();
             tokio::task::spawn_blocking(move || remove_stale_socket(&owned_path))
                 .await
                 .map_err(io::Error::other)??;
         }
-        let listener = UnixListener::bind(path)?;
-        let owned_path = path.to_owned();
-        tokio::task::spawn_blocking(move || set_owner_only(&owned_path))
+        let listener = UnixListener::bind(&path)?;
+        tokio::task::spawn_blocking(move || set_owner_only(&path))
             .await
             .map_err(io::Error::other)??;
-        Ok(Self {
+        Ok(LockedListener {
             listener,
             _lock: lock,
             operator_hash,
@@ -1310,7 +1329,10 @@ impl ControllerSocket {
         registry: Arc<ControllerRegistry>,
     ) -> io::Result<Self> {
         Ok(Self {
-            socket: LockedListener::bind(path, capability).await?,
+            socket: ReservedListener::reserve(path, capability)
+                .await?
+                .bind()
+                .await?,
             registry,
         })
     }
@@ -1522,6 +1544,7 @@ pub(super) struct AdminSocket {
 }
 
 impl AdminSocket {
+    #[cfg(test)]
     pub(super) async fn bind(
         path: &Path,
         capability: &Path,
@@ -1529,8 +1552,23 @@ impl AdminSocket {
         pairing: Arc<PairingRegistry>,
         controllers: Arc<ControllerRegistry>,
     ) -> io::Result<Self> {
+        Self::bind_reserved(
+            ReservedListener::reserve(path, capability).await?,
+            authority,
+            pairing,
+            controllers,
+        )
+        .await
+    }
+
+    pub(super) async fn bind_reserved(
+        listener: ReservedListener,
+        authority: Arc<Authority>,
+        pairing: Arc<PairingRegistry>,
+        controllers: Arc<ControllerRegistry>,
+    ) -> io::Result<Self> {
         Ok(Self {
-            socket: LockedListener::bind(path, capability).await?,
+            socket: listener.bind().await?,
             authority,
             pairing,
             controllers,

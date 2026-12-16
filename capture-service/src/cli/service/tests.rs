@@ -428,10 +428,10 @@ async fn check_damaged_grant_recovery() {
     let backup = root.path().join("damaged-grants.json");
     std::fs::rename(paths.phone_control_store(), &backup).unwrap();
     let recovered = prepare(paths.clone(), features).unwrap();
-    let control = recovered.phone_control.as_ref().unwrap();
+    let (control, admin) = recovered.phone_control.unwrap();
     let sockets = control
-        .bind(
-            &paths.phone_control_admin_socket(),
+        .bind_reserved(
+            admin,
             &paths.phone_control_socket(),
             &paths.operator_capability(),
         )
@@ -470,7 +470,7 @@ fn malformed_phone_grant_store_stays_sealed_and_untouched() {
     ] {
         std::fs::write(paths.phone_control_store(), damaged).unwrap();
         let prepared = prepare(paths.clone(), features).unwrap();
-        assert!(!prepared.phone_control.unwrap().authority_available());
+        assert!(!prepared.phone_control.unwrap().0.authority_available());
         assert_eq!(std::fs::read(paths.phone_control_store()).unwrap(), damaged);
     }
 }

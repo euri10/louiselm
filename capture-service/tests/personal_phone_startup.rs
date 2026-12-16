@@ -566,6 +566,42 @@ fn interrupted_first_initialization_is_not_retried_as_an_empty_store() {
 
 #[test]
 #[ignore = "requires private mount and network namespaces, isolated /run and loopback"]
+#[cfg(target_os = "linux")]
+fn competing_service_leaves_first_publication_to_the_admin_owner() {
+    use std::os::{
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr, UnixListener},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    drop(start_capture_only(root.path()));
+    let parent = root.path().join("louiselm");
+    let capture = parent.join("capture");
+    let workflow = parent.join("workflow");
+    fs::create_dir_all(&workflow).unwrap();
+    // Hold the writer's locks before its staged phone-control directory is
+    // renamed into place. A read-only contender must not create it first.
+    let admin = fs::File::create(workflow.join("phone-control-admin.sock.lock")).unwrap();
+    admin.try_lock().unwrap();
+    let _startup = UnixListener::bind_addr(
+        &SocketAddr::from_abstract_name(b"louiselm.phone.startup.v1").unwrap(),
+    )
+    .unwrap();
+    let output = command(root.path())
+        .arg("serve")
+        .env("LOUISELM_RECEIVER_ENABLED", "true")
+        .env("LOUISELM_PHONE_CONTROL_ENABLED", "true")
+        .output()
+        .unwrap();
+    admin.unlock().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("phone-control socket is owned"));
+    assert!(!capture.join("phone-control").exists());
+    assert!(!capture.join("phone-send-unavailable").exists());
+}
+
+#[test]
+#[ignore = "requires private mount and network namespaces, isolated /run and loopback"]
 fn concurrent_first_services_converge_on_one_durable_generation() {
     let root = tempfile::tempdir().unwrap();
     let spawn = || {
@@ -598,13 +634,17 @@ fn concurrent_first_services_converge_on_one_durable_generation() {
         );
         thread::sleep(Duration::from_millis(20));
     }
+    let tls = root.path().join("louiselm/capture/tls");
+    let published = fs::read(tls.join("phone-action-evidence.json")).unwrap();
     drop(first);
     drop(second);
     let _service = start(root.path());
-    let tls = root.path().join("louiselm/capture/tls");
     let identity = TlsIdentity::load_or_create(&tls).unwrap();
-    let guard: Value =
-        serde_json::from_slice(&fs::read(tls.join("phone-action-evidence.json")).unwrap()).unwrap();
+    assert_eq!(
+        fs::read(tls.join("phone-action-evidence.json")).unwrap(),
+        published
+    );
+    let guard: Value = serde_json::from_slice(&published).unwrap();
     let generation = guard["generation"].as_str().unwrap();
     let pairing: Value = serde_json::from_slice(
         &fs::read(root.path().join("louiselm/capture/pairing/pairing.json")).unwrap(),

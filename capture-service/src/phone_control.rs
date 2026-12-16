@@ -22,6 +22,7 @@ mod prepared_selection;
 mod run_probe;
 mod saved_review;
 mod socket;
+pub(crate) use socket::{ReservedListener, prepare_listener};
 mod source;
 mod source_checkout;
 #[cfg(test)]
@@ -215,15 +216,29 @@ impl Service {
         )
     }
 
+    #[cfg(test)]
     pub(crate) async fn bind(
         &self,
         admin_path: &Path,
         controller_path: &Path,
         capability: &Path,
     ) -> io::Result<Sockets> {
-        let admin = socket::AdminSocket::bind(
-            admin_path,
+        self.bind_reserved(
+            ReservedListener::reserve(admin_path, capability).await?,
+            controller_path,
             capability,
+        )
+        .await
+    }
+
+    pub(crate) async fn bind_reserved(
+        &self,
+        listener: ReservedListener,
+        controller_path: &Path,
+        capability: &Path,
+    ) -> io::Result<Sockets> {
+        let admin = socket::AdminSocket::bind_reserved(
+            listener,
             self.authority.clone(),
             self.pairing.clone(),
             self.controllers.clone(),

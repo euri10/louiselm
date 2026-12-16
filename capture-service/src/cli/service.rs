@@ -123,7 +123,10 @@ struct Prepared {
     cleanup: Option<BeadsCleanup>,
     receiver: Option<(Receiver, NetworkProfile, TlsIdentity)>,
     pairing: Option<Arc<PairingRegistry>>,
-    phone_control: Option<crate::phone_control::Service>,
+    phone_control: Option<(
+        crate::phone_control::Service,
+        crate::phone_control::ReservedListener,
+    )>,
 }
 
 #[expect(
@@ -165,6 +168,18 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
         let Some(pairing) = &pairing else {
             return Err(CliError::Invalid("receiver storage is unavailable".into()));
         };
+        // Reserve this installation before the namespace guard. Otherwise a
+        // read-only contender can create phone-control ahead of the writer's
+        // no-replace rename, or mistake a half-published archive for loss.
+        let admin = features
+            .phone_control
+            .then(|| {
+                crate::phone_control::prepare_listener(
+                    paths.phone_control_admin_socket(),
+                    &paths.operator_capability(),
+                )
+            })
+            .transpose()?;
         let (identity, personal) = match super::select_receiver_identity(&paths, pairing) {
             Ok(selected) => selected,
             Err(error) => {
@@ -214,7 +229,7 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
                 identity.public_key_sha256(),
             )?,
         };
-        let receiver = if features.phone_control {
+        let receiver = if let Some(admin) = admin {
             let service = if allow_registration {
                 crate::phone_control::Service::open(
                     &paths.phone_control_store(),
@@ -242,7 +257,7 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
                 );
             }
             let receiver = receiver.with_phone_control(service.router());
-            phone_control = Some(service);
+            phone_control = Some((service, admin));
             receiver
         } else {
             receiver
@@ -380,10 +395,10 @@ async fn serve_prepared(
             servers.spawn(async move { socket.serve().await.map_err(CliError::from) });
         }
     }
-    if let Some(control) = prepared.phone_control {
+    if let Some((control, admin)) = prepared.phone_control {
         let sockets = control
-            .bind(
-                &prepared.paths.phone_control_admin_socket(),
+            .bind_reserved(
+                admin,
                 &prepared.paths.phone_control_socket(),
                 &prepared.paths.operator_capability(),
             )

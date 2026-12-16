@@ -209,7 +209,7 @@ fn serve_disposable_receiver() {
     };
     let prepared = prepare(paths.clone(), features).unwrap();
     let (receiver, _, identity) = prepared.receiver.unwrap();
-    let service = prepared.phone_control.unwrap();
+    let (service, admin) = prepared.phone_control.unwrap();
     // Exercise the production read-only startup branch without damaging the
     // disposable evidence store needed by the later normal receiver.
     let (service, receiver) = if env::var("LOUISELM_TEST_RECEIVER_READ_ONLY").as_deref() == Ok("1")
@@ -233,8 +233,8 @@ fn serve_disposable_receiver() {
         .unwrap();
     runtime.block_on(async {
         let sockets = service
-            .bind(
-                &paths.phone_control_admin_socket(),
+            .bind_reserved(
+                admin,
                 &paths.phone_control_socket(),
                 &paths.operator_capability(),
             )
