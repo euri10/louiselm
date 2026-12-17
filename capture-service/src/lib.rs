@@ -68,9 +68,9 @@ pub use prepared_runs::{
 pub use receiver::Receiver;
 pub use run_socket::{RunSocket, RunSocketError, RunSocketMessage};
 pub use runs::{
-    BeadsCleanup, GeneratedWorkBudget, GeneratedWorkReservation, ReapAction, ReapSummary,
-    ReserveResult, ResumeResult, Run, RunAdmission, RunDraft, RunSession, RunStore, RunStoreError,
-    RunSummary, RunView,
+    BeadsCleanup, ClaimGuard, GeneratedWorkBudget, GeneratedWorkReservation, ReapAction,
+    ReapSummary, ReserveResult, ResumeResult, Run, RunAdmission, RunDraft, RunSession, RunStore,
+    RunStoreError, RunSummary, RunView,
 };
 pub use store::{Capture, IngestOutcome, MAX_CAPTURE_BYTES, Store, StoreError};
 pub use transcription::{

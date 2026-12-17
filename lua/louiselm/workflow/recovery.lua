@@ -115,41 +115,77 @@ local function resume_paths()
   return nvim.fs.joinpath(workflow, "run.sock"), nvim.fs.joinpath(workflow, "operator-capability")
 end
 
+---Read only the fields needed to identify the original tracker and claim.
 ---@param session_id string Agent-scoped Session identity.
 ---@param cwd string Beads workspace directory.
----@param callback fun(claims: string[], error_message?: string)
+---@param callback fun(claims: louiselm.workflow.ParkClaim[], error_message?: string)
 ---@return boolean started
 ---@return string? error_message
 local function live_claims(session_id, cwd, callback)
-  local started = pcall(nvim.system, { "br", "list", "--assignee", session_id, "--status", "in_progress", "--json" }, {
-    text = true,
-    cwd = cwd,
-  }, function(result)
-    nvim.schedule(function()
-      if result.code ~= 0 then
-        callback({}, result.stderr ~= "" and result.stderr or "could not query live Beads claims")
-        return
-      end
-      local decoded_ok, decoded = pcall(nvim.json.decode, result.stdout)
-      if not decoded_ok or type(decoded) ~= "table" or type(decoded.issues) ~= "table" then
-        callback({}, "br returned malformed claim data")
-        return
-      end
-      local claims = {}
-      for _, issue in ipairs(decoded.issues) do
-        if type(issue) ~= "table" or type(issue.id) ~= "string" or issue.id == "" then
+  local function query(command, receive)
+    local started, process = pcall(nvim.system, command, { text = true, cwd = cwd }, function(result)
+      nvim.schedule(function()
+        if result.code ~= 0 then
+          callback({}, "could not query live Beads claims")
+          return
+        end
+        local ok, decoded = pcall(nvim.json.decode, result.stdout)
+        if not ok or type(decoded) ~= "table" then
           callback({}, "br returned malformed claim data")
           return
         end
-        claims[#claims + 1] = issue.id
+        receive(decoded)
+      end)
+    end)
+    if not started or not process then
+      return false, "could not start Beads claim query"
+    end
+    return true
+  end
+
+  return query({ "br", "where", "--json" }, function(location)
+    local database = location.database_path
+    if type(database) ~= "string" or database:sub(1, 1) ~= "/" then
+      callback({}, "br did not identify a Beads database")
+      return
+    end
+    local started, err = query({
+      "br",
+      "list",
+      "--assignee",
+      session_id,
+      "--status",
+      "in_progress",
+      "--db",
+      database,
+      "--json",
+    }, function(page)
+      if not nvim.islist(page.issues) or page.has_more then
+        callback({}, "br returned incomplete claim data")
+        return
+      end
+      local claims = {}
+      for _, issue in ipairs(page.issues) do
+        if
+          type(issue) ~= "table"
+          or issue.assignee ~= session_id
+          or issue.status ~= "in_progress"
+          or type(issue.id) ~= "string"
+          or issue.id == ""
+          or type(issue.updated_at) ~= "string"
+          or issue.updated_at == ""
+        then
+          callback({}, "br returned malformed claim data")
+          return
+        end
+        claims[#claims + 1] = { id = issue.id, database_path = database, updated_at = issue.updated_at }
       end
       callback(claims)
     end)
+    if not started then
+      callback({}, err)
+    end
   end)
-  if not started then
-    return false, "could not start Beads claim query"
-  end
-  return true
 end
 
 ---@param self louiselm.workflow.Recovery

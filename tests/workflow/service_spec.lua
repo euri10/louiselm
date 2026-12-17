@@ -214,7 +214,9 @@ T["starts the constrained Park command"] = function()
     acp_session_id = "acp-session",
     cwd = "/tmp/project",
     load_session = true,
-    claims = { "louiselm-qbr.3.3" },
+    claims = {
+      { id = "louiselm-qbr.3.3", database_path = "/tmp/project/.beads/beads.db", updated_at = "2026-12-17T17:00:00Z" },
+    },
   }, function(ok)
     callback = ok
   end, function(value, _, done)
@@ -225,6 +227,9 @@ T["starts the constrained Park command"] = function()
   scheduled()
   rawset(nvim, "schedule", previous)
   MiniTest.expect.equality(started, true)
+  MiniTest.expect.equality(nvim.json.decode(table.remove(command)), {
+    ["louiselm-qbr.3.3"] = { database_path = "/tmp/project/.beads/beads.db", updated_at = "2026-12-17T17:00:00Z" },
+  })
   MiniTest.expect.equality(command, {
     "louiselm-capture",
     "--require-interface=1",
@@ -244,6 +249,7 @@ T["starts the constrained Park command"] = function()
     "true",
     "--claims",
     "louiselm-qbr.3.3",
+    "--claim-guards",
   })
   MiniTest.expect.equality(callback, true)
 end
@@ -256,13 +262,39 @@ T["rejects cold Park without session/load admission"] = function()
     acp_session_id = "acp-session",
     cwd = "/tmp/project",
     load_session = false,
-    claims = { "louiselm-qbr.3.3" },
+    claims = {
+      { id = "louiselm-qbr.3.3", database_path = "/tmp/project/.beads/beads.db", updated_at = "2026-12-17T17:00:00Z" },
+    },
   }, function() end, function()
     return true
   end)
 
   MiniTest.expect.equality(started, false)
   MiniTest.expect.equality(error_message, "Park requires an Agent that supports session/load")
+end
+
+T["refuses ambiguous Park claims before starting capture"] = function()
+  local claim = { id = "test-one", database_path = "/tmp/project/.beads/beads.db", updated_at = "2026-12-17T17:00:00Z" }
+  for _, claims in ipairs({
+    { claim, claim },
+    { { id = "test-one", database_path = claim.database_path } },
+    { { id = "test-one", updated_at = claim.updated_at } },
+    { { id = "--force", database_path = claim.database_path, updated_at = claim.updated_at } },
+  }) do
+    local started, err = Service.park({
+      id = "run",
+      session_id = "codex/session",
+      agent = "codex",
+      acp_session_id = "session",
+      cwd = "/tmp/project",
+      load_session = true,
+      claims = claims,
+    }, function() end, function()
+      error("unexpected Park")
+    end)
+    MiniTest.expect.equality(started, false)
+    MiniTest.expect.equality(err, "Park requires distinct issue IDs with a Beads database and revision")
+  end
 end
 
 T["accepts a cold Park with no live Beads claims"] = function()

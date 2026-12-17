@@ -47,7 +47,7 @@ local nvim = vim
 
 ---@class louiselm.workflow.ColdParkRequest
 ---@field id string Durable Run UUID.
----@field claims string[] Beads claims owned by this Run.
+---@field claims louiselm.workflow.ParkClaim[] Claims observed for this Park.
 
 ---@param value unknown
 ---@return boolean

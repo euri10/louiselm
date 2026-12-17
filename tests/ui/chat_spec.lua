@@ -787,11 +787,25 @@ T["chat"]["cold-Parks through an admitted Run with live claims"] = function()
   local original_park = WorkflowService.park
   local park_record
   rawset(nvim, "system", function(command, _, callback)
-    MiniTest.expect.equality(
-      command,
-      { "br", "list", "--assignee", "codex/acp-session", "--status", "in_progress", "--json" }
-    )
-    callback({ code = 0, stderr = "", stdout = '{"issues":[{"id":"louiselm-test"}]}' })
+    if command[2] == "where" then
+      callback({ code = 0, stdout = '{"database_path":"/tmp/project/.beads/beads.db"}' })
+      return {}
+    end
+    MiniTest.expect.equality(command, {
+      "br",
+      "list",
+      "--assignee",
+      "codex/acp-session",
+      "--status",
+      "in_progress",
+      "--db",
+      "/tmp/project/.beads/beads.db",
+      "--json",
+    })
+    callback({
+      code = 0,
+      stdout = '{"issues":[{"id":"louiselm-test","status":"in_progress","assignee":"codex/acp-session","updated_at":"2026-12-17T17:00:00.123456789Z"}]}',
+    })
     return {}
   end)
   rawset(WorkflowService, "admit", function(_, callback)
@@ -819,7 +833,13 @@ T["chat"]["cold-Parks through an admitted Run with live claims"] = function()
   nvim.wait(100, function()
     return park_record ~= nil
   end)
-  MiniTest.expect.equality(park_record.claims, { "louiselm-test" })
+  MiniTest.expect.equality(park_record.claims, {
+    {
+      id = "louiselm-test",
+      database_path = "/tmp/project/.beads/beads.db",
+      updated_at = "2026-12-17T17:00:00.123456789Z",
+    },
+  })
   MiniTest.expect.equality(session.owner_run ~= nil, true)
   MiniTest.expect.equality(session.owner_run.status, "parked")
 end
@@ -849,8 +869,11 @@ T["chat"]["reuses the admitted Run id after a cold Park write fails"] = function
   local admitted_ids = {}
   local parked_record
   local park_attempts = 0
-  rawset(nvim, "system", function(_, _, callback)
-    callback({ code = 0, stderr = "", stdout = '{"issues":[]}' })
+  rawset(nvim, "system", function(command, _, callback)
+    callback({
+      code = 0,
+      stdout = command[2] == "where" and '{"database_path":"/tmp/project/.beads/beads.db"}' or '{"issues":[]}',
+    })
     return {}
   end)
   rawset(WorkflowService, "admit", function(options, callback)

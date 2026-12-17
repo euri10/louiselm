@@ -55,6 +55,7 @@ fn pending_promotion_survives_disposed_run_acknowledgement_and_reopen_until_exac
             acp_session_id: "fixture".into(),
             working_dir: "/fixture".into(),
             load_session: true,
+            claim_guards: std::collections::BTreeMap::new(),
             claimed_issue_ids: vec![],
         },
         100,

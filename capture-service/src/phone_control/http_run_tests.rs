@@ -1274,6 +1274,7 @@ async fn durable_run_reads_are_scoped_and_fenced_against_contributor_growth() {
             acp_session_id: "acp".into(),
             working_dir: "/private/worker".into(),
             load_session: true,
+            claim_guards: std::collections::BTreeMap::new(),
             claimed_issue_ids: vec![],
         },
         1,

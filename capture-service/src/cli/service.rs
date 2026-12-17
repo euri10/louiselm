@@ -331,11 +331,8 @@ async fn reap(
     tokio::task::spawn_blocking(move || {
         while !stop.load(Ordering::Acquire) {
             let summary = runs.reap_expired(now_ms(), |action| cleanup.release(action))?;
-            if !summary.failed.is_empty() {
-                eprintln!(
-                    "louiselm-capture: {} Run cleanup actions still require retry",
-                    summary.failed.len()
-                );
+            for (id, reason) in summary.failed {
+                eprintln!("louiselm-capture: Run {id} cleanup unresolved, will retry: {reason}");
             }
             worker_pause(&stop);
         }

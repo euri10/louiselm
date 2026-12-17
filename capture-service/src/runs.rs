@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
@@ -132,8 +133,10 @@ pub struct RunDraft {
     pub working_dir: String,
     /// Whether admission confirmed ACP `session/load` support.
     pub load_session: bool,
-    /// Beads claims to release if this Park expires.
+    /// Beads claims retained for resume.
     pub claimed_issue_ids: Vec<String>,
+    /// Original revisions keyed by issue ID. IDs alone cannot authorize release.
+    pub claim_guards: BTreeMap<String, ClaimGuard>,
 }
 
 /// Durable Run state retained after cleanup for Forensics correlation.
@@ -244,9 +247,22 @@ pub struct RunSummary {
     pub claims: Vec<String>,
 }
 
+/// Identity of a claim observed by the parking Session.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimGuard {
+    /// Canonical database used for the Session's claim query.
+    pub database_path: PathBuf,
+    /// Exact Beads `updated_at`, never refreshed on conflict or retry.
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 struct CleanupEntry {
     issue_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guard: Option<ClaimGuard>,
     completed: bool,
 }
 
@@ -255,14 +271,16 @@ struct CleanupEntry {
 pub struct ReapAction {
     /// Previously recorded issue whose claim may be released.
     pub issue_id: String,
-    /// Attributable reaper actor derived from the Run's Session identity.
-    pub actor: String,
+    /// Original assignee, also used to attribute the reaper's update.
+    pub session_id: String,
+    /// Immutable tracker and revision captured at Park.
+    pub guard: ClaimGuard,
 }
 
 /// Outcome of one `reap_expired` pass, so a caller can log what happened instead of discarding it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReapSummary {
-    /// Runs whose claims all released and were transitioned to `disposed`.
+    /// Runs with all claims released or no longer held, transitioned to `disposed`.
     pub disposed: usize,
     /// Runs where at least one claim release failed this pass: `(run id, error message)`.
     /// Left `cold_parked`/`resuming` with the failing claim(s) still incomplete for a later retry.
@@ -302,36 +320,103 @@ impl BeadsCleanup {
         })
     }
 
-    /// Release exactly the supplied claim; it cannot create or select work.
-    ///
-    /// # Errors
-    /// Returns the process-start error or Beads stderr on a nonzero exit.
-    pub fn release(&self, action: &ReapAction) -> Result<(), String> {
-        let output = Command::new(&self.executable)
-            .args(self.arguments(action))
-            .current_dir(&self.workspace)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    fn invoke(&self, action: &ReapAction, args: &[&str]) -> Result<serde_json::Value, String> {
+        let workspace = self
+            .workspace
+            .canonicalize()
+            .map_err(|_| "check the Beads workspace")?;
+        let beads = workspace.join(".beads");
+        let db = &action.guard.database_path;
+        // br can route an issue outside even an explicit --db. Only a direct
+        // local tracker supports this release operation.
+        if db.parent() != Some(beads.as_path())
+            || !db.is_file()
+            || db.canonicalize().as_ref().ok() != Some(db)
+            || beads.join("redirect").try_exists().unwrap_or(true)
+            || workspace.ancestors().any(|root| {
+                root.join(".beads/routes.jsonl")
+                    .try_exists()
+                    .unwrap_or(true)
+            })
+        {
+            return Err("tracker mismatch or routing; check LOUISELM_BEADS_WORKSPACE against the Park database".into());
         }
+
+        let output = Command::new(&self.executable)
+            .args(args)
+            .arg("--db")
+            .arg(db)
+            .arg("--json")
+            .current_dir(&workspace)
+            .output()
+            .map_err(|_| "check LOUISELM_REAL_BR and workspace access")?;
+        if !output.status.success() {
+            return Err("guarded Beads cleanup failed; check br support for --if-unchanged and inspect the claim".into());
+        }
+        let [issue]: [serde_json::Value; 1] = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "invalid Beads response; verify the claim manually")?;
+        if issue["id"] != action.issue_id {
+            return Err("unexpected Beads issue; check the tracker".into());
+        }
+        Ok(issue)
     }
 
-    /// Exact constrained command shape used for one release.
-    #[must_use]
-    pub fn arguments<'a>(&self, action: &'a ReapAction) -> [&'a str; 7] {
-        [
-            "update",
-            &action.issue_id,
-            "--assignee",
-            "",
-            "--actor",
-            &action.actor,
-            "--json",
-        ]
+    /// Release the original claim or confirm that it is no longer held.
+    ///
+    /// # Errors
+    /// Leaves unverifiable claims unresolved. Diagnostics never contain Beads payloads.
+    pub fn release(&self, action: &ReapAction) -> Result<(), String> {
+        let guard = &action.guard;
+        let owner = action.session_id.as_str();
+        if !valid_issue_id(&action.issue_id) || guard.updated_at.is_empty() || owner.is_empty() {
+            return Err("invalid claim guard; inspect the Park journal".into());
+        }
+        let current = self.invoke(action, &["show", &action.issue_id])?;
+        let revision = current["updated_at"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing Beads revision; inspect the claim")?;
+        if current["status"].as_str().is_none_or(str::is_empty) {
+            return Err("missing Beads status; inspect the claim".into());
+        }
+        if revision != guard.updated_at {
+            // A transfer or a successful write before a crash ends our obligation.
+            // A later claim by the same Session must never inherit our authority.
+            if current["assignee"].is_null()
+                || current["assignee"].as_str().is_some_and(|s| s != owner)
+            {
+                return Ok(());
+            }
+            return Err("claim revision changed; review ownership manually".into());
+        }
+        if current["status"] != "in_progress" || current["assignee"] != owner {
+            return Err("claim ownership mismatch; review the Park journal".into());
+        }
+        let result = self.invoke(
+            action,
+            &[
+                "update",
+                &action.issue_id,
+                "--assignee",
+                "",
+                "--actor",
+                &format!("reaper/{owner}"),
+                "--if-unchanged",
+                &guard.updated_at,
+            ],
+        )?;
+        if result.get("assignee") != Some(&serde_json::Value::Null) {
+            return Err("Beads release unconfirmed; inspect the claim".into());
+        }
+        Ok(())
     }
+}
+
+fn valid_issue_id(id: &str) -> bool {
+    id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
 
 /// Durable Run-store failure.
@@ -850,7 +935,7 @@ impl RunStore {
     /// # Errors
     /// Rejects invalid or mismatched Session data, an incompatible lifecycle state,
     /// or timestamp/revision overflow; propagates storage errors.
-    pub fn park_cold(&self, draft: RunDraft, now_ms: u64) -> Result<(), RunStoreError> {
+    pub fn park_cold(&self, mut draft: RunDraft, now_ms: u64) -> Result<(), RunStoreError> {
         validate_draft(&draft)?;
         self.locked(|| {
             let mut run = self.run(&draft.id)?;
@@ -868,6 +953,7 @@ impl RunStore {
                 .claimed_issue_ids
                 .into_iter()
                 .map(|issue_id| CleanupEntry {
+                    guard: draft.claim_guards.remove(&issue_id),
                     issue_id,
                     completed: false,
                 })
@@ -1262,14 +1348,18 @@ impl RunStore {
                     if run.cleanup[index].completed {
                         continue;
                     }
+                    let Some(guard) = &run.cleanup[index].guard else {
+                        failure.get_or_insert_with(|| {
+                            "missing claim guard; review the original tracker manually".to_owned()
+                        });
+                        continue;
+                    };
                     let action = ReapAction {
                         issue_id: run.cleanup[index].issue_id.clone(),
-                        actor: format!(
-                            "reaper/{}",
-                            run.session_id.as_deref().ok_or_else(|| {
-                                RunStoreError::Invalid("Parked Run has no Session".to_owned())
-                            })?
-                        ),
+                        guard: guard.clone(),
+                        session_id: run.session_id.clone().ok_or_else(|| {
+                            RunStoreError::Invalid("Parked Run has no Session".to_owned())
+                        })?,
                     };
                     match cleanup(&action) {
                         Ok(()) => {
@@ -1278,8 +1368,7 @@ impl RunStore {
                             write_atomic(&self.path(&id), &run)?;
                         }
                         Err(error) => {
-                            failure = Some(error);
-                            break;
+                            failure.get_or_insert(error);
                         }
                     }
                 }
@@ -1417,13 +1506,23 @@ fn validate_draft(draft: &RunDraft) -> Result<(), RunStoreError> {
         || draft.acp_session_id.is_empty()
         || draft.working_dir.is_empty()
         || !draft.load_session
-        || draft
-            .claimed_issue_ids
-            .iter()
-            .any(std::string::String::is_empty)
     {
         return Err(RunStoreError::Invalid(
             "Run fields must be non-empty and reloadable".to_owned(),
+        ));
+    }
+    let ids = draft
+        .claimed_issue_ids
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    if ids.len() != draft.claimed_issue_ids.len()
+        || ids.iter().any(|id| !valid_issue_id(id))
+        || draft.claim_guards.iter().any(|(id, guard)| {
+            !ids.contains(id) || !guard.database_path.is_absolute() || guard.updated_at.is_empty()
+        })
+    {
+        return Err(RunStoreError::Invalid(
+            "invalid Park claim IDs or guards".into(),
         ));
     }
     Ok(())

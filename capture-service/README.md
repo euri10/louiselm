@@ -73,7 +73,7 @@ status
 retry CAPTURE_UUID
 transcribe-once
 run list
-run park --id UUID --session-id ID --agent NAME --acp-session-id ID --cwd PATH --load-session true --claims ISSUE_IDS
+run park --id UUID --session-id ID --agent NAME --acp-session-id ID --cwd PATH --load-session true --claims ISSUE_IDS [--claim-guards JSON]
 attention list
 attention status
 phone-control start --device-id DEVICE_UUID
@@ -514,6 +514,33 @@ The systemd unit grants write access to that workspace's `.beads` directory;
 rerun `scripts/install-capture-service` after changing the unit or environment,
 then restart the user service. `run list` reports only unexpired cold Parks;
 expired records remain retained for cleanup retry and forensics.
+
+The editor resolves the database with `br where --json` in the Session directory
+and lists that Session's in-progress claims against the explicit database.
+`run park` retains comma-separated IDs for resume. For automatic cleanup, pass
+`--claim-guards` with the exact database path and unmodified `updated_at`
+returned for each ID. For example, the guard for `--claims test-one` is
+
+```json
+{"test-one":{"database_path":"/project/.beads/beads.db","updated_at":"2026-12-17T17:00:00.123456789Z"}}
+```
+
+On expiry, the reaper checks the original issue, assignee and status in the
+configured workspace. It clears an unchanged claim with `br update --db` and
+`--if-unchanged` using the **Park revision**. Use a `br` build supporting that
+transactional guard. A transfer or prior release ends cleanup for that ID.
+A changed revision still assigned to the same Session requires review, even
+if the only change was a comment. Other claims continue independently.
+
+For a “cleanup unresolved” service message, use the Run UUID to inspect the
+private `louiselm/workflow/runs/<UUID>.json` under the capture state root.
+Check incomplete entries against the original tracker and verify current
+ownership before any manual action. Check the service workspace and executable
+if unavailable. Routed trackers and ID-only entries lack a safe automatic
+release. Never substitute a newer revision into the journal. Restarting
+`serve` retries incomplete entries and skips confirmed ones. Expired Runs stay
+out of `run list` throughout cleanup and after Disposal.
+
 Local Run observer snapshots include `load_session`: null until known, then the
 attached Agent's advertised capability. A true value does not guarantee that
 history is available or that cold recovery is lossless.

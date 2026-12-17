@@ -400,6 +400,9 @@ pub(super) enum Run {
         session: SessionArgs,
         #[arg(long)]
         claims: String,
+        /// JSON object binding each releasable issue ID to its database and `updated_at`.
+        #[arg(long, default_value = "{}")]
+        claim_guards: String,
     },
     /// Reserve generated-work budget.
     Reserve {

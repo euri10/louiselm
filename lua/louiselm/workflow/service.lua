@@ -51,6 +51,11 @@ function M.agent_environment(record, paths)
   }
 end
 
+---@class louiselm.workflow.ParkClaim
+---@field id string Issue held by the parking Session.
+---@field database_path string Absolute database path used for the claim query.
+---@field updated_at string Exact Beads revision at Park, including fractional seconds.
+
 ---@class louiselm.workflow.ParkRecord
 ---@field id string
 ---@field session_id string
@@ -58,7 +63,7 @@ end
 ---@field acp_session_id string Agent-side ACP Session identifier.
 ---@field cwd string Working directory used for cold resume.
 ---@field load_session boolean Admission result for ACP `session/load` support.
----@field claims string[]
+---@field claims louiselm.workflow.ParkClaim[]
 
 ---@class louiselm.workflow.ParkSummary
 ---@field id string
@@ -296,20 +301,25 @@ function M.park(record, callback, system)
   if record.load_session ~= true then
     return false, "Park requires an Agent that supports session/load"
   end
-  if type(record.claims) ~= "table" then
-    return false, "Park record claims must be an array"
+  if not nvim.islist(record.claims) then
+    return false, "Park record claims must be a dense array"
   end
-  local claim_count = 0
+  local ids, guards = {}, {}
   for index, claim in ipairs(record.claims) do
-    if type(claim) ~= "string" or claim == "" then
-      return false, "Park record claims must be an array of non-empty strings"
+    if
+      type(claim) ~= "table"
+      or type(claim.id) ~= "string"
+      or not claim.id:match("^%w[%w._-]*$")
+      or guards[claim.id] ~= nil
+      or type(claim.database_path) ~= "string"
+      or claim.database_path:sub(1, 1) ~= "/"
+      or type(claim.updated_at) ~= "string"
+      or claim.updated_at == ""
+    then
+      return false, "Park requires distinct issue IDs with a Beads database and revision"
     end
-    claim_count = index
-  end
-  for key in pairs(record.claims) do
-    if type(key) ~= "number" or key < 1 or key % 1 ~= 0 or key > claim_count then
-      return false, "Park record claims must be a dense array"
-    end
+    ids[index] = claim.id
+    guards[claim.id] = { database_path = claim.database_path, updated_at = claim.updated_at }
   end
   system = system or nvim.system
   local command = {
@@ -330,8 +340,12 @@ function M.park(record, callback, system)
     "--load-session",
     "true",
     "--claims",
-    table.concat(record.claims, ","),
+    table.concat(ids, ","),
   }
+  if #ids > 0 then
+    command[#command + 1] = "--claim-guards"
+    command[#command + 1] = nvim.json.encode(guards)
+  end
   local started = pcall(system, command, { text = true }, function(result)
     nvim.schedule(function()
       if result.code == 0 then

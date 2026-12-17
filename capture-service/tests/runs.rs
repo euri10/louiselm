@@ -7,8 +7,8 @@
 )]
 
 use louiselm_capture::{
-    BeadsCleanup, GeneratedWorkReservation, ReapAction, ReserveResult, ResumeResult, RunAdmission,
-    RunDraft, RunSession, RunStore,
+    BeadsCleanup, ClaimGuard, GeneratedWorkReservation, ReapAction, ReserveResult, ResumeResult,
+    RunAdmission, RunDraft, RunSession, RunStore,
 };
 
 const TOKEN: &str = "generate-token-1234";
@@ -38,6 +38,14 @@ fn admit(store: &RunStore, id: &str) {
 }
 
 fn draft(id: &str) -> RunDraft {
+    draft_with_claims(id, &["louiselm-qbr.3.3"])
+}
+
+fn draft_with_claims(id: &str, issues: &[&str]) -> RunDraft {
+    let guard = ClaimGuard {
+        database_path: "/tmp/project/.beads/beads.db".into(),
+        updated_at: "2026-12-17T17:00:00.123456789Z".into(),
+    };
     RunDraft {
         id: id.to_owned(),
         session_id: "codex/session-123".to_owned(),
@@ -45,7 +53,11 @@ fn draft(id: &str) -> RunDraft {
         acp_session_id: "acp-session-123".to_owned(),
         working_dir: "/tmp/project".to_owned(),
         load_session: true,
-        claimed_issue_ids: vec!["louiselm-qbr.3.3".to_owned()],
+        claim_guards: issues
+            .iter()
+            .map(|&id| (id.to_owned(), guard.clone()))
+            .collect(),
+        claimed_issue_ids: issues.iter().map(|&id| id.to_owned()).collect(),
     }
 }
 
@@ -84,7 +96,7 @@ fn cold_park_survives_reopen_and_reaps_each_claim_once() {
     assert_eq!(
         store
             .reap_expired(3_601_000, |action| {
-                released.push((action.issue_id.clone(), action.actor.clone()));
+                released.push((action.issue_id.clone(), action.session_id.clone()));
                 Ok(())
             })
             .expect("reap")
@@ -95,7 +107,7 @@ fn cold_park_survives_reopen_and_reaps_each_claim_once() {
         released,
         vec![(
             "louiselm-qbr.3.3".to_owned(),
-            "reaper/codex/session-123".to_owned()
+            "codex/session-123".to_owned()
         )]
     );
     assert_eq!(
@@ -602,10 +614,8 @@ fn a_failing_release_does_not_block_reaping_other_runs() {
     let store = RunStore::new(temporary.path()).expect("store");
     let failing_id = "44444444-4444-4444-8444-444444444444";
     let healthy_id = "55555555-5555-4555-8555-555555555555";
-    let mut failing_draft = draft(failing_id);
-    failing_draft.claimed_issue_ids = vec!["louiselm-failing".to_owned()];
-    let mut healthy_draft = draft(healthy_id);
-    healthy_draft.claimed_issue_ids = vec!["louiselm-healthy".to_owned()];
+    let failing_draft = draft_with_claims(failing_id, &["louiselm-failing"]);
+    let healthy_draft = draft_with_claims(healthy_id, &["louiselm-healthy"]);
     admit(&store, failing_id);
     store.park_cold(failing_draft, 1_000).expect("park failing");
     admit(&store, healthy_id);
@@ -634,55 +644,72 @@ fn beads_cleanup_is_bound_to_one_workspace_and_can_only_release() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     assert!(BeadsCleanup::new(temporary.path(), "br").is_err());
     std::fs::create_dir(temporary.path().join(".beads")).expect("beads directory");
-    let cleanup = BeadsCleanup::new(temporary.path(), "br").expect("cleanup");
-    assert_eq!(
-        cleanup.arguments(&ReapAction {
-            issue_id: "louiselm-qbr.3.3".to_owned(),
-            actor: "reaper/codex/session-123".to_owned()
-        }),
-        [
-            "update",
-            "louiselm-qbr.3.3",
-            "--assignee",
-            "",
-            "--actor",
-            "reaper/codex/session-123",
-            "--json"
-        ]
+    let database = temporary.path().join(".beads/beads.db");
+    std::fs::write(&database, "").unwrap();
+    let cleanup = BeadsCleanup::new(temporary.path(), "/usr/bin/true").unwrap();
+    let mut action = ReapAction {
+        issue_id: "louiselm-x".into(),
+        session_id: "codex/s".into(),
+        guard: ClaimGuard {
+            database_path: temporary.path().join("elsewhere/.beads/beads.db"),
+            updated_at: "2026-12-17T17:00:00Z".into(),
+        },
+    };
+    assert!(
+        cleanup
+            .release(&action)
+            .unwrap_err()
+            .contains("tracker mismatch")
     );
+    action.guard.database_path = database;
+    action.issue_id = "--force".into();
+    assert!(
+        cleanup
+            .release(&action)
+            .unwrap_err()
+            .contains("invalid claim guard")
+    );
+    action.issue_id = "louiselm-x".into();
+    assert!(
+        cleanup
+            .release(&action)
+            .unwrap_err()
+            .contains("invalid Beads response")
+    );
+    std::fs::write(temporary.path().join(".beads/routes.jsonl"), "").unwrap();
+    assert!(cleanup.release(&action).unwrap_err().contains("routing"));
 }
 
 #[test]
-fn release_uses_the_configured_executable_not_a_bare_path_lookup() {
-    // Regression for louiselm-hvot: BeadsCleanup used to run `Command::new("br")`,
-    // a bare name resolved against the caller's PATH. A long-running daemon's PATH
-    // is not guaranteed to contain `br` at all, and that failure was silently
-    // discarded by every caller. Prove the configured executable is what actually
-    // runs, not a hardcoded "br" string.
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    std::fs::create_dir(temporary.path().join(".beads")).expect("beads directory");
-    let script = temporary.path().join("fake-br");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\necho fake-br saw: \"$@\" 1>&2\nexit 1\n",
-    )
-    .expect("write fake br");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
-    }
-    let cleanup = BeadsCleanup::new(temporary.path(), &script).expect("cleanup");
-    let error = cleanup
-        .release(&ReapAction {
-            issue_id: "louiselm-x".to_owned(),
-            actor: "reaper/codex/s".to_owned(),
+fn partial_cleanup_reopens_with_only_the_failed_original_claim_pending() {
+    let temporary = tempfile::tempdir().unwrap();
+    let store = RunStore::new(temporary.path()).unwrap();
+    let id = "22222222-2222-4222-8222-222222222222";
+    admit(&store, id);
+    let park = draft_with_claims(id, &["test-one", "test-two"]);
+    let guard = park.claim_guards["test-one"].clone();
+    store.park_cold(park, 1_000).unwrap();
+    let summary = store
+        .reap_expired(3_601_000, |action| {
+            assert_eq!(action.guard, guard);
+            if action.issue_id == "test-one" {
+                return Err("unavailable".into());
+            }
+            Ok(())
         })
-        .expect_err("fake br exits nonzero");
-    assert!(
-        error.contains("fake-br saw:"),
-        "expected the configured executable to run, got: {error}"
-    );
+        .unwrap();
+    assert_eq!(summary.failed, [(id.into(), "unavailable".into())]);
+    drop(store);
+    let store = RunStore::new(temporary.path()).unwrap();
+    let mut retried = Vec::new();
+    let summary = store
+        .reap_expired(3_601_001, |action| {
+            retried.push((action.issue_id.clone(), action.guard.clone()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(retried, [("test-one".into(), guard)]);
+    assert_eq!(summary.disposed, 1);
 }
 
 #[test]
@@ -862,4 +889,23 @@ fn resume_lease_expiry_disposes_and_warm_resume_activates_directly() {
         ResumeResult::Active
     );
     assert_eq!(store.run(warm_id).expect("warm active").state, "active");
+}
+
+#[test]
+fn id_only_journals_never_request_a_release_from_an_adapter() {
+    let temporary = tempfile::tempdir().unwrap();
+    let store = RunStore::new(temporary.path()).unwrap();
+    let id = "22222222-2222-4222-8222-222222222222";
+    admit(&store, id);
+    let mut park = draft(id);
+    park.claim_guards.clear();
+    store.park_cold(park, 1_000).unwrap();
+    let summary = store
+        .reap_expired(3_601_000, |_| panic!("unguarded cleanup"))
+        .unwrap();
+    assert!(summary.failed[0].1.contains("missing claim guard"));
+    assert_eq!(
+        store.list_resumable(3_601_000).unwrap(),
+        [] as [louiselm_capture::RunSummary; 0]
+    );
 }

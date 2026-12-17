@@ -752,7 +752,11 @@ fn run_command(paths: &Paths, command: Run) -> Result<(), CliError> {
             );
         }
         Run::Generate { command, arguments } => return generate(paths, command, arguments),
-        Run::Park { session, claims } => {
+        Run::Park {
+            session,
+            claims,
+            claim_guards,
+        } => {
             let draft = RunDraft {
                 id: session.id,
                 session_id: session.session_id,
@@ -760,6 +764,8 @@ fn run_command(paths: &Paths, command: Run) -> Result<(), CliError> {
                 acp_session_id: session.acp_session_id,
                 working_dir: session.cwd,
                 load_session: session.load_session,
+                claim_guards: serde_json::from_str(&claim_guards)
+                    .map_err(|_| CliError::Invalid("invalid Park claim guards".into()))?,
                 claimed_issue_ids: claims
                     .split(',')
                     .filter(|claim| !claim.is_empty())

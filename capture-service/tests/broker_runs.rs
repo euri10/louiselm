@@ -164,6 +164,7 @@ async fn cross_crate_requests_survive_restart_park_and_disposal() {
                     acp_session_id: "fixture".into(),
                     working_dir: "/tmp".into(),
                     load_session: true,
+                    claim_guards: std::collections::BTreeMap::new(),
                     claimed_issue_ids: vec![],
                 },
                 1000,

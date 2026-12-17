@@ -417,7 +417,8 @@ T["failed asynchronous admission preserves its error and never attaches"] = func
   assert(nvim.fn.mkdir(directory, "p", 448) == 1)
   assert(nvim.fn.writefile({
     "#!/bin/sh",
-    '[ "$*" = "list --assignee qa/admission-failure --status in_progress --json" ] || exit 1',
+    [[if [ "$*" = "where --json" ]; then echo '{"database_path":"/tmp/test.db"}'; exit; fi]],
+    '[ "$*" = "list --assignee qa/admission-failure --status in_progress --db /tmp/test.db --json" ] || exit 1',
     [[printf '%s\n' '{"issues":[]}']],
   }, directory .. "/br") == 0)
   assert(nvim.fn.setfperm(directory .. "/br", "rwx------") == 1)

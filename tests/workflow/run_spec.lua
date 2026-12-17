@@ -151,6 +151,8 @@ T["cancellation"] = MiniTest.new_set()
 
 T["durable Park"] = MiniTest.new_set()
 
+local park_claim = { id = "issue", database_path = "/tmp/project/.beads/beads.db", updated_at = "2026-12-17T17:00:00Z" }
+
 T["durable Park"]["restores claims and generated-work accounting on resume"] = function()
   local run = assert(Workflow.new_run())
   assert(run:accept_park())
@@ -173,7 +175,7 @@ T["durable Park"]["accepts a service Park without persisting it again"] = functi
       acp_session_id = "session",
       cwd = "/tmp/project",
       load_session = true,
-      claims = { "issue" },
+      claims = { park_claim },
     },
     park_service = function()
       persisted = persisted + 1
@@ -209,7 +211,7 @@ T["durable Park"]["derives cold resume metadata from the owned Session"] = funct
   }))
   assert(run:adopt_session(session))
 
-  assert(run:park_cold({ id = "run", claims = { "issue" } }))
+  assert(run:park_cold({ id = "run", claims = { park_claim } }))
   MiniTest.expect.equality(captured, {
     id = "run",
     session_id = "codex/acp-session",
@@ -217,7 +219,7 @@ T["durable Park"]["derives cold resume metadata from the owned Session"] = funct
     acp_session_id = "acp-session",
     cwd = "/tmp/project",
     load_session = true,
-    claims = { "issue" },
+    claims = { park_claim },
   })
 end
 
@@ -249,7 +251,7 @@ T["durable Park"]["retains the cold Park record while the async service confirms
   }))
   assert(run:adopt_session(session))
 
-  assert(run:park_cold({ id = "run", claims = { "issue" } }))
+  assert(run:park_cold({ id = "run", claims = { park_claim } }))
   MiniTest.expect.equality(run.park_record ~= nil, true)
   MiniTest.expect.equality(run.park_record.id, "run")
 
@@ -280,7 +282,7 @@ T["durable Park"]["rolls back the cold Park record when the async service report
   assert(run:adopt_session(session))
 
   local failure
-  assert(run:park_cold({ id = "run", claims = { "issue" } }, function(ok, error_message)
+  assert(run:park_cold({ id = "run", claims = { park_claim } }, function(ok, error_message)
     failure = { ok, error_message }
   end))
   complete(false, "service unavailable")
@@ -300,7 +302,7 @@ T["durable Park"]["rejects cold Park when the Session is not reloadable"] = func
   local run = assert(Workflow.new_run())
   assert(run:adopt_session(session))
 
-  local started, error_message = run:park_cold({ id = "run", claims = { "issue" } })
+  local started, error_message = run:park_cold({ id = "run", claims = { park_claim } })
   MiniTest.expect.equality(started, false)
   MiniTest.expect.equality(error_message, "cold Park requires an Agent that supports session/load")
 end
@@ -324,7 +326,7 @@ T["durable Park"]["rejects cold Park when the Session has never sent a prompt"] 
   local run = assert(Workflow.new_run())
   assert(run:adopt_session(session))
 
-  local started, error_message = run:park_cold({ id = "run", claims = { "issue" } })
+  local started, error_message = run:park_cold({ id = "run", claims = { park_claim } })
   MiniTest.expect.equality(started, false)
   MiniTest.expect.equality(error_message, "cold Park requires a Session that has sent at least one prompt")
 end
@@ -391,7 +393,7 @@ T["durable Park"]["does not transition before service confirmation"] = function(
       acp_session_id = "acp-session",
       cwd = "/tmp/project",
       load_session = true,
-      claims = { "issue" },
+      claims = { park_claim },
     },
     park_service = function(_, callback)
       complete = callback
@@ -417,7 +419,7 @@ T["durable Park"]["keeps Run active when service persistence fails"] = function(
       acp_session_id = "acp-session",
       cwd = "/tmp/project",
       load_session = true,
-      claims = { "issue" },
+      claims = { park_claim },
     },
     park_service = function(_, callback)
       callback(false, "service unavailable")
