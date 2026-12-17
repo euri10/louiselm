@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+    echo "Usage: check-clean-worktree CHECKOUT" >&2
+    exit 2
+fi
+
+# Even a clean status can replace the operator's index during a stat refresh.
+if ! changes=$(git --no-optional-locks -C "$1" status --porcelain=v1 --untracked-files=all); then
+    printf 'Preflight: git status failed for "%s". Check the checkout path and index permissions as the repository owner.\n' "$1" >&2
+    exit 1
+fi
+if [ -n "$changes" ]; then
+    printf 'Preflight: %s has local changes. Review them and use a clean checkout.\n' "$1" >&2
+    exit 1
+fi

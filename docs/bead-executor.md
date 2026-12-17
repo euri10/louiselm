@@ -248,7 +248,26 @@ posture or complete the first live Run.
 
 ## Real VM operator entrypoint
 
-First use the installed
+### Check the Run checkout
+
+Run this guard as the checkout owner in the preparation script, then repeat it
+after the readiness pause immediately before launch. Use the approved plugin's
+copy and set `run_checkout` to the dedicated checkout selected for this Run.
+
+```sh
+/approved/louiselm/scripts/check-clean-worktree "$run_checkout" || exit 1
+```
+
+Only exit 0 means clean. The guard checks staged, unstaged and untracked files
+with optional Git writes disabled so inspection preserves the operator's index.
+If Git fails, stop before reporting PASS. Check the path and access to
+`.git/index` as the operator. Never change ownership recursively. A privileged
+inspection cannot prove the operator can read the index. Check the expected
+branch and HEAD separately and keep the rehearsal and Start checks below.
+
+### Prepare the selection
+
+Use the installed
 [`workspace launch-inputs prepare`](../skills-core/README.md#inactive-run-preparation)
 command to measure the explicitly selected source/cache and project instructions
 against the current Supply and trusted registry. It writes an inactive proposal

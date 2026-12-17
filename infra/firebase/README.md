@@ -70,7 +70,7 @@ test -n "${BASH_VERSION:-}"
 cd infra/firebase
 git fetch origin main --quiet
 test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
-test -z "$(git status --porcelain=v1 --untracked-files=all)"
+../../scripts/check-clean-worktree .
 test "$(tofu version -json | jq -r .terraform_version)" = 1.12.3
 test "$(gcloud version --format=json | jq -r '."Google Cloud SDK"')" = 582.0.0
 test -f terraform.tfvars

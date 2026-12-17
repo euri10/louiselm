@@ -139,6 +139,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: ./scripts/check-agent-instructions
       - run: python3 scripts/test-with-scratch.py
+      - run: ./scripts/test-check-clean-worktree.sh
 
   public-skills:
     name: Published skills carry no private details
