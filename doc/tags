@@ -81,7 +81,9 @@ louiselm-config-agents-name-reader-candidate-model	louiselm.txt	/*louiselm-confi
 louiselm-config-agents-name-reader-candidate-model-option-id	louiselm.txt	/*louiselm-config-agents-name-reader-candidate-model-option-id*
 louiselm-config-agents-name-reader-candidate-options	louiselm.txt	/*louiselm-config-agents-name-reader-candidate-options*
 louiselm-config-agents-name-reader-candidate-provider	louiselm.txt	/*louiselm-config-agents-name-reader-candidate-provider*
+louiselm-config-agents-name-reader-directories	louiselm.txt	/*louiselm-config-agents-name-reader-directories*
 louiselm-config-agents-name-reader-enabled	louiselm.txt	/*louiselm-config-agents-name-reader-enabled*
+louiselm-config-agents-name-reader-exclude	louiselm.txt	/*louiselm-config-agents-name-reader-exclude*
 louiselm-config-agents-name-reader-limits	louiselm.txt	/*louiselm-config-agents-name-reader-limits*
 louiselm-config-agents-name-reader-limits-input-bytes	louiselm.txt	/*louiselm-config-agents-name-reader-limits-input-bytes*
 louiselm-config-agents-name-reader-limits-max-tokens	louiselm.txt	/*louiselm-config-agents-name-reader-limits-max-tokens*

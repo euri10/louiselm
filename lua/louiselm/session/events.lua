@@ -47,6 +47,7 @@
 ---@field duration_ms? integer
 
 ---@class louiselm.session.ReaderState
+---@field scope { files: integer, directories: integer, exclusions: integer } Standing rule counts. Names remain private.
 ---@field enabled boolean
 ---@field runtime "verified"|"unsupported" Main adapter v1 capability only. Worker acknowledgement is required for every job.
 ---@field agent string Configured candidate. Approval checked at job time.

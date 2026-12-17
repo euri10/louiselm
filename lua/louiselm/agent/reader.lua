@@ -17,16 +17,30 @@ local function bound(maximum, description, default)
 end
 
 local instructions = { ["agents.md"] = true, ["skill.md"] = true, ["claude.md"] = true, ["gemini.md"] = true }
+local function absolute(path)
+  local clean = not path:find("//", 1, true) and not (path .. "/"):find("/%.%.?/") and not path:find("[%c*?%[%]]")
+  return clean and #path <= 512 and path:sub(1, 1) == "/" and path:sub(-1) ~= "/",
+    "expected a clean absolute path up to 512 bytes without globs or trailing slash"
+end
+
 local function source(path)
-  local name = path:match("[^/]+$")
-  local absolute = path:sub(1, 1) == "/" and not path:find("//", 1, true) and not (path .. "/"):find("/%.%.?/")
-  return absolute and name ~= nil and #path <= 512 and not path:find("[%c*?%[%]]") and not instructions[name:lower()],
+  return absolute(path) and not instructions[(path:match("[^/]+$") or ""):lower()],
     "expected an exact absolute source path up to 512 bytes, excluding instructions"
 end
 
+local function count(value)
+  local n = 0
+  if type(value) == "table" then
+    for _ in pairs(value) do
+      n = n + 1
+    end
+  end
+  return n
+end
+
 local function paths(value)
-  if #value < 1 or #value > 64 then
-    return false, "select 1 to 64 sources"
+  if count(value) > 64 then
+    return false, "at most 64 paths"
   end
   local seen = {}
   for _, path in ipairs(value) do
@@ -40,6 +54,36 @@ local function paths(value)
   return true
 end
 
+local function within(path, root)
+  return path:sub(1, #root + 1) == root .. "/"
+end
+
+---Check the adapter's resolved path against the frozen operator rule. No filesystem access.
+---@param policy louiselm.session.ReaderPolicy
+---@param path string
+---@return boolean allowed False on an invalid, excluded or unlisted path.
+function M.allowed(policy, path)
+  if not source(path) then
+    return false
+  end
+  for _, excluded in ipairs(policy.exclude) do
+    if path == excluded or within(path, excluded) then
+      return false
+    end
+  end
+  for _, file in ipairs(policy.paths) do
+    if file == path then
+      return true
+    end
+  end
+  for _, directory in ipairs(policy.directories) do
+    if within(path, directory) then
+      return true
+    end
+  end
+  return false
+end
+
 ---@type louiselm.schema.Schema
 M.schema = assert(Schema.define({
   reader = {
@@ -47,6 +91,10 @@ M.schema = assert(Schema.define({
     optional = true,
     description = "Standing permission for automatic selected reads on the maintained v1 adapter. Independent of Auto. Requires an approved comparison and eligible economics.",
     validator = function(value)
+      local total = count(value.paths) + count(value.directories)
+      if total < 1 or total > 64 then
+        return false, "select 1 to 64 files and directories in total"
+      end
       return type(value.min_bytes) ~= "number"
         or type(value.limits) ~= "table"
         or type(value.limits.input_bytes) ~= "number"
@@ -61,9 +109,24 @@ M.schema = assert(Schema.define({
       },
       paths = {
         type = "array-of",
+        optional = true,
         items = { type = "string", validator = source },
         validator = paths,
-        description = "1 to 64 exact absolute source files. Exclude all instructions and their required references.",
+        description = "Exact absolute files, including later edits. Select 1 to 64 files and directories in total.",
+      },
+      directories = {
+        type = "array-of",
+        optional = true,
+        items = { type = "string", validator = absolute },
+        validator = paths,
+        description = "Absolute directory trees including future descendants. Omit trailing slashes.",
+      },
+      exclude = {
+        type = "array-of",
+        optional = true,
+        items = { type = "string", validator = absolute },
+        validator = paths,
+        description = "Up to 64 absolute files or trees that always stay direct. Include sensitive files and all required references.",
       },
       min_bytes = bound(131072, "Minimum complete read size in bytes."),
       requests = bound(64, "Maximum jobs per main turn, including failures (1 to 64)."),

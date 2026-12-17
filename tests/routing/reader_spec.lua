@@ -68,10 +68,11 @@ local function fixture(settings)
           send(Protocol.response(request.id, {
             protocolVersion = 1,
             agentCapabilities = {
-              _meta = settings.unsupported and {} or {
-                [key] = { version = 1 },
-                ["io.github.euri10.louiselm.bulkRead"] = settings.bulk and { version = 1 } or nil,
-              },
+              _meta = settings.unsupported and {}
+                or {
+                  [key] = { version = 1 },
+                  ["io.github.euri10.louiselm.bulkRead"] = settings.bulk and { version = settings.version or 2 } or nil,
+                },
             },
           }))
         elseif request.method == "session/new" then
@@ -192,7 +193,9 @@ local function fixture(settings)
       and not settings.unset
       and {
         enabled = settings.enabled,
-        paths = { "/project/source.rs" },
+        paths = settings.paths or (not settings.directories and { "/project/source.rs" } or nil),
+        directories = settings.directories,
+        exclude = settings.exclude,
         min_bytes = 512,
         requests = 2,
         candidate = scope.candidate,
@@ -582,9 +585,11 @@ end
 T["the turn owner alone delegates complete approved reads with bounded intent"] = function()
   local parent, ask, writes, processes, prompt, _, _, id = bulk_fixture({})
   MiniTest.expect.equality(prompt.params._meta and prompt.params._meta[bulk_key], {
-    version = 1,
+    version = 2,
     turnId = id,
     paths = { "/project/source.rs" },
+    directories = {},
+    exclude = {},
     minBytes = 512,
   })
   for _, change in ipairs({
@@ -608,6 +613,65 @@ T["the turn owner alone delegates complete approved reads with bounded intent"] 
   MiniTest.expect.equality(input.sources[1].path, "/project/source.rs")
   assert(not nvim.json.encode(input):find("private parent", 1, true))
   MiniTest.expect.equality(parent:inspect().turn_id, id)
+end
+
+T["the admitted directory rule checks every file and never shares excluded references"] = function()
+  local settings = {
+    paths = { "/project/docs/agent-testing.md", "/project/reports/private/x" },
+    directories = { "/project/reports", "/project/docs" },
+    exclude = { "/project/docs/agent-testing.md", "/project/reports/private" },
+  }
+  local parent, ask, writes, processes, prompt = bulk_fixture(settings)
+  local rule = prompt.params._meta[bulk_key]
+  MiniTest.expect.equality(rule.directories, settings.directories)
+  MiniTest.expect.equality(rule.exclude, settings.exclude)
+  local state = assert(parent:inspect().reader)
+  MiniTest.expect.equality(state.scope, { files = 2, directories = 2, exclusions = 2 })
+  assert(not nvim.json.encode(state):find("/project", 1, true))
+  settings.exclude[1] = "/project/other"
+  settings.directories[1] = "/project"
+  for _, path in ipairs({
+    "/project/reports-old/x",
+    "/project/reports/../other",
+    "/project/reports//x",
+    "/project/reports/./x",
+    "/project/reports/AGENTS.md",
+    "/project/docs/sKiLl.MD",
+    "/project/reports/private/x",
+    "/project/reports/private/nested/y",
+    "/project/docs/agent-testing.md",
+  }) do
+    assert(ask({ path = path }).reason, path)
+  end
+  MiniTest.expect.equality(#processes, 1)
+  for _, content in ipairs({ string.rep("new ", 200), string.rep("edit ", 200) }) do
+    local path = "/project/reports/private-old/new.log"
+    assert(ask({ path = path, content = content }).answer)
+    local input = nvim.json.decode(writes[#writes - 1].params.prompt[1].text)
+    MiniTest.expect.equality(#input.sources, 1)
+    MiniTest.expect.equality(input.sources[1].path, path)
+    MiniTest.expect.equality(input.sources[1].lines, { content })
+    assert(not nvim.json.encode(input):find("agent-testing", 1, true))
+  end
+end
+
+T["an adapter refusal reports a direct read without requiring a previous worker"] = function()
+  local parent, _, _, processes, prompt = bulk_fixture({ directories = { "/project" } })
+  MiniTest.expect.equality(prompt.params._meta[bulk_key].paths, {})
+  processes[1].send(Protocol.notification("session/update", {
+    sessionId = parent.acp_session_id,
+    update = {
+      sessionUpdate = "tool_call_update",
+      toolCallId = "direct",
+      status = "completed",
+      rawOutput = { reader = "excluded" },
+    },
+  }))
+  wait_for(function()
+    return parent:inspect().reader_outcome ~= nil
+  end)
+  local outcome = assert(parent:inspect().reader_outcome)
+  MiniTest.expect.equality({ outcome.status, outcome.reason, outcome.attempts }, { "direct", "excluded", 0 })
 end
 
 local function finish_parent(parent, processes, prompt)
@@ -757,9 +821,9 @@ T["a change during helper admission prevents disclosure under the previous main 
 end
 
 T["unapproved and unsupported readers cannot launch a worker"] = function()
-  for _, case in ipairs({ { unqualified = true }, { unsupported = true } }) do
+  for _, case in ipairs({ { unqualified = true }, { unsupported = true }, { version = 1 } }) do
     local _, ask, _, processes, prompt = bulk_fixture(case)
-    if case.unsupported then
+    if case.unsupported or case.version then
       MiniTest.expect.equality(prompt.params._meta, nil)
     end
     assert(ask().reason)
@@ -848,6 +912,8 @@ T["closed reader configuration reports all errors before defaults"] = function()
         provider = "OpenAI",
         reader = {
           paths = { "/project/AGENTS.md", "../x" },
+          directories = { "/", "/project/../docs", "/project/docs/", "/project/*" },
+          exclude = { "/project//x", 1, "/project/docs", "/project/docs" },
           requests = 0,
           min_bytes = 1.5,
           skill = " ",
@@ -881,6 +947,13 @@ T["closed reader configuration reports all errors before defaults"] = function()
   for _, field in ipairs({
     "",
     "candidate",
+    "directories[1]",
+    "directories[2]",
+    "directories[3]",
+    "directories[4]",
+    "exclude",
+    "exclude[1]",
+    "exclude[2]",
     "limits.input_bytes",
     "limits.max_tokens",
     "limits.output_bytes",
@@ -904,8 +977,35 @@ T["closed reader configuration reports all errors before defaults"] = function()
   assert(config.agents.agent.reader.enabled == nil)
 end
 
+T["reader bounds the combined allow list and the independent exclusions"] = function()
+  local schema = require("louiselm.agent.reader").schema
+  local function scope_errors(reader)
+    local errors = {}
+    for _, problem in ipairs(require("louiselm.schema").validate(schema, { reader = reader })) do
+      if problem.path == "reader" or problem.path == "reader.exclude" then
+        errors[#errors + 1] = problem.message
+      end
+    end
+    return errors
+  end
+  local files = {}
+  for i = 1, 64 do
+    files[i] = "/project/report" .. i
+  end
+  MiniTest.expect.equality(scope_errors({ paths = files, exclude = files }), {})
+  for _, reader in ipairs({ {}, { paths = files, directories = { "/project" } } }) do
+    MiniTest.expect.equality(scope_errors(reader), { "select 1 to 64 files and directories in total" })
+  end
+  files[65] = "/project/extra"
+  MiniTest.expect.equality(scope_errors({ directories = { "/project" }, exclude = files }), { "at most 64 paths" })
+end
+
 T["disabled, unset and unsupported readers stay direct"] = function()
-  for _, settings in ipairs({ { default_off = true }, { unset = true }, { unsupported = true } }) do
+  for _, settings in ipairs({
+    { default_off = true, directories = { "/project" } },
+    { unset = true },
+    { unsupported = true },
+  }) do
     local parent, ask, _, processes, prompt = bulk_fixture(settings)
     assert(not prompt.params._meta)
     local state = parent:inspect()

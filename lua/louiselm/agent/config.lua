@@ -8,6 +8,8 @@ local MCP = require("louiselm.mcp")
 ---@class louiselm.session.ReaderPolicy
 ---@field enabled boolean
 ---@field paths string[]
+---@field directories string[]
+---@field exclude string[]
 ---@field min_bytes integer
 ---@field requests integer
 ---@field workload string Approved reader workload ID.
@@ -473,7 +475,9 @@ function M.normalize(definitions, default_skills_policy)
         if #problems == 0 then
           reader = copy_options(definition.reader)
           reader.enabled = reader.enabled == true
-          reader.paths = copy_options(reader.paths)
+          reader.paths = copy_options(reader.paths or {})
+          reader.directories = copy_options(reader.directories or {})
+          reader.exclude = copy_options(reader.exclude or {})
           reader.candidate = copy_options(reader.candidate)
           reader.candidate.options = copy_options(reader.candidate.options)
           reader.limits = copy_options(reader.limits)

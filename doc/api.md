@@ -1220,6 +1220,7 @@ louiselm.session.EventType:
 - `provider: string`
 - `requests: integer`
 - `runtime: "unsupported"|"verified"` -- Main adapter v1 capability only. Worker acknowledgement is required for every job.
+- `scope: { files: integer, directories: integer, exclusions: integer }` -- Standing rule counts. Names remain private.
 
 ### louiselm.session.ReaderChangedEvent
 
@@ -1550,7 +1551,9 @@ louiselm.permission.Lifetime:
 ### louiselm.session.ReaderPolicy
 
 - `candidate: louiselm.routing.ComparisonRoute`
+- `directories: string[]`
 - `enabled: boolean`
+- `exclude: string[]`
 - `limits: louiselm.session.SelectedContentLimits`
 - `min_bytes: integer`
 - `paths: string[]`

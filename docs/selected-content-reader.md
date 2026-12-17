@@ -97,9 +97,10 @@ paid Model quality nor authorize a live paid call or Provider disclosure.
 
 ## Adapter interception
 
-Only the maintained ACP v1 adapter's advertised
-`io.github.euri10.louiselm.bulkRead` version 1 contract can intercept a
-local `read_file` before Model consumption. The parent admission owns the
+Only the maintained Linux ACP v1 adapter's advertised
+`io.github.euri10.louiselm.bulkRead` version 2 contract can intercept a
+local `read_file` before Model consumption. Older adapters stay direct.
+The tool-less worker still uses `selectedContent` version 1. The parent admission owns the
 extension request and checks the exact Session and turn IDs, selected path
 and question. The route and comparison scope come from the editor. A fresh
 comparison must match the effective main tuple and worker tuple and pass
@@ -154,7 +155,9 @@ Neither the toggle nor an approval alone permits a worker call.
 ```lua
 reader = {
   enabled = false,
-  paths = { "/project/reports/ci.log" },
+  paths = { "/project/ci.log" },
+  directories = { "/project/reports", "/project/docs" },
+  exclude = { "/project/reports/private", "/project/docs/agent-testing.md" },
   min_bytes = 4096,
   requests = 2,
   workload = "ci-failures",
@@ -177,7 +180,7 @@ reader = {
 For example, select the `investigate-ci` Skill in Chat and ask about common
 test failures. The headless equivalent is
 `session:prompt("Investigate CI", nil, { workload = "ci-failures" })`.
-With Reader enabled, a successful complete read of the listed report with
+With Reader enabled, a successful complete read of a new `reports/run.log` with
 the question “Which failures have the same cause?” can reach the approved
 worker even with a pinned main Model. Repeat the same read and question
 on an unmarked follow-up and the main Model gets the ordinary direct read.
@@ -185,10 +188,28 @@ Check `session:inspect().reader_outcome` for `direct` with reason
 `workload_unmatched` and zero attempts. A change to the main options
 invalidates the comparison for the turn and stops pending work.
 
-Choose 1–64 unique, exact absolute paths of up to 512 bytes each. Exclude
-all required references, even ordinary-looking files named by instructions.
-The adapter cannot infer those roles.
-A line range, a missing question or an unlisted file stays direct. Questions
+Use `paths` for individual files, `directories` for trees, or both. Select
+1–64 entries in total. **Standing approval covers later edits and new files
+at any depth.** It never lists a directory or changes filesystem permissions.
+In this example `reports-old/run.log` is outside the tree. Each matching
+submission can delegate only the file actually read.
+
+Put sensitive material and **every required reference** in `exclude` (up to
+64 files or trees). An exclusion covers the named path and all descendants,
+even inside a narrower allow or on an exact file allow. For example, the
+main Model still gets `docs/agent-testing.md` through ordinary permitted reads.
+AGENTS.md, CLAUDE.md, GEMINI.md and SKILL.md always stay direct regardless
+of case. Only the operator can declare other required reading. Update the
+rule before adding new required or sensitive material to an approved tree.
+Leave uncertain trees out of scope.
+
+Use unique canonical absolute paths within each list, up to 512 bytes each.
+Omit trailing slashes, the filesystem root, repeated separators, dot segments,
+control characters and globs. Use the real target name for exclusions.
+The adapter checks the opened file and LouiseLM rechecks the resolved path
+against the rule for that turn. Aliases, multiple hard links and unverifiable
+identities stay direct. A line range, a missing question or an unlisted file
+also stays direct. Reads must fit below the ordinary 200-line boundary. Questions
 are limited to 4096 bytes. Select a minimum read size of 1–131072 bytes and
 1–64 jobs per parent turn. Allow room for the question and encoded envelope
 in the input cap (1–131072 bytes). Answer and thought share 1–65536 bytes.
@@ -213,7 +234,11 @@ replies cannot change the result. Re-enabling applies only to a later
 submission that independently qualifies.
 
 The Chat header and `session:inspect().reader` show the configured route,
-caps and status. “v1 verified” confirms the main adapter handshake only.
+caps, status and standing scope counts (`scope.files`, `scope.directories`,
+`scope.exclusions`). “v1 verified” confirms the main ACP v1 adapter handshake only.
+Direct read reasons include `excluded`, `instruction`, `outside_scope`,
+`unverified_path`, `ordinary_read` (including targeted reads), `client_read`
+and `read_size`.
 Every helper must separately acknowledge the tool-less contract. A completed
 answer shows the approved route for that job. Unsupported Sessions stay
 direct. Watch `reader_changed` for running, completed, cancelled or fallback

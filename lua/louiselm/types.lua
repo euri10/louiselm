@@ -53,10 +53,12 @@
 
 ---@class louiselm.ConfigAgentsValueReader
 ---@field candidate louiselm.ConfigAgentsValueReaderCandidate The single allowed worker route.
+---@field directories? string[] Absolute directory trees including future descendants. Omit trailing slashes.
 ---@field enabled? boolean Enable for new Sessions. Switching Reader off cancels the active job immediately.
+---@field exclude? string[] Up to 64 absolute files or trees that always stay direct. Include sensitive files and all required references.
 ---@field limits louiselm.ConfigAgentsValueReaderLimits One attempt per read. Cancellation can still incur charges.
 ---@field min_bytes number Minimum complete read size in bytes.
----@field paths string[] 1 to 64 exact absolute source files. Exclude all instructions and their required references.
+---@field paths? string[] Exact absolute files, including later edits. Select 1 to 64 files and directories in total.
 ---@field policy_revision string Exact approved comparison policy revision.
 ---@field requests number Maximum jobs per main turn, including failures (1 to 64).
 ---@field skill? string Exact Skill name bound to this workload. Only a single selected Skill can match.

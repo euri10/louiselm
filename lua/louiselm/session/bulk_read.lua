@@ -1,6 +1,8 @@
 ---Turn-scoped bridge to the maintained adapter's local read_file consumer.
 ---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
 local nvim = vim
+local Reader = require("louiselm.agent.reader")
+local VERSION = 2
 local M = { key = "io.github.euri10.louiselm.bulkRead" }
 
 ---@class louiselm.session.ReadTurn
@@ -19,7 +21,7 @@ function M.supported(session)
   local meta = caps and caps._meta
   local cap = type(meta) == "table" and meta[M.key] or nil
   return type(cap) == "table"
-    and cap.version == 1
+    and cap.version == VERSION
     and not session.owner_run
     and not session.shared_member
     and not session.options.selected_content
@@ -42,6 +44,7 @@ function M.inspect(session)
     agent = route.agent,
     provider = route.provider,
     model = route.model,
+    scope = { files = #policy.paths, directories = #policy.directories, exclusions = #policy.exclude },
     min_bytes = policy.min_bytes,
     requests = policy.requests,
     limits = nvim.deepcopy(policy.limits),
@@ -148,7 +151,16 @@ function M.begin(session)
     return nil
   end
   session.read_turn = { id = id, policy = nvim.deepcopy(policy), attempts = 0, failed = {} }
-  return { [M.key] = { version = 1, turnId = id, paths = policy.paths, minBytes = policy.min_bytes } }
+  return {
+    [M.key] = {
+      version = VERSION,
+      turnId = id,
+      paths = policy.paths,
+      directories = policy.directories,
+      exclude = policy.exclude,
+      minBytes = policy.min_bytes,
+    },
+  }
 end
 
 local function outcome(session, turn, status, reason, result)
@@ -198,7 +210,6 @@ local function valid(value, limit)
 end
 
 local fields = { sessionId = true, turnId = true, path = true, question = true, content = true }
-local instructions = { ["agents.md"] = true, ["skill.md"] = true, ["claude.md"] = true, ["gemini.md"] = true }
 
 local function selected(session, turn, p)
   if
@@ -211,8 +222,7 @@ local function selected(session, turn, p)
     or not valid(p.content, 131072)
     or p.content:find("\r", 1, true)
     or #p.content < turn.policy.min_bytes
-    or not nvim.tbl_contains(turn.policy.paths, p.path)
-    or instructions[(p.path:match("[^/]+$") or ""):lower()]
+    or not Reader.allowed(turn.policy, p.path)
   then
     return false
   end
@@ -327,23 +337,34 @@ function M.request(session, p, reply)
   publish(session)
 end
 
----The adapter can reject a stale snapshot after a successful worker reply.
+local direct = {
+  client_read = true,
+  ordinary_read = true,
+  read_size = true,
+  unverified_path = true,
+  instruction = true,
+  excluded = true,
+  outside_scope = true,
+}
+
+---The adapter can decline a read before delegation or reject a stale answer.
 ---Notifications never authorize delegation or supply free-form status text.
 ---@param session louiselm.session.Session
 ---@param output unknown
 function M.report(session, output)
   local turn, last = session.read_turn, session.state.reader_outcome
-  if
-    not turn
-    or turn.worker
-    or not last
-    or last.status ~= "completed"
-    or last.parent_turn_id ~= turn.id
-    or type(output) ~= "table"
-  then
+  if not turn or turn.worker or turn.disabled or type(output) ~= "table" then
     return
   end
   local reason = output.reader
+  if direct[reason] then
+    outcome(session, turn, "direct", reason)
+    publish(session)
+    return
+  end
+  if not last or last.status ~= "completed" or last.parent_turn_id ~= turn.id then
+    return
+  end
   if
     reason == "source_changed"
     or reason == "source_unavailable"

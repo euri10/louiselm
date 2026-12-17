@@ -820,11 +820,24 @@ agents.<name>.reader.candidate.provider
     Description: Approved access Provider.
 
 ------------------------------------------------------------------------------
+                              *louiselm-config-agents-name-reader-directories*
+agents.<name>.reader.directories
+    Type: array of string
+    Description: Absolute directory trees including future descendants. Omit
+    trailing slashes.
+
+------------------------------------------------------------------------------
 agents.<name>.reader.enabled      *louiselm-config-agents-name-reader-enabled*
     Type: boolean
     Default: false
     Description: Enable for new Sessions. Switching Reader off cancels the
     active job immediately.
+
+------------------------------------------------------------------------------
+agents.<name>.reader.exclude      *louiselm-config-agents-name-reader-exclude*
+    Type: array of string
+    Description: Up to 64 absolute files or trees that always stay direct.
+    Include sensitive files and all required references.
 
 ------------------------------------------------------------------------------
 agents.<name>.reader.limits        *louiselm-config-agents-name-reader-limits*
@@ -871,8 +884,8 @@ agents.<name>.reader.min_bytes  *louiselm-config-agents-name-reader-min-bytes*
 ------------------------------------------------------------------------------
 agents.<name>.reader.paths          *louiselm-config-agents-name-reader-paths*
     Type: array of string
-    Description: 1 to 64 exact absolute source files. Exclude all instructions
-    and their required references.
+    Description: Exact absolute files, including later edits. Select 1 to 64
+    files and directories in total.
 
 ------------------------------------------------------------------------------
                           *louiselm-config-agents-name-reader-policy-revision*

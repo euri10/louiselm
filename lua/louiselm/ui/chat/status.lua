@@ -342,13 +342,16 @@ end
 function M.reader(reader)
   local limits = reader.limits
   return string.format(
-    "%s · %s · %s %s/%s/%s · ≥%d B · %d jobs/turn · %d B in, %d B out · %d tokens · %g s",
+    "%s · %s · %s %s/%s/%s · %d files, %d directories, %d exclusions · ≥%d B · %d jobs/turn · %d B in, %d B out · %d tokens · %g s",
     reader_summary(reader),
     reader.runtime == "verified" and "v1 verified" or "direct",
     reader.outcome and reader.outcome.status == "completed" and "approved" or "configured",
     single_line(reader.agent),
     single_line(reader.provider),
     single_line(reader.model),
+    reader.scope.files,
+    reader.scope.directories,
+    reader.scope.exclusions,
     reader.min_bytes,
     reader.requests,
     limits.input_bytes,
