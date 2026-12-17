@@ -123,6 +123,21 @@ and a private home. It uses umask `077`, matching the installed launcher;
 permission fixtures must establish and assert their actual intended mode rather
 than relying on `mkdir` to bypass umask (louiselm-recording-fixture-umask-69fu8).
 That offline VM gate is required; a host-side Lua pass does not substitute for it.
+
+Run the confined Lua gate with `--exact --nocapture` and keep its failure
+tail. The eight checks share 780 seconds inside the 900-second SSH watchdog.
+Only the full `scripts/test-lua` suite can use up to 420 seconds. The other
+checks retain their 180-second ceiling. Keep the parallel slot resources
+unchanged when diagnosing a slow run (louiselm-jt18k).
+
+The verifier reports elapsed time and the effective limit. Its own deadline
+produces status `-9` with `timed_out` set. A signal, an explicit exit 137 and
+a rise in the guest verifier cgroup's `memory.events` counter `oom_kill` are
+separate observations. Confirm the victim with `sudo -n journalctl -k -b`
+inside your disposable guest. If the host kills QEMU, SSH disconnects before
+the guest can report a result. Check the host user journal for your slot's
+exact unit and boot interval before cleanup. Never infer OOM from status alone.
+
 The job also runs `sudo python3 scripts/test-verifier-toolchain.py` in the guest.
 Its offline, resource-limited private filesystem exercises the real extraction
 commands with UID/GID 1001 archives and rejects owner/group/write-mode drift

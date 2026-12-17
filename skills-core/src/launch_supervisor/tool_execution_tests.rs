@@ -178,6 +178,8 @@ fn privileged_confined_lua_gates_from_clean_snapshot() {
     );
     let output = command_with_plan(&backend, &verifier, &probe, Duration::from_secs(10)).unwrap();
     assert_eq!(output.exit_code, 0, "isolation probe: {}", output.stderr);
+    // Leave two minutes of the 900 s SSH watchdog for build, setup and teardown.
+    let deadline = Instant::now() + Duration::from_mins(13);
     for gate in [
         "stylua --check .",
         "lua-language-server --check . --checklevel=Warning",
@@ -188,32 +190,156 @@ fn privileged_confined_lua_gates_from_clean_snapshot() {
         "./scripts/generate-vimdoc --check",
         "./scripts/generate-plugin-version --check",
     ] {
-        let observed = observed_lua_gate(gate, gate == "./scripts/test-lua");
-        let output =
-            command_with_plan(&backend, &verifier, &observed, Duration::from_mins(3)).unwrap();
-        assert_eq!(
-            output.exit_code, 0,
-            "{gate}: stdout={} stderr={}",
-            output.stdout, output.stderr
+        let suite = gate == "./scripts/test-lua";
+        let limit = if suite {
+            Duration::from_mins(7)
+        } else {
+            Duration::from_mins(3)
+        };
+        let timeout = limit.min(deadline.saturating_duration_since(Instant::now()));
+        assert!(
+            !timeout.is_zero(),
+            "verifier budget exhausted before {gate}"
         );
-        assert!(!output.timed_out, "{gate} timed out");
-        if gate == "./scripts/test-lua" {
-            eprintln!("{gate} completed:\n{}", output.stdout);
-        }
+        let started = Instant::now();
+        eprintln!("starting {gate} (limit {timeout:.2?})");
+        let output = observed_lua_gate(&executor, gate, suite, timeout);
+        assert!(!output.timed_out && output.exit_code == 0, "{gate} failed");
+        eprintln!(
+            "{gate} completed in {:.2?}\n{}",
+            started.elapsed(),
+            output.stdout
+        );
     }
 }
 
-fn observed_lua_gate(gate: &str, report_summary: bool) -> String {
-    // Long progress lines must not fill the collector's prefix before the failure summary.
+// Read the verifier's own cgroup outside confinement. A VM-wide count could
+// attribute an unrelated process's death to this command.
+fn oom_kills() -> Option<u64> {
+    let membership = fs::read_to_string("/proc/self/cgroup").ok()?;
+    let group = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::/"))?;
+    let events = fs::read_to_string(
+        Path::new("/sys/fs/cgroup")
+            .join(group)
+            .join("memory.events"),
+    )
+    .ok()?;
+    events
+        .lines()
+        .find_map(|line| line.strip_prefix("oom_kill ")?.parse().ok())
+}
+
+fn gate_outcome(output: &ToolExecutionResult, before: Option<u64>, after: Option<u64>) -> String {
+    let kills = before.zip(after).and_then(|(a, b)| b.checked_sub(a));
+    let cause = if output.timed_out {
+        "verifier timeout"
+    } else if kills.is_some_and(|n| n > 0) {
+        "guest OOM kill observed"
+    } else if output.exit_code < 0 {
+        "monitor terminated by signal"
+    } else if output.stderr.starts_with("signal ") {
+        "command terminated by signal"
+    } else {
+        "command failed"
+    };
+    let count = kills.map_or_else(|| "unavailable".to_owned(), |n| n.to_string());
+    format!(
+        "{cause} (status {}, guest cgroup OOM kills={count}) {}",
+        output.exit_code,
+        output.stderr.trim_end()
+    )
+}
+
+fn observed_lua_gate(
+    executor: &ToolExecutor,
+    gate: &str,
+    report_summary: bool,
+    timeout: Duration,
+) -> ToolExecutionResult {
+    use std::io::{Seek, SeekFrom};
+    let (backend, plan) = executor.verification_context();
+    fs::create_dir_all(&plan.home).unwrap();
+    // Keep an open descriptor across namespace disposal. Never reopen a path
+    // controlled by the candidate from the privileged test process.
+    let mut log = tempfile::NamedTempFile::new_in(&plan.home).unwrap();
+    let name = log.path().file_name().unwrap().to_str().unwrap();
+    // A shell's $? cannot distinguish SIGKILL from an explicit exit 137.
     let mut command = format!(
-        "{gate} > /tmp/louiselm-verifier-gate.log 2>&1 || {{ status=$?; tail -c {MAX_TOOL_OUTPUT_BYTES} /tmp/louiselm-verifier-gate.log; exit \"$status\"; }}"
+        r#"log="$HOME/{name}"
+/usr/bin/python3 -I -c '
+import subprocess, sys
+with open(sys.argv[1], "wb") as log:
+    status = subprocess.call(sys.argv[2:], stdout=log, stderr=subprocess.STDOUT)
+if status < 0:
+    print("signal", -status, file=sys.stderr)
+    sys.exit(128 - status)
+sys.exit(status)
+' "$log" {gate}"#
     );
     if report_summary {
-        // Successful suite output must show both how many cases ran and the
-        // final report; absence of either is not a completed test run.
-        command.push_str("; grep -am 1 -E 'Total number of cases:.*[1-9][0-9]*$' /tmp/louiselm-verifier-gate.log && grep -am 1 -F 'Fails (0) and Notes (' /tmp/louiselm-verifier-gate.log");
+        command.push_str(r#" && grep -am 1 -E 'Total number of cases:.*[1-9][0-9]*$' "$log" && grep -am 1 -F 'Fails (0) and Notes (' "$log""#);
     }
-    command
+    let before = oom_kills();
+    let started = Instant::now();
+    let mut output =
+        command_with_plan(&backend, &plan, &command, timeout).unwrap_or_else(|error| {
+            panic!(
+                "{gate} after {:.2?} (limit {timeout:.2?}): {error:?}",
+                started.elapsed()
+            )
+        });
+    if output.timed_out || output.exit_code != 0 {
+        let after = oom_kills();
+        let size = log.as_file().metadata().unwrap().len();
+        let limit = u64::try_from(MAX_TOOL_OUTPUT_BYTES).unwrap();
+        log.seek(SeekFrom::Start(size.saturating_sub(limit)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        log.take(limit).read_to_end(&mut bytes).unwrap();
+        let tail = String::from_utf8_lossy(&bytes);
+        let start = tail.ceil_char_boundary(tail.len().saturating_sub(MAX_TOOL_OUTPUT_BYTES));
+        output.stdout = tail[start..].to_owned();
+        eprintln!(
+            "{gate} after {:.2?} (limit {timeout:.2?}): {}\nlast output:\n{}",
+            started.elapsed(),
+            gate_outcome(&output, before, after),
+            output.stdout
+        );
+    }
+    output
+}
+
+#[test]
+fn lua_gate_timeout_retains_progress_before_tree_disposal() {
+    let (_root, executor) = fixture();
+    let gate = "sh -c 'printf \"%8192s\" progress; printf last-marker >&2; sleep 30'";
+    let output = observed_lua_gate(&executor, gate, false, Duration::from_secs(2));
+    assert!(output.timed_out);
+    assert!(gate_outcome(&output, Some(0), Some(1)).starts_with("verifier timeout"));
+    assert!(output.stdout.ends_with("last-marker"), "lost timeout tail");
+}
+
+#[test]
+fn lua_gate_distinguishes_signal_from_matching_exit_status() {
+    let (_root, executor) = fixture();
+    for (gate, signalled) in [
+        ("sh -c 'printf last-marker; kill -KILL $$'", true),
+        ("sh -c 'printf last-marker; exit 137'", false),
+    ] {
+        let output = observed_lua_gate(&executor, gate, false, Duration::from_secs(10));
+        assert!(!output.timed_out);
+        assert_eq!(output.exit_code, 137);
+        assert_eq!(output.stdout, "last-marker");
+        assert_eq!(output.stderr.contains("signal 9"), signalled);
+        assert!(gate_outcome(&output, Some(3), Some(4)).starts_with("guest OOM kill observed"));
+        assert_eq!(
+            gate_outcome(&output, Some(3), Some(3)).starts_with("command terminated by signal"),
+            signalled
+        );
+        assert!(gate_outcome(&output, None, Some(3)).contains("unavailable"));
+    }
 }
 
 #[test]
@@ -222,12 +348,7 @@ fn lua_gate_failure_report_survives_long_progress() {
     let failure = "FAIL: tests/fixture_spec.lua:1: expected true, got false";
     let gate =
         format!("sh -c 'printf \"%8192s\\n\" progress; printf \"{failure}\\n\" >&2; exit 7'");
-    let output = command(
-        &executor,
-        &observed_lua_gate(&gate, false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let output = observed_lua_gate(&executor, &gate, false, Duration::from_secs(10));
     assert_eq!(output.exit_code, 7);
     assert!(!output.timed_out);
     assert!(output.stdout.len() <= MAX_TOOL_OUTPUT_BYTES);
@@ -238,12 +359,12 @@ fn lua_gate_failure_report_survives_long_progress() {
     assert!(!output.truncated);
     assert_eq!(output.stderr, "");
 
-    let output = command(
+    let output = observed_lua_gate(
         &executor,
-        &observed_lua_gate("sh -c 'printf success; printf diagnostic >&2'", false),
+        "sh -c 'printf success; printf diagnostic >&2'",
+        false,
         Duration::from_secs(10),
-    )
-    .unwrap();
+    );
     assert_eq!(output.exit_code, 0);
     assert!(!output.timed_out && !output.truncated);
     assert_eq!(output.stdout, "");
@@ -254,32 +375,17 @@ fn lua_gate_failure_report_survives_long_progress() {
 fn lua_gate_success_requires_and_reports_the_completed_summary() {
     let (_root, executor) = fixture();
     let gate = "printf 'Total number of cases: 2\\nFails (0) and Notes (0)\\n'";
-    let output = command(
-        &executor,
-        &observed_lua_gate(gate, true),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let output = observed_lua_gate(&executor, gate, true, Duration::from_secs(10));
     assert_eq!(output.exit_code, 0);
     assert!(output.stdout.contains("Total number of cases: 2"));
     assert!(output.stdout.contains("Fails (0) and Notes (0)"));
 
     let gate = "printf 'Total number of cases: 2\\n'";
-    let output = command(
-        &executor,
-        &observed_lua_gate(gate, true),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let output = observed_lua_gate(&executor, gate, true, Duration::from_secs(10));
     assert_ne!(output.exit_code, 0, "a missing final report is not success");
 
     let gate = "printf 'Total number of cases: 0\\nFails (0) and Notes (0)\\n'";
-    let output = command(
-        &executor,
-        &observed_lua_gate(gate, true),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let output = observed_lua_gate(&executor, gate, true, Duration::from_secs(10));
     assert_ne!(output.exit_code, 0, "an empty test run is not success");
 }
 
