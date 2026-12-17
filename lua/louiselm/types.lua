@@ -27,14 +27,14 @@
 ---@field version? louiselm.ConfigAgentsValueVersion Optional override for querying the installed version, verbatim (nothing is auto-appended). Use when `command args... --version` is not the right invocation, e.g. a subcommand-based CLI wrapped by a debug script.
 
 ---@class louiselm.ConfigAgentsValueAuto
----@field classifier? louiselm.ConfigAgentsValueAutoClassifier Authorize one tool-less request within two seconds for unresolved Auto submissions with an eligible alternative. Omission disables conversation disclosure.
+---@field classifier? louiselm.ConfigAgentsValueAutoClassifier Separate from Reader. Approve one tool-less request within two seconds for unresolved Auto work with an eligible alternative. A main pin bypasses it. Omit for rules only.
 ---@field default? boolean New Sessions start in Auto unless false; false pins the current pair. Resumed Sessions retain their saved authority.
 ---@field effort? string Optional advertised thought-level value. Omit only when the Agent has no effort option.
 ---@field model string Advertised baseline Model value; checked against the live Session before each Auto submission.
 ---@field rules? table<string, louiselm.ConfigAgentsValueAutoRulesValue> Exact workload keys mapped to candidate pairs. Selection requires a matching approved comparison and comparable economics; explicit workload, selected Skill, then explicit phase resolve the key.
 
 ---@class louiselm.ConfigAgentsValueAutoClassifier
----@field disclosure string Set prompt_and_recent_messages to share prompt text, explicit phase and Skill names and bounded recent exchanges with this Provider.
+---@field disclosure string Set prompt_and_recent_messages to share prompt text, eligible workload names, supplied Skill and explicit phase, and bounded recent exchanges with the classifier Provider.
 ---@field limits louiselm.ConfigAgentsValueAutoClassifierLimits One classifier attempt per eligible submission. Cancellation can still incur charges.
 ---@field recent_turns number Maximum complete recent exchanges held in memory and disclosed (1 to 4).
 ---@field route louiselm.ConfigAgentsValueAutoClassifierRoute The single allowed worker route.

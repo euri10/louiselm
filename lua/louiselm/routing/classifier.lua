@@ -118,7 +118,7 @@ local function encode(text, metadata, turns, keys, limit)
       return nil, "invalid_input"
     end
     if #value <= limit then
-      return value
+      return value, nil, #input.recent
     end
     if #input.recent == 0 then
       return nil, "input_limit"
@@ -167,6 +167,7 @@ function M.start(parent, admission, options, prompt, metadata, callback)
   local job = { done = false, output = "", output_bytes = 0 } ---@type louiselm.routing.Helper
   local scopes = {}
   local receipt = { deadline_ms = DEADLINE_MS }
+  local disclosure
   local function owned()
     return not api.disposed
       and parent.admission == admission
@@ -187,6 +188,11 @@ function M.start(parent, admission, options, prompt, metadata, callback)
     end
     job.done = true
     admission.stop_classifier = nil
+    -- A prepared helper turn can expire before transport accepts the request.
+    local turn = job.session and job.session.recording_turn
+    if turn and turn.dispatched and turn.id == receipt.turn_id then
+      receipt.disclosure = disclosure
+    end
     -- Disposing the child can synchronously cancel its parent.
     if admission.decision.selection then
       receipt.outcome = "cancelled"
@@ -298,11 +304,12 @@ function M.start(parent, admission, options, prompt, metadata, callback)
       return
     end
     table.sort(keys)
-    local input, reason = encode(text, metadata, parent.recent.turns, keys, policy.limits.input_bytes)
+    local input, reason, recent = encode(text, metadata, parent.recent.turns, keys, policy.limits.input_bytes)
     if not input then
       finish(reason)
       return
     end
+    disclosure = { provider = route.provider, model = route.model, input_bytes = #input, recent_turns = recent }
     local limits = nvim.tbl_extend("force", policy.limits, { version = 1, timeout_ms = DEADLINE_MS })
     local function completed(result, err)
       -- Stream notifications may already be queued for delivery.

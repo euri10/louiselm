@@ -361,6 +361,112 @@ function M.reader(reader)
   )
 end
 
+local function routing_summary(state)
+  local classifier = state.classifier
+  if classifier and classifier.classifying then
+    return "Classifying"
+  end
+  if state.auto_mode == "manual" then
+    return classifier and "Classifier bypassed by pin" or "Classifier off"
+  end
+  if not classifier then
+    return "Rules only · classifier off"
+  end
+  if classifier.unsupported then
+    return "Classifier unsupported"
+  end
+  local decision = state.routing_decision
+  local selection = decision and decision.selection
+  local receipt = selection and selection.classifier
+  if not receipt then
+    return selection and "Rules" or "Rules first · classifier enabled"
+  end
+  local outcome = receipt.outcome
+  if outcome == "selected" then
+    return "Classified"
+  end
+  if outcome == "cancelled" then
+    return "Classifier cancelled"
+  end
+  local label = ({ deadline = "timeout", no_candidate = "no eligible candidate" })[outcome]
+  return "Baseline · classifier " .. (label or outcome:gsub("_", " "))
+end
+
+local function overhead(receipt, usage)
+  local tokens = usage and usage.tokens
+  local cost = usage and usage.costs[1]
+  local parts = {
+    receipt.elapsed_ms .. " ms",
+    tokens and tokens.total_tokens and tokens.total_tokens.total .. " tokens" or "tokens unknown",
+  }
+  for _, key in ipairs({ "input", "output", "thought", "cached_read", "cached_write" }) do
+    local metric = tokens and tokens[key .. "_tokens"]
+    if metric then
+      parts[#parts + 1] = key:gsub("_", " ") .. " " .. metric.total
+    end
+  end
+  parts[#parts + 1] = cost and cost.total .. " " .. cost.currency or "cost unknown"
+  return table.concat(parts, " · ")
+end
+
+---Read-only routing details. Keep standing permission separate from actual dispatch.
+---@param state louiselm.session.State
+---@return string[] lines Empty without routing controls.
+function M.routing(state)
+  if not state.auto_mode then
+    return {}
+  end
+  local lines = { routing_summary(state) }
+  local classifier = state.classifier
+  local decision = state.routing_decision
+  local selection = decision and decision.selection
+  if selection and selection.fallback_reason ~= "selection_incomplete" then
+    local pair = selection.requested
+    local reason = selection.rule and " · " .. single_line(selection.rule) or ""
+    if not selection.classifier and selection.fallback_reason then
+      reason = reason .. " · baseline (" .. selection.fallback_reason:gsub("_", " ") .. ")"
+    end
+    local request = " · main request "
+      .. single_line(pair.model)
+      .. (pair.effort and " / " .. single_line(pair.effort) or "")
+    if state.auto_mode == "manual" then
+      lines[#lines + 1] = "Previous Auto decision" .. reason .. request
+    else
+      lines[1] = lines[1] .. reason .. request
+    end
+  end
+  if classifier then
+    local receipt = selection and selection.classifier
+    if receipt then
+      local sent = receipt.disclosure
+      lines[#lines + 1] = sent
+          and string.format(
+            "Dispatched to %s · helper %s · %d B · %d recent exchange%s",
+            single_line(sent.provider),
+            single_line(sent.model),
+            sent.input_bytes,
+            sent.recent_turns,
+            sent.recent_turns == 1 and "" or "s"
+          )
+        or "No recorded dispatch"
+      lines[#lines + 1] = "Classifier overhead · " .. overhead(receipt, classifier.usage)
+    end
+    lines[#lines + 1] = "Classifier approval · Provider "
+      .. single_line(classifier.provider)
+      .. " · helper "
+      .. single_line(classifier.model)
+      .. " · independent of Reader"
+    lines[#lines + 1] = string.format(
+      "Prompt + workload names + Skill/phase + up to %d recent exchange%s · %d B · 2 s",
+      classifier.recent_turns,
+      classifier.recent_turns == 1 and "" or "s",
+      classifier.input_bytes
+    )
+    lines[#lines + 1] = "Include helper charges in task cost · cancellation may still be billed"
+  end
+  return lines
+end
+
 ---Render four diagnostic header lines and byte-based highlights without editor mutations.
 ---@param state louiselm.session.State
 ---@return string[] lines
@@ -380,6 +486,7 @@ function M.session_header(state)
   if state.auto_mode ~= nil then
     session_parts[#session_parts + 1] = "routing=" .. (state.auto_mode == "auto" and "Auto" or "Pinned")
   end
+  nvim.list_extend(session_parts, M.routing(state))
   if state.reader then
     session_parts[#session_parts + 1] = "reader=" .. M.reader(state.reader)
   end
@@ -618,6 +725,9 @@ function M.session_winbar(state, limits, available, allow_resume)
         table.insert(tokens, 1, state.auto_mode == "auto" and "Auto" or "Pinned")
       end
       add(table.concat(tokens, " "), ACP_HIGHLIGHT, OPTIONS_CLICK_TARGET)
+    end
+    if stage < 4 and state.auto_mode then
+      add(routing_summary(state), DERIVED_HIGHLIGHT, OPTIONS_CLICK_TARGET)
     end
     if stage < 4 and state.reader then
       add("Reader " .. reader_summary(state.reader), DERIVED_HIGHLIGHT, OPTIONS_CLICK_TARGET)

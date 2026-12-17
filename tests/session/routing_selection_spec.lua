@@ -1084,8 +1084,25 @@ end
 
 T["bounded classification selects only an approved pair and records spend once"] = function()
   local session = start(true, policy())
+  local classifying = false
+  session:on(function(event)
+    if event.type == "classifier_changed" then
+      local state = session:inspect()
+      assert(state.turn_id == event.data.turn_id)
+      if state.classifier and state.classifier.classifying then
+        assert(not nvim.in_fast_event() and not state.routing_decision)
+        classifying = true
+      end
+    end
+  end)
   local id = assert(session:prompt(question))
   helper_request("initialize")
+  assert(classifying, "no classifying refresh")
+  local grant = assert(session:inspect().classifier)
+  MiniTest.expect.equality(
+    { grant.provider, grant.model, grant.recent_turns, grant.input_bytes },
+    { "Other", "small", 1, 2048 }
+  )
   initialize_helper()
   local request = helper_request("session/prompt")
   local input = nvim.json.decode(request.params.prompt[1].text)
@@ -1113,6 +1130,23 @@ T["bounded classification selects only an approved pair and records spend once"]
   MiniTest.expect.equality(selection.classifier.outcome, "selected")
   MiniTest.expect.equality(selection.classifier.turn_id, rows[1].turn_id)
   MiniTest.expect.equality(selection.classifier.deadline_ms, 2000)
+  MiniTest.expect.equality(selection.classifier.disclosure, {
+    provider = "Other",
+    model = "small",
+    recent_turns = 0,
+    input_bytes = #request.params.prompt[1].text,
+  })
+  wait_for(function()
+    return session:inspect().classifier.usage ~= nil
+  end)
+  local state = session:inspect()
+  MiniTest.expect.equality(state.routing_decision, observed_decision)
+  MiniTest.expect.equality(state.classifier.usage.tokens.total_tokens.total, 17)
+  MiniTest.expect.equality(#state.classifier.usage.costs, 0) -- Only a cumulative reading.
+  state.routing_decision.selection.classifier.outcome = "edited"
+  MiniTest.expect.equality(session:inspect().routing_decision.selection.classifier.outcome, "selected")
+  selection.classifier.disclosure.prompt = question
+  assert(not require("louiselm.routing.routing").valid_selection(selection))
   MiniTest.expect.equality(selection.qualification.report_id, "comparison")
   assert(not nvim.json.encode(rows):find(question, 1, true))
   local spend = query(
@@ -1203,6 +1237,13 @@ for _, case in ipairs({
       })[case])
     end
     MiniTest.expect.equality(helper, nil)
+    local state = session:inspect()
+    MiniTest.expect.equality(state.routing_decision, observed_decision)
+    MiniTest.expect.equality(state.classifier == nil, case == "unset")
+    local selection = state.routing_decision.selection
+    if selection and selection.classifier then
+      MiniTest.expect.equality(selection.classifier.disclosure, nil)
+    end
   end
 end
 
@@ -1258,6 +1299,9 @@ T["queued follow-up shares only the latest complete exchange and frozen explicit
   MiniTest.expect.equality(input.phase.primary, "review")
   answer_helper(request, "0")
   baseline("uncertain")
+  local state = session:inspect()
+  MiniTest.expect.equality(state.routing_decision.selection.classifier.disclosure.recent_turns, 1)
+  assert(not nvim.json.encode(state.routing_decision):find("visible reply", 1, true))
 end
 
 for _, case in ipairs({
@@ -1422,6 +1466,14 @@ for _, case in ipairs({ "startup", "write", "reply", "timer", "cancel", "dispose
     local decision = query("SELECT data FROM admission_events WHERE phase='decision' AND turn_id='" .. parent .. "'")
     local receipt = nvim.json.decode(decision[1].data).selection.classifier
     MiniTest.expect.equality(receipt.outcome, unsent and (case == "options" and "stale" or "cancelled") or "deadline")
+    MiniTest.expect.equality(session:inspect().routing_decision.selection.classifier, receipt)
+    MiniTest.expect.equality(receipt.disclosure == nil, case == "startup" or case == "write")
+    if case == "cancel" then
+      assert(session:prompt("next", nil, { workload = "other" }))
+      baseline()
+      assert(not session:inspect().routing_decision.selection.classifier)
+      assert(not session:inspect().classifier.usage)
+    end
     if case == "timer" then
       local outcome = query("SELECT data FROM turn_events WHERE kind='outcome' AND turn_id='" .. receipt.turn_id .. "'")
       MiniTest.expect.equality(nvim.json.decode(outcome[1].data).usage, nil)

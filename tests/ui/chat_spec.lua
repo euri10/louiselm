@@ -8851,6 +8851,27 @@ T["chat"]["busy options allow only Reader off for the same turn"] = function()
   MiniTest.expect.equality(session.config_changes, {})
 end
 
+T["chat"]["classifier permission is read-only and separate from Reader and pin"] = function()
+  local chat, session, calls, routing = routing_picker()
+  session.state.classifier = { provider = "Other", model = "tiny", recent_turns = 1, input_bytes = 2048 }
+  assert(chat:attach(session))
+  assert(nvim.wait(1000, function()
+    return #calls == 1
+  end))
+  local menu = calls[1]
+  local labels = nvim.tbl_map(menu.options.format_item, menu.items)
+  MiniTest.expect.equality(labels[3], "Classifier bypassed by pin")
+  MiniTest.expect.equality(labels[4], "Classifier approval · Provider Other · helper tiny · independent of Reader")
+  MiniTest.expect.equality(
+    labels[5],
+    "Prompt + workload names + Skill/phase + up to 1 recent exchange · 2048 B · 2 s"
+  )
+  assert(labels[2]:find("Reader: on", 1, true))
+  menu.callback(menu.items[4])
+  assert(not routing.selected and session.state.reader.enabled)
+  MiniTest.expect.equality(session.config_changes, {})
+end
+
 T["chat"]["routing picker explicitly returns the attached Session to Auto"] = function()
   local chat, session, calls, routing = routing_picker()
   assert(chat:attach(session))

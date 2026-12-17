@@ -1022,6 +1022,14 @@ open_session_options = function(self, view, initial)
   if reader then
     items[#items + 1] = reader
   end
+  local details = {}
+  if routing then
+    for _, label in ipairs(Status.routing(state)) do
+      local row = { id = "", name = label, type = "boolean", current_value = false }
+      details[row] = true
+      items[#items + 1] = row
+    end
+  end
   nvim.list_extend(items, state.config_options)
   local function changed(callback_error)
     nvim.schedule(function()
@@ -1041,6 +1049,9 @@ open_session_options = function(self, view, initial)
       or busy and "louiselm session options (read-only while busy): "
       or "louiselm session options: ",
     format_item = function(option)
+      if details[option] then
+        return option.name
+      end
       if option == routing then
         if busy then
           return state.auto_mode == "auto" and "Routing: Auto" or "Routing: Pinned"
@@ -1062,7 +1073,7 @@ open_session_options = function(self, view, initial)
       return option.name .. ": " .. Status.option_display_value(option)
     end,
   }, function(option)
-    if option == nil or (busy and not (can_disable and option == reader)) or not current() then
+    if option == nil or details[option] or (busy and not (can_disable and option == reader)) or not current() then
       return
     end
     if option == routing then
@@ -1311,6 +1322,7 @@ local function handle_event(self, view, event, completed_state)
 
   if
     event.type == "state_changed"
+    or event.type == "classifier_changed"
     or event.type == "reader_changed"
     or event.type == "config_options_changed"
     or event.type == "usage_updated"

@@ -56,6 +56,8 @@ local nvim = vim
 ---@field auto_mode? "auto"|"manual" Durable Session authority; absent for ordinary Sessions without routing preferences.
 ---@field auto_available? boolean Whether this Agent configures a baseline for explicit return to Auto.
 ---@field manual_pair? { model?: string|boolean, effort?: string|boolean } Whole effective pair protected after an operator option change.
+---@field routing_decision? louiselm.session.AdmissionDecisionData Latest published routing decision for this attempt. Requested options may still be unconfirmed.
+---@field classifier? louiselm.session.ClassifierState Standing conversation grant, separate from Reader.
 ---@field reader? louiselm.session.ReaderState
 ---@field reader_outcome? louiselm.session.ReaderOutcome Automatic reader decision or last job in this turn. Absent usage is unknown.
 ---@field routing_recovery? louiselm.session.RoutingRecovery Next authorized continuation uses baseline in Auto; retained until a continuation completes.
@@ -229,6 +231,8 @@ Session.__index = Session
 ---@field stop_classifier? fun(reason:string) Revoke pending advice and release its Session.
 ---@field reader_disabled? boolean Reader was switched off before dispatch.
 ---@field reader_workload? string Submission match frozen before asynchronous routing. Never persisted.
+---@field cancel_usage? fun() Retire the exact helper turn read on replacement or Disposal.
+---@field classifier_usage? louiselm.session.UsageTotals
 ---@field decision_recorded boolean Whether its immutable decision has been published.
 ---@field display_text? string Caller-owned visible prompt, distinct from attached context.
 
@@ -644,6 +648,45 @@ local function option_values(options)
   return values
 end
 
+-- The decision write follows the helper outcome in the same store. Read its
+-- committed observations once, without delaying admission or estimating spend.
+---@param self louiselm.session.Session
+---@param admission louiselm.session.Admission
+---@return louiselm.session.RecordingCallback?
+local function classifier_usage(self, admission)
+  local selection = admission.decision.selection
+  local receipt = selection and selection.classifier
+  if not receipt or not receipt.disclosure or not receipt.turn_id then
+    return
+  end
+  local function current()
+    return self.admission == admission and self.state.status ~= "disposed" and not self.disposal_callbacks
+  end
+  return function(err)
+    if err or not current() then
+      return
+    end
+    admission.cancel_usage = self.owner.recording:usage_query({ turn_id = receipt.turn_id }, function(page)
+      if not current() then
+        return
+      end
+      admission.cancel_usage = nil
+      if page and page.summary.turns == 1 then
+        admission.classifier_usage = page.summary
+        emit(self, "classifier_changed", { turn_id = admission.id })
+      end
+    end)
+  end
+end
+
+local function retire_usage(self)
+  local admission = self.admission
+  if admission and admission.cancel_usage then
+    admission.cancel_usage()
+    admission.cancel_usage = nil
+  end
+end
+
 ---@param self louiselm.session.Session
 ---@param admission louiselm.session.Admission
 local function record_decision(self, admission)
@@ -660,7 +703,7 @@ local function record_decision(self, admission)
     acp_session_id = self.acp_session_id,
     observed_at = tostring(os.date("!%Y-%m-%dT%H:%M:%SZ")),
     data = admission.decision,
-  })
+  }, classifier_usage(self, admission))
   emit(self, "admission_decided", nvim.deepcopy(admission.decision))
 end
 
@@ -670,6 +713,7 @@ settle_admission = function(self, result, reason)
     return
   end
   admission.settled = true
+  admission.display_text = nil
   if admission.stop_classifier then
     admission.stop_classifier("cancelled")
   end
@@ -1914,6 +1958,22 @@ end
 function Session:inspect()
   local state = nvim.deepcopy(self.state)
   state.reader = BulkRead.inspect(self)
+  local admission = self.admission
+  if admission and admission.decision_recorded and state.auto_available then
+    state.routing_decision = nvim.deepcopy(admission.decision)
+  end
+  local policy = self.definition.auto and self.definition.auto.classifier
+  if policy then
+    state.classifier = {
+      provider = policy.route.provider,
+      model = policy.route.model,
+      input_bytes = policy.limits.input_bytes,
+      recent_turns = policy.recent_turns,
+      unsupported = self.options.broker_session_id ~= nil,
+      classifying = admission ~= nil and admission.stop_classifier ~= nil,
+      usage = admission and nvim.deepcopy(admission.classifier_usage),
+    }
+  end
   state.acp_session_id = self.acp_session_id
   ---@cast state louiselm.session.State
   return state
@@ -2886,6 +2946,7 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
   self.turn_done_turn = nil
   self.prompt_callback = callback
   self.recording_turn = nil
+  retire_usage(self)
   self.admission = nil
   local origin = auto ~= nil and "auto"
     or (correlation ~= nil and correlation.parent_turn_id ~= nil and "helper" or "manual")
@@ -2966,6 +3027,9 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
       publish(nil)
     else
       select_auto(self, prompt, nvim.deepcopy(correlation), publish)
+      if admission.stop_classifier then
+        emit(self, "classifier_changed", { turn_id = admission.id })
+      end
     end
   end
   return turn_id
@@ -3563,6 +3627,8 @@ function Session:dispose(reason, callback)
   local queue = self.queue
   local needs_fence = queue ~= nil and (queue.busy or queue.state.revision > 0 or queue.state.uncertain)
   record_observation(self, "outcome", { outcome = "disposed", peer_response = false })
+  retire_usage(self)
+  self.recent = { turns = {} }
   settle_admission(self, "cancelled", "disposed")
   clear_session_failure(self)
   self.state.disposal_reason = reason

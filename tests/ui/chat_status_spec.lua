@@ -71,6 +71,62 @@ T["header shows routing authority beside the confirmed pair"] = function()
   MiniTest.expect.equality(Status.session_header(state)[2]:find("recovery=pinned", 1, true) ~= nil, true)
 end
 
+T["routing shows the decision separately from the grant and confirmed Model"] = function()
+  local state = snapshot("session", "agent")
+  state.auto_mode = "auto"
+  state.config_options =
+    { { id = "model", name = "Model", category = "model", current_value = "large", type = "select" } }
+  local function shows(text)
+    local before = nvim.deepcopy(state)
+    local lines = Status.session_header(state)
+    assert(lines[2]:find(text, 1, true), lines[2])
+    MiniTest.expect.equality(lines[3], "ACP options: Model=large")
+    MiniTest.expect.equality(state, before)
+  end
+  shows("Rules only · classifier off")
+  state.classifier = { provider = "Other", model = "tiny", recent_turns = 1, input_bytes = 2048, classifying = true }
+  shows("Classifying")
+  assert(Status.session_winbar(state):find("Classifying", 1, true))
+  state.classifier.classifying = false
+  state.auto_mode = "manual"
+  shows("Classifier bypassed by pin")
+  state.auto_mode = "auto"
+  state.classifier.unsupported = true
+  shows("Classifier unsupported")
+  state.classifier.unsupported = false
+  local selection = { reason = "qualified", rule = "implementation", requested = { model = "small", effort = "low" } }
+  state.routing_decision = { selection = selection }
+  shows("Rules · implementation · main request small / low")
+  local receipt = {
+    outcome = "selected",
+    elapsed_ms = 87,
+    disclosure = { provider = "Other", model = "tiny", input_bytes = 412, recent_turns = 1 },
+  }
+  selection.classifier = receipt
+  shows("Classified · implementation · main request small / low")
+  shows("Dispatched to Other · helper tiny · 412 B · 1 recent exchange")
+  shows("Include helper charges in task cost · cancellation may still be billed")
+  shows("Classifier overhead · 87 ms · tokens unknown · cost unknown")
+  state.classifier.usage = { tokens = { total_tokens = { total = 0 } }, costs = { { total = 0.01, currency = "USD" } } }
+  shows("87 ms · 0 tokens · 0.01 USD")
+  state.classifier.usage = nil
+  selection.reason, selection.rule, selection.requested = "baseline", nil, { model = "large" }
+  for code, label in pairs({
+    deadline = "timeout",
+    uncertain = "uncertain",
+    invalid_answer = "invalid answer",
+    no_candidate = "no eligible candidate",
+    unsupported_runtime = "unsupported runtime",
+  }) do
+    receipt.outcome = code
+    shows("Baseline · classifier " .. label .. " · main request large")
+  end
+  receipt.outcome = "cancelled"
+  shows("Classifier cancelled")
+  receipt.disclosure = nil
+  shows("No recorded dispatch")
+end
+
 T["Agent hover span uses display columns and disappears when compacted"] = function()
   local state = snapshot("session-1", "codex")
   state.name = "界 100%"

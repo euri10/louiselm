@@ -268,23 +268,29 @@ Workflow                                                   *louiselm-workflow*
   metadata, a selected Skill with a matching rule, then an explicitly declared
   phase. Optional auto.classifier authorizes one tool-less request to a
   separately named Agent and Provider for unresolved work with an eligible
-  alternative. It shares prompt text, explicit metadata and bounded recent
-  messages. Omit it for rules only. After two seconds or uncertainty Auto uses
-  baseline. Inspect selection.classifier on admission_decided for outcome,
-  timing and helper turn ID. Only a matching approved main-workload comparison
-  with supported options, required Agent capabilities and comparable approved
-  economics can select the candidate. Unknown evidence keeps the configured
-  baseline; a manual pin wins. Approval or configuration changes during
-  preparation prevent stale dispatch. Admission records retain payload-free
-  selection provenance. After an economical failure, the next authorized Auto
-  continuation confirms baseline; a later manual pin wins. Recovery survives
-  supported resume until a continuation completes. Failure pauses queued
-  follow-ups; after review, Continue can release them on a safe idle Session.
-  Failed prompts and tools are never replayed automatically. Unavailable
-  baseline or a dead Session retains input for operator action. Failures and
-  completed turns never rewrite qualification approvals. See
-  docs/routing-qualification.md for configuration, headless metadata and
-  allowance semantics.
+  alternative. This approval is independent of Reader. It shares prompt text,
+  workload names, supplied Skill and explicit phase, and up to 1–4 recent
+  exchanges within the encoded byte cap. Omit it for rules only. A main pin
+  bypasses classification. After two seconds or uncertainty Auto uses
+  baseline. |:LouiselmSessionOptions| shows the grant, main request, helper
+  dispatch and observed overhead. Count helper costs in whole-task savings.
+  Missing usage or cost is unknown and cancellation may still incur charges.
+  Inspect selection.classifier on admission_decided for outcome, timing,
+  disclosure and helper turn ID. See session:inspect().routing_decision and
+  refresh session:inspect().classifier on classifier_changed. Only a matching
+  approved main-workload comparison with supported options, required Agent
+  capabilities and comparable approved economics can select the candidate.
+  Unknown evidence keeps the configured baseline; a manual pin wins. Approval
+  or configuration changes during preparation prevent stale dispatch.
+  Admission records retain payload-free selection provenance. After an
+  economical failure, the next authorized Auto continuation confirms baseline;
+  a later manual pin wins. Recovery survives supported resume until a
+  continuation completes. Failure pauses queued follow-ups; after review,
+  Continue can release them on a safe idle Session. Failed prompts and tools
+  are never replayed automatically. Unavailable baseline or a dead Session
+  retains input for operator action. Failures and completed turns never
+  rewrite qualification approvals. See docs/routing-qualification.md for
+  configuration, headless metadata and allowance semantics.
 
   Set agents.<name>.reader to allow a single qualified route for selected
   local reads on the maintained ACP v1 adapter with bulkRead/3. Omission
@@ -652,16 +658,17 @@ agents.<name>.auto                          *louiselm-config-agents-name-auto*
 ------------------------------------------------------------------------------
 agents.<name>.auto.classifier    *louiselm-config-agents-name-auto-classifier*
     Type: table
-    Description: Authorize one tool-less request within two seconds for
-    unresolved Auto submissions with an eligible alternative. Omission
-    disables conversation disclosure.
+    Description: Separate from Reader. Approve one tool-less request within
+    two seconds for unresolved Auto work with an eligible alternative. A main
+    pin bypasses it. Omit for rules only.
 
 ------------------------------------------------------------------------------
                       *louiselm-config-agents-name-auto-classifier-disclosure*
 agents.<name>.auto.classifier.disclosure
     Type: string
-    Description: Set prompt_and_recent_messages to share prompt text, explicit
-    phase and Skill names and bounded recent exchanges with this Provider.
+    Description: Set prompt_and_recent_messages to share prompt text, eligible
+    workload names, supplied Skill and explicit phase, and bounded recent
+    exchanges with the classifier Provider.
 
 ------------------------------------------------------------------------------
                           *louiselm-config-agents-name-auto-classifier-limits*

@@ -780,7 +780,7 @@ function M.valid_selection(value)
   if
     receipt ~= nil
     and (
-      not only(receipt, { outcome = true, deadline_ms = true, elapsed_ms = true, turn_id = true })
+      not only(receipt, { outcome = true, deadline_ms = true, elapsed_ms = true, turn_id = true, disclosure = true })
       or not classifier_outcomes[receipt.outcome]
       or receipt.deadline_ms ~= 2000
       or type(receipt.elapsed_ms) ~= "number"
@@ -789,6 +789,26 @@ function M.valid_selection(value)
       or (receipt.turn_id ~= nil and not nonempty(receipt.turn_id))
       or (receipt.outcome == "selected") ~= (value.reason == "qualified")
       or (receipt.outcome == "selected" and (receipt.turn_id == nil or receipt.elapsed_ms >= receipt.deadline_ms))
+    )
+  then
+    return false
+  end
+  local sent = receipt and receipt.disclosure
+  if
+    sent ~= nil
+    and (
+      not only(sent, { provider = true, model = true, input_bytes = true, recent_turns = true })
+      or not receipt.turn_id
+      or not nonempty(sent.provider)
+      or not nonempty(sent.model)
+      or type(sent.input_bytes) ~= "number"
+      or sent.input_bytes % 1 ~= 0
+      or sent.input_bytes < 1
+      or sent.input_bytes > 131072
+      or type(sent.recent_turns) ~= "number"
+      or sent.recent_turns % 1 ~= 0
+      or sent.recent_turns < 0
+      or sent.recent_turns > 4
     )
   then
     return false

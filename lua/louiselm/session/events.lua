@@ -10,6 +10,7 @@
 ---| "interaction_requested"
 ---| "interaction_cancelled"
 ---| "interaction_retired"
+---| "classifier_changed"
 ---| "reader_changed"
 ---| "config_options_changed"
 ---| "commands_changed"
@@ -119,7 +120,23 @@
 ---@field turn_id string Failed economical admission/turn identity; never a request to replay it.
 ---@field reason "not_sent"|"turn_failed"|"delivery_unknown" Observed local failure, never a correctness judgment.
 
+---@class louiselm.routing.ClassifierScope
+---@field provider string Access Provider.
+---@field model string Helper Model, independent of the main request.
+---@field input_bytes integer Encoded request bytes.
+---@field recent_turns integer Complete local exchanges.
+
+---@class louiselm.session.ClassifierState: louiselm.routing.ClassifierScope
+---@field classifying boolean Waiting for advice. Scope fields give configured maxima.
+---@field unsupported boolean Broker-managed Sessions bypass classification.
+---@field usage? louiselm.session.UsageTotals Recorded helper turn only. Missing metrics are unknown.
+
+---@class louiselm.session.ClassifierChangedEvent: louiselm.session.EventBase
+---@field type "classifier_changed"
+---@field data {turn_id:string} Refresh inspect().classifier on startup or committed usage. The decision arrives on admission_decided.
+
 ---@class louiselm.routing.ClassifierReceipt
+---@field disclosure? louiselm.routing.ClassifierScope Actual scope at helper dispatch. No proof of Provider receipt.
 ---@field outcome string Selected, declined or failed classifier attempt.
 ---@field deadline_ms integer Whole-job local allowance.
 ---@field elapsed_ms integer Observed monotonic duration.
@@ -246,7 +263,7 @@
 ---`can_continue: boolean`: true permits separately authorized queued work to continue;
 ---false requires operator recovery of the Agent/Session. No failed prompt is replayed.
 
----@alias louiselm.session.Event louiselm.session.StateChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
+---@alias louiselm.session.Event louiselm.session.StateChangedEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
 
 ---@alias louiselm.session.EventCallback fun(event: louiselm.session.Event)
 

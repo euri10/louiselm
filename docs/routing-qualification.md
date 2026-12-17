@@ -197,6 +197,24 @@ than 32 trimmed bytes needs at least one remaining exchange. Otherwise it stays
 on baseline, as does a prompt too large to fit. Queued work uses the context
 and current approvals at release.
 
+Open `:LouiselmSessionOptions` to review the standing classifier approval
+separately from Reader. The read-only rows show the approved Provider, helper
+Model, disclosure limits and latest decision. The winbar summarizes progress
+when space permits. A main pin bypasses classification even with Reader on.
+The main request is the chosen Model and effort. ACP options show the currently
+confirmed pair, which can differ while configuration is pending or after a
+refusal. A classifier timeout, unsupported route or invalid answer leaves Auto
+on baseline. Cancellation ends admission without sending the main prompt.
+
+`session:inspect().routing_decision` mirrors the current attempt's published
+`admission_decided` data. A new attempt clears it. Refresh
+`session:inspect().classifier` on `classifier_changed` for pending work and
+asynchronous usage. Its byte and exchange counts are configured maxima.
+Only `selection.classifier.disclosure` records dispatch to the approved helper
+Provider and Model, with the actual encoded bytes and complete exchange count.
+Local dispatch cannot prove remote receipt or billing. A helper turn ID alone
+can mean preparation stopped before dispatch.
+
 On `admission_decided`, a qualified `selection` without `classifier` came from
 rules. For classification inspect `selection.classifier.outcome` (including
 `selected`, `uncertain`, `missing_context`, `no_candidate`, `deadline` and
@@ -204,7 +222,11 @@ rules. For classification inspect `selection.classifier.outcome` (including
 helper decision's `parent_turn_id`, prepared route and ordinary cost and usage
 observations. Count each helper turn once, including failures. Missing usage
 and final billing after cancellation remain unknown. Receipts omit raw input
-and answers. Include this overhead when reviewing qualification economics.
+and answers. The read-only `classifier.usage` snapshot uses the same exact-turn
+usage query as the explorer. Token fields appear only when measured. Cost
+requires a valid cumulative delta in one currency with complete observations.
+Unknown includes pending and unavailable readings. Include classifier overhead
+when comparing whole-task savings, even if main dispatch fails.
 
 ## Lookup and revision checks
 

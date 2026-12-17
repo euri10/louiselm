@@ -8,11 +8,11 @@ M.schema = assert(Schema.define({
   classifier = {
     type = "table",
     optional = true,
-    description = "Authorize one tool-less request within two seconds for unresolved Auto submissions with an eligible alternative. Omission disables conversation disclosure.",
+    description = "Separate from Reader. Approve one tool-less request within two seconds for unresolved Auto work with an eligible alternative. A main pin bypasses it. Omit for rules only.",
     fields = {
       disclosure = {
         type = "string",
-        description = "Set prompt_and_recent_messages to share prompt text, explicit phase and Skill names and bounded recent exchanges with this Provider.",
+        description = "Set prompt_and_recent_messages to share prompt text, eligible workload names, supplied Skill and explicit phase, and bounded recent exchanges with the classifier Provider.",
         validator = function(value)
           return value == "prompt_and_recent_messages", "expected prompt_and_recent_messages"
         end,
