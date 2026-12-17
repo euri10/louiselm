@@ -182,28 +182,4 @@ M.schema = assert(Schema.define({
   },
 }))
 
----Only a complete registry can resolve references. Process validation sees one Agent at a time.
----@param agents unknown
----@return louiselm.agent.ConfigError[] errors
-function M.references(agents)
-  local errors = {}
-  if type(agents) == "table" then
-    for name, definition in pairs(agents) do
-      local reader = type(definition) == "table" and definition.reader
-      local route = type(reader) == "table" and reader.candidate
-      if type(route) == "table" and type(route.agent) == "string" and agents[route.agent] == nil then
-        errors[#errors + 1] = {
-          path = "agents." .. tostring(name) .. ".reader.candidate.agent",
-          type = "invalid_value",
-          message = "unknown reader Agent",
-        }
-      end
-    end
-  end
-  table.sort(errors, function(a, b)
-    return a.path < b.path
-  end)
-  return errors
-end
-
 return M

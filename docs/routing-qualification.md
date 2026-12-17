@@ -75,7 +75,7 @@ store:decide({
 }, callback)
 ```
 
-## Rules-only Auto selection
+## Auto selection
 
 Configure exact workload rules beneath an Agent's baseline:
 
@@ -121,8 +121,8 @@ additionally needs quota improvement and a matching, sufficient
 unsupported Account limits and latency alone cannot establish savings. No
 credential store or Provider API is consulted.
 
-Missing metadata, rules, qualification or economic evidence keeps the configured
-baseline. A manual pair bypasses rule selection. The existing admission
+Without a classifier, missing metadata keeps the configured baseline. Missing
+rules, qualification or economic evidence always keep the baseline. A manual pair bypasses rule selection. The existing admission
 transaction confirms the requested Model and effort, persists the decision,
 and commits the prepared turn before dispatch. Approval/configuration changes
 during preparation reject stale admission without sending or retrying the
@@ -148,6 +148,63 @@ workspace changes, restarts an Agent or creates a Handoff automatically.
 Unavailable baseline or a dead Session retains input for operator action.
 Operational failures never rewrite qualification approvals; completed turns
 remain observations rather than correctness evidence.
+
+## Optional classification
+
+Setting `agents.<name>.auto.classifier` gives standing permission to send
+conversation text to one configured Agent and Provider. Omit it for rules-only
+routing. Reader controls and comparison approval grant no such permission.
+This synthetic example belongs beside `auto.rules`. Choose actual limits and
+review the Provider and workload names before enabling it.
+
+```lua
+classifier = {
+  disclosure = "prompt_and_recent_messages",
+  recent_turns = 1,
+  route = {
+    agent = "helper",
+    provider = "Other",
+    model = "small",
+    model_option_id = "model",
+    options = { model = "small", effort = "low" },
+  },
+  limits = { input_bytes = 2048, output_bytes = 64, max_tokens = 20 },
+}
+```
+
+Rules run first. A pin, recovery, explicit workload, matching rule, broker-managed
+Session or helper parent ID skips classification. An unresolved Skill or phase can use it
+only if at least one distinct main pair already passes the same advertised
+options, comparison and economic checks. The classifier receives a sorted
+list of those workload names. It can select one index or decline with zero.
+Uncertain, invalid and stale answers leave the baseline in force. If authority
+changes during main configuration, admission stops and preserves unsent input.
+
+One fresh Session must acknowledge the maintained adapter's tool-less
+`selectedContent` version 1 contract and confirm the exact Provider and all
+options, including effort when advertised. The two seconds cover approval
+lookup, startup, configuration, durable preparation and response. At expiry
+LouiseLM disposes the helper and proceeds on baseline. This bounds local
+waiting subject to editor scheduling. It cannot retract data or cancel charges.
+
+The request includes the visible prompt, explicit phase and selected Skill name
+when supplied, and up to `recent_turns` (1–4) complete local user/assistant
+exchanges in memory. It excludes replay, attached context, injected Skill
+bodies, thoughts and tool events. Message text itself can contain private data.
+A multipart prompt needs visible text matching its final text block. Oldest
+exchanges drop first to fit the complete encoded byte limit. A prompt shorter
+than 32 trimmed bytes needs at least one remaining exchange. Otherwise it stays
+on baseline, as does a prompt too large to fit. Queued work uses the context
+and current approvals at release.
+
+On `admission_decided`, a qualified `selection` without `classifier` came from
+rules. For classification inspect `selection.classifier.outcome` (including
+`selected`, `uncertain`, `missing_context`, `no_candidate`, `deadline` and
+`stale`), `elapsed_ms` and `deadline_ms`. Join its optional `turn_id` to the
+helper decision's `parent_turn_id`, prepared route and ordinary cost and usage
+observations. Count each helper turn once, including failures. Missing usage
+and final billing after cancellation remain unknown. Receipts omit raw input
+and answers. Include this overhead when reviewing qualification economics.
 
 ## Lookup and revision checks
 

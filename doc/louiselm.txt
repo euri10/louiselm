@@ -266,18 +266,23 @@ Workflow                                                   *louiselm-workflow*
   An Agent's auto.rules maps exact workload keys to candidate Model/effort
   pairs and comparison policy revisions. Auto resolves explicit workload
   metadata, a selected Skill with a matching rule, then an explicitly declared
-  phase; it never classifies prompt prose. Only a matching approved
-  main-workload comparison with supported options, required Agent capabilities
-  and comparable approved economics can select the candidate. Unknown evidence
-  keeps the configured baseline; a manual pin wins. Approval or configuration
-  changes during preparation prevent stale dispatch. Admission records retain
-  payload-free selection provenance. After an economical failure, the next
-  authorized Auto continuation confirms baseline; a later manual pin wins.
-  Recovery survives supported resume until a continuation completes. Failure
-  pauses queued follow-ups; after review, Continue can release them on a safe
-  idle Session. Failed prompts and tools are never replayed automatically.
-  Unavailable baseline or a dead Session retains input for operator action.
-  Failures and completed turns never rewrite qualification approvals. See
+  phase. Optional auto.classifier authorizes one tool-less request to a
+  separately named Agent and Provider for unresolved work with an eligible
+  alternative. It shares prompt text, explicit metadata and bounded recent
+  messages. Omit it for rules only. After two seconds or uncertainty Auto uses
+  baseline. Inspect selection.classifier on admission_decided for outcome,
+  timing and helper turn ID. Only a matching approved main-workload comparison
+  with supported options, required Agent capabilities and comparable approved
+  economics can select the candidate. Unknown evidence keeps the configured
+  baseline; a manual pin wins. Approval or configuration changes during
+  preparation prevent stale dispatch. Admission records retain payload-free
+  selection provenance. After an economical failure, the next authorized Auto
+  continuation confirms baseline; a later manual pin wins. Recovery survives
+  supported resume until a continuation completes. Failure pauses queued
+  follow-ups; after review, Continue can release them on a safe idle Session.
+  Failed prompts and tools are never replayed automatically. Unavailable
+  baseline or a dead Session retains input for operator action. Failures and
+  completed turns never rewrite qualification approvals. See
   docs/routing-qualification.md for configuration, headless metadata and
   allowance semantics.
 
@@ -643,6 +648,89 @@ agents.<name>.auto                          *louiselm-config-agents-name-auto*
     Type: table
     Description: Opt in to submission-time Auto routing for this Agent with an
     explicit baseline pair. Omit to keep existing submission behavior.
+
+------------------------------------------------------------------------------
+agents.<name>.auto.classifier    *louiselm-config-agents-name-auto-classifier*
+    Type: table
+    Description: Authorize one tool-less request within two seconds for
+    unresolved Auto submissions with an eligible alternative. Omission
+    disables conversation disclosure.
+
+------------------------------------------------------------------------------
+                      *louiselm-config-agents-name-auto-classifier-disclosure*
+agents.<name>.auto.classifier.disclosure
+    Type: string
+    Description: Set prompt_and_recent_messages to share prompt text, explicit
+    phase and Skill names and bounded recent exchanges with this Provider.
+
+------------------------------------------------------------------------------
+                          *louiselm-config-agents-name-auto-classifier-limits*
+agents.<name>.auto.classifier.limits
+    Type: table
+    Description: One classifier attempt per eligible submission. Cancellation
+    can still incur charges.
+
+------------------------------------------------------------------------------
+              *louiselm-config-agents-name-auto-classifier-limits-input-bytes*
+agents.<name>.auto.classifier.limits.input_bytes
+    Type: number
+    Description: Maximum encoded worker prompt bytes (1 to 131072).
+
+------------------------------------------------------------------------------
+               *louiselm-config-agents-name-auto-classifier-limits-max-tokens*
+agents.<name>.auto.classifier.limits.max_tokens
+    Type: number
+    Description: Maximum upstream output tokens (1 to 8192).
+
+------------------------------------------------------------------------------
+             *louiselm-config-agents-name-auto-classifier-limits-output-bytes*
+agents.<name>.auto.classifier.limits.output_bytes
+    Type: number
+    Description: Maximum answer and thought bytes (1 to 65536).
+
+------------------------------------------------------------------------------
+                    *louiselm-config-agents-name-auto-classifier-recent-turns*
+agents.<name>.auto.classifier.recent_turns
+    Type: number
+    Description: Maximum complete recent exchanges held in memory and
+    disclosed (1 to 4).
+
+------------------------------------------------------------------------------
+                           *louiselm-config-agents-name-auto-classifier-route*
+agents.<name>.auto.classifier.route
+    Type: table
+    Description: The single allowed worker route.
+
+------------------------------------------------------------------------------
+                     *louiselm-config-agents-name-auto-classifier-route-agent*
+agents.<name>.auto.classifier.route.agent
+    Type: string
+    Description: Configured worker Agent.
+
+------------------------------------------------------------------------------
+                     *louiselm-config-agents-name-auto-classifier-route-model*
+agents.<name>.auto.classifier.route.model
+    Type: string
+    Description: Approved worker Model.
+
+------------------------------------------------------------------------------
+           *louiselm-config-agents-name-auto-classifier-route-model-option-id*
+agents.<name>.auto.classifier.route.model_option_id
+    Type: string
+    Description: Advertised Model option ID.
+
+------------------------------------------------------------------------------
+                   *louiselm-config-agents-name-auto-classifier-route-options*
+agents.<name>.auto.classifier.route.options
+    Type: string-keyed map of one of: string, boolean
+    Description: Complete advertised option values, including Model and effort
+    when present.
+
+------------------------------------------------------------------------------
+                  *louiselm-config-agents-name-auto-classifier-route-provider*
+agents.<name>.auto.classifier.route.provider
+    Type: string
+    Description: Approved access Provider.
 
 ------------------------------------------------------------------------------
 agents.<name>.auto.default          *louiselm-config-agents-name-auto-default*

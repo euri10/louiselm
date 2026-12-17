@@ -1,5 +1,5 @@
 ---One explicitly selected reading job; no filesystem discovery or automatic interception.
-local Provider = require("louiselm.agent.provider")
+local Helper = require("louiselm.routing.helper")
 local Contract = require("louiselm.session.selected_content")
 ---@diagnostic disable-next-line: undefined-global -- Neovim runtime API.
 local nvim = vim
@@ -36,18 +36,14 @@ Reader.__index = Reader
 ---@field identity louiselm.session.TurnIdentity Confirmed worker option/Provider attribution.
 ---@field usage? louiselm.session.TurnUsage Observed usage; missing is unknown, including after cancellation.
 
----@class louiselm.routing.Reader
+---@class louiselm.routing.Reader: louiselm.routing.Helper
 ---@field api louiselm.session.Registry
 ---@field job louiselm.routing.ReaderJob Owned detached job.
 ---@field prompt string Complete bounded encoded input, memory only.
 ---@field sources table<string, louiselm.routing.ReaderSource>
 ---@field callback fun(result?: louiselm.routing.ReaderResult, error?: louiselm.routing.ReaderError)
----@field session? louiselm.session.Session Owned distinct worker.
 ---@field timer? louiselm.routing.ReaderTimer
----@field done boolean Terminal callback/cleanup guard.
 ---@field cleanup_error? string Retained disposal failure.
----@field output string Memory-only answer chunks.
----@field output_bytes integer Answer plus thought bytes.
 ---@field started_ns number Monotonic job start.
 ---@field deadline_ns number Monotonic whole-job deadline, checked again before dispatch and success.
 ---@field revision? integer Captured qualification revision.
@@ -189,28 +185,6 @@ local function finish(self, code, message, result)
 end
 
 ---@param self louiselm.routing.Reader
----@return table<string, string|boolean>? values
-local function confirmed(self)
-  local session = self.session
-  if session == nil then
-    return nil
-  end
-  local route = self.job.scope.candidate
-  local state, values, model = session:inspect(), {}, nil
-  for _, option in ipairs(state.config_options) do
-    values[option.id] = option.current_value
-    if option.category == "model" then
-      model = option.id
-    end
-  end
-  local provider = Provider.resolve(session.definition.provider, values)
-  if model ~= route.model_option_id or provider ~= route.provider or not nvim.deep_equal(values, route.options) then
-    return nil
-  end
-  return values
-end
-
----@param self louiselm.routing.Reader
 ---@return louiselm.routing.ReaderResult? result
 local function answer(self)
   local ok, value = pcall(nvim.json.decode, self.output, { luanil = { object = true, array = true } })
@@ -258,7 +232,7 @@ local function answer(self)
     end
   end
   local state = self.session:inspect()
-  if state.turn_id == nil or state.turn_identity == nil or confirmed(self) == nil then
+  if state.turn_id == nil or state.turn_identity == nil or Helper.confirmed(self, self.job.scope.candidate) == nil then
     return nil
   end
   return {
@@ -284,7 +258,7 @@ local function dispatch(self)
         finish(self, "deadline", "reader exceeded its local deadline")
         return
       end
-      if approval == nil or confirmed(self) == nil then
+      if approval == nil or Helper.confirmed(self, self.job.scope.candidate) == nil then
         finish(self, "admission_changed", "reader approval or confirmed route changed")
         return
       end
@@ -310,87 +284,6 @@ local function dispatch(self)
       end
     end)
   end)
-end
-
----@param self louiselm.routing.Reader
-local function configure(self)
-  local route, session = self.job.scope.candidate, self.session
-  if session == nil then
-    finish(self, "worker_failed", "reader Session disappeared")
-    return
-  end
-  local options, keys = session:inspect().config_options, {}
-  for key in pairs(route.options) do
-    keys[#keys + 1] = key
-  end
-  table.sort(keys)
-  local index = 0
-  local function next_option()
-    if self.done then
-      return
-    end
-    index = index + 1
-    local key = keys[index]
-    if key == nil then
-      dispatch(self)
-      return
-    end
-    local current
-    for _, option in ipairs(options) do
-      if option.id == key then
-        current = option.current_value
-      end
-    end
-    if current == route.options[key] then
-      next_option()
-      return
-    end
-    local id = session:set_config_option(key, route.options[key], function(updated, err)
-      nvim.schedule(function()
-        if self.done then
-          return
-        end
-        if updated == nil or err ~= nil then
-          local code = err == "ACP session/set_config_option did not confirm requested " .. key and "admission_changed"
-            or "unsupported_route"
-          finish(self, code, "worker option was not confirmed")
-        else
-          options = updated
-          next_option()
-        end
-      end)
-    end)
-    if id == nil then
-      finish(self, "unsupported_route", "worker option is unavailable")
-    end
-  end
-  next_option()
-end
-
----@param self louiselm.routing.Reader
----@param event louiselm.session.Event
-local function observe(self, event)
-  if self.done then
-    return
-  end
-  if event.type == "chunk" or event.type == "thought_chunk" then
-    local data = event.data
-    local content = type(data) == "table" and data.content or nil
-    if type(content) ~= "table" or content.type ~= "text" or type(content.text) ~= "string" then
-      finish(self, "invalid_output", "worker output must contain text only")
-      return
-    end
-    self.output_bytes = self.output_bytes + #content.text
-    if self.output_bytes > self.job.limits.output_bytes then
-      finish(self, "output_limit", "worker output exceeds its byte limit")
-    elseif event.type == "chunk" then
-      self.output = self.output .. content.text
-    end
-  elseif event.type == "tool_call_started" or event.type == "permission_requested" then
-    finish(self, "forbidden_tool", "selected-content worker requested a prohibited tool")
-  elseif event.type == "state_changed" and event.data.status == "disposed" then
-    finish(self, "cancelled", "worker owner was disposed")
-  end
 end
 
 ---Start a qualified explicit job through the registry's actual headless Session boundary.
@@ -456,36 +349,11 @@ function M.start(api, job, callback, automatic)
         end
       end
       self.revision, self.report_id = approval.revision, approval.report_id
-      local route = owned.scope.candidate
-      local session = api:create_session(route.agent, {
-        selected_content = owned.limits,
-        permission_policy = {
-          name = "deny_all",
-          evaluate = function()
-            return "deny"
-          end,
-        },
-        on_event = function(event)
-          nvim.schedule(function()
-            observe(self, event)
-          end)
-        end,
-      }, function(ready)
-        nvim.schedule(function()
-          if self.done then
-            return
-          end
-          if ready == nil then
-            finish(self, "unsupported_runtime", "Agent did not establish a selected-content Session")
-          else
-            configure(self)
-          end
-        end)
+      Helper.open(self, api, owned.scope.candidate, owned.limits, function()
+        dispatch(self)
+      end, function(failure, message)
+        finish(self, failure, message)
       end)
-      self.session = session
-      if session == nil then
-        finish(self, "unsupported_runtime", "configured worker Agent is unavailable")
-      end
     end)
   end)
   return self

@@ -333,6 +333,7 @@ string|table
 - `attribution_error: (louiselm.session.RecordingError)?` -- Unresolved current Provider; cleared only by a confirmed correction.
 - `cancel: fun(self: louiselm.session.Session):boolean, string?`
 - `chat_views: table<table, louiselm.ui.Chat>?` -- Attached desktop view owners.
+- `classifier_clock: (louiselm.routing.ClassifierClock)?` -- Monotonic deadline source.
 - `client: (louiselm.acp.Client)?` -- ACP client.
 - `codex_turn_failed: boolean?` -- Active prompt received systemError before its terminal response.
 - `custom_name: string?` -- Explicit name supplied during this live Session, taking precedence over a pending restore.
@@ -342,6 +343,7 @@ string|table
 - `dispose: fun(self: louiselm.session.Session, reason?: string, callback?: fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean, string?)):boolean, string?`
 - `emitter: louiselm.session.EventEmitter` -- Event subscribers.
 - `enqueue: fun(self: louiselm.session.Session, prompt: string|table, callback: fun(id?: string, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?`
+- `helper_revision: integer?` -- Approved main choices to recheck at classifier transport.
 - `history: louiselm.session.History` -- Bounded projection of this Session's owned conversation.
 - `identity_handle: string?` -- Random handle for the dedicated Agent process, valid only during this Session.
 - `inspect: fun(self: louiselm.session.Session):louiselm.session.State`
@@ -379,6 +381,7 @@ string|table
 - `reader_policy: (louiselm.session.ReaderPolicy)?`
 - `ready_callback: fun(session?: louiselm.session.Session, error?: string)?` -- Session startup callback.
 - `ready_callback_called: boolean` -- Whether startup callback ran.
+- `recent: louiselm.routing.Recent` -- Bounded local classifier context.
 - `recording_turn: { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response: boolean? }?` -- Active recording identity.
 - `replay_user_open: boolean` -- Consecutive historical user chunks belong to one prompt.
 - `routing_read: fun()?` -- Cancel a pending routing preference read.
@@ -421,7 +424,7 @@ fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean,
 - `decision: louiselm.session.AdmissionDecisionData` -- Owned pending or final decision.
 - `decision_recorded: boolean` -- Whether its immutable decision has been published.
 - `display_text: string?` -- Caller-owned visible prompt, distinct from attached context.
-- `guard: { definition: louiselm.agent.Definition, revision: integer?, expected_options: table<string, boolean|string>? }?` -- Owned Auto selection snapshot; never persisted.
+- `guard: { definition: louiselm.agent.Definition, revision: integer?, context_changed: boolean?, expected_options: table<string, boolean|string>? }?` -- Owned Auto selection snapshot; never persisted.
 - `id: string`
 - `in_flight: boolean`
 - `origin: "auto"|"helper"|"manual"`
@@ -431,6 +434,7 @@ fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean,
 - `requests: table<string, string|number>`
 - `settled: boolean`
 - `started_at: integer`
+- `stop_classifier: fun(reason: string)?` -- Revoke pending advice and release its Session.
 
 ### louiselm.session.OptionUsage
 
@@ -1135,14 +1139,14 @@ fun(receipt?: louiselm.session.ImportWithdrawalReceipt, error?: louiselm.session
 - `cleanup_error: string?` -- Retained disposal failure.
 - `deadline_ns: number` -- Monotonic whole-job deadline, checked again before dispatch and success.
 - `dispose: fun(self: louiselm.routing.Reader):boolean, string?` -- Cancel owned work; never infer zero billing.
-- `done: boolean` -- Terminal callback/cleanup guard.
+- `done: boolean` -- Terminal guard.
 - `job: louiselm.routing.ReaderJob` -- Owned detached job.
 - `output: string` -- Memory-only answer chunks.
 - `output_bytes: integer` -- Answer plus thought bytes.
 - `prompt: string` -- Complete bounded encoded input, memory only.
 - `report_id: string?` -- Captured report identifier.
 - `revision: integer?` -- Captured qualification revision.
-- `session: (louiselm.session.Session)?` -- Owned distinct worker.
+- `session: (louiselm.session.Session)?` -- Owned distinct tool-less Session.
 - `sources: table<string, louiselm.routing.ReaderSource>`
 - `started_ns: number` -- Monotonic job start.
 - `timer: (louiselm.routing.ReaderTimer)?`
@@ -1308,10 +1312,18 @@ louiselm.session.EventType:
 - `reason: "delivery_unknown"|"not_sent"|"turn_failed"` -- Observed local failure, never a correctness judgment.
 - `turn_id: string` -- Failed economical admission/turn identity; never a request to replay it.
 
+### louiselm.routing.ClassifierReceipt
+
+- `deadline_ms: integer` -- Whole-job local allowance.
+- `elapsed_ms: integer` -- Observed monotonic duration.
+- `outcome: string` -- Selected, declined or failed classifier attempt.
+- `turn_id: string?` -- Join to helper admission, confirmed turn and observed spend. Missing usage is unknown.
+
 ### louiselm.routing.SelectionDecision
 
 - `api_for_quota: (louiselm.routing.ApiForQuotaAllowance)?`
 - `baseline: { model: string, effort: string? }`
+- `classifier: (louiselm.routing.ClassifierReceipt)?` -- Absent for rules-only admission.
 - `economic_basis: louiselm.routing.ComparisonEconomics[]?` -- Approved figures, not factual usage.
 - `fallback_reason: string?` -- Typed reason a configured candidate was not selected.
 - `qualification: { report_id: string, policy_revision: string, revision: integer, approval_revision: integer? }?`
@@ -1564,6 +1576,13 @@ louiselm.permission.Lifetime:
 - `skill: string?` -- Explicit Skill binding for this workload.
 - `workload: string` -- Approved reader workload ID.
 
+### louiselm.routing.ClassifierPolicy
+
+- `disclosure: "prompt_and_recent_messages"`
+- `limits: { input_bytes: integer, output_bytes: integer, max_tokens: integer }`
+- `recent_turns: integer`
+- `route: louiselm.routing.ComparisonRoute`
+
 ### louiselm.routing.SelectionRule
 
 - `effort: string?` -- Candidate advertised thought level.
@@ -1584,7 +1603,7 @@ louiselm.permission.Lifetime:
 ### louiselm.agent.Definition
 
 - `args: string[]` -- Arguments passed after the command.
-- `auto: { model: string, effort: string?, default: boolean?, rules: table<string, louiselm.routing.SelectionRule>? }?` -- Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
+- `auto: { model: string, effort: string?, default: boolean?, classifier: (louiselm.routing.ClassifierPolicy)?, rules: table<string, louiselm.routing.SelectionRule>? }?` -- Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 - `capabilities: string[]?` -- Declared Agent traits, matched against `needs-capability:*` beads labels by the Agent selecting work and explicit Auto rule constraints by LouiseLM. Never Model-quality evidence; LouiseLM does not read Beads or choose work.
 - `command: string` -- Executable to start.
 - `env: table<string, string>?` -- Environment variables for the process.

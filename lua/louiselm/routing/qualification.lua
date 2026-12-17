@@ -65,6 +65,7 @@ local PrivateFile = require("louiselm.private_file")
 ---@field write fun(path: string, state: table, callback: fun(ok: boolean, error_message?: string))
 ---@field busy boolean
 ---@field decide fun(self: louiselm.routing.Qualification, input: unknown, callback: fun(result?: louiselm.routing.QualificationResult, error_message?: string)) Persist an explicit decision before publishing it.
+---@field main_choices fun(self: louiselm.routing.Qualification, scopes: table<string, louiselm.routing.SelectionScope>, callback: fun(approved: table<string, louiselm.routing.QualificationResult>, revision?: integer)) Read matching main approvals together.
 ---@field lookup fun(self: louiselm.routing.Qualification, scope: unknown, expected_revision: integer?, callback: fun(result?: louiselm.routing.QualificationResult, error_message?: string)) Return only a matching approved report at the expected revision.
 ---@field revision fun(self: louiselm.routing.Qualification, callback: fun(revision?: integer, error_message?: string)) Read the durable revision.
 
@@ -448,6 +449,40 @@ function Qualification:decide(input, callback)
   end)
 end
 
+local function matching(state, scope)
+  for index = #state.decisions, 1, -1 do
+    local decision = state.decisions[index]
+    local selected = decision.report
+    if
+      nvim().deep_equal(selected.workload, scope.workload)
+      and nvim().deep_equal(selected.baseline, scope.baseline)
+      and nvim().deep_equal(selected.candidate, scope.candidate)
+      and selected.policy_revision == scope.policy_revision
+    then
+      if decision.action == "approve" then
+        return result(decision)
+      end
+      return nil
+    end
+  end
+end
+
+---Resolve live Auto alternatives from a single durable snapshot. A failed read yields no revision.
+---@param self louiselm.routing.Qualification
+---@param scopes table<string, louiselm.routing.SelectionScope>
+---@param callback fun(approved: table<string, louiselm.routing.QualificationResult>, revision?: integer)
+function Qualification:main_choices(scopes, callback)
+  self.read(self.path, function(state)
+    local approved = {}
+    if state then
+      for key, scope in pairs(scopes) do
+        approved[key] = matching(state, scope)
+      end
+    end
+    callback(approved, state and state.revision)
+  end)
+end
+
 ---Look up a matching approved pair/workload against the current durable revision.
 ---@param self louiselm.routing.Qualification
 ---@param scope unknown { workload: louiselm.routing.ComparisonWorkload, baseline: louiselm.routing.ComparisonRoute, candidate: louiselm.routing.ComparisonRoute, policy_revision: string }
@@ -473,24 +508,7 @@ function Qualification:lookup(scope, expected_revision, callback)
       callback(nil, "approval revision changed")
       return
     end
-    for index = #state.decisions, 1, -1 do
-      local decision = state.decisions[index]
-      local selected = decision.report
-      if
-        nvim().deep_equal(selected.workload, scope.workload)
-        and nvim().deep_equal(selected.baseline, scope.baseline)
-        and nvim().deep_equal(selected.candidate, scope.candidate)
-        and selected.policy_revision == scope.policy_revision
-      then
-        if decision.action == "approve" then
-          callback(result(decision), nil)
-        else
-          callback(nil, nil)
-        end
-        return
-      end
-    end
-    callback(nil, nil)
+    callback(matching(state, scope), nil)
   end)
 end
 

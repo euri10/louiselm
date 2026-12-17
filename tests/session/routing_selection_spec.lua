@@ -6,7 +6,7 @@ local Qualification = require("louiselm.routing.qualification")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local api, directory, process, original_system, approval
-local observed_decision
+local observed_decision, helper
 
 local function wait_for(predicate)
   assert(nvim.wait(6000, predicate, 10), "routing submission did not settle")
@@ -35,19 +35,25 @@ local function options(model, effort)
   }
 end
 
-local function respond(id, result)
+local function deliver(peer, frame)
   local timer = assert(nvim.uv.new_timer())
   local delivered = false
   timer:start(0, 0, function()
     timer:close()
     assert(nvim.in_fast_event())
-    process.responses[id] = true
-    process.options.stdout(nil, assert(Protocol.encode(Protocol.response(id, result))) .. "\n")
+    if frame.id then
+      peer.responses[frame.id] = true
+    end
+    peer.options.stdout(nil, assert(Protocol.encode(frame)) .. "\n")
     delivered = true
   end)
   wait_for(function()
     return delivered
   end)
+end
+
+local function respond(id, result)
+  deliver(process, Protocol.response(id, result))
 end
 
 local function report()
@@ -93,7 +99,7 @@ local function decide(action, selected, economics)
   assert(error_message == nil, error_message)
 end
 
-local function start(qualified)
+local function start(qualified, classifier)
   approval = assert(Qualification.new(directory .. "/qualifications.json"))
   if qualified then
     decide("approve", nil, {
@@ -108,17 +114,20 @@ local function start(qualified)
       },
     })
   end
-  api = assert(Session.new({
+  local registry, errors = Session.new({
+    helper = { command = "routing-test-helper", provider = "Other" },
     agent = {
       command = "routing-test-agent",
       provider = "OpenAI",
       auto = {
         model = "large",
         effort = "high",
+        classifier = classifier,
         rules = { implementation = { model = "small", effort = "low", policy_revision = "policy-1" } },
       },
     },
-  }, nil, { usage_directory = directory, qualification_path = directory .. "/qualifications.json" }))
+  }, nil, { usage_directory = directory, qualification_path = directory .. "/qualifications.json" })
+  api = assert(registry, nvim.inspect(errors))
   local owned_api = api
   MiniTest.finally(function()
     local disposed, disposal_error
@@ -194,21 +203,27 @@ local T = MiniTest.new_set({
       original_system = nvim.system
       local system = original_system
       rawset(nvim, "system", function(command, opts, on_exit)
-        if command[1] ~= "routing-test-agent" then
+        if command[1] ~= "routing-test-agent" and command[1] ~= "routing-test-helper" then
           return system(command, opts, on_exit)
         end
-        process = { options = opts, writes = {}, responses = {}, closed = false, on_exit = on_exit }
+        local peer = { options = opts, writes = {}, responses = {}, closed = false, on_exit = on_exit }
+        if command[1] == "routing-test-helper" then
+          assert(helper == nil, "second classifier attempt")
+          helper = peer
+        else
+          process = peer
+        end
         return {
           write = function(_, data)
             if data ~= nil then
-              process.writes[#process.writes + 1] = assert(Protocol.decode(data:sub(1, -2)))
+              peer.writes[#peer.writes + 1] = assert(Protocol.decode(data:sub(1, -2)))
             end
           end,
           kill = function()
-            process.closed = true
+            peer.closed = true
           end,
           is_closing = function()
-            return process.closed
+            return peer.closed
           end,
         }
       end)
@@ -216,7 +231,7 @@ local T = MiniTest.new_set({
     post_case = function()
       rawset(nvim, "system", original_system)
       nvim.fn.delete(directory, "rf")
-      api, process, approval = nil, nil, nil
+      api, process, approval, helper, observed_decision = nil, nil, nil, nil, nil
     end,
   },
 })
@@ -1000,6 +1015,448 @@ T["a failed baseline continuation keeps recovery and a later manual option chang
   MiniTest.expect.equality(observed_decision.requested, { model = "large", effort = "low" })
   MiniTest.expect.equality(observed_decision.origin, "manual")
   respond(request.id, { stopReason = "end_turn" })
+end
+
+-- Synthetic classifier over the same selectedContent/1 handshake as reader_spec.
+local contract = require("louiselm.session.selected_content").key
+local question = "Which steps are needed to finish this particular change?"
+local function policy()
+  return {
+    disclosure = "prompt_and_recent_messages",
+    recent_turns = 1,
+    route = {
+      agent = "helper",
+      provider = "Other",
+      model = "small",
+      model_option_id = "model",
+      options = { model = "small", effort = "low" },
+    },
+    limits = { input_bytes = 2048, output_bytes = 64, max_tokens = 20 },
+  }
+end
+
+local function helper_request(method)
+  wait_for(function()
+    if helper == nil then
+      return false
+    end
+    local last = helper.writes[#helper.writes]
+    return last and last.method == method and not helper.responses[last.id]
+  end)
+  return helper.writes[#helper.writes]
+end
+
+local function initialize_helper()
+  deliver(
+    helper,
+    Protocol.response(helper_request("initialize").id, {
+      protocolVersion = 1,
+      agentCapabilities = { _meta = { [contract] = { version = 1 } } },
+    })
+  )
+  local new = helper_request("session/new")
+  MiniTest.expect.equality(new.params._meta[contract].timeout_ms, 2000)
+  MiniTest.expect.equality(#new.params.mcpServers, 0)
+  deliver(
+    helper,
+    Protocol.response(new.id, {
+      sessionId = "classifier",
+      configOptions = options("small", "low"),
+      _meta = new.params._meta,
+    })
+  )
+end
+
+local function update(peer, kind, text)
+  deliver(
+    peer,
+    Protocol.notification("session/update", {
+      sessionId = peer == helper and "classifier" or "routing-session",
+      update = { sessionUpdate = kind, content = { type = "text", text = text } },
+    })
+  )
+end
+
+local function answer_helper(request, text)
+  update(helper, "agent_message_chunk", text)
+  deliver(helper, Protocol.response(request.id, { stopReason = "end_turn", usage = { totalTokens = 17 } }))
+end
+
+T["bounded classification selects only an approved pair and records spend once"] = function()
+  local session = start(true, policy())
+  local id = assert(session:prompt(question))
+  helper_request("initialize")
+  initialize_helper()
+  local request = helper_request("session/prompt")
+  local input = nvim.json.decode(request.params.prompt[1].text)
+  MiniTest.expect.equality(input.prompt, question)
+  MiniTest.expect.equality(input.workloads, { "implementation" })
+  deliver(
+    helper,
+    Protocol.notification("session/update", {
+      sessionId = "classifier",
+      update = { sessionUpdate = "usage_update", used = 10, size = 100, cost = { amount = 0.01, currency = "USD" } },
+    })
+  )
+  answer_helper(request, "1")
+  local model = latest("session/set_config_option")
+  MiniTest.expect.equality(model.params.value, "small")
+  respond(model.id, { configOptions = options("small") })
+  local effort = latest("session/set_config_option")
+  MiniTest.expect.equality(effort.params.value, "low")
+  respond(effort.id, { configOptions = options("small", "low") })
+  respond(latest("session/prompt").id, { stopReason = "end_turn" })
+  local rows = query("SELECT turn_id, data FROM admission_events WHERE phase='decision' ORDER BY rowid")
+  MiniTest.expect.equality(#rows, 2)
+  MiniTest.expect.equality(nvim.json.decode(rows[1].data).parent_turn_id, id)
+  local selection = nvim.json.decode(rows[2].data).selection
+  MiniTest.expect.equality(selection.classifier.outcome, "selected")
+  MiniTest.expect.equality(selection.classifier.turn_id, rows[1].turn_id)
+  MiniTest.expect.equality(selection.classifier.deadline_ms, 2000)
+  MiniTest.expect.equality(selection.qualification.report_id, "comparison")
+  assert(not nvim.json.encode(rows):find(question, 1, true))
+  local spend = query(
+    [[SELECT provider, model, data FROM turns JOIN turn_events ON turns.id=turn_id WHERE agent='helper' AND kind='outcome']]
+  )
+  local cost =
+    query([[SELECT data FROM turns JOIN turn_events ON turns.id=turn_id WHERE agent='helper' AND kind='cost']])
+  MiniTest.expect.equality(nvim.json.decode(cost[1].data).cost, { amount = 0.01, currency = "USD" })
+  MiniTest.expect.equality(#spend, 1)
+  MiniTest.expect.equality(spend[1].provider, "Other")
+  MiniTest.expect.equality(nvim.json.decode(spend[1].model), "small")
+  MiniTest.expect.equality(nvim.json.decode(spend[1].data).usage.total_tokens, 17)
+end
+
+local function baseline(outcome)
+  local request = latest("session/prompt")
+  MiniTest.expect.equality(observed_decision.requested.model, "large")
+  if outcome then
+    MiniTest.expect.equality(observed_decision.selection.classifier.outcome, outcome)
+  end
+  respond(request.id, { stopReason = "end_turn" })
+end
+
+T["classifier disclosure is explicit and independently validated in both schemas"] = function()
+  local invalid = policy()
+  invalid.disclosure = "reader"
+  invalid.route.agent = "missing"
+  invalid.route.options.model = "other"
+  invalid.recent_turns = 0
+  invalid.limits.max_tokens = 8193
+  invalid.limits.timeout_ms = 30000
+  local agents = { main = { command = "fake", provider = "OpenAI", auto = { model = "large", classifier = invalid } } }
+  local owner, problems = Session.new(agents)
+  assert(not owner)
+  local function check(errors)
+    local found = {}
+    for _, problem in ipairs(errors) do
+      found[problem.path] = true
+    end
+    for _, path in ipairs({ "route", "disclosure", "recent_turns", "limits.max_tokens", "limits.timeout_ms" }) do
+      assert(found["agents.main.auto.classifier." .. path], nvim.inspect(errors))
+    end
+    return found
+  end
+  assert(check(problems)["agents.main.auto.classifier.route.agent"])
+  check(require("louiselm.schema").validate(require("louiselm.config").schema, { agents = agents }))
+end
+
+for _, case in ipairs({
+  "unset",
+  "pin",
+  "unapproved",
+  "wrong Provider",
+  "missing context",
+  "input cap",
+  "known workload",
+  "uneconomical",
+}) do
+  T["no classifier on " .. case] = function()
+    local config = policy()
+    if case == "wrong Provider" then
+      config.route.provider = "Unapproved"
+    end
+    if case == "unset" then
+      config = nil
+    end
+    local session = start(case ~= "unapproved", config)
+    if case == "uneconomical" then
+      decide("approve")
+    end
+    if case == "pin" then
+      assert(session:set_auto(false))
+      wait_for(function()
+        return session:inspect().status == "ready"
+      end)
+    end
+    if case == "known workload" then
+      candidate_prompt(session)
+    else
+      local text = case == "missing context" and "do that" or case == "input cap" and string.rep("x", 2040) or question
+      assert(session:prompt(text))
+      baseline(({
+        ["missing context"] = "missing_context",
+        ["input cap"] = "input_limit",
+        ["wrong Provider"] = "unsupported_route",
+        unapproved = "no_candidate",
+        uneconomical = "no_candidate",
+      })[case])
+    end
+    MiniTest.expect.equality(helper, nil)
+  end
+end
+
+T["queued follow-up shares only the latest complete exchange and frozen explicit metadata"] = function()
+  local session = start(true, policy())
+  assert(session:prompt("old", nil, { workload = "other" }))
+  local first = latest("session/prompt")
+  update(process, "agent_message_chunk", "old response")
+  respond(first.id, { stopReason = "end_turn" })
+  wait_for(function()
+    return session:inspect().status == "ready"
+  end)
+  assert(session:prompt("recent", nil, { workload = "other" }))
+  local second = latest("session/prompt")
+  local queued
+  local metadata =
+    { skill = "unmatched", phase = { primary = "review", source = "explicit", secondary = {}, confidence = 1 } }
+  assert(
+    session:enqueue({ { type = "text", text = "private Skill body" }, { type = "text", text = "go on" } }, function(id)
+      queued = id
+    end, metadata, "go on")
+  )
+  metadata.skill = "changed"
+  wait_for(function()
+    return queued ~= nil
+  end)
+  assert(not helper)
+  update(process, "agent_thought_chunk", "private thought")
+  deliver(
+    process,
+    Protocol.notification("session/update", {
+      sessionId = "routing-session",
+      update = {
+        sessionUpdate = "tool_call",
+        toolCallId = "id",
+        title = "tool",
+        status = "completed",
+        rawOutput = "private tool",
+      },
+    })
+  )
+  update(process, "agent_message_chunk", "visible reply")
+  respond(second.id, { stopReason = "end_turn" })
+  helper_request("initialize")
+  initialize_helper()
+  local request = helper_request("session/prompt")
+  local raw = request.params.prompt[1].text
+  assert(not raw:find("private") and not raw:find("old"))
+  local input = nvim.json.decode(raw)
+  MiniTest.expect.equality(input.prompt, "go on")
+  MiniTest.expect.equality(input.recent, { { user = "recent", assistant = "visible reply" } })
+  MiniTest.expect.equality(input.skill, "unmatched")
+  MiniTest.expect.equality(input.phase.primary, "review")
+  answer_helper(request, "0")
+  baseline("uncertain")
+end
+
+for _, case in ipairs({
+  "unsupported",
+  "effort",
+  "forbidden_tool",
+  "invalid_answer",
+  "output_limit",
+  "stale",
+  "changed context",
+}) do
+  T["classifier falls back on " .. case] = function()
+    local config = policy()
+    if case == "effort" then
+      config.route.options.effort = "unsupported"
+    end
+    local session = start(true, config)
+    assert(session:prompt(question))
+    local init = helper_request("initialize")
+    if case == "unsupported" then
+      deliver(helper, Protocol.response(init.id, { protocolVersion = 1, agentCapabilities = {} }))
+    else
+      initialize_helper()
+      if case ~= "effort" then
+        local request = helper_request("session/prompt")
+        if case == "forbidden_tool" then
+          deliver(
+            helper,
+            Protocol.notification(
+              "session/update",
+              { sessionId = "classifier", update = { sessionUpdate = "tool_call", toolCallId = "id", title = "tool" } }
+            )
+          )
+        elseif case == "changed context" then
+          update(process, "agent_message_chunk", "late context")
+        else
+          if case == "stale" then
+            decide("reject")
+          end
+          answer_helper(
+            request,
+            case == "invalid_answer" and '1 {"model":"invented"}'
+              or case == "output_limit" and string.rep("1", 65)
+              or "1"
+          )
+        end
+      end
+    end
+    baseline(
+      ({ unsupported = "unsupported_runtime", effort = "unsupported_route", ["changed context"] = "stale" })[case]
+        or case
+    )
+    if case == "unsupported" or case == "effort" then
+      for _, write in ipairs(helper.writes) do
+        assert(write.method ~= "session/prompt")
+      end
+    end
+    assert(helper.closed)
+    assert(not nvim.json.encode(query("SELECT data FROM admission_events")):find("invented"))
+  end
+end
+
+local function clock(session)
+  local now, expire, stopped, closed = 0, nil, false, false
+  session.classifier_clock = {
+    hrtime = function()
+      return now
+    end,
+    new_timer = function()
+      return {
+        start = function(_, ms, _, callback)
+          assert(ms == 2000)
+          expire = callback
+          return 0
+        end,
+        stop = function()
+          stopped = true
+        end,
+        close = function()
+          closed = true
+        end,
+      }
+    end,
+  }
+  return function(fire)
+    now = 2000000000
+    if fire then
+      assert(expire)()
+    end
+  end, function()
+    assert(stopped and closed)
+  end
+end
+
+for _, case in ipairs({ "startup", "write", "reply", "timer", "cancel", "dispose", "options" }) do
+  T["classifier ownership at " .. case] = function()
+    local session = start(true, policy())
+    local expire, check = clock(session)
+    local parent = assert(session:prompt(question))
+    helper_request("initialize")
+    if case == "startup" then
+      expire(false)
+    end
+    if case == "write" then
+      local child = assert(api:get_session(api:list_sessions()[2]))
+      child:on(function(event)
+        if event.type == "state_changed" and event.data.status == "prompting" then
+          expire(false)
+        end
+      end)
+    end
+    initialize_helper()
+    if case ~= "startup" and case ~= "write" then
+      local request = helper_request("session/prompt")
+      if case == "cancel" then
+        assert(session:cancel())
+      elseif case == "dispose" then
+        assert(session:dispose())
+      elseif case == "options" then
+        deliver(
+          process,
+          Protocol.notification("session/update", {
+            sessionId = "routing-session",
+            update = {
+              sessionUpdate = "config_option_update",
+              configOptions = options("large", "low"),
+            },
+          })
+        )
+      else
+        expire(case == "timer")
+      end
+      if case == "timer" then
+        wait_for(function()
+          return helper.closed
+        end)
+      end
+      answer_helper(request, "1")
+      deliver(helper, Protocol.response(request.id, { stopReason = "end_turn" }))
+    end
+    local unsent = case == "cancel" or case == "dispose" or case == "options"
+    if not unsent then
+      baseline("deadline")
+    end
+    wait_for(function()
+      return helper.closed
+    end)
+    check()
+    local sent = 0
+    for _, write in ipairs(process.writes) do
+      assert(write.method ~= "session/set_config_option")
+      if write.method == "session/prompt" then
+        sent = sent + 1
+      end
+    end
+    MiniTest.expect.equality(sent, unsent and 0 or 1)
+    if case == "startup" or case == "write" then
+      for _, write in ipairs(helper.writes) do
+        assert(write.method ~= "session/prompt")
+      end
+    end
+    local decision = query("SELECT data FROM admission_events WHERE phase='decision' AND turn_id='" .. parent .. "'")
+    local receipt = nvim.json.decode(decision[1].data).selection.classifier
+    MiniTest.expect.equality(receipt.outcome, unsent and (case == "options" and "stale" or "cancelled") or "deadline")
+    if case == "timer" then
+      local outcome = query("SELECT data FROM turn_events WHERE kind='outcome' AND turn_id='" .. receipt.turn_id .. "'")
+      MiniTest.expect.equality(nvim.json.decode(outcome[1].data).usage, nil)
+    end
+  end
+end
+T["approval revoked during helper startup blocks disclosure before the wire"] = function()
+  local session = start(true, policy())
+  assert(session:prompt(question))
+  helper_request("initialize")
+  decide("reject")
+  initialize_helper()
+  baseline("worker_failed")
+  for _, write in ipairs(helper.writes) do
+    assert(write.method ~= "session/prompt")
+  end
+end
+
+T["a changed context after classification invalidates the candidate before dispatch"] = function()
+  local session = start(true, policy())
+  local rejected
+  assert(session:prompt(question, function(_, err)
+    rejected = err
+  end))
+  helper_request("initialize")
+  initialize_helper()
+  answer_helper(helper_request("session/prompt"), "1")
+  local model = latest("session/set_config_option")
+  update(process, "agent_message_chunk", "context changed")
+  respond(model.id, { configOptions = options("small") })
+  wait_for(function()
+    return rejected or #process.writes > 3
+  end)
+  assert(rejected and rejected:find("changed"), nvim.inspect(process.writes[#process.writes]))
+  MiniTest.expect.equality(#process.writes, 3)
 end
 
 return T

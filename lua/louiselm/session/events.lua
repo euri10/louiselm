@@ -119,7 +119,14 @@
 ---@field turn_id string Failed economical admission/turn identity; never a request to replay it.
 ---@field reason "not_sent"|"turn_failed"|"delivery_unknown" Observed local failure, never a correctness judgment.
 
+---@class louiselm.routing.ClassifierReceipt
+---@field outcome string Selected, declined or failed classifier attempt.
+---@field deadline_ms integer Whole-job local allowance.
+---@field elapsed_ms integer Observed monotonic duration.
+---@field turn_id? string Join to helper admission, confirmed turn and observed spend. Missing usage is unknown.
+
 ---@class louiselm.routing.SelectionDecision
+---@field classifier? louiselm.routing.ClassifierReceipt Absent for rules-only admission.
 ---@field reason "baseline"|"qualified"
 ---@field requested { model: string, effort?: string }
 ---@field baseline { model: string, effort?: string }

@@ -18,6 +18,12 @@ local MCP = require("louiselm.mcp")
 ---@field candidate louiselm.routing.ComparisonRoute
 ---@field limits louiselm.session.SelectedContentLimits
 
+---@class louiselm.routing.ClassifierPolicy
+---@field disclosure "prompt_and_recent_messages"
+---@field recent_turns integer
+---@field route louiselm.routing.ComparisonRoute
+---@field limits {input_bytes: integer, output_bytes: integer, max_tokens: integer}
+
 ---@class louiselm.routing.SelectionRule
 ---@field model string Candidate advertised Model.
 ---@field effort? string Candidate advertised thought level.
@@ -37,7 +43,7 @@ local MCP = require("louiselm.mcp")
 ---@field args string[] Arguments passed after the command.
 ---@field provider louiselm.agent.Provider Explicit access/quota service, exact option routes, or literal option prefixes; required before prompting.
 ---@field reader? louiselm.session.ReaderPolicy
----@field auto? { model: string, effort?: string, default?: boolean, rules?: table<string, louiselm.routing.SelectionRule> } Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
+---@field auto? { model: string, effort?: string, default?: boolean, classifier?: louiselm.routing.ClassifierPolicy, rules?: table<string, louiselm.routing.SelectionRule> } Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 ---@field env? table<string, string> Environment variables for the process.
 ---@field options? table<string, unknown> Agent-specific options. `options._meta`, when present, is threaded
 ---verbatim into the ACP `session/new`/`session/load` request params (e.g. Claude's
@@ -540,6 +546,25 @@ function M.normalize(definitions, default_skills_policy)
                 )
               else
                 auto.default = value
+              end
+            elseif key == "classifier" then
+              local problems = Schema.validate(require("louiselm.agent.helper").schema, { classifier = value })
+              for _, problem in ipairs(problems) do
+                add_error(
+                  errors,
+                  child_path(auto_path, problem.path),
+                  provider_error_types[problem.type],
+                  problem.message or "invalid classifier setting",
+                  problem.expected,
+                  problem.got
+                )
+              end
+              if #problems == 0 then
+                local owned = copy_options(value)
+                owned.route = copy_options(value.route)
+                owned.route.options = copy_options(value.route.options)
+                owned.limits = copy_options(value.limits)
+                auto.classifier = owned
               end
             elseif key == "rules" then
               local rule_errors = Schema.validate(Routing.rules_schema, { rules = value })

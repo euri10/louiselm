@@ -10,6 +10,7 @@ local History = require("louiselm.session.history")
 local Validation = require("louiselm.session.validation")
 local Compaction = require("louiselm.session.compaction")
 local Provider = require("louiselm.agent.provider")
+local Classifier = require("louiselm.routing.classifier")
 local Routing = require("louiselm.routing.routing")
 local BulkRead = require("louiselm.session.bulk_read")
 local SelectedContent = require("louiselm.session.selected_content")
@@ -115,6 +116,9 @@ local nvim = vim
 ---@field read_turn? louiselm.session.ReadTurn
 ---@field state louiselm.session.State Internal mutable state.
 ---@field emitter louiselm.session.EventEmitter Event subscribers.
+---@field recent louiselm.routing.Recent Bounded local classifier context.
+---@field classifier_clock? louiselm.routing.ClassifierClock Monotonic deadline source.
+---@field helper_revision? integer Approved main choices to recheck at classifier transport.
 ---@field transcript louiselm.session.Transcript Conversation owned for this Session's lifetime.
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
@@ -220,8 +224,9 @@ Session.__index = Session
 ---@field in_flight boolean
 ---@field cancelled boolean
 ---@field settled boolean
----@field guard? { definition: louiselm.agent.Definition, revision?: integer, expected_options?: table<string, string|boolean> } Owned Auto selection snapshot; never persisted.
+---@field guard? { definition: louiselm.agent.Definition, revision?: integer, context_changed?: boolean, expected_options?: table<string, string|boolean> } Owned Auto selection snapshot; never persisted.
 ---@field decision louiselm.session.AdmissionDecisionData Owned pending or final decision.
+---@field stop_classifier? fun(reason:string) Revoke pending advice and release its Session.
 ---@field reader_disabled? boolean Reader was switched off before dispatch.
 ---@field reader_workload? string Submission match frozen before asynchronous routing. Never persisted.
 ---@field decision_recorded boolean Whether its immutable decision has been published.
@@ -665,6 +670,9 @@ settle_admission = function(self, result, reason)
     return
   end
   admission.settled = true
+  if admission.stop_classifier then
+    admission.stop_classifier("cancelled")
+  end
   -- Cancellation/Disposal may finish before the asynchronous approval lookup.
   -- Preserve this attempt and its helper ancestry without inventing a selection.
   record_decision(self, admission)
@@ -852,7 +860,13 @@ local function handle_notification(self, message)
       fail_local(self, "malformed ACP config_option_update notification")
       return
     end
+    local changed = self.admission
+      and not self.admission.settled
+      and not nvim.deep_equal(self.state.config_options, options)
     accept_options(self, options)
+    if changed then
+      Classifier.invalidate(self)
+    end
     emit(self, "config_options_changed", nvim.deepcopy(options))
   elseif update_type == "usage_update" then
     local context, cost, cost_present = Validation.usage_update(update)
@@ -887,6 +901,9 @@ local function handle_notification(self, message)
       end
       if running ~= nil then
         self.agent_running = running
+        if running then
+          Classifier.invalidate(self)
+        end
         if not running then
           self.state.activity = nil
         end
@@ -1755,6 +1772,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
     },
     emitter = Events.new(),
     transcript = Transcript.new(),
+    recent = { turns = {} },
     owner = owner,
     definition = definition,
     reader_policy = not options.selected_content and definition.reader and nvim.deepcopy(definition.reader) or nil,
@@ -1784,6 +1802,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
   session.history = History.new(session)
   session:on(function(event)
     session.transcript:record(event)
+    Classifier.observe(session, event)
     session.history:record(event)
     if session.queue ~= nil then
       session.queue:observe(event)
@@ -2365,10 +2384,17 @@ end
 
 ---@param self louiselm.session.Session
 ---@param callback fun(valid: boolean)
-local function verify_selection(self, callback)
+---@param configuring? boolean The requested pair is still being established.
+local function verify_selection(self, callback, configuring)
   local admission = self.admission
   if admission == nil then
     callback(true)
+    return
+  end
+  if self.helper_revision then
+    self.owner.qualification:revision(function(revision, err)
+      callback(err == nil and revision == self.helper_revision)
+    end)
     return
   end
   local guard = admission.guard
@@ -2382,11 +2408,13 @@ local function verify_selection(self, callback)
     end
     callback(
       err == nil
+        and not guard.context_changed
         and (guard.revision == nil or revision == guard.revision)
         and self.state.auto_mode == "auto"
         and nvim.deep_equal(guard.definition, self.definition)
         and (
-          guard.expected_options == nil
+          configuring
+          or guard.expected_options == nil
           or nvim.deep_equal(guard.expected_options, option_values(self.state.config_options))
         )
     )
@@ -2608,7 +2636,7 @@ local function configure_auto(self, prompt, turn_id, before_dispatch)
       end
     end)
   end
-  local function set_option(option, value, next_step)
+  local function write_option(option, value, next_step)
     if option.current_value == value then
       next_step()
       return
@@ -2663,6 +2691,28 @@ local function configure_auto(self, prompt, turn_id, before_dispatch)
       admission.requests[option.id] = request_id
     end
   end
+  local function set_option(option, value, next_step)
+    if
+      not (
+        admission.decision.selection
+        and admission.decision.selection.classifier
+        and admission.decision.reason == "qualified"
+      )
+    then
+      write_option(option, value, next_step)
+      return
+    end
+    verify_selection(self, function(valid)
+      if self.state.status ~= "admitting" or self.admission ~= admission then
+        return
+      end
+      if not valid or self.agent_running then
+        reject_prompt(self, "Auto selection changed while preparing; submit the prompt again", "selection_changed")
+        return
+      end
+      write_option(option, value, next_step)
+    end, true)
+  end
   set_option(model, requested.model, function()
     if self.state.status ~= "admitting" then
       return
@@ -2679,9 +2729,10 @@ local function configure_auto(self, prompt, turn_id, before_dispatch)
 end
 
 ---@param self louiselm.session.Session
+---@param prompt table[]
 ---@param metadata? louiselm.routing.SubmissionMetadata
 ---@param callback fun(selection: louiselm.routing.SelectionDecision)
-local function select_auto(self, metadata, callback)
+local function select_auto(self, prompt, metadata, callback)
   local admission = self.admission
   if admission == nil then
     return
@@ -2703,6 +2754,30 @@ local function select_auto(self, metadata, callback)
   local scope, reason =
     Routing.scope({ agent = self.state.agent, definition = definition, options = options, metadata = metadata })
   if scope == nil then
+    if
+      auto.classifier
+      and not self.options.broker_session_id
+      and not (metadata and (metadata.workload or metadata.parent_turn_id))
+      and (reason == "workload_unknown" or reason == "rule_missing")
+    then
+      Classifier.start(self, admission, options, prompt, metadata or {}, function(selection)
+        if
+          self.state.auto_mode ~= "auto"
+          or not nvim.deep_equal(definition, self.definition)
+          or not nvim.deep_equal(options, self.state.config_options)
+        then
+          reject_prompt(self, "Auto selection changed while preparing; submit the prompt again", "selection_changed")
+          return
+        end
+        if selection then
+          callback(selection)
+        elseif admission.decision.selection then
+          admission.decision.selection.fallback_reason = reason
+          callback(admission.decision.selection)
+        end
+      end)
+      return
+    end
     fallback(reason)
     return
   end
@@ -2890,7 +2965,7 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
     if auto == nil then
       publish(nil)
     else
-      select_auto(self, nvim.deepcopy(correlation), publish)
+      select_auto(self, prompt, nvim.deepcopy(correlation), publish)
     end
   end
   return turn_id

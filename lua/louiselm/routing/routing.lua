@@ -732,6 +732,30 @@ function M.select(scope, approved)
   return decision
 end
 
+local classifier_outcomes = {
+  selected = true,
+  uncertain = true,
+  invalid_answer = true,
+  invalid_input = true,
+  missing_context = true,
+  no_candidate = true,
+  input_limit = true,
+  deadline = true,
+  cancelled = true,
+  timer_failed = true,
+  stale = true,
+  unsupported_runtime = true,
+  unsupported_route = true,
+  forbidden_tool = true,
+  invalid_output = true,
+  output_limit = true,
+  worker_failed = true,
+  admission_changed = true,
+  admission_failed = true,
+  cleanup_failed = true,
+  approval_unavailable = true,
+}
+
 ---Check the closed, payload-free decision before durable recording.
 ---@param value unknown Selection provenance supplied by admission.
 ---@return boolean valid Structural validity, never a substitute for live approval lookup.
@@ -747,7 +771,25 @@ function M.valid_selection(value)
       qualification = true,
       economic_basis = true,
       api_for_quota = true,
+      classifier = true,
     })
+  then
+    return false
+  end
+  local receipt = value.classifier
+  if
+    receipt ~= nil
+    and (
+      not only(receipt, { outcome = true, deadline_ms = true, elapsed_ms = true, turn_id = true })
+      or not classifier_outcomes[receipt.outcome]
+      or receipt.deadline_ms ~= 2000
+      or type(receipt.elapsed_ms) ~= "number"
+      or receipt.elapsed_ms < 0
+      or receipt.elapsed_ms % 1 ~= 0
+      or (receipt.turn_id ~= nil and not nonempty(receipt.turn_id))
+      or (receipt.outcome == "selected") ~= (value.reason == "qualified")
+      or (receipt.outcome == "selected" and (receipt.turn_id == nil or receipt.elapsed_ms >= receipt.deadline_ms))
+    )
   then
     return false
   end

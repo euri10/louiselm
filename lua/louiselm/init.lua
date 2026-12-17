@@ -139,7 +139,7 @@ function M.setup(config)
       seen[err.path] = true
     end
     local _, reference_errors = Mcp.normalize(config.mcp, config.agents)
-    for _, err in ipairs(require("louiselm.agent.reader").references(config.agents)) do
+    for _, err in ipairs(require("louiselm.agent.helper").references(config.agents)) do
       reference_errors[#reference_errors + 1] = err
     end
     for _, err in ipairs(reference_errors) do

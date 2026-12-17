@@ -27,10 +27,29 @@
 ---@field version? louiselm.ConfigAgentsValueVersion Optional override for querying the installed version, verbatim (nothing is auto-appended). Use when `command args... --version` is not the right invocation, e.g. a subcommand-based CLI wrapped by a debug script.
 
 ---@class louiselm.ConfigAgentsValueAuto
+---@field classifier? louiselm.ConfigAgentsValueAutoClassifier Authorize one tool-less request within two seconds for unresolved Auto submissions with an eligible alternative. Omission disables conversation disclosure.
 ---@field default? boolean New Sessions start in Auto unless false; false pins the current pair. Resumed Sessions retain their saved authority.
 ---@field effort? string Optional advertised thought-level value. Omit only when the Agent has no effort option.
 ---@field model string Advertised baseline Model value; checked against the live Session before each Auto submission.
 ---@field rules? table<string, louiselm.ConfigAgentsValueAutoRulesValue> Exact workload keys mapped to candidate pairs. Selection requires a matching approved comparison and comparable economics; explicit workload, selected Skill, then explicit phase resolve the key.
+
+---@class louiselm.ConfigAgentsValueAutoClassifier
+---@field disclosure string Set prompt_and_recent_messages to share prompt text, explicit phase and Skill names and bounded recent exchanges with this Provider.
+---@field limits louiselm.ConfigAgentsValueAutoClassifierLimits One classifier attempt per eligible submission. Cancellation can still incur charges.
+---@field recent_turns number Maximum complete recent exchanges held in memory and disclosed (1 to 4).
+---@field route louiselm.ConfigAgentsValueAutoClassifierRoute The single allowed worker route.
+
+---@class louiselm.ConfigAgentsValueAutoClassifierLimits
+---@field input_bytes number Maximum encoded worker prompt bytes (1 to 131072).
+---@field max_tokens number Maximum upstream output tokens (1 to 8192).
+---@field output_bytes number Maximum answer and thought bytes (1 to 65536).
+
+---@class louiselm.ConfigAgentsValueAutoClassifierRoute
+---@field agent string Configured worker Agent.
+---@field model string Approved worker Model.
+---@field model_option_id string Advertised Model option ID.
+---@field options table<string, string|boolean> Complete advertised option values, including Model and effort when present.
+---@field provider string Approved access Provider.
 
 ---@class louiselm.ConfigAgentsValueAutoRulesValue
 ---@field effort? string Candidate advertised thought level; omission requires no effort option.

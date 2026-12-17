@@ -271,7 +271,7 @@ function M.new(definitions, default_skills_policy, options)
   for _, err in ipairs(mcp_errors) do
     errors[#errors + 1] = err
   end
-  for _, err in ipairs(require("louiselm.agent.reader").references(definitions)) do
+  for _, err in ipairs(require("louiselm.agent.helper").references(definitions)) do
     errors[#errors + 1] = err
   end
   if normalized == nil or mcp == nil or #errors > 0 then

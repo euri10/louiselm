@@ -62,6 +62,7 @@ M.schema = assert(Schema.define({
               optional = true,
               description = "New Sessions start in Auto unless false; false pins the current pair. Resumed Sessions retain their saved authority.",
             },
+            classifier = require("louiselm.agent.helper").schema.fields.classifier,
             rules = Routing.rules_schema.fields.rules,
             model = {
               type = "string",
