@@ -1221,7 +1221,7 @@ function M.register()
   nvim.api.nvim_create_user_command(
     "LouiselmMentionBuffer",
     chat_command("mention_buffer"),
-    { desc = "Queue the source buffer as louiselm context", force = true }
+    { desc = "Queue the current buffer path or Chat source path", force = true }
   )
 
   -- Visual ':' supplies line addresses. Keep its character columns and refuse
@@ -1248,7 +1248,7 @@ function M.register()
   nvim.api.nvim_create_user_command(
     "LouiselmDiagnostics",
     chat_command("mention_diagnostics"),
-    { desc = "Queue the source buffer's diagnostics as louiselm context", force = true }
+    { desc = "Queue diagnostics from the current buffer or Chat source", force = true }
   )
 
   nvim.api.nvim_create_user_command("LouiselmJsonl", function()

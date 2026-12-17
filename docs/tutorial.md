@@ -91,13 +91,18 @@ Default shortcut: `<leader>lp`.
 You can queue context for the next prompt. LouiseLM sends queued context when
 you submit that prompt.
 
-From a file you want the Agent to see:
+To queue a file path, run this command from that file:
 
 ```vim
 :LouiselmMentionBuffer
 ```
 
-Choose a file with:
+Check the path in the Chat prompt before sending. You can also run
+`:LouiselmDiagnostics` from the file to queue its errors and warnings.
+Inside Chat, these commands use the file you opened Chat from.
+
+To choose a different file, open the picker. The choice stays with the
+Session that opened it, even if you switch Sessions.
 
 ```vim
 :LouiselmPickFile

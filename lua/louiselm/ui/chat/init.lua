@@ -58,7 +58,7 @@ local nvim = vim
 ---@class louiselm.ui.ChatView
 ---@field renderer louiselm.ui.ChatBuffer Buffer lifecycle and presentation coordinates.
 ---@field session louiselm.session.Session Attached session.
----@field source_buffer integer Buffer that was current when the chat view was attached.
+---@field source_buffer integer Fallback source for context commands invoked inside Chat.
 ---@field draft louiselm.ui.ChatDraft Staged content and queued text, independent of buffer coordinates.
 ---@field workflow_phase? louiselm.routing.PhaseMetadata Last phase-tagged skill used by this view.
 ---@field tool_inspect_windows table<integer, boolean> Floating raw-payload windows owned by this chat.
@@ -152,10 +152,10 @@ local nvim = vim
 ---@field set_auto fun(self: louiselm.ui.Chat, enabled: boolean, callback?: fun(error?: string)): boolean, string? Persist the current Session's routing choice.
 ---@field submit fun(self: louiselm.ui.Chat, text?: string): boolean?, string? Submit the current prompt to its Session queue.
 ---@field queue_context fun(self: louiselm.ui.Chat, item: louiselm.ui.ContextItem): boolean, string? Queue context for the next prompt.
----@field mention_buffer fun(self: louiselm.ui.Chat): boolean, string? Queue the source buffer context.
+---@field mention_buffer fun(self: louiselm.ui.Chat): boolean, string? Queue the invoking buffer path, falling back to the source inside Chat.
 ---@field send_selection fun(self: louiselm.ui.Chat, buffer?: integer): boolean, string? Queue the active or completed Visual selection.
----@field mention_diagnostics fun(self: louiselm.ui.Chat): boolean, string? Queue the source buffer's diagnostics.
----@field pick_file fun(self: louiselm.ui.Chat, root?: string): boolean, string? Pick and queue a file context.
+---@field mention_diagnostics fun(self: louiselm.ui.Chat): boolean, string? Queue diagnostics from the invoking buffer or Chat source.
+---@field pick_file fun(self: louiselm.ui.Chat, root?: string): boolean, string? Queue the picked file in the Session that opened the picker.
 ---@field pick_skill fun(self: louiselm.ui.Chat): boolean, string? Pick and queue a skill invocation.
 ---@field new_session fun(self: louiselm.ui.Chat, agent_name?: string, options?: louiselm.session.Options): louiselm.session.Session?, string? Create a session, using the picker when needed.
 ---@field hand_off fun(self: louiselm.ui.Chat): boolean, string? Hand the current session's reviewed transcript off to another configured agent.
@@ -665,7 +665,10 @@ local function queue_context(self, view, item)
     return false, "context item must contain a label and a text or uri string"
   end
   if self.disposed or self.views[view.session:inspect().id] ~= view then
-    return false, "chat UI is disposed"
+    return false, "context target Session is no longer available"
+  end
+  if not nvim.api.nvim_buf_is_loaded(view.renderer.buffer) then
+    return false, "context target Chat buffer is no longer loaded"
   end
   local text = view.draft:reconcile_skills(view.renderer:prompt_text())
   view.draft:add_context(item)
@@ -1954,6 +1957,17 @@ local function enter_view(self, view)
   end
 end
 
+---A Session opened from Chat inherits its source, never the transcript buffer.
+---@param view? louiselm.ui.ChatView
+---@return integer
+local function context_source(view)
+  local buffer = nvim.api.nvim_get_current_buf()
+  if view and buffer == view.renderer.buffer then
+    return view.source_buffer
+  end
+  return buffer
+end
+
 ---Attach a session to a scratch markdown buffer and optionally adopt its
 ---cold-resume event relay.
 ---@param self louiselm.ui.Chat
@@ -1999,10 +2013,9 @@ local function attach_session(self, session, event_relay, background)
     end
   end
 
-  local source_buffer = nvim.api.nvim_get_current_buf()
   local view = {
     session = session,
-    source_buffer = source_buffer,
+    source_buffer = context_source(self.current_id and self.views[self.current_id]),
     draft = Draft.new(),
     input_revision = 0,
     setup_shown = background == true,
@@ -3264,48 +3277,53 @@ function Chat:queue_context(item)
   return queue_context(self, view, item)
 end
 
----Queue the buffer that was current when the active chat view was attached.
+---@param self louiselm.ui.Chat
+---@param capture fun(buffer: integer): louiselm.ui.ContextItem?, string?
+---@param buffer? integer
+---@return boolean queued
+---@return string? error_message
+local function queue_source(self, capture, buffer)
+  local view = self.current_id and self.views[self.current_id]
+  if view == nil then
+    return false, "no chat session is attached"
+  end
+  buffer = buffer or context_source(view)
+  if not nvim.api.nvim_buf_is_loaded(buffer) then
+    return false, "context source buffer is no longer loaded"
+  end
+  local item, err = capture(buffer)
+  if item == nil then
+    return false, err
+  end
+  return queue_context(self, view, item)
+end
+
+---Queue the invoking buffer path or, inside Chat, the view's source path.
 ---@param self louiselm.ui.Chat
 ---@return boolean queued
 ---@return string? error_message Context or lifecycle error.
 function Chat:mention_buffer()
-  local view = self.current_id and self.views[self.current_id]
-  if view == nil then
-    return false, "no chat session is attached"
-  end
-  return queue_context(self, view, Context.buffer(view.source_buffer))
+  return queue_source(self, Context.buffer)
 end
 
----Queue the source buffer's error and warning diagnostics for the next prompt.
+---Queue error and warning diagnostics from the invoking buffer or Chat source.
 ---@param self louiselm.ui.Chat
 ---@return boolean queued
 ---@return string? error_message Context or lifecycle error.
 function Chat:mention_diagnostics()
-  local view = self.current_id and self.views[self.current_id]
-  if view == nil then
-    return false, "no chat session is attached"
-  end
-  return queue_context(self, view, Context.diagnostics.context(view.source_buffer))
+  return queue_source(self, Context.diagnostics.context)
 end
 
----Queue the active Visual selection or the last selection in the source buffer.
+---Queue the active Visual selection or completed marks in the invoking buffer or Chat source.
 ---@param self louiselm.ui.Chat
 ---@param buffer? integer Override the source buffer for completed marks.
 ---@return boolean queued
 ---@return string? error_message Context or selection error.
 function Chat:send_selection(buffer)
-  local view = self.current_id and self.views[self.current_id]
-  if view == nil then
-    return false, "no chat session is attached"
-  end
-  local item, selection_error = Context.selection(buffer or view.source_buffer)
-  if item == nil then
-    return false, selection_error
-  end
-  return queue_context(self, view, item)
+  return queue_source(self, Context.selection, buffer)
 end
 
----Pick a file and queue its path for the active chat prompt.
+---Queue the chosen file in the Session that opened the picker, even after a switch.
 ---@param self louiselm.ui.Chat
 ---@param root? string Directory to scan.
 ---@return boolean started
@@ -3317,14 +3335,29 @@ function Chat:pick_file(root)
   if self.decisions:is_active() then
     return false, DECISION_OPEN_ERROR
   end
-  local started, pick_error = Context.files.pick(root, function(path, error_message)
-    if path == nil then
+  local view = self.current_id and self.views[self.current_id]
+  if view == nil then
+    return false, "no chat session is attached"
+  end
+  return Context.files.pick(root, function(path)
+    if path == nil or self.disposed then
       return
     end
-    local item = assert(Context.files.context(path))
-    self:queue_context(item)
+    local status = view.session:inspect().status
+    if status == "disposing" or status == "disposed" then
+      nvim.notify("louiselm: file choice discarded because the Session stopped", nvim.log.levels.WARN)
+      return
+    end
+    local item, err = Context.files.context(path)
+    if not item then
+      nvim.notify("louiselm: " .. err, nvim.log.levels.ERROR)
+      return
+    end
+    local _, queue_error = queue_context(self, view, item)
+    if queue_error then
+      nvim.notify("louiselm: " .. queue_error, nvim.log.levels.ERROR)
+    end
   end)
-  return started, pick_error
 end
 
 ---Pick a skill and queue its slash invocation for the active chat prompt.

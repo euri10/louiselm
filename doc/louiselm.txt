@@ -371,9 +371,11 @@ Permissions                                             *louiselm-permissions*
 ==============================================================================
 Context and skills                                          *louiselm-context*
 
-  Use the context commands to queue a buffer, visual selection, file, or skill
-  for the next prompt. Queued context is sent only when you submit that
-  prompt.
+  Context commands stage items until you submit a prompt.
+  |:LouiselmMentionBuffer| queues the current buffer path and
+  |:LouiselmDiagnostics| queues its errors and warnings. |:LouiselmPickFile|
+  queues a path in the Session that opened the picker, even if you switch
+  Sessions.
 
   In Visual mode, <leader>ls queues the selected text for Chat. <leader>le
   captures the selection before asking for an Inline instruction. Both
@@ -386,9 +388,12 @@ Context and skills                                          *louiselm-context*
   selected text or partial response changes, Inline warns you and stops
   writing. Select the text again to retry.
 
-  In Normal mode, |:LouiselmSendSelection| uses the last selection in the chat
-  source buffer. |:LouiselmInline| uses the last selection in the current
-  buffer or inserts at the cursor if there is none.
+  In Normal mode, |:LouiselmSendSelection| uses the last selection in the
+  current buffer. Inside Chat, these Normal mode commands for buffer paths,
+  diagnostics and selections use the original source buffer. If it is no
+  longer loaded, run the command from the desired file. |:LouiselmInline| uses
+  the last selection in the current buffer or inserts at the cursor if there
+  is none.
 
   Submitted context is folded above the user prompt. With the inject skills
   policy, open that fold with zo to see the skill-index resource type and URI.
@@ -495,7 +500,7 @@ Commands                                                   *louiselm-commands*
     Arguments: one or more
 
 :LouiselmDiagnostics                                    *:LouiselmDiagnostics*
-    Queue the source buffer's diagnostics as louiselm context
+    Queue diagnostics from the current buffer or Chat source
     Arguments: none
 
 :LouiselmForensics                                        *:LouiselmForensics*
@@ -543,7 +548,7 @@ Commands                                                   *louiselm-commands*
     Arguments: none
 
 :LouiselmMentionBuffer                                *:LouiselmMentionBuffer*
-    Queue the source buffer as louiselm context
+    Queue the current buffer path or Chat source path
     Arguments: none
 
 :LouiselmPark                                                  *:LouiselmPark*

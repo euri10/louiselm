@@ -522,7 +522,7 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
-        "Use the context commands to queue a buffer, visual selection, file, or skill for the next prompt. Queued context is sent only when you submit that prompt.",
+        "Context commands stage items until you submit a prompt. :LouiselmMentionBuffer queues the current buffer path and :LouiselmDiagnostics queues its errors and warnings. :LouiselmPickFile queues a path in the Session that opened the picker, even if you switch Sessions.",
         context
       )
       append_prose(
@@ -537,7 +537,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "In Normal mode, :LouiselmSendSelection uses the last selection in the chat source buffer. :LouiselmInline uses the last selection in the current buffer or inserts at the cursor if there is none.",
+        "In Normal mode, :LouiselmSendSelection uses the last selection in the current buffer. Inside Chat, these Normal mode commands for buffer paths, diagnostics and selections use the original source buffer. If it is no longer loaded, run the command from the desired file. :LouiselmInline uses the last selection in the current buffer or inserts at the cursor if there is none.",
         context
       )
       append_prose(
