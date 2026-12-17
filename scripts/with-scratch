@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Run a foreground build or test with private, disposable disk-backed output."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import stat
 import subprocess
@@ -13,6 +13,53 @@ import tempfile
 
 
 LIMIT = 4
+
+
+@contextmanager
+def directory(name, parent=None):
+    # O_PATH pins even a directory with no read or search permission.
+    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def mount_id(fd):
+    # Device numbers alone cannot distinguish a bind mount of a sibling.
+    for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+        if line.startswith("mnt_id:"):
+            return int(line.split()[1])
+    raise ValueError("scratch mount identity unavailable")
+
+
+def empty_directory(fd, path, root, mount):
+    info = os.fstat(fd)
+    if (info.st_dev, mount_id(fd)) != mount:
+        raise ValueError(f"refusing to cross scratch mount at {path}")
+
+    # Only the kernel's reference to this checked directory is trusted.
+    # Unlink files as-is: changing a hard link's mode would affect other names.
+    pinned = f"/proc/self/fd/{fd}"
+    if info.st_mode & 0o700 != 0o700:
+        os.chmod(pinned, 0o700)
+    names = os.listdir(pinned)
+    if path == root:
+        # Inspect cache first and keep attribution until the rest is gone.
+        names.sort(key=lambda name: (name != "cache", name == "owner.json"))
+    if path == root / "cache" and "louiselm-launcher-vm" in names:
+        vm = os.stat("louiselm-launcher-vm", dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISLNK(vm.st_mode):
+            raise ValueError(f"VM state retained for owner review at {root}")
+
+    for name in names:
+        child = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(child.st_mode):
+            with directory(name, fd) as nested:
+                empty_directory(nested, path / name, root, mount)
+                os.rmdir(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
 
 
 def allocate(pool):
@@ -31,6 +78,33 @@ def allocate(pool):
         os.close(descriptor)
 
 
+def check_root(pool, root, info, original_mount):
+    try:
+        with directory(root.name, pool) as current:
+            if not os.path.samestat(info, os.fstat(current)):
+                raise ValueError(f"scratch directory changed; inspect {root}")
+            if mount_id(current) != original_mount:
+                raise ValueError(f"scratch mount changed; inspect {root}")
+    except (NotADirectoryError, FileNotFoundError) as error:
+        raise ValueError(f"scratch directory changed; inspect {root}") from error
+
+
+@contextmanager
+def scratch():
+    root = allocate(Path.home() / ".cache/louiselm-scratch")
+    # Pin the directory so even a remove/recreate cannot reuse its inode.
+    with directory(root.parent) as pool, directory(root.name, pool) as original:
+        try:
+            yield root
+        finally:
+            info = os.fstat(original)
+            mount = mount_id(original)
+            check_root(pool, root, info, mount)
+            empty_directory(original, root, root, (info.st_dev, mount))
+            check_root(pool, root, info, mount)
+            os.rmdir(root.name, dir_fd=pool)
+
+
 def run(args):
     child = None
     interrupted = None
@@ -46,10 +120,7 @@ def run(args):
 
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(number, forward)
-    root = allocate(Path.home() / ".cache/louiselm-scratch")
-    # Pin the directory so even a remove/recreate cannot reuse its inode.
-    original = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    with scratch() as root:
         owner = {"issue": args.issue, "session": args.session}
         (root / "owner.json").write_text(json.dumps(owner) + "\n")
         for name in ("tmp", "cache", "target"):
@@ -65,14 +136,6 @@ def run(args):
         code = child.wait()
         child = None
         return 128 - code if code < 0 else code
-    finally:
-        info = os.fstat(original)
-        os.close(original)
-        if not os.path.samestat(info, root.lstat()):
-            raise ValueError(f"scratch directory changed; inspect {root}")
-        if (root / "cache/louiselm-launcher-vm").exists():
-            raise ValueError(f"VM state retained for owner review at {root}")
-        shutil.rmtree(root)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -51,6 +52,80 @@ sys.exit(%d)
             self.assertEqual(list(self.pool.iterdir()), [])
             self.assertEqual((self.evidence / "proof").read_text(), "keep")
 
+    def test_read_only_views_preserve_exit_and_external_targets(self):
+        proof = self.evidence / "proof"
+        proof.chmod(0o400)
+        self.evidence.chmod(0o500)
+        for code in (0, 17):
+            with self.subTest(code=code):
+                result = self.invoke("""
+from pathlib import Path
+import os, sys
+root = Path(os.environ["LOUISELM_SCRATCH"])
+view = root / "tmp/store/views/sha256-test"
+view.mkdir(parents=True)
+external = Path.home() / ".cache/louiselm-test.other"
+os.link(external / "proof", view / "hardlink")
+(view / "link").symlink_to(external)
+(view / "file").touch(mode=0o444)
+view.chmod(0o555)
+view.parent.chmod(0o500)
+code = %d
+if code:
+    (root / "tmp").chmod(0)
+    root.chmod(0o500)
+sys.exit(code)
+""" % code)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(list(self.pool.iterdir()), [])
+                self.assertEqual(proof.read_text(), "keep")
+                self.assertEqual(proof.stat().st_mode & 0o777, 0o400)
+                self.assertEqual(self.evidence.stat().st_mode & 0o777, 0o500)
+
+    def test_vm_check_does_not_follow_links(self):
+        vm = self.evidence / "louiselm-launcher-vm"
+        vm.mkdir()
+        for name in ("cache", "cache/louiselm-launcher-vm"):
+            with self.subTest(name=name):
+                result = self.invoke("""
+from pathlib import Path
+import os
+link = Path(os.environ["LOUISELM_SCRATCH"]) / %r
+if link.exists():
+    link.rmdir()
+link.symlink_to(Path.home() / ".cache/louiselm-test.other")
+""" % name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(list(self.pool.iterdir()), [])
+                self.assertTrue(vm.is_dir())
+
+    def test_refuse_mounts(self):
+        if not shutil.which("unshare") or subprocess.run(
+                ["unshare", "-Urm", "true"], capture_output=True).returncode:
+            self.skipTest("private mount namespace unavailable")
+        mounts = (["--bind", str(self.evidence)], ["-t", "tmpfs", "tmpfs"], [])
+        for count, options in enumerate(mounts, 1):
+            with self.subTest(options=options):
+                source = """
+from pathlib import Path
+import os, subprocess, sys
+if sys.argv[1:]:
+    target = Path(os.environ["TMPDIR"]) / "mounted"
+    target.mkdir()
+    subprocess.run(["mount", *sys.argv[1:], target], check=True)
+else:
+    # Same inode and device, different mount.
+    root = os.environ["LOUISELM_SCRATCH"]
+    subprocess.run(["mount", "--bind", root, root], check=True)
+"""
+                result = subprocess.run(
+                    ["unshare", "-Urm", *self.command, source, *options],
+                    env=self.env, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual((self.evidence / "proof").read_text(), "keep")
+                self.assertIn("scratch mount", result.stderr)
+                self.assertEqual(len(list(self.pool.glob("*/owner.json"))), count)
+
     def test_capacity_includes_abandoned_roots_and_never_evicts(self):
         self.pool.mkdir(mode=0o700)
         for index in range(4):
@@ -96,12 +171,15 @@ signal.pause()
 from pathlib import Path
 import os
 vm = Path(os.environ["XDG_CACHE_HOME"]) / "louiselm-launcher-vm"
+(vm.parent / "other").touch()
 vm.mkdir()
 (vm / "run.qcow2").touch()
+vm.parent.chmod(0o500)
 """)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("VM state retained", result.stderr)
         self.assertEqual(len(list(self.pool.glob("*/cache/louiselm-launcher-vm/run.qcow2"))), 1)
+        self.assertEqual(len(list(self.pool.glob("*/cache/other"))), 1)
 
     def test_refuse_redirected_pool(self):
         self.pool.symlink_to(self.evidence)
@@ -121,6 +199,20 @@ root.mkdir()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("changed", result.stderr)
         self.assertEqual(len(list(self.pool.glob("*/other"))), 1)
+        self.assertEqual(len(list(self.pool.glob("*.original/owner.json"))), 1)
+
+    def test_root_swapped_for_symlink_is_refused(self):
+        result = self.invoke("""
+from pathlib import Path
+import os
+root = Path(os.environ["LOUISELM_SCRATCH"])
+root.rename(root.with_suffix(".original"))
+root.symlink_to(Path.home() / ".cache/louiselm-test.other")
+""")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("scratch directory changed", result.stderr)
+        self.assertEqual((self.evidence / "proof").read_text(), "keep")
+        self.assertEqual(len(list(self.pool.glob("*.original/owner.json"))), 1)
 
 
 if __name__ == "__main__":
