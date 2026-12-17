@@ -291,9 +291,12 @@ trusted, unsigned standard release build and a new private disk-backed work path
 ./scripts/test-launcher-guest-vm /private/unsigned-bundle "$HOME/.cache/NEW-GATE-NAME"
 ```
 
-The gate signs a copy using disposable software keys, invokes the same builder
-with `--slot`, then cleans only its registered overlay. For inspection, the
-builder's `--slot` form leaves the slot to its owner. Run
+The gate signs a copy using disposable software keys and invokes the same builder
+with `--slot`. On exit it removes the signing copy, keys and temporary trust
+store and requests cleanup of its registered slot. Confirm cleanup succeeded
+and preserve cited logs and `cache/review.json` before removing your disposable
+work directory. For inspection, the builder's `--slot` form leaves the slot
+to its owner. Run
 `XDG_CACHE_HOME=/absolute/new-slot ./scripts/launcher-vm --slot cleanup` even
 after failure. The hosted KVM job uses its fresh default VM and the same
 first-boot installer. Neither test establishes physical key acceptance.

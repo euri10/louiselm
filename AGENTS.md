@@ -195,9 +195,10 @@ or run destructive Git/filesystem commands without explicit instruction.
 - Preserve protocol, security, lifecycle, async and public-behavior coverage.
   Removing tests needs a recorded replacement contract; churn is not evidence
   that the old contract is obsolete.
-- Run applicable focused checks and the complete affected suite before handoff,
-  following [testing](docs/agent-testing.md). Report unavailable gates and
-  failures in unrelated in-flight files; do not fix another Agent's work.
+- Own and clean scratch per [testing](docs/agent-testing.md#scratch-ownership).
+  Run focused checks and the full affected suite before handoff. Report
+  unavailable gates and failures in unrelated in-flight files. Do not fix
+  another Agent's work.
 - A feature behind optional config needs an unset-case test and verification of
   the maintainer's effective configuration. Offer early trials of new interactions.
   State live acceptance before fixing.

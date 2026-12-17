@@ -4,6 +4,43 @@ Required by [AGENTS.md](../AGENTS.md) for executable changes, testing, QA,
 acceptance, gates and CI monitoring. Read once before applicable work.
 Language policies remain in force.
 
+## Scratch ownership
+
+The creating Session owns cleanup through failure, cancellation and handoff
+(louiselm-agent-scratch-cache-growth-3q2fo). Prefer the existing gate's own
+temporary directory. For ad hoc disk-backed builds and tests use
+`scripts/with-scratch ISSUE SESSION COMMAND ...` with the claimed issue and
+your verified Beads actor. Estimate peak output before starting. Wait if
+that growth would eat into the 20 GiB floor or reserved VM space below.
+Run related steps together so they share one target. This example starts at
+the repository root with `id` and `actor` already set.
+
+```sh
+df -h "$HOME/.cache"
+./scripts/with-scratch "$id" "$actor" bash -eu -c '
+  cd capture-service
+  cargo check --locked
+  cargo test --locked
+'
+```
+
+The command gets a private `LOUISELM_SCRATCH`, `TMPDIR`, `XDG_CACHE_HOME`
+and Cargo target and build directories with incremental compilation disabled.
+Use foreground commands that wait for their children. Keep worktrees, mounts,
+VMs and evidence outside. Save only necessary, bounded logs or reports to a
+private evidence path before exit and cite that path in Beads.
+
+The wrapper removes only its fresh root when the command ends. At most four
+roots can occupy `~/.cache/louiselm-scratch` together, including leftovers
+after a hard kill. Disk usage within a command has no quota. At capacity wait
+or inspect `owner.json` for your own interrupted work. Never evict by age,
+name, issue status or size. Record uncertain ownership, ongoing use or failed
+cleanup on the issue with the exact path, size, owner and next step. Leave
+legacy roots and foreign evidence untouched pending maintainer review.
+Run `python3 scripts/test-with-scratch.py` for the offline lifecycle gate.
+
+## Launcher VM scratch
+
 Credential-free launcher VM gates may run in parallel: inspect
 `systemctl --user list-units 'louiselm-launcher-vm*'`, choose a private disk-backed
 `XDG_CACHE_HOME` for your Session and use `scripts/launcher-vm --slot` for every
@@ -22,11 +59,19 @@ unknown Sessions. Never stop or connect to a VM you did not start during tests.
 The default `louiselm-launcher-vm.service`/22554 path remains singular. Retained
 failed guests (including dackn.8) and the persistent first-Run VM are excluded
 from slot enrollment and cleanup; keep their existing one-at-a-time rules.
+
+The disposable signed gate removes its signing copy, keys and trust store
+on exit. Review the remaining slot logs and `review.json` before handoff.
+Changes to that gate run `bash -n scripts/test-launcher-guest-vm` and
+`python3 scripts/test-launcher-guest.py`.
+
 Wrapper changes run `bash -n scripts/launcher-vm` and the complete
 `scripts/test-launcher-vm.sh` suite (including the offline Python slot contracts),
 then verify concurrent boots, independent SSH identities and cleanup using only
 owned slots and an existing prepared base. No signing, provisioning installs,
 recovery or Provider requests are needed for this wrapper acceptance.
+
+## Site verification
 
 Public site Markdown link changes require both `npm run site:test` and the full
 `npm run site:build`. MyST exports relatively linked Markdown even outside the

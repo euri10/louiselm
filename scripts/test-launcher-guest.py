@@ -53,7 +53,8 @@ echo "$*" >>calls
 [[ $1 != --slot ]] || shift
 case $1 in
  plan) printf '{"base_image":"%s/prepared-1234567890abcdef.qcow2","network":"restricted"}' "$PWD";;
- prepare) mkdir "$XDG_CACHE_HOME/louiselm-launcher-vm";;
+ prepare) mkdir "$XDG_CACHE_HOME/louiselm-launcher-vm"
+          touch "$XDG_CACHE_HOME/louiselm-launcher-vm/.slot.json";;
  start) touch "$XDG_CACHE_HOME/louiselm-launcher-vm/run.qcow2"
         if [[ -e replace ]]; then mv replace inputs/primary.pub; fi;;
  exec) if [[ $2 == tar ]]; then cat >transfer.tar
@@ -79,6 +80,50 @@ esac
         (self.dest / "evidence").write_text("keep")
         self.assertEqual(self.build("--slot", error="new destination"), [])
         self.assertEqual((self.dest / "evidence").read_text(), "keep")
+
+    def test_disposable_gate_cleans_signing_inputs_but_keeps_slot_evidence(self):
+        gate = self.root / "test-launcher-guest-vm"
+        shutil.copy(SCRIPTS / gate.name, gate)
+        tool = self.bundle / "bin/louiselm-skills"
+        tool.write_text('#!/bin/bash\nif [[ $1 == release ]]; then touch "$8/manifest.sig"; fi\n')
+        tool.chmod(0o700)
+        (self.bundle / "manifest.sig").unlink()
+        for outcome in ("pass", "fail"):
+            work = self.root / ("work-" + outcome)
+            if outcome == "fail":
+                (self.root / "fail").touch()
+            result = subprocess.run([gate, self.bundle, work], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, int(outcome == "fail"), result.stderr)
+            self.assertEqual((self.root / "calls").read_text().splitlines()[-1], "--slot cleanup")
+            self.assertTrue((work / "cache/review.json").is_file())
+            self.assertEqual(list(work.iterdir()), [work / "cache"])
+            self.assertFalse((self.bundle / "manifest.sig").exists())
+
+    def test_signing_refusal_leaves_no_copy_or_slot(self):
+        gate = self.root / "test-launcher-guest-vm"
+        shutil.copy(SCRIPTS / gate.name, gate)
+        result = subprocess.run([gate, self.bundle, self.dest], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertFalse(self.dest.exists())
+
+    def test_signing_cleanup_refuses_replaced_directory(self):
+        gate = self.root / "test-launcher-guest-vm"
+        shutil.copy(SCRIPTS / gate.name, gate)
+        tool = self.bundle / "bin/louiselm-skills"
+        tool.write_text("""#!/bin/bash
+set -eu
+signing=$(dirname "$4")
+mv "$signing" "$signing.old"
+mkdir "$signing"
+touch "$signing/other"
+exit 7
+""")
+        tool.chmod(0o700)
+        (self.bundle / "manifest.sig").unlink()
+        result = subprocess.run([gate, self.bundle, self.dest], capture_output=True, text=True, timeout=10)
+        self.assertIn("signing directory changed", result.stderr)
+        self.assertEqual(len(list(self.dest.glob("*/other"))), 1)
 
     def test_wrong_release_and_bootstrap_fail_before_boot(self):
         self.review["release_id"] = "sha256:" + "0" * 64

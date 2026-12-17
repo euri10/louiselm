@@ -14,7 +14,27 @@ scripts=$(cd -- "$(dirname -- "$0")" && pwd)
 vm=$scripts/launcher-vm
 work=$(realpath -m -- "$2")
 mkdir -- "$work"
-inputs=$work/inputs
+signing=$(mktemp -d "$work/signing.XXXXXXXX")
+signing_id=$(stat -c '%d:%i' -- "$signing")
+slot=false
+cleanup() {
+  local result=$?
+  if [[ $(stat -c '%d:%i' -- "$signing") == "$signing_id" ]]; then
+    rm -r -- "$signing" || result=$?
+    if [[ ! -e $work/cache ]]; then
+      rmdir -- "$work" || result=$?
+    fi
+  else
+    echo "signing directory changed, inspect $work" >&2
+    result=1
+  fi
+  if $slot && [[ -f $XDG_CACHE_HOME/louiselm-launcher-vm/.slot.json ]]; then
+    "$vm" --slot cleanup || result=$?
+  fi
+  exit "$result"
+}
+trap cleanup EXIT
+inputs=$signing/inputs
 mkdir "$inputs"
 bundle=$inputs/bundle
 cp -R -- "$1" "$bundle"
@@ -22,12 +42,12 @@ cp -R -- "$1" "$bundle"
 tool=$bundle/bin/louiselm-skills
 release=$(jq -er .release_id "$bundle/manifest.json")
 for key in primary release; do
-  ssh-keygen -q -t ed25519 -N '' -C fixture -f "$work/$key"
-  cp "$work/$key.pub" "$inputs/"
+  ssh-keygen -q -t ed25519 -N '' -C fixture -f "$signing/$key"
+  cp "$signing/$key.pub" "$inputs/"
 done
-"$tool" trust bootstrap --store "$work/store" --primary "$inputs/primary.pub" \
+"$tool" trust bootstrap --store "$signing/store" --primary "$inputs/primary.pub" \
   --release "$inputs/release.pub" --trust-domain louiselm/skills
-"$tool" release sign --store "$work/store" --key "$work/release" --bundle "$bundle"
+"$tool" release sign --store "$signing/store" --key "$signing/release" --bundle "$bundle"
 digest() { sha256sum "$1" | cut -d ' ' -f1; }
 if $ci; then
   # The hosted runner has no ACP editor or slot pool. Use its newly prepared
@@ -51,11 +71,6 @@ jq -n --arg id "$release" --arg base "$(digest "$base")" --arg firmware "$(diges
   '{release_id:$id,conformance:"enforced",base:$base,firmware:$firmware,skills:$skills,primary:$primary,release:$release}' \
   >"$inputs/review.json"
 export XDG_CACHE_HOME=$work/cache
+slot=true
 echo "Disposable slot cache: $XDG_CACHE_HOME"
-cleanup() {
-  if [[ -f $XDG_CACHE_HOME/louiselm-launcher-vm/.slot.json ]]; then
-    "$vm" --slot cleanup
-  fi
-}
-trap cleanup EXIT
 "$scripts/build-launcher-guest" --slot "$release" "$inputs" "$XDG_CACHE_HOME"

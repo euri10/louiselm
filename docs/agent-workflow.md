@@ -138,6 +138,11 @@ maintainer rather than falling back to one.
   Context anchored to one issue belongs in `br comments`; a standing convention
   belongs in AGENTS.md or its applicable required reference. Anything an agent knows that another adapter cannot
   read is a defect in the record.
+- Before release or close, account for your scratch per
+  [testing](agent-testing.md#scratch-ownership). Remove your disposable build
+  outputs after writers exit. Keep cited evidence separate. For anything
+  retained, record the exact path, owner, size, reason and cleanup decision
+  still needed. Never prune another Session's cache or a VM backing chain.
 - Before running `br close` on a `bug`, `task`, or `feature`, route what the
   work taught: issue-local evidence and false starts to a `br comment`, a rule
   that should bind future work to AGENTS.md or its applicable required reference, an unresolved question to a
