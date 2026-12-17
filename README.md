@@ -84,7 +84,7 @@ For an explicit **prospective artifact snapshot**, use
 `:LouiselmPreflight request.json manifest.json` with `skills.management.enabled = true`
 and `louiselm-skills` on PATH.
 It reads asynchronously and opens health; it does not authorize or start an Agent.
-See [artifact preflight](https://gitlab.bartab.fr/oss-public/louiselm/-/blob/main/skills-core/README.md#prospective-artifact-preflight)
+See [artifact preflight](https://github.com/euri10/louiselm/blob/main/skills-core/README.md#prospective-artifact-preflight)
 for the input contract, prior comparison and evidence limits.
 
 Optional integrations default to disabled. Run `:checkhealth louiselm` to discover
@@ -226,7 +226,7 @@ Session creation/loading options when an operation needs no supplied servers.
   and ACP Session ID diagnoses any live Session, including one whose own chat
   is the thing that broke. `:LouiselmForensicsView` reads a record back as
   plain text, showing which evidence is still readable and which is gone.
-  [Evidence export](https://gitlab.bartab.fr/oss-public/louiselm/-/blob/main/docs/evidence-export.md) creates a bounded,
+  [Evidence export](https://github.com/euri10/louiselm/blob/main/docs/evidence-export.md) creates a bounded,
   redacted artifact from selected observations or JSONL ranges for sharing.
   Include one exact JSONL pointer with
   `:LouiselmForensics AGENT ACP_SESSION_ID acp_log:/absolute/session.jsonl`
@@ -446,9 +446,9 @@ graph without operator decisions.
 - [API appendix](doc/api.md): headless Session API and public Lua types.
 - [Example workflow](docs/example-workflow.md): the maintainer's configuration,
   not a product contract.
-- [Private previews](https://gitlab.bartab.fr/oss-public/louiselm/-/blob/main/docs/private-preview.md): an optional SSH recipe for reviewing
+- [Private previews](https://github.com/euri10/louiselm/blob/main/docs/private-preview.md): an optional SSH recipe for reviewing
   two unmanaged-Session dev servers, with exposure and cleanup requirements.
-- [ACP log backups](https://gitlab.bartab.fr/oss-public/louiselm/-/blob/main/docs/acp-log-backups.md): opt-in encrypted snapshots, cloud
+- [ACP log backups](https://github.com/euri10/louiselm/blob/main/docs/acp-log-backups.md): opt-in encrypted snapshots, cloud
   copy, staged restore and reviewed retention. The maintainer accepted scheduled
   local/cloud recovery on 2026-09-10; new installations remain opt-in, and retention
   remains manually reviewed.

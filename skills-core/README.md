@@ -108,15 +108,31 @@ preflight --request FILE [--manifest FILE]
           [--store DIR] [--registry DIR] [--robot-json]
 preflight --direct [--robot-json]
 
+release build --output DIR [--source DIR] [--robot-json]
+release sign --bundle DIR --key PRIVATE_KEY [--store DIR]
+release verify --bundle DIR [--store DIR] [--robot-json]
+release install --bundle DIR [--store DIR] [--prefix DIR] [--robot-json]
+release status [--prefix DIR] [--robot-json]
+release identity [--robot-json]
+
+launcher install --operator USER --broker-uid UID --broker-gid GID
+                 --uid-start UID --gid-start GID --slots COUNT [--robot-json]
+launcher rotate-key --rotation-id ID --expected-key-id KEY_ID [--robot-json]
+launcher revoke-key --expected-key-id KEY_ID [--robot-json]
+launcher cleanup-key --expected-key-id KEY_ID [--robot-json]
+launcher status [--robot-json]
+launcher qa-policy --reviewed-policy SHA256 --to enforced|pre_cutover
+                   --exclusive-no-contained-sessions [--robot-json]
+launcher qa-fault plan --baseline SHA256 --retired SHA256 --run ID --session ID
+                       --exclusive-qa-window [--robot-json]
+launcher qa-fault apply --baseline SHA256 --retired SHA256 --run ID --session ID
+                        --reviewed SHA256 --exclusive-qa-window [--robot-json]
+launcher qa-fault restore --reviewed SHA256 --exclusive-qa-window [--robot-json]
+
 workspace prepare --repository DIR --output NEW_DIR [--include FILE ...] [--robot-json]
 workspace qa-runtime prepare --bundle DIR --output NEW_DIR [--robot-json]
 workspace qa-runtime inspect-installation [--robot-json]
 workspace qa-runtime measure-cache --cache DIR [--robot-json]
-launcher qa-policy --reviewed-policy SHA256 --to enforced|pre_cutover
-                   --exclusive-no-contained-sessions [--robot-json]
-launcher qa-fault plan|apply --baseline SHA256 --retired SHA256 --run ID --session ID
-                             [--reviewed SHA256] --exclusive-qa-window [--robot-json]
-launcher qa-fault restore --reviewed SHA256 --exclusive-qa-window [--robot-json]
 workspace materialize --snapshot DIR --digest SHA256 --output NEW_DIR [--robot-json]
 workspace export --snapshot DIR --digest SHA256 --workspace DIR --output NEW_DIR [--robot-json]
 workspace apply --snapshot DIR --digest SHA256 --bundle DIR --bundle-digest SHA256 --output NEW_DIR [--robot-json]
@@ -625,9 +641,8 @@ Generation-admissibility exit status or disable native memory.
 `skills=off`, without requiring a Generation or trust enrollment. Its
 `skills_root` exists and contains nothing. A failure produces no usable view.
 Both commands perform blocking local I/O and return `managed_supply` errors.
-Materialization is the artifact step of Admission; it does not mount a view or
-enable Verified launch. Native-source masking and the read-only mount remain
-under `louiselm-d6fv.3.3` and `louiselm-d6fv.9`.
+Materialization creates the Instruction view. It does not mount the view or
+enable Verified launch.
 
 Check physical presence and PIN/user verification yourself. The verifier
 requires the signature assertion flags; key-generation options alone do not
@@ -1115,8 +1130,8 @@ it never creates authority from a received status.
 Refresh whenever inputs change. This command does not offer an approve/launch
 action. The future launcher consumer (`louiselm-d6fv.9`) must recheck artifacts
 and bind the exact displayed `request_digest`, or require a refreshed preview;
-it must never preview A and launch B. Authorization and canonical live Session
-status remain broker-owned (`louiselm-qbr.5.1.2`). This component does not enable
+it must never preview A and launch B. The Control broker handles authorization
+and reports live Session status. This component does not enable
 a user-visible Verified launch.
 
 ## Broker Session ownership
@@ -1252,8 +1267,8 @@ behind the kernel Sender guard. The production launch path requires current
 non-waivable conformance, an approved Provider permission, measured runtime
 enrollment and exact listener acknowledgement before allowing the runtime to
 proceed. Direct `PreparedSession::start` remains fail-closed for Brokered; only
-the guarded supervisor path can release it. The separate Verified-launch gate
-remains `louiselm-qbr.5.1.3.3`.
+the guarded supervisor path can release it. The supervisor refuses a Brokered
+launch if Provider authentication is missing or expired.
 
 The existing closed receipt/audit schemas exclude credential fields. The
 required installed-custody VM gate checks actual distinct-UID denial, both
@@ -1386,7 +1401,6 @@ commands and signed lifecycle outcomes on the retained connection.
 The [broker launch gate](../docs/broker-launch-acceptance.md) exercises this
 composition with measured fixtures in the disposable VM. It does not install a
 desktop service, enable vendor Agents, or establish fully Verified posture.
-Recovery remains `louiselm-qbr.5.1.2`; user-visible cutover remains `louiselm-d6fv.9`.
 
 ## Sandbox startup
 
@@ -1512,9 +1526,8 @@ by `cargo test --test launcher_install`. The standard release build includes
 the real `louiselm-launch` executable; installation refuses a release that does
 not contain those measured bytes.
 
-Once that component exists, install its signed release at the fixed prefix as
-described above. Run the following as the VM maintainer; choose unused ranges
-if the example ranges collide on the host:
+Install the signed release under `/usr/local/lib/louiselm`. As the VM
+maintainer, choose unused UID and GID ranges before running these commands.
 
 ```sh
 operator=louiselm-operator
@@ -1698,9 +1711,9 @@ receipt or identity release. This uses the existing receipt schema, with no raw
 I/O errors or controller payloads in the new cause.
 
 `cargo test --test launch_supervisor` covers the complete launch transaction
-against a deterministic fake Control broker. A live ceremony additionally
-requires the real broker from louiselm-qbr.5.1.1 at the installed rendezvous.
-Once it is installed, submit one canonical request line as the operator, then
+against a deterministic fake Control broker. A live test requires the
+[installed Control broker](../docs/broker-lifecycle.md#system-service-installation).
+As the operator, submit one canonical request line, then
 continue ACP on the same stdin. This is the Session-launch invocation; the
 separate fixed `certify` maintenance invocation is documented in
 [host certification](../docs/launcher-conformance.md#installed-certification-debian-13-x86_64).
@@ -1805,8 +1818,3 @@ The release-bound default endorser is `LouiseLM publisher`, trusted only for the
 required. Signing defaults to 90 days; the accepted lifetime cap is 180 days.
 The exact public key and policy are in `src/endorsers_default.json`, embedded in
 the build and included as `policy/endorsers.json` in the release bundle.
-
-`louiselm-launch` is built into the signed bundle. The control-service binary
-is still owned by louiselm-qbr.5.1; the bundle format already has a slot for it,
-and a release that declares a component it cannot produce is refused rather
-than shipped short.

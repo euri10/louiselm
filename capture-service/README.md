@@ -630,7 +630,8 @@ in the service's `capture.env` to an external Google **service-account JSON key
 file**, then restart the service. On Unix, the key file must be owner-only
 (`0600`); its parent directory should also be private. The sender uses that
 file's `project_id` and requires `cloudmessaging.messages.create` on the target
-project. Key provisioning and Android receiving code are separate work.
+project. See [Android notification setup](../android/README.md#attention-notifications)
+to configure the receiving app.
 
 The adapter supports Google's standard `googleapis.com` service-account
 format, with the fixed OAuth endpoint `https://oauth2.googleapis.com/token`.
@@ -701,17 +702,18 @@ automatic attempts. Correct the key or permissions, restart `serve`, then run
 The sender persists a retry deadline **before** each request and the confirmed
 generation after acceptance. A crash or connection failure between Google's
 acceptance and the local confirmation can leave the result uncertain, so this
-is not an exactly-once delivery guarantee. Such retries use the collapse key;
-Android must additionally deduplicate generations. Each HTTP request has a
-10-second total timeout and does not follow redirects. The worker owns pending
-requests and joins its bounded pass when the serving endpoints stop.
+is not an exactly-once delivery guarantee. Retries use the collapse key.
+Android ignores generations it has already shown or marked as seen. Each HTTP
+request has a 10-second total timeout and does not follow redirects. The worker
+owns pending requests and joins its bounded pass when the serving endpoints stop.
 
 The implementation follows Google's [HTTP v1 authentication flow](https://firebase.google.com/docs/cloud-messaging/send/v1-api),
 [service-account assertions](https://developers.google.com/identity/protocols/oauth2/service-account),
 and [FCM retry/error contract](https://firebase.google.com/docs/cloud-messaging/error-codes).
 Automated checks use disposable signing keys and a fake HTTP transport; they do
-not contact Google. Physical Android wake-up and Tailscale acceptance belong to
-`louiselm-qbr.9.9` after the Android receiver in `louiselm-qbr.9.7` is implemented.
+not contact Google. Physical tests confirmed background delivery on one Android
+phone (`louiselm-qbr.9.9`) and recovery after a Tailscale outage during the FID
+upgrade tests (`louiselm-qbr.9.24`).
 
 ## Operator lifecycle
 

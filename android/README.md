@@ -444,8 +444,8 @@ which waits for current authority and connectivity. An in-flight result can stil
 arrive in history without recreating the discarded draft.
 Review the original in bounded pages. If the entire transcript and its selected
 context cannot fit the available draft storage, Insert and Replace leave the
-draft unchanged and explain the limit. Explicit reviewed Send remains separate
-work in `louiselm-qbr.12.13.2`.
+draft unchanged and explain the limit. To send the transcript, review the
+draft in the selected Session and tap **Send**.
 
 ### Runs and prepared selections
 
@@ -633,9 +633,9 @@ the APK update, Android rotates the old installation and registers the new FID.
 No re-pairing or capture deletion is needed; push pauses until this registration succeeds.
 
 FCM is best-effort: OS battery policy, connectivity, and force-stop can delay or
-prevent delivery. Reopen after force-stop. Neither local gates nor an FCM
-submission acknowledgement prove phone delivery; physical acceptance is tracked
-in `louiselm-qbr.9.9`.
+prevent delivery. Reopen after force-stop. An FCM acknowledgement confirms
+submission only. Tests on one Android phone confirmed background delivery
+(`louiselm-qbr.9.9`) and delivery after the FID upgrade (`louiselm-qbr.9.24`).
 
 ## Physical acceptance checklist
 
@@ -654,8 +654,7 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   Select a Session and check the composer, saved draft and voice controls without
   a separate local prompt. Save a draft and copy, reopen in airplane mode and
   check that both are readable without another prompt and Send cannot dispatch.
-  Record the exact APK/build and observations; the full phone-lock acceptance
-  remains the separate physical Pixel round.
+  Record the exact APK/build and observations.
 - Previous instruction and Send recovery (`louiselm-bqree.2/.3/.6`): in the isolated QA app,
   send reviewed text, then repeat with **Send** → **Stop current work and do
   this next** and a held replacement.
