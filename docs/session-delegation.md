@@ -98,7 +98,9 @@ after resolving your own exposed ACP ID, supply the raw ID in the object.
 ```
 
 A `pending` receipt leaves the current window and drafts alone. Tell the
-operator which operation is waiting. The operator opens
+operator which operation is waiting and start watching it in the same turn.
+For this example run `scripts/session-control watch review-docs-1` immediately.
+The operator opens
 `:LouiselmReviewAssignments` for the oldest request or supplies an operation
 ID. Check the exact inputs. Press **A** to approve once, **R** to reject or
 **q** to leave pending. A chat reply cannot approve. The launch deadline
@@ -300,8 +302,19 @@ Watch samples roughly every 250 ms until the original operation settles
 or the watch deadline expires. It prints the initial snapshot, changes
 to the receipt or live state, and at most one activity-only update per
 five seconds. The terminal snapshot includes the latest activity.
-A deadline reports `unknown` and leaves the child alone. Reinspect within
-a finite budget. Silence proves neither a stall nor completion.
+While review is pending, the receipt includes `review.operator_command` for
+the operator and `review.coordinator_watch` for the coordinator. Pass the
+latter as separate arguments to `scripts/session-control`, for example
+`["watch", "next"]`. Watch only reads the receipt. It continues through
+approval and the resulting turn, or returns the rejection or withdrawal.
+Check the final phase and delivery even on exit code zero. A cancelled
+operation can also exit zero.
+
+A watch deadline reports `unknown` and leaves the review and child alone.
+Inspect the same ID. Within a finite monitoring budget, repeat only the
+watch if the review or turn is still active. If the budget expires, report
+the ID and last known state. A watch cannot restart an ended coordinator
+turn. Silence proves neither a stall nor completion.
 
 For a failed or timed-out operation, `status` reports the child's actual state
 after attempted cleanup. A cleanup error is reported alongside the failure;
@@ -473,6 +486,14 @@ IDs. The coordinator runs the shell commands through its tools from that
 checkout. Other Agents can use their own raw ACP ID. Never copy an ID from
 focus or another Session. Keep the same editor, coordinator and IDs throughout.
 
+**Stay in the same coordinator turn for both reviews.** Tell the operator
+which command to use in a progress update. Run each submission and its
+watch together as shown below. Let the tool wait for the watch to finish.
+Do not end the turn at `pending` or ask for an “Approved” message. Allow
+up to 60 seconds per watch and budget separately for tool startup and
+submission. If a watch expires, follow the inspection steps above.
+Stop on rejection, withdrawal, cancellation, failure or uncertain delivery.
+
 **1. Create the relationship.** Resolve the coordinator as shown above and
 check `scripts/session-control discover` for the worker and both review commands.
 Use an Agent with automatic Model selection off. Leave its access and permission
@@ -484,13 +505,14 @@ jq -n --arg caller "${CODEX_SESSION_ID:?}" --arg cwd "$PWD" '{
   coordination:{acp_session_id:$caller, issue:"demo-1",
     scope:"Reply with the requested word only. No tools or edits."},
   prompt:"Reply only READY. No tools or edits."
-}' | scripts/session-control start -
+}' | scripts/session-control start - &&
+  scripts/session-control watch worker
 ```
 
-Wait for `pending`. In the owning editor run `:LouiselmReviewAssignments worker`,
-check the assignment and press **A**. This approves only the initial prompt.
-Use `scripts/session-control watch worker` until the original turn completes.
-Check `inspect worker` for `delivery=sent`, an idle child, the correct coordinator
+While the coordinator waits, the operator runs `:LouiselmReviewAssignments worker`
+in the owning editor, checks the assignment and presses **A** to approve only
+the initial prompt. Once the watch reports `phase=completed`, the coordinator
+checks `inspect worker` for `delivery=sent`, an idle child, the correct coordinator
 and no `live.coordination.blocker`. Leave the worker’s composer empty. A draft
 or Staged context temporarily blocks proposals. Active turns, queues and
 pending decisions must settle first. Never clear another person’s input.
@@ -501,17 +523,20 @@ request and the launch ID for reconciliation.
 
 ```sh
 revision=$(scripts/session-control inspect worker |
-  jq -er 'select(.live.state == "idle") | .live.coordination |
+  jq -er 'select(.phase == "completed" and .delivery == "sent" and .live.state == "idle") |
+          .live.coordination |
           select(.blocker == null) | .revision') &&
 jq -n --arg caller "${CODEX_SESSION_ID:?}" --arg rev "$revision" '{
   id:"next", target:"worker", acp_session_id:$caller, if_revision:$rev,
   prompt:"Reply only CHECKED. No tools or edits.",
   context:[{name:"trial", text:"The requested word is CHECKED."}]
-}' | scripts/session-control followup -
+}' | scripts/session-control followup - &&
+  scripts/session-control watch next
 ```
 
-Expect `delivery=pending` for `next`. Run `scripts/session-control inspect worker`
-and check `live.coordination.proposal=next`. Its initial delivery stays `sent`.
+Watch the proposal ID `next`. Watching `worker` would immediately return
+the completed initial turn. While `next` is pending, `inspect worker` shows
+`live.coordination.proposal=next`. Its initial delivery stays `sent`.
 A matching retry returns the original receipt. To replace the proposal,
 run `scripts/session-control withdraw next "$CODEX_SESSION_ID"` while pending,
 then inspect again and propose under a fresh key. Only the appointed live
@@ -527,7 +552,7 @@ approve. **q** leaves the proposal pending, **R** rejects only this instruction
 and **A** sends it once immediately if all checks still pass. Approval changes
 no Model, permission, YOLO setting, issue status or claim.
 
-Run `scripts/session-control watch next` or `scripts/session-control inspect next`.
+The running watch returns the outcome for `next` without a chat reply.
 The original receipt stays under `worker`. Check the distinct turn and one
 visible instruction on the intended worker. A local write reports
 `admission=dispatched` with `delivery=unconfirmed` until the reply. A peer

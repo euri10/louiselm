@@ -68,6 +68,7 @@ local Mcp = require("louiselm.mcp")
 ---@field id string Operation key, not a Session identity.
 ---@field revision integer Monotonic change counter for this operation's compact state.
 ---@field phase louiselm.SessionControlPhase
+---@field review? {operator_command: string, coordinator_watch: string[]} Pending only. Tell the operator the editor command and receipt ID. Pass the watch arguments to session-control in this same turn. Only the operator can approve.
 ---@field session_id? string Local child identity.
 ---@field acp_session_id? string Persistent Agent-side child identity.
 ---@field turn_id? string Stable admission/turn identity; not proof of dispatch.

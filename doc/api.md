@@ -131,6 +131,7 @@ louiselm.SessionControlPhase:
 - `queue: { revision: integer, paused: boolean, uncertain: boolean, recovery_review: boolean?, active: boolean, active_status: string?, waiting: integer, replacement: boolean?, reason: string? }?` -- Payload-free queue state at successful resume.
 - `result: { text: string, truncated: boolean }?` -- Explicitly requested assistant-text tail, at most 8192 bytes.
 - `resume_permission_modes: louiselm.session.ResumePermissionMode[]?` -- Explicit Agent-advertised choices after a refused load.
+- `review: { operator_command: string, coordinator_watch: string[] }?` -- Pending only. Tell the operator the editor command and receipt ID. Pass the watch arguments to session-control in this same turn. Only the operator can approve.
 - `revision: integer` -- Monotonic change counter for this operation's compact state.
 - `session_id: string?` -- Local child identity.
 - `status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Child status observed by this operation through terminal cleanup.

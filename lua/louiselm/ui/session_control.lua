@@ -317,6 +317,9 @@ local function values(options)
   return result
 end
 
+local ASSIGNMENT_REVIEW = ":LouiselmReviewAssignments"
+local FOLLOWUP_REVIEW = ":LouiselmReviewFollowup"
+
 ---Read existing advertisements only; never construct a Session, change options or open UI.
 ---@param api? louiselm.session.Api Existing configured owner, if already initialized.
 ---@param definitions table Configured Agent definitions; only their names are returned.
@@ -333,8 +336,8 @@ function M.discover(api, definitions, request)
     availability = "unavailable",
     truncated = false,
     protection_blocker = M.PROTECTION_BLOCKER,
-    assignment_review = ":LouiselmReviewAssignments",
-    followup_review = ":LouiselmReviewFollowup",
+    assignment_review = ASSIGNMENT_REVIEW,
+    followup_review = FOLLOWUP_REVIEW,
     coordination_control = ":LouiselmCoordinate",
   }
   for name in pairs(definitions) do
@@ -1085,6 +1088,19 @@ function Control:coordinate(target, action, coordinator, issue, scope)
   return true
 end
 
+---@param op louiselm.ui.SessionControlOperation
+---@return louiselm.SessionControlSnapshot
+local function receipt(op)
+  local snapshot = nvim.deepcopy(op.snapshot)
+  if snapshot.phase == "pending" then
+    snapshot.review = {
+      operator_command = op.launch and FOLLOWUP_REVIEW or ASSIGNMENT_REVIEW,
+      coordinator_watch = { "watch", snapshot.id },
+    }
+  end
+  return snapshot
+end
+
 local function followup(self, request, op)
   local proof, err = Coordination.declared(self, request.acp_session_id)
   if not proof then
@@ -1111,7 +1127,7 @@ local function followup(self, request, op)
     elseif not nvim.deep_equal(request, op.request) then
       return nil, "operation id already has a different request"
     end
-    return nvim.deepcopy(op.snapshot)
+    return receipt(op)
   end
   if self.disposed then
     return nil, "Session controls are disposed"
@@ -1171,7 +1187,7 @@ local function followup(self, request, op)
   self.operations[request.id] = op
   self.count = self.count + 1
   launch.outstanding = request.id
-  return nvim.deepcopy(op.snapshot)
+  return receipt(op)
 end
 
 ---@class louiselm.ui.FollowupReview
@@ -1330,7 +1346,7 @@ function Control:assign(rows)
   end
   local receipts = {}
   for index, op in ipairs(group) do
-    receipts[index] = nvim.deepcopy(op.snapshot)
+    receipts[index] = receipt(op)
   end
   return receipts
 end
@@ -1494,7 +1510,7 @@ function Control:request(request)
       finish(op, "cancelled", nil, (not session or before_dispatch(op)) and "discard" or nil)
     end
   end
-  local snapshot = nvim.deepcopy(op.snapshot)
+  local snapshot = receipt(op)
   if request.action == "inspect" then
     local live, child = live_child(self, op)
     if live and child and op.request.action == "start" then

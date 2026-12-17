@@ -352,6 +352,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "For either review, the coordinator can run session-control watch {id} in the same turn as submission. Watch the pending receipt ID, using the proposal ID for a follow-up. No Chat relay is needed. A watch timeout leaves the review and worker unchanged. Inspect the same ID before continuing.",
+        context
+      )
+      append_prose(
+        lines,
         "Use :LouiselmCoordinate {launch} with appoint {ACP-ID} {issue} {scope}, transfer {ACP-ID}, rescope {issue} {scope}, revoke or handback. Use the original worker launch ID and the coordinator’s raw ACP ID. A human instruction requires explicit handback. Revocation does not cancel a sent turn.",
         context
       )

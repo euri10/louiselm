@@ -542,6 +542,49 @@ local function decide(child, key)
   child.lua('vim.api.nvim_feedkeys(..., "mx", false)', { key })
 end
 
+-- Wait for a complete first row before releasing the event under test.
+local function start_watch(directory, arguments, timeout)
+  local lines = ""
+  local args = { root .. "/scripts/session-control" }
+  nvim.list_extend(args, arguments)
+  nvim.list_extend(args, { "--timeout-ms", tostring(timeout) })
+  local watcher = nvim.system(args, {
+    cwd = directory,
+    env = { NVIM = directory .. "/editor.sock" },
+    stdout = function(err, bytes)
+      assert(not err, err)
+      lines = lines .. (bytes or "")
+    end,
+  })
+  assert(nvim.wait(timeout, function()
+    return lines:find("\n") ~= nil
+  end))
+  return nvim.json.decode(lines:match("^[^\n]+")),
+    function()
+      local result = watcher:wait(timeout + 2500)
+      result.stdout = lines
+      return result
+    end
+end
+
+-- louiselm-i4zi4. Watch before the operator decides, without a Chat relay.
+local function watch_review(directory, receipt, command)
+  local eq = MiniTest.expect.equality
+  eq(receipt.delivery, "pending")
+  eq(receipt.review, { operator_command = command, coordinator_watch = { "watch", receipt.id } })
+  local pending, finish = start_watch(directory, receipt.review.coordinator_watch, 5000)
+  eq({ pending.id, pending.phase, pending.review }, { receipt.id, "pending", receipt.review })
+  return function()
+    local result = finish()
+    eq(result.code, 0)
+    local rows = records(result)
+    local last = rows[#rows]
+    eq(last.id, receipt.id)
+    eq(last.review, nil)
+    return last
+  end
+end
+
 T["configured follow-up requires the appointed Session and one quiet operator decision"] = function()
   local child, directory, inspect = progress_server()
   local eq = MiniTest.expect.equality
@@ -550,19 +593,19 @@ T["configured follow-up requires the appointed Session and one quiet operator de
     local result = records(run(directory, args, body and nvim.json.encode(body)))
     return result[#result]
   end
-  eq(
-    call({ "start", "-" }, {
-      id = "worker",
-      cwd = directory,
-      agent = "mock",
-      prompt = "first",
-      coordination = { acp_session_id = parent, issue = "demo-1", scope = "Report checks" },
-    }).phase,
-    "pending"
-  )
+  local launch = call({ "start", "-" }, {
+    id = "worker",
+    cwd = directory,
+    agent = "mock",
+    prompt = "first",
+    coordination = { acp_session_id = parent, issue = "demo-1", scope = "Report checks" },
+  })
+  eq(launch.phase, "pending")
+  local launched = watch_review(directory, launch, ":LouiselmReviewAssignments")
   open_review(child)
   decide(child, "A")
-  local first = call({ "watch", "worker", "--timeout-ms", "5000" })
+  local first = launched()
+  eq(first.phase, "completed")
   eq(first.delivery, "sent")
   local worker = first.acp_session_id
   local request = {
@@ -599,12 +642,13 @@ T["configured follow-up requires the appointed Session and one quiet operator de
   eq(call({ "withdraw", "next", parent }).delivery, "withdrawn")
   eq(propose().delivery, "withdrawn")
   request.id = "decline"
-  eq(propose().delivery, "pending")
+  local declined = watch_review(directory, propose(), ":LouiselmReviewFollowup")
   child.cmd("LouiselmReviewFollowup decline")
   decide(child, "R")
+  eq(declined().delivery, "rejected")
   eq(propose().delivery, "rejected")
   request.id = "approve"
-  eq(propose().delivery, "pending")
+  local approved = watch_review(directory, propose(), ":LouiselmReviewFollowup")
   eq(propose().delivery, "pending")
   child.cmd("LouiselmReviewFollowup approve")
   local body = table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
@@ -625,7 +669,8 @@ T["configured follow-up requires the appointed Session and one quiet operator de
   eq(inspect("worker").live.coordination.proposal, "approve")
   child.cmd("LouiselmReviewFollowup approve")
   decide(child, "A")
-  local sent = call({ "watch", "approve", "--timeout-ms", "5000" })
+  local sent = approved()
+  eq(sent.phase, "completed")
   eq(sent.delivery, "sent")
   eq(sent.acp_session_id, worker)
   assert(sent.turn_id ~= first.turn_id)
@@ -778,6 +823,10 @@ T["a quiet configured review decides exactly one owned assignment"] = function()
     assert(body:find(part, 1, true), body)
   end
   decide(child, "q")
+  local expired = run(directory, { "watch", "one", "--timeout-ms", "1000" })
+  MiniTest.expect.equality(expired.code, 1)
+  local rows = records(expired)
+  MiniTest.expect.equality(rows[#rows].outcome, "unknown")
   MiniTest.expect.equality(inspect("one").phase, "pending")
   request.prompt = "changed"
   MiniTest.expect.equality(submit().error, "operation id already has a different request")
@@ -1064,23 +1113,10 @@ T["quiet sibling and busy worker survive watch expiry, later turns preserve the 
   child.api.nvim_set_current_buf(quiet.buffer)
   child.api.nvim_buf_set_lines(quiet.buffer, -2, -1, false, { "> PRIVATE sibling draft" })
   local windows = child.api.nvim_list_wins()
-  -- Release the burst only after the actual CLI has emitted its first row.
-  local lines = ""
-  local watcher = nvim.system({ root .. "/scripts/session-control", "watch", "busy", "--timeout-ms", "2500" }, {
-    cwd = directory,
-    env = { NVIM = directory .. "/editor.sock" },
-    stdout = function(err, bytes)
-      assert(not err, err)
-      lines = lines .. (bytes or "")
-    end,
-  })
-  assert(nvim.wait(2500, function()
-    return lines:find("\n") ~= nil
-  end))
+  local _, finish = start_watch(directory, { "watch", "busy" }, 2500)
   assert(nvim.fn.writefile({}, directory .. "/go") == 0)
-  local watch = watcher:wait(5000)
+  local watch = finish()
   MiniTest.expect.equality(watch.code, 1)
-  watch.stdout = lines
   local rows = records(watch)
   MiniTest.expect.equality(rows[#rows].outcome, "unknown")
   MiniTest.expect.equality(rows[1].activity.sequence, 0)
