@@ -2,26 +2,13 @@ local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local Journal = require("louiselm.phone_control.action_journal")
+local native_journal = require("tests.fixtures.phone_control_journal")
 
 local T = MiniTest.new_set()
 
 local function exercise_journal(initialized)
-  local binary = nvim.env.LOUISELM_TEST_CAPTURE
-  if binary == nil or binary == "" then
-    MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")
-  end
   local root = nvim.fn.getcwd()
-  local directory = nvim.fn.tempname()
-  local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
-  nvim.env.LOUISELM_CAPTURE_STATE_DIR = directory
-  local journal = Journal.new({ service = { nvim.fn.fnamemodify(binary, ":p") } })
-  MiniTest.finally(function()
-    journal:dispose()
-    nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
-    nvim.fn.delete(directory, "rf")
-  end)
-  local receiver, generation =
-    require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory, initialized)
+  local journal, receiver, generation, directory = native_journal(initialized)
   local identity = {
     operation_id = string.rep("01", 16),
     receiver_identity = receiver,

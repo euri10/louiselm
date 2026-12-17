@@ -1,7 +1,9 @@
+local MiniTest = require("mini.test")
+local Journal = require("louiselm.phone_control.action_journal")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 
-return function(binary, directory, initialized)
+local function prepare_owner(binary, directory, initialized)
   local env = {
     LOUISELM_CAPTURE_CONFIG_DIR = directory,
     LOUISELM_CAPTURE_DATA_DIR = directory,
@@ -57,4 +59,22 @@ return function(binary, directory, initialized)
   assert(nvim.uv.fs_stat(tls .. "/phone-action-owner.json.lock") == nil)
   assert(nvim.uv.fs_stat(directory .. "/louiselm/workflow/phone-action-owner") == nil)
   return string.rep("02", 32), string.rep("09", 16)
+end
+
+return function(initialized)
+  local binary = nvim.env.LOUISELM_TEST_CAPTURE
+  if binary == nil or binary == "" then
+    MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")
+  end
+  binary = nvim.fn.fnamemodify(binary, ":p")
+  local journal = Journal.new({ service = { binary } })
+  local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
+  MiniTest.finally(function()
+    nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
+    assert(journal:dispose())
+  end)
+  local directory = require("tests.fixtures.phone_socket_directory")()
+  nvim.env.LOUISELM_CAPTURE_STATE_DIR = directory
+  local receiver, generation = prepare_owner(binary, directory, initialized)
+  return journal, receiver, generation, directory
 end

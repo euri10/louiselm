@@ -35,8 +35,7 @@ local function opened(object)
 end
 
 local function fixture(receiver_pid, guard_pid)
-  local directory = nvim.fn.tempname()
-  assert(nvim.fn.mkdir(directory, "p") == 1)
+  local directory = require("tests.fixtures.phone_socket_directory")()
   local gate_listener, gate, gate_peer = pair(directory .. "/gate")
   local controller_listener, controller, controller_peer = pair(directory .. "/controller")
   local namespace = assert(nvim.uv.fs_readlink("/proc/self/ns/pid"))
@@ -53,7 +52,6 @@ local function fixture(receiver_pid, guard_pid)
         pipe:close()
       end
     end
-    nvim.fn.delete(directory, "rf")
   end)
   opened(guard_process)
   opened(receiver_process)

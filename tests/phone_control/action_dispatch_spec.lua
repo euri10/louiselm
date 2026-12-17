@@ -2,7 +2,7 @@ local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local Action = require("louiselm.phone_control.action")
-local Journal = require("louiselm.phone_control.action_journal")
+local native_journal = require("tests.fixtures.phone_control_journal")
 local Projection = require("louiselm.phone_control.projection")
 local Session = require("louiselm.session")
 local Chat = require("louiselm.ui.chat")
@@ -367,13 +367,7 @@ T["a lost owner report never confirms or repeats an admitted prompt"] = function
 end
 
 local function exercise_real_session(initialized)
-  local binary = nvim.env.LOUISELM_TEST_CAPTURE
-  if binary == nil or binary == "" then
-    MiniTest.skip("set LOUISELM_TEST_CAPTURE to the built capture executable")
-  end
-  local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
-  local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
-  nvim.env.LOUISELM_CAPTURE_STATE_DIR = directory
+  local root = nvim.fn.getcwd()
   local definition = {
     provider = "test-service",
     command = nvim.v.progpath,
@@ -387,9 +381,7 @@ local function exercise_real_session(initialized)
       "lua require('louiselm.dev.mock_agent').run()",
     },
   }
-  local api = assert(Session.new({ mock = definition }, nil, { usage_directory = directory .. "/usage" }))
-  local journal = Journal.new({ service = { nvim.fn.fnamemodify(binary, ":p") } })
-  local chat, action, unsubscribe
+  local api, chat, action, unsubscribe
   MiniTest.finally(function()
     if action then
       action:dispose()
@@ -400,7 +392,9 @@ local function exercise_real_session(initialized)
     if chat then
       chat:dispose()
     end
-    journal:dispose()
+    if not api then
+      return
+    end
     assert(api:dispose())
     local finished = false
     api:flush_recording(function()
@@ -409,11 +403,9 @@ local function exercise_real_session(initialized)
     assert(nvim.wait(6000, function()
       return finished
     end))
-    nvim.env.LOUISELM_CAPTURE_STATE_DIR = previous
-    nvim.fn.delete(directory, "rf")
   end)
-  local receiver, generation =
-    require("tests.fixtures.phone_control_journal")(nvim.fn.fnamemodify(binary, ":p"), directory, initialized)
+  local journal, receiver, generation, directory = native_journal(initialized)
+  api = assert(Session.new({ mock = definition }, nil, { usage_directory = directory .. "/usage" }))
   local session = assert(api:create_session("mock", { cwd = root }))
   assert(nvim.wait(6000, function()
     return session:inspect().status == "ready"
