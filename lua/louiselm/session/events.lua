@@ -41,7 +41,7 @@
 ---@field parent_turn_id string
 ---@field helper_turn_id? string
 ---@field attempts integer Jobs started, including interrupted jobs.
----@field status "running"|"completed"|"fallback"|"cancelled"
+---@field status "direct"|"running"|"completed"|"fallback"|"cancelled"
 ---@field reason? string
 ---@field usage? louiselm.session.TurnUsage
 ---@field duration_ms? integer

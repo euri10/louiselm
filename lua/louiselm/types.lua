@@ -59,7 +59,8 @@
 ---@field paths string[] 1 to 64 exact absolute source files. Exclude all instructions and their required references.
 ---@field policy_revision string Exact approved comparison policy revision.
 ---@field requests number Maximum jobs per main turn, including failures (1 to 64).
----@field workload string Exact approved reader workload ID.
+---@field skill? string Exact Skill name bound to this workload. Only a single selected Skill can match.
+---@field workload string Approved reader workload ID. Each submission must explicitly match this ID or its bound Skill.
 
 ---@class louiselm.ConfigAgentsValueReaderCandidate
 ---@field agent string Configured worker Agent.

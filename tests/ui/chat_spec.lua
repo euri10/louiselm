@@ -3489,6 +3489,13 @@ T["chat"]["only the submitted Skill supplies routing metadata, never a later sla
   assert(chat:pick_skill())
   assert(submit(chat, "/unrelated-command"))
   MiniTest.expect.equality(first.prompt_metadata, nil)
+  -- A slash command bypasses the staged selection without consuming it.
+  assert(submit(chat, "use the staged Skill"))
+  MiniTest.expect.equality(first.prompt_metadata.skill, "implementation")
+  assert(chat:pick_skill())
+  assert(chat:pick_skill())
+  assert(submit(chat, "implementation"))
+  MiniTest.expect.equality(first.prompt_metadata, nil)
 end
 
 T["chat"]["presents phase recommendations only after a tagged turn completes"] = function()

@@ -103,8 +103,9 @@ local `read_file` before Model consumption. The parent admission owns the
 extension request and checks the exact Session and turn IDs, selected path
 and question. The route and comparison scope come from the editor. A fresh
 comparison must match the effective main tuple and worker tuple and pass
-the automatic economics checks. Only the complete normalized read and
-bounded question go to the helper. The adapter receives numbered references
+the automatic economics checks. The helper receives the real path,
+complete normalized read and bounded question. LouiseLM attaches no chat
+history. The adapter receives numbered references
 and inserts its own resolved path. The question and response remain part of
 ordinary main tool history.
 
@@ -132,9 +133,17 @@ or lost access fails the read. The usual permission and output limits apply.
 Leave `agents.<name>.reader` unset for ordinary direct reads with no Reader
 control. A configured reader starts off unless `enabled = true`. Enabling it
 grants standing permission to send each eligible file's **current contents,
-path and main Agent-authored question** to the specified worker Provider
-without another prompt. The question can contain private text from the main
-conversation. Existing tool permission settings still apply.
+real path and main Agent-authored question** to the specified worker Provider
+without another prompt. The question can quote private conversation text.
+Existing tool permissions, including auto-approval, still apply.
+
+Each submission must also identify the approved work. A trusted headless
+caller can pass the exact `reader.workload` as prompt metadata. In Chat,
+select exactly one Skill whose name the operator bound with `reader.skill`.
+Omit that field to allow only explicit workload IDs. If a caller supplies
+both selectors, both must match. A queued prompt carries its own selection.
+Slash commands bypass staged Skills. Prompt text, phase, tool arguments,
+main Auto selection and earlier turns grant no access.
 
 Here is an example field inside the main Agent definition. Replace the sample
 route with one configured Agent and its complete advertised option tuple.
@@ -145,10 +154,11 @@ Neither the toggle nor an approval alone permits a worker call.
 ```lua
 reader = {
   enabled = false,
-  paths = { "/project/src/status.rs" },
+  paths = { "/project/reports/ci.log" },
   min_bytes = 4096,
   requests = 2,
-  workload = "status-summary",
+  workload = "ci-failures",
+  skill = "investigate-ci",
   policy_revision = "reader-policy-1",
   candidate = {
     agent = "worker",
@@ -164,10 +174,20 @@ reader = {
 },
 ```
 
+For example, select the `investigate-ci` Skill in Chat and ask about common
+test failures. The headless equivalent is
+`session:prompt("Investigate CI", nil, { workload = "ci-failures" })`.
+With Reader enabled, a successful complete read of the listed report with
+the question “Which failures have the same cause?” can reach the approved
+worker even with a pinned main Model. Repeat the same read and question
+on an unmarked follow-up and the main Model gets the ordinary direct read.
+Check `session:inspect().reader_outcome` for `direct` with reason
+`workload_unmatched` and zero attempts. A change to the main options
+invalidates the comparison for the turn and stops pending work.
+
 Choose 1–64 unique, exact absolute paths of up to 512 bytes each. Exclude
 all required references, even ordinary-looking files named by instructions.
-The adapter cannot infer those roles. A complete local read of the example
-file with a question such as “Which status signals success?” can qualify.
+The adapter cannot infer those roles.
 A line range, a missing question or an unlisted file stays direct. Questions
 are limited to 4096 bytes. Select a minimum read size of 1–131072 bytes and
 1–64 jobs per parent turn. Allow room for the question and encoded envelope

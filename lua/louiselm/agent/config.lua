@@ -10,7 +10,8 @@ local MCP = require("louiselm.mcp")
 ---@field paths string[]
 ---@field min_bytes integer
 ---@field requests integer
----@field workload string
+---@field workload string Approved reader workload ID.
+---@field skill? string Explicit Skill binding for this workload.
 ---@field policy_revision string
 ---@field candidate louiselm.routing.ComparisonRoute
 ---@field limits louiselm.session.SelectedContentLimits

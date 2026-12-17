@@ -458,7 +458,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Set agents.<name>.reader to allow a single qualified route for selected local reads on the maintained v1 adapter. Omission disables the feature. Enabling authorizes disclosure of the selected source and the main Agent's question to the worker Provider without an extra prompt. Exclude instructions and required references. Toggle Reader in :LouiselmSessionOptions independently of Auto or Pinned, or call session:set_reader(enabled). Disable stops new jobs immediately. An active job keeps its limits. See session:inspect().reader, the reader_changed event and docs/selected-content-reader.md.",
+        "Set agents.<name>.reader to allow a single qualified route for selected local reads on the maintained v1 adapter. Omission disables the feature. Enabling grants standing permission to send the real path, current contents and main Agent's question (possibly private text) to the worker Provider without another prompt. Each submission must explicitly match reader.workload or select the single Skill named by reader.skill. If both are supplied, both must match. Unmarked follow-ups stay direct. Exclude instructions and required references. Toggle Reader in :LouiselmSessionOptions independently of Auto or Pinned, or call session:set_reader(enabled). Disable stops new jobs immediately. An active job keeps its limits. See session:inspect().reader, the reader_changed event and docs/selected-content-reader.md.",
         context
       )
       append_prose(

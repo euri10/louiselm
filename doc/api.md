@@ -174,8 +174,8 @@ louiselm.SessionControlPhase:
 
 - `parent_turn_id: string?` -- Helper ancestry; independent of routing.
 - `phase: (louiselm.routing.PhaseMetadata)?` -- Explicit phase; inferred names cannot select a route.
-- `skill: string?` -- Explicit selected Skill name.
-- `workload: string?` -- Explicit exact workload key.
+- `skill: string?` -- Sole selected Skill. For Reader, every supplied field among workload and skill must match the configured rule.
+- `workload: string?` -- Explicit workload for this submission only.
 
 ### louiselm.session.ForensicsSource
 
@@ -260,7 +260,7 @@ string|table
 - `mcp: louiselm.session.McpState` -- Safe snapshot of configured MCP servers and ACP forwarding, never connection health.
 - `name: string` -- User-facing session name.
 - `reader: (louiselm.session.ReaderState)?`
-- `reader_outcome: (louiselm.session.ReaderOutcome)?` -- Last automatic reader job in this turn. Absent usage is unknown.
+- `reader_outcome: (louiselm.session.ReaderOutcome)?` -- Automatic reader decision or last job in this turn. Absent usage is unknown.
 - `recording_error: (louiselm.session.RecordingError)?` -- Storage failure or unresolved current Provider; subsequent dispatch requires recovery.
 - `recording_pending: boolean` -- Whether the registry has unacknowledged writes.
 - `resume_permission_modes: louiselm.session.ResumePermissionMode[]?` -- Explicit replacement choices after a refused load; no mode has been selected.
@@ -423,6 +423,7 @@ fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean,
 - `id: string`
 - `in_flight: boolean`
 - `origin: "auto"|"helper"|"manual"`
+- `reader_workload: string?` -- Submission match frozen before asynchronous routing. Never persisted.
 - `requested: { model: (boolean|string)?, effort: (boolean|string)? }`
 - `requests: table<string, string|number>`
 - `settled: boolean`
@@ -1185,7 +1186,7 @@ louiselm.session.EventType:
 - `helper_turn_id: string?`
 - `parent_turn_id: string`
 - `reason: string?`
-- `status: "cancelled"|"completed"|"fallback"|"running"`
+- `status: "cancelled"|"completed"|"direct"|"fallback"|"running"`
 - `usage: (louiselm.session.TurnUsage)?`
 
 ### louiselm.session.ReaderState
@@ -1535,7 +1536,8 @@ louiselm.permission.Lifetime:
 - `paths: string[]`
 - `policy_revision: string`
 - `requests: integer`
-- `workload: string`
+- `skill: string?` -- Explicit Skill binding for this workload.
+- `workload: string` -- Approved reader workload ID.
 
 ### louiselm.routing.SelectionRule
 

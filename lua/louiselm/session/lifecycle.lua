@@ -56,7 +56,7 @@ local nvim = vim
 ---@field auto_available? boolean Whether this Agent configures a baseline for explicit return to Auto.
 ---@field manual_pair? { model?: string|boolean, effort?: string|boolean } Whole effective pair protected after an operator option change.
 ---@field reader? louiselm.session.ReaderState
----@field reader_outcome? louiselm.session.ReaderOutcome Last automatic reader job in this turn. Absent usage is unknown.
+---@field reader_outcome? louiselm.session.ReaderOutcome Automatic reader decision or last job in this turn. Absent usage is unknown.
 ---@field routing_recovery? louiselm.session.RoutingRecovery Next authorized continuation uses baseline in Auto; retained until a continuation completes.
 ---@field context? louiselm.session.ContextUsage Latest agent-reported context state.
 ---@field cost? louiselm.session.Cost Latest agent-reported cumulative cost.
@@ -221,6 +221,7 @@ Session.__index = Session
 ---@field settled boolean
 ---@field guard? { definition: louiselm.agent.Definition, revision?: integer, expected_options?: table<string, string|boolean> } Owned Auto selection snapshot; never persisted.
 ---@field decision louiselm.session.AdmissionDecisionData Owned pending or final decision.
+---@field reader_workload? string Submission match frozen before asynchronous routing. Never persisted.
 ---@field decision_recorded boolean Whether its immutable decision has been published.
 ---@field display_text? string Caller-owned visible prompt, distinct from attached context.
 
@@ -755,6 +756,9 @@ local function accept_options(self, options, request)
     request = request,
     turn_id = turn_id,
   })
+  if turn_id ~= nil and changed then
+    BulkRead.options_changed(self)
+  end
 end
 
 ---@param self louiselm.session.Session
@@ -2830,6 +2834,7 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
     settled = false,
     decision = decision,
     decision_recorded = false,
+    reader_workload = BulkRead.match(self.reader_policy, correlation),
     display_text = display_text,
   }
   self.admission = admission

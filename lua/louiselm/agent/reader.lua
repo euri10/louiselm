@@ -67,7 +67,17 @@ M.schema = assert(Schema.define({
       },
       min_bytes = bound(131072, "Minimum complete read size in bytes."),
       requests = bound(64, "Maximum jobs per main turn, including failures (1 to 64)."),
-      workload = { type = "string", validator = text, description = "Exact approved reader workload ID." },
+      workload = {
+        type = "string",
+        validator = text,
+        description = "Approved reader workload ID. Each submission must explicitly match this ID or its bound Skill.",
+      },
+      skill = {
+        type = "string",
+        optional = true,
+        validator = text,
+        description = "Exact Skill name bound to this workload. Only a single selected Skill can match.",
+      },
       policy_revision = {
         type = "string",
         validator = text,

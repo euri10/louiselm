@@ -92,6 +92,7 @@ louiselm-config-agents-name-reader-min-bytes	louiselm.txt	/*louiselm-config-agen
 louiselm-config-agents-name-reader-paths	louiselm.txt	/*louiselm-config-agents-name-reader-paths*
 louiselm-config-agents-name-reader-policy-revision	louiselm.txt	/*louiselm-config-agents-name-reader-policy-revision*
 louiselm-config-agents-name-reader-requests	louiselm.txt	/*louiselm-config-agents-name-reader-requests*
+louiselm-config-agents-name-reader-skill	louiselm.txt	/*louiselm-config-agents-name-reader-skill*
 louiselm-config-agents-name-reader-workload	louiselm.txt	/*louiselm-config-agents-name-reader-workload*
 louiselm-config-agents-name-share-delegated-process	louiselm.txt	/*louiselm-config-agents-name-share-delegated-process*
 louiselm-config-agents-name-skills	louiselm.txt	/*louiselm-config-agents-name-skills*

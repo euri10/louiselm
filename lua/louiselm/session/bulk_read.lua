@@ -85,21 +85,46 @@ function M.set(session, enabled)
   return true
 end
 
+---Resolve only validated local intent. Every supplied selector must agree.
+---@param policy louiselm.session.ReaderPolicy?
+---@param metadata louiselm.routing.SubmissionMetadata?
+---@return string? workload Nil without an explicit match on this submission.
+function M.match(policy, metadata)
+  if not policy or not policy.enabled or not metadata or (not metadata.workload and not metadata.skill) then
+    return nil
+  end
+  if metadata.workload ~= nil and metadata.workload ~= policy.workload then
+    return nil
+  end
+  if metadata.skill ~= nil and metadata.skill ~= policy.skill then
+    return nil
+  end
+  return policy.workload
+end
+
 ---Bind this adapter prompt to a fresh parent admission. No route is accepted over ACP.
 ---@param session louiselm.session.Session
 ---@return table? meta Absent for ordinary prompts.
 function M.begin(session)
-  local policy = session.reader_policy
+  local policy, admission = session.reader_policy, session.admission
   if
     not policy
     or not policy.enabled
     or not M.supported(session)
-    or (session.admission and session.admission.decision.parent_turn_id)
+    or not admission
+    or admission.id ~= session.state.turn_id
+    or admission.decision.parent_turn_id
   then
     return nil
   end
-  local id = session.state.turn_id
-  if not id then
+  local id = admission.id
+  if admission.reader_workload ~= policy.workload or session.state.turn_options_changed then
+    session.state.reader_outcome = {
+      parent_turn_id = id,
+      attempts = 0,
+      status = "direct",
+      reason = session.state.turn_options_changed and "options_changed" or "workload_unmatched",
+    }
     return nil
   end
   session.read_turn = { id = id, policy = nvim.deepcopy(policy), attempts = 0, failed = {} }
@@ -120,6 +145,29 @@ local function outcome(session, turn, status, reason, result)
   }
 end
 
+local function dispose_worker(session, worker)
+  local ok, err = worker:dispose()
+  if not ok then
+    session.disposal_local_failure = err or "reader disposal failed"
+  end
+end
+
+---Invalidate the comparison even during helper startup. Keep the parent
+---request alive so disposal can reply with the direct-read fallback.
+---@param session louiselm.session.Session
+function M.options_changed(session)
+  local turn = session.read_turn
+  if not turn then
+    return
+  end
+  if turn.worker then
+    dispose_worker(session, turn.worker)
+  elseif not session.state.reader_outcome then
+    outcome(session, turn, "direct", "options_changed")
+    publish(session)
+  end
+end
+
 ---Retire transport authority before cancelling its owned job.
 ---@param session louiselm.session.Session
 function M.stop(session)
@@ -127,10 +175,7 @@ function M.stop(session)
   session.read_turn = nil
   if turn and turn.worker then
     outcome(session, turn, "cancelled", "cancelled")
-    local ok, err = turn.worker:dispose()
-    if not ok then
-      session.disposal_local_failure = err or "reader disposal failed"
-    end
+    dispose_worker(session, turn.worker)
     publish(session)
   end
 end
@@ -238,6 +283,9 @@ function M.request(session, p, reply)
   local worker, err = require("louiselm.routing.reader").start(session.owner, job, function(result, failure)
     if session.read_turn ~= turn then
       return
+    end
+    if session.state.turn_options_changed and failure and failure.code == "cancelled" then
+      return fallback("options_changed")
     end
     if not result or #result.references == 0 or #result.missing_context > 0 or not result.answer:find("%S") then
       turn.failed[key] = true

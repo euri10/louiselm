@@ -56,6 +56,7 @@ local function fixture(settings)
       end)
     end
     process.send = send
+    process.options = options
     return {
       write = function(_, bytes)
         if bytes == nil then
@@ -196,6 +197,7 @@ local function fixture(settings)
         requests = 2,
         candidate = scope.candidate,
         workload = "status",
+        skill = settings.skill,
         policy_revision = "reader-1",
         limits = {
           input_bytes = settings.input_bytes or 4096,
@@ -214,15 +216,20 @@ local function fixture(settings)
     },
   }, nil, { usage_directory = directory, qualification_path = directory .. "/qualification.json" }))
   MiniTest.finally(function()
-    assert(api:dispose())
+    local disposed, disposal_error
+    assert(api:dispose(function(ok, err)
+      disposed, disposal_error = ok, err
+    end))
     local done
     api:flush_recording(function(err)
       assert(not err, err and err.message)
       done = true
     end)
+    -- Recording and queue disposal write independently into this directory.
     wait_for(function()
-      return done
+      return done and disposed ~= nil
     end)
+    assert(disposed, disposal_error)
     nvim.fn.delete(directory, "rf")
   end)
   local job = {
@@ -539,15 +546,15 @@ local function bulk_fixture(settings)
   wait_for(function()
     return ready ~= nil
   end)
-  local function submit()
+  local function submit(metadata)
     local first = #writes + 1
-    local id = assert(parent:prompt("private parent text"))
+    local id = assert(parent:prompt("private parent text", nil, metadata))
     wait_for(function()
       return #writes >= first and writes[#writes].method == "session/prompt"
     end)
     return id, writes[#writes]
   end
-  local id, prompt = submit()
+  local id, prompt = submit({ workload = "status" })
   local function request(changes)
     local params = {
       sessionId = parent.acp_session_id,
@@ -603,6 +610,152 @@ T["the turn owner alone delegates complete approved reads with bounded intent"] 
   MiniTest.expect.equality(parent:inspect().turn_id, id)
 end
 
+local function finish_parent(parent, processes, prompt)
+  processes[1].send(Protocol.response(prompt.id, { stopReason = "end_turn" }))
+  wait_for(function()
+    return parent.state.status == "ready"
+  end)
+end
+
+T["a pinned main turn cannot pass its reader permission to an unmarked follow-up"] = function()
+  local parent, ask, _, processes, prompt, _, submit = bulk_fixture({ effort = "high" })
+  assert(parent:inspect().manual_pair)
+  assert(prompt.params._meta[bulk_key] and ask().answer)
+  finish_parent(parent, processes, prompt)
+  local id, next_prompt = submit()
+  MiniTest.expect.equality(next_prompt.params._meta, nil)
+  MiniTest.expect.equality(ask().reason, "ineligible")
+  MiniTest.expect.equality(#processes, 2)
+  MiniTest.expect.equality(parent:inspect().reader_outcome, {
+    status = "direct",
+    reason = "workload_unmatched",
+    parent_turn_id = id,
+    attempts = 0,
+  })
+end
+
+T["an unbound Skill cannot become a workload match during asynchronous admission"] = function()
+  local parent, ask, writes, processes, prompt = bulk_fixture({})
+  finish_parent(parent, processes, prompt)
+  local metadata = { skill = "status" }
+  local count = #writes
+  assert(parent:prompt("status", nil, metadata))
+  metadata.skill, metadata.workload = nil, "status"
+  wait_for(function()
+    return #writes > count and writes[#writes].method == "session/prompt"
+  end)
+  MiniTest.expect.equality(writes[#writes].params._meta, nil)
+  MiniTest.expect.equality(ask().reason, "ineligible")
+  MiniTest.expect.equality(#processes, 1)
+end
+
+T["Auto cannot infer reader permission or resolve conflicting submission metadata"] = function()
+  local parent, ask, _, processes, prompt, _, submit = bulk_fixture({ skill = "investigate-ci" })
+  finish_parent(parent, processes, prompt)
+  assert(parent:set_auto(true))
+  wait_for(function()
+    return parent.state.status == "ready"
+  end)
+  for _, metadata in ipairs({
+    {},
+    { workload = "other" },
+    { skill = "status" },
+    { workload = "other", skill = "investigate-ci" },
+    { workload = "status", skill = "other" },
+    { parent_turn_id = "helper", workload = "status" },
+    { phase = { primary = "implementation", secondary = {}, source = "explicit", confidence = 1 } },
+  }) do
+    local _, direct = submit(metadata)
+    MiniTest.expect.equality(direct.params._meta, nil)
+    MiniTest.expect.equality(ask().reason, "ineligible")
+    MiniTest.expect.equality(ask({ workload = "status", skill = "investigate-ci" }).reason, "ineligible")
+    MiniTest.expect.equality(#processes, 1)
+    finish_parent(parent, processes, direct)
+  end
+  local _, matched = submit({ workload = "status", skill = "investigate-ci" })
+  assert(matched.params._meta[bulk_key] and ask().answer)
+  assert(parent:inspect().auto_mode == "auto")
+end
+
+T["only the queued submission with the bound staged Skill reaches the reader"] = function()
+  local parent, ask, writes, processes, prompt = bulk_fixture({ skill = "investigate-ci" })
+  local draft = require("louiselm.ui.chat.draft").new()
+  assert(not draft:select_skill({
+    name = "investigate-ci",
+    description = "Investigate CI",
+    path = "/skills/ci/SKILL.md",
+    explicit_only = false,
+    content = "Investigate CI",
+  }, false))
+  local function enqueue()
+    local queued
+    assert(parent:enqueue("investigate-ci", function(id, err)
+      queued = assert(id, err)
+    end, draft:submission_metadata()))
+    wait_for(function()
+      return queued ~= nil
+    end)
+  end
+  enqueue()
+  draft:clear_context()
+  enqueue()
+  local function advance(previous)
+    local count = #writes
+    processes[1].send(Protocol.response(previous.id, { stopReason = "end_turn" }))
+    wait_for(function()
+      return #writes > count and writes[#writes].method == "session/prompt"
+    end)
+    return writes[#writes]
+  end
+  local matched = advance(prompt)
+  assert(matched.params._meta[bulk_key] and ask().answer)
+  MiniTest.expect.equality(writes[#writes - 1].params.sessionId, "worker-2")
+  local direct = advance(matched)
+  MiniTest.expect.equality(direct.params._meta, nil)
+  MiniTest.expect.equality(ask().reason, "ineligible")
+  MiniTest.expect.equality(#processes, 2)
+end
+
+local function change_parent_options(parent, processes)
+  processes[1].send(Protocol.notification("session/update", {
+    sessionId = parent.acp_session_id,
+    update = { sessionUpdate = "config_option_update", configOptions = processes[1].options("small") },
+  }))
+  wait_for(function()
+    return parent:inspect().turn_options_changed
+  end)
+end
+
+T["changed parent options invalidate an otherwise matching bridge request"] = function()
+  local parent, ask, _, processes, prompt = bulk_fixture({})
+  assert(prompt.params._meta[bulk_key])
+  change_parent_options(parent, processes)
+  MiniTest.expect.equality(assert(parent:inspect().reader_outcome).reason, "options_changed")
+  MiniTest.expect.equality(ask().reason, "ineligible")
+  MiniTest.expect.equality(#processes, 1)
+end
+
+T["a change during helper admission prevents disclosure under the previous main pair"] = function()
+  local parent, _, writes, processes, _, request = bulk_fixture({ pause_option = true })
+  local reply_id = 900 + #writes
+  request()
+  wait_for(function()
+    return writes[#writes].method == "session/set_config_option"
+  end)
+  local option_id = writes[#writes].id
+  change_parent_options(parent, processes)
+  processes[2].send(Protocol.response(option_id, { configOptions = processes[2].options("small") }))
+  wait_for(function()
+    return writes[#writes].id == reply_id
+  end)
+  for _, frame in ipairs(writes) do
+    if frame.method == "session/prompt" then
+      MiniTest.expect.equality(frame.params.sessionId, parent.acp_session_id)
+    end
+  end
+  MiniTest.expect.equality(writes[#writes].result.reason, "options_changed")
+end
+
 T["unapproved and unsupported readers cannot launch a worker"] = function()
   for _, case in ipairs({ { unqualified = true }, { unsupported = true } }) do
     local _, ask, _, processes, prompt = bulk_fixture(case)
@@ -625,11 +778,8 @@ T["failed jobs bypass only that snapshot and question in the same parent turn"] 
   MiniTest.expect.equality(ask({ content = string.rep("new", 200) }).reason, "missing_evidence")
   MiniTest.expect.equality(ask({ question = "Another?" }).reason, "request_limit")
   MiniTest.expect.equality(#processes, 3)
-  processes[1].send(Protocol.response(prompt.id, { stopReason = "end_turn" }))
-  wait_for(function()
-    return parent.state.status == "ready"
-  end)
-  assert(submit() ~= id)
+  finish_parent(parent, processes, prompt)
+  assert(submit({ workload = "status" }) ~= id)
   MiniTest.expect.equality(ask().reason, "missing_evidence")
   MiniTest.expect.equality(#processes, 4)
 end
@@ -700,6 +850,7 @@ T["closed reader configuration reports all errors before defaults"] = function()
           paths = { "/project/AGENTS.md", "../x" },
           requests = 0,
           min_bytes = 1.5,
+          skill = " ",
           unknown = true,
           candidate = {
             agent = "agent",
@@ -739,6 +890,7 @@ T["closed reader configuration reports all errors before defaults"] = function()
     "paths[2]",
     "policy_revision",
     "requests",
+    "skill",
     "unknown",
     "workload",
   }) do
@@ -788,10 +940,7 @@ T["reader toggles and decisions are independent of pinned and Auto routing"] = f
   MiniTest.expect.equality(parent:inspect().config_options, state.config_options)
   assert(parent:set_reader(true))
   assert(ask().reason == "disabled" and #processes == 2)
-  processes[1].send(Protocol.response(prompt.id, { stopReason = "end_turn" }))
-  wait_for(function()
-    return parent.state.status == "ready"
-  end)
+  finish_parent(parent, processes, prompt)
   for _, auto in ipairs({ true, false }) do
     assert(parent:set_auto(auto))
     wait_for(function()
@@ -799,7 +948,7 @@ T["reader toggles and decisions are independent of pinned and Auto routing"] = f
     end)
     assert(assert(parent:inspect().reader).enabled)
   end
-  submit()
+  submit({ workload = "status" })
   assert(ask().answer)
 end
 

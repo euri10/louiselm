@@ -23,8 +23,8 @@
 
 ---@class louiselm.routing.SubmissionMetadata
 ---@field parent_turn_id? string Helper ancestry; independent of routing.
----@field workload? string Explicit exact workload key.
----@field skill? string Explicit selected Skill name.
+---@field workload? string Explicit workload for this submission only.
+---@field skill? string Sole selected Skill. For Reader, every supplied field among workload and skill must match the configured rule.
 ---@field phase? louiselm.routing.PhaseMetadata Explicit phase; inferred names cannot select a route.
 
 ---@class louiselm.session.ForensicsSource
