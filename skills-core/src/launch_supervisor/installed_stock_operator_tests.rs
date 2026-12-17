@@ -217,21 +217,18 @@ if fault == 'consumed_import' and '--import-only' in sys.argv and sys.argv[-1].e
     import time
     time.sleep(60)
     sys.exit(1)
-if fault == 'pre_acp' and 'BEADS_JSONL' in os.environ:
-    counter = Path(@STATE@, 'rehearsal-fault-count')
-    count = int(counter.read_text()) + 1 if counter.exists() else 1
-    counter.write_text(str(count))
-    if count == 2:
-        inputs = Path(@INPUTS@)
-        for target in inputs.iterdir():
-            for directory, dirs, files in os.walk(target):
-                os.chmod(directory, 0o700)
-            shutil.rmtree(target)
+# The controller needs the inputs for its space check. Only the first
+# worker's private import runs after consumption and before workspace setup.
+if fault == 'pre_acp' and '--import-only' in sys.argv and sys.argv[-1].endswith('-worker-1'):
+    inputs = Path(@INPUTS@)
+    for target in inputs.iterdir():
+        for directory, dirs, files in os.walk(target):
+            os.chmod(directory, 0o700)
+        shutil.rmtree(target)
 os.execv(native, [native] + sys.argv[1:])
 "
     .replace("@NATIVE@", &serde_json::to_string(&native).unwrap())
     .replace("@FAULT@", &serde_json::to_string(fault).unwrap())
-    .replace("@STATE@", &serde_json::to_string(STATE).unwrap())
     .replace("@INPUTS@", &serde_json::to_string(&inputs).unwrap());
     fs::write(program, wrapper).unwrap();
     fs::set_permissions(program, fs::Permissions::from_mode(0o555)).unwrap();
