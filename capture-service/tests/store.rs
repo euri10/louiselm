@@ -247,3 +247,44 @@ fn concurrent_identical_ingest_creates_one_capture_without_spurious_failure() {
     );
     assert_eq!(store.list().expect("list").len(), 1);
 }
+
+#[test]
+fn concurrent_completion_publishes_one_whole_result_without_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path()).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    store.ingest(&draft(&id), &b"speech"[..]).unwrap();
+    let barrier = Barrier::new(4);
+    let finish = |index| {
+        let transcript = Transcript {
+            schema_version: 1,
+            capture_id: id.clone(),
+            provider: "local".into(),
+            model: "test".into(),
+            created_at_ms: 1000,
+            text: format!("{index}").repeat(65536),
+        };
+        barrier.wait();
+        let result = store.complete_transcription(&id, &transcript);
+        (transcript, result)
+    };
+    let outcomes = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4).map(|i| scope.spawn(move || finish(i))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let winner = store.transcript(&id).unwrap();
+    let mut successes = 0;
+    for (transcript, result) in outcomes {
+        if transcript == winner {
+            result.unwrap();
+            successes += 1;
+        } else {
+            assert!(matches!(result, Err(StoreError::Conflict(_))));
+        }
+    }
+    assert_eq!(successes, 1);
+    store.complete_transcription(&id, &winner).unwrap();
+}

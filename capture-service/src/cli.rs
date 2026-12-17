@@ -28,11 +28,11 @@ mod service;
 use crate::time::now_ms;
 use crate::{
     AttentionError, AttentionSocketError, AttentionStore, BeadsGenerator, CaptureDraft,
-    CaptureRecord, CaptureSource, CaptureState, GenerateRequest, GeneratedWorkReservation,
-    GenerationError, IdentityError, NetworkProfile, NetworkProfileError, NetworkProfileKind,
-    OpenAiTranscriber, PairingError, PairingRegistry, ReserveResult, RunAdmission, RunDraft,
-    RunSession, RunSocketError, RunStore, RunStoreError, Store, StoreError, TlsIdentity,
-    Transcript, TranscriptionWorker,
+    CaptureSource, CaptureState, GenerateRequest, GeneratedWorkReservation, GenerationError,
+    IdentityError, NetworkProfile, NetworkProfileError, NetworkProfileKind, OpenAiTranscriber,
+    PairingError, PairingRegistry, ReserveResult, RunAdmission, RunDraft, RunSession,
+    RunSocketError, RunStore, RunStoreError, Store, StoreError, TlsIdentity, Transcript,
+    TranscriptionWorker,
 };
 
 const DEFAULT_MODEL: &str = "gpt-transcribe";
@@ -913,23 +913,37 @@ fn ingest_local(
 }
 
 fn list(store: &Store) -> Result<(), CliError> {
-    let captures = store.list()?;
-    let output = captures
-        .into_iter()
-        .map(|capture| {
-            let transcript = match store.transcript(&capture.record.id) {
-                Ok(transcript) => Some(transcript),
-                Err(StoreError::NotFound(_)) => None,
-                Err(error) => return Err(error),
-            };
-            Ok(CaptureStatus {
-                record: capture.record,
-                state: capture.state,
-                audio_path: capture.audio_path,
-                transcript,
-            })
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
+    let inventory = store.scan()?;
+    let mut output = Vec::new();
+    for capture in inventory.captures {
+        let result = store.result_for(&capture);
+        let mut state = capture.state;
+        let transcript = match result {
+            Ok(transcript) => transcript,
+            Err(message) => {
+                state.transcription.fail(message);
+                None
+            }
+        };
+        output.push(CaptureStatus {
+            record: serde_json::to_value(capture.record)?,
+            state,
+            audio_path: Some(capture.audio_path),
+            transcript,
+        });
+    }
+    for (id, _) in inventory.unavailable {
+        let mut state = CaptureState::default();
+        state
+            .transcription
+            .fail("capture metadata or audio is unavailable");
+        output.push(CaptureStatus {
+            record: serde_json::json!({"id":id}),
+            state,
+            audio_path: None,
+            transcript: None,
+        });
+    }
     println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(())
 }
@@ -937,7 +951,8 @@ fn list(store: &Store) -> Result<(), CliError> {
 fn status(paths: &Paths) -> Result<(), CliError> {
     let store = Store::new(paths.captures())?;
     let attention = attention_store(paths)?;
-    let captures = store.list()?;
+    let inventory = store.scan()?;
+    let captures = inventory.captures;
     let pairing = PairingRegistry::open(paths.pairing())?;
     let pairing_status = pairing.status()?;
     let notifications = pairing.notification_status()?;
@@ -961,10 +976,16 @@ fn status(paths: &Paths) -> Result<(), CliError> {
     };
     let mut pending = 0;
     let mut retrying = 0;
-    let mut failed = 0;
+    let mut failed = inventory.unavailable.len();
+    let mut submitting = 0;
     let mut completed = 0;
     for capture in &captures {
+        if store.result_for(capture).is_err() {
+            failed += 1;
+            continue;
+        }
         match capture.state.transcription.status.as_str() {
+            "submitting" => submitting += 1,
             "pending" => pending += 1,
             "retrying" => retrying += 1,
             "failed" => failed += 1,
@@ -975,9 +996,10 @@ fn status(paths: &Paths) -> Result<(), CliError> {
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
-            "captures": captures.len(),
+            "captures": captures.len() + inventory.unavailable.len(),
             "transcription": {
                 "pending": pending,
+                "submitting": submitting,
                 "retrying": retrying,
                 "failed": failed,
                 "completed": completed,
@@ -1186,9 +1208,9 @@ fn configure_openai_provider(
 
 #[derive(Serialize)]
 struct CaptureStatus {
-    record: CaptureRecord,
+    record: serde_json::Value,
     state: CaptureState,
-    audio_path: PathBuf,
+    audio_path: Option<PathBuf>,
     transcript: Option<Transcript>,
 }
 

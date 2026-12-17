@@ -27,6 +27,7 @@ pub struct CaptureDraft {
 
 /// Canonical immutable capture metadata written beside the original audio.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureRecord {
     /// Storage schema version.
     pub schema_version: u8,
@@ -48,6 +49,7 @@ pub struct CaptureRecord {
 
 /// Mutable processing state kept separate from the immutable capture.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureState {
     /// Storage schema version.
     pub schema_version: u8,
@@ -57,10 +59,11 @@ pub struct CaptureState {
 
 /// Durable transcription lifecycle information.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TranscriptionState {
-    /// One of `pending`, `retrying`, `completed`, or `failed`.
+    /// One of `pending`, `submitting`, `retrying`, `completed`, or `failed`.
     pub status: String,
-    /// Completed provider calls, including failures.
+    /// Reserved provider calls, including interrupted attempts.
     pub attempts: u32,
     /// Sanitized last failure message.
     pub last_error: Option<String>,
@@ -70,6 +73,7 @@ pub struct TranscriptionState {
 
 /// Immutable successful transcript associated with one capture.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Transcript {
     /// Storage schema version.
     pub schema_version: u8,
@@ -83,6 +87,14 @@ pub struct Transcript {
     pub created_at_ms: u64,
     /// Verbatim transcript returned by the provider.
     pub text: String,
+}
+
+impl TranscriptionState {
+    pub(crate) fn fail(&mut self, message: &str) {
+        "failed".clone_into(&mut self.status);
+        self.last_error = Some(message.into());
+        self.next_attempt_at_ms = None;
+    }
 }
 
 impl Default for CaptureState {

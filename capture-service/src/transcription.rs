@@ -2,7 +2,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
-use crate::{Store, StoreError, Transcript};
+use crate::{Capture, Store, StoreError, Transcript};
 
 /// Borrowed input passed to a transcription provider.
 #[derive(Clone, Copy, Debug)]
@@ -91,55 +91,88 @@ impl<'a, T: Transcriber> TranscriptionWorker<'a, T> {
     /// retrying or failed state and do not abort the remaining captures.
     pub fn process_ready(&self, now_ms: u64) -> Result<usize, StoreError> {
         let mut processed = 0;
-        for capture in self.store.list()? {
-            let transcription = &capture.state.transcription;
-            let ready = transcription.status == "pending"
-                || (transcription.status == "retrying"
-                    && transcription
-                        .next_attempt_at_ms
-                        .is_some_and(|due| due <= now_ms));
-            if !ready {
-                continue;
-            }
-
-            if self.store.transcript(&capture.record.id).is_ok() {
-                self.store.mark_completed(&capture.record.id)?;
+        // Unavailable records remain visible by UUID in the inbox.
+        for capture in self.store.scan()?.captures {
+            if ready(&capture, now_ms)
+                && self
+                    .store
+                    .with_capture(&capture.record.id, |current| self.process(current, now_ms))?
+                    == Some(true)
+            {
                 processed += 1;
-                continue;
             }
-
-            let request = TranscriptRequest {
-                audio_path: &capture.audio_path,
-                mime_type: &capture.record.mime_type,
-            };
-            match self.provider.transcribe(request) {
-                Ok(text) if !text.trim().is_empty() => {
-                    let transcript = Transcript {
-                        schema_version: 1,
-                        capture_id: capture.record.id.clone(),
-                        provider: self.provider.name().to_owned(),
-                        model: self.provider.model().to_owned(),
-                        created_at_ms: now_ms,
-                        text,
-                    };
-                    self.store
-                        .complete_transcription(&capture.record.id, &transcript)?;
-                }
-                Ok(_) => self.store.record_failure(
-                    &capture.record.id,
-                    now_ms,
-                    "provider returned an empty transcript",
-                    false,
-                )?,
-                Err(error) => self.store.record_failure(
-                    &capture.record.id,
-                    now_ms,
-                    &error.message,
-                    error.kind == TranscriptionErrorKind::Transient,
-                )?,
-            }
-            processed += 1;
         }
         Ok(processed)
     }
+
+    fn process(&self, mut capture: Capture, now_ms: u64) -> Result<bool, StoreError> {
+        if !ready(&capture, now_ms) {
+            return Ok(false);
+        }
+        let id = &capture.record.id;
+        match self.store.result_for(&capture) {
+            Ok(Some(_)) => {
+                self.store.mark_completed(id)?;
+                return Ok(true);
+            }
+            Err(message) => {
+                self.store.record_failure(id, now_ms, message, false)?;
+                return Ok(true);
+            }
+            Ok(None) => {}
+        }
+        let job = &mut capture.state.transcription;
+        if job.status == "submitting" {
+            self.store.record_failure(
+                id,
+                now_ms,
+                "submission interrupted, check provider before retrying",
+                false,
+            )?;
+            return Ok(true);
+        }
+        // A crash after dispatch must never make this recording automatically eligible again.
+        "submitting".clone_into(&mut job.status);
+        job.attempts = job.attempts.saturating_add(1);
+        job.last_error = None;
+        job.next_attempt_at_ms = None;
+        self.store.write_state(id, &capture.state)?;
+        let request = TranscriptRequest {
+            audio_path: &capture.audio_path,
+            mime_type: &capture.record.mime_type,
+        };
+        match self.provider.transcribe(request) {
+            Ok(text) if !text.trim().is_empty() => {
+                let transcript = Transcript {
+                    schema_version: 1,
+                    capture_id: capture.record.id.clone(),
+                    provider: self.provider.name().to_owned(),
+                    model: self.provider.model().to_owned(),
+                    created_at_ms: now_ms,
+                    text,
+                };
+                self.store
+                    .complete_transcription(&capture.record.id, &transcript)?;
+            }
+            Ok(_) => self.store.record_failure(
+                &capture.record.id,
+                now_ms,
+                "provider returned an empty transcript",
+                false,
+            )?,
+            Err(error) => self.store.record_failure(
+                &capture.record.id,
+                now_ms,
+                &error.message,
+                error.kind == TranscriptionErrorKind::Transient,
+            )?,
+        }
+        Ok(true)
+    }
+}
+
+fn ready(capture: &Capture, now_ms: u64) -> bool {
+    let job = &capture.state.transcription;
+    matches!(job.status.as_str(), "pending" | "submitting")
+        || (job.status == "retrying" && job.next_attempt_at_ms.is_some_and(|due| due <= now_ms))
 }

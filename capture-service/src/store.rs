@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, renameat_with};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
@@ -60,7 +61,7 @@ pub enum StoreError {
     #[error("capture storage failed: {0}")]
     Io(#[from] io::Error),
     /// Persisted JSON could not be decoded.
-    #[error("capture data is malformed: {0}")]
+    #[error("capture data is malformed")]
     Json(#[from] serde_json::Error),
 }
 
@@ -68,6 +69,11 @@ pub enum StoreError {
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+}
+
+pub(crate) struct Inventory {
+    pub captures: Vec<Capture>,
+    pub unavailable: Vec<(String, StoreError)>,
 }
 
 impl Store {
@@ -192,16 +198,30 @@ impl Store {
     pub fn capture(&self, id: &str) -> Result<Capture, StoreError> {
         validate_id(id).map_err(|_| StoreError::NotFound(id.to_owned()))?;
         let directory = self.root.join(id);
-        if !directory.is_dir() {
+        if !directory.is_dir() || directory.is_symlink() {
             return Err(StoreError::NotFound(id.to_owned()));
         }
-        let record: CaptureRecord = read_json(&directory.join("capture.json"))?;
-        let state: CaptureState = read_json(&directory.join("state.json"))?;
+        let record: CaptureRecord = read_json(open_record(&directory.join("capture.json"))?)?;
+        let state: CaptureState = read_json(open_record(&directory.join("state.json"))?)?;
+        if record.id != id
+            || record.schema_version != 1
+            || state.schema_version != 1
+            || !matches!(
+                state.transcription.status.as_str(),
+                "pending" | "submitting" | "completed" | "retrying" | "failed"
+            )
+            || (state.transcription.status == "retrying")
+                != state.transcription.next_attempt_at_ms.is_some()
+        {
+            return Err(StoreError::InvalidCapture(
+                "capture metadata is invalid".into(),
+            ));
+        }
         let extension = extension_for_mime(&record.mime_type).ok_or_else(|| {
             StoreError::InvalidCapture("stored MIME type is unsupported".to_owned())
         })?;
         let audio_path = directory.join(format!("audio.{extension}"));
-        if !audio_path.is_file() {
+        if !fs::symlink_metadata(&audio_path)?.is_file() {
             return Err(StoreError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 "original audio is missing",
@@ -220,28 +240,39 @@ impl Store {
     ///
     /// Returns an error when the root or a capture cannot be read.
     pub fn list(&self) -> Result<Vec<Capture>, StoreError> {
-        let mut ids = Vec::new();
+        let inventory = self.scan()?;
+        if let Some((_, error)) = inventory.unavailable.into_iter().next() {
+            return Err(error);
+        }
+        Ok(inventory.captures)
+    }
+
+    pub(crate) fn scan(&self) -> Result<Inventory, StoreError> {
+        let mut captures = Vec::new();
+        let mut unavailable = Vec::new();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let name = entry.file_name();
-            let Some(id) = name.to_str() else {
+            let Some(id) = name.to_str() else { continue };
+            if validate_id(id).is_err() {
                 continue;
-            };
-            if entry.file_type()?.is_dir() && validate_id(id).is_ok() {
-                ids.push(id.to_owned());
+            }
+            match self.capture(id) {
+                Ok(capture) => captures.push(capture),
+                Err(error) => unavailable.push((id.to_owned(), error)),
             }
         }
-        let mut captures = ids
-            .into_iter()
-            .map(|id| self.capture(&id))
-            .collect::<Result<Vec<_>, StoreError>>()?;
+        unavailable.sort_by(|a, b| a.0.cmp(&b.0));
         captures.sort_by(|left, right| {
             left.record
                 .recorded_at_ms
                 .cmp(&right.record.recorded_at_ms)
                 .then_with(|| left.record.id.cmp(&right.record.id))
         });
-        Ok(captures)
+        Ok(Inventory {
+            captures,
+            unavailable,
+        })
     }
 
     /// Load an immutable successful transcript.
@@ -252,10 +283,27 @@ impl Store {
     pub fn transcript(&self, id: &str) -> Result<Transcript, StoreError> {
         validate_id(id).map_err(|_| StoreError::NotFound(id.to_owned()))?;
         let path = self.root.join(id).join("transcript.json");
-        if !path.is_file() {
-            return Err(StoreError::NotFound(id.to_owned()));
+        let transcript = match open_record(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(StoreError::NotFound(id.into()));
+            }
+            result => read_json(result?)?,
+        };
+        validate_transcript(id, &transcript)?;
+        Ok(transcript)
+    }
+
+    // Only absence permits a new request. Never expose parser details from private records.
+    pub(crate) fn result_for(&self, capture: &Capture) -> Result<Option<Transcript>, &'static str> {
+        match self.transcript(&capture.record.id) {
+            Ok(transcript) => Ok(Some(transcript)),
+            Err(StoreError::NotFound(_)) if capture.state.transcription.status == "completed" => {
+                Err("completed transcript is missing")
+            }
+            Err(StoreError::NotFound(_)) => Ok(None),
+            Err(StoreError::Io(_)) => Err("transcript is unreadable"),
+            Err(_) => Err("transcript is invalid"),
         }
-        read_json(&path)
     }
 
     /// Persist a transcript once and mark its capture completed.
@@ -269,50 +317,62 @@ impl Store {
         id: &str,
         transcript: &Transcript,
     ) -> Result<(), StoreError> {
-        let capture = self.capture(id)?;
-        if transcript.capture_id != id
-            || transcript.schema_version != 1
-            || transcript.provider.is_empty()
-            || transcript.model.is_empty()
-            || transcript.text.trim().is_empty()
-            || transcript.created_at_ms == 0
-        {
-            return Err(StoreError::InvalidCapture(
-                "transcript metadata is invalid".to_owned(),
-            ));
+        self.capture(id)?;
+        validate_transcript(id, transcript)?;
+        let directory = self.root.join(id);
+        let path = directory.join("transcript.json");
+        match write_json_atomic(&path, transcript, RenameFlags::NOREPLACE) {
+            Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if self.transcript(id)? != *transcript {
+                    return Err(StoreError::Conflict(id.to_owned()));
+                }
+            }
+            result => result?,
         }
-        let path = capture
-            .audio_path
-            .parent()
-            .ok_or_else(|| StoreError::InvalidCapture("capture directory is invalid".to_owned()))?;
-        let transcript_path = path.join("transcript.json");
-        if transcript_path.exists() {
-            return if self.transcript(id)? == *transcript {
-                self.mark_completed(id)
-            } else {
-                Err(StoreError::Conflict(id.to_owned()))
-            };
-        }
-        write_json(&transcript_path, transcript)?;
-        File::open(path)?.sync_all()?;
+        File::open(directory)?.sync_all()?;
         self.mark_completed(id)
     }
 
-    /// Reset a failed or retrying capture to pending after explicit operator action.
+    /// Reset a failed or retrying capture after explicit operator action.
     ///
     /// # Errors
     ///
-    /// Returns capture read or state persistence failures.
+    /// Refuses busy captures and damaged results. Returns storage failures.
     pub fn retry_transcription(&self, id: &str) -> Result<(), StoreError> {
-        let capture = self.capture(id)?;
-        let mut state = capture.state;
-        if state.transcription.status == "completed" {
-            return Ok(());
-        }
-        "pending".clone_into(&mut state.transcription.status);
-        state.transcription.last_error = None;
-        state.transcription.next_attempt_at_ms = None;
-        self.write_state(id, &state)
+        self.with_capture(id, |capture| {
+            if self
+                .result_for(&capture)
+                .map_err(|message| StoreError::InvalidCapture(message.into()))?
+                .is_some()
+            {
+                return self.mark_completed(id);
+            }
+            let mut state = capture.state;
+            "pending".clone_into(&mut state.transcription.status);
+            state.transcription.last_error = None;
+            state.transcription.next_attempt_at_ms = None;
+            self.write_state(id, &state)
+        })?
+        .ok_or_else(|| StoreError::InvalidCapture("transcription is busy".into()))
+    }
+
+    // Serialize the read/submit/acknowledge sequence with other workers and retry.
+    // The directory stays stable across atomic state file replacements.
+    pub(crate) fn with_capture<T>(
+        &self,
+        id: &str,
+        action: impl FnOnce(Capture) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        validate_id(id)?;
+        let lock = File::from(
+            open(
+                self.root.join(id),
+                OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io::Error::from)?,
+        );
+        try_locked(&lock, || self.capture(id).and_then(action))
     }
 
     pub(crate) fn record_failure(
@@ -324,16 +384,14 @@ impl Store {
     ) -> Result<(), StoreError> {
         let capture = self.capture(id)?;
         let mut state = capture.state;
-        state.transcription.attempts = state.transcription.attempts.saturating_add(1);
-        state.transcription.last_error = Some(message.to_owned());
         if retry {
+            state.transcription.last_error = Some(message.to_owned());
             let shift = state.transcription.attempts.saturating_sub(1).min(9);
             let delay_ms = 5_000_u64.saturating_mul(1_u64 << shift);
             "retrying".clone_into(&mut state.transcription.status);
             state.transcription.next_attempt_at_ms = Some(now_ms.saturating_add(delay_ms));
         } else {
-            "failed".clone_into(&mut state.transcription.status);
-            state.transcription.next_attempt_at_ms = None;
+            state.transcription.fail(message);
         }
         self.write_state(id, &state)
     }
@@ -347,12 +405,41 @@ impl Store {
         self.write_state(id, &state)
     }
 
-    fn write_state(&self, id: &str, state: &CaptureState) -> Result<(), StoreError> {
+    pub(crate) fn write_state(&self, id: &str, state: &CaptureState) -> Result<(), StoreError> {
         let directory = self.root.join(id);
-        write_json_atomic(&directory.join("state.json"), state)?;
+        write_json_atomic(&directory.join("state.json"), state, RenameFlags::empty())?;
         File::open(directory)?.sync_all()?;
         Ok(())
     }
+}
+
+fn try_locked<T>(
+    lock: &File,
+    action: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<Option<T>, StoreError> {
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    let result = action();
+    lock.unlock()?;
+    result.map(Some)
+}
+
+fn validate_transcript(id: &str, transcript: &Transcript) -> Result<(), StoreError> {
+    if transcript.capture_id != id
+        || transcript.schema_version != 1
+        || transcript.provider.trim().is_empty()
+        || transcript.model.trim().is_empty()
+        || transcript.text.trim().is_empty()
+        || transcript.created_at_ms == 0
+    {
+        return Err(StoreError::InvalidCapture(
+            "transcript metadata is invalid".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_draft(draft: &CaptureDraft) -> Result<&'static str, StoreError> {
@@ -394,7 +481,11 @@ fn extension_for_mime(mime_type: &str) -> Option<&'static str> {
 }
 
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), StoreError> {
-    let file = OpenOptions::new().create_new(true).write(true).open(path)?;
+    let file = File::create_new(path)?;
+    write_record(file, path, value)
+}
+
+fn write_record(file: File, path: &Path, value: &impl serde::Serialize) -> Result<(), StoreError> {
     set_private_permissions(path, false)?;
     let mut writer = BufWriter::new(file);
     serde_json::to_writer_pretty(&mut writer, value)?;
@@ -404,24 +495,84 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), StoreErr
     Ok(())
 }
 
-fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> Result<(), StoreError> {
+fn write_json_atomic(
+    path: &Path,
+    value: &impl serde::Serialize,
+    flags: RenameFlags,
+) -> Result<(), StoreError> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| StoreError::InvalidCapture("state path is invalid".to_owned()))?;
     let temporary = path.with_file_name(format!(".{file_name}.{}", Uuid::new_v4()));
+    let file = File::create_new(&temporary)?;
     let result = (|| {
-        write_json(&temporary, value)?;
-        fs::rename(&temporary, path)?;
+        write_record(file, &temporary, value)?;
+        renameat_with(CWD, &temporary, CWD, path, flags).map_err(io::Error::from)?;
         Ok(())
     })();
-    if temporary.exists() {
+    if result.is_err() {
+        // Best effort: private staging names are never read as published results.
         let _ = fs::remove_file(temporary);
     }
     result
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StoreError> {
-    let reader = BufReader::new(File::open(path)?);
-    Ok(serde_json::from_reader(reader)?)
+fn open_record(path: &Path) -> io::Result<File> {
+    Ok(File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?,
+    ))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(file: File) -> Result<T, StoreError> {
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular file").into());
+    }
+    serde_json::from_reader(BufReader::new(file)).map_err(|error| {
+        if error.is_io() {
+            StoreError::Io(error.into())
+        } else {
+            StoreError::Json(error)
+        }
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "Test fixtures abort on setup failures.")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_serialization_never_publishes_partial_json() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("transcript.json");
+        // JSON rejects a compound map key after the first element was serialized.
+        let broken = ("partial", std::collections::BTreeMap::from([((1, 2), 3)]));
+        assert!(
+            matches!(write_json_atomic(&path, &broken, RenameFlags::NOREPLACE), Err(StoreError::Json(error)) if error.is_data() || error.is_syntax())
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn failed_attempt_releases_lock_even_with_inherited_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let file = File::open(root.path()).unwrap();
+        let inherited = file.try_clone().unwrap();
+        let next = File::open(root.path()).unwrap();
+        let result = try_locked(&file, || {
+            assert_eq!(try_locked(&next, || Ok(()))?, None);
+            Err::<(), _>(StoreError::Conflict("test".into()))
+        });
+        assert!(matches!(result, Err(StoreError::Conflict(_))));
+        drop(file);
+        next.try_lock().unwrap();
+        next.unlock().unwrap();
+        drop(inherited);
+    }
 }

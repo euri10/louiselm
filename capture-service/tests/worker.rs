@@ -123,3 +123,148 @@ fn permanent_failure_waits_for_explicit_retry() {
         "after repair"
     );
 }
+
+#[derive(Default)]
+struct CountingProvider {
+    calls: Mutex<Vec<String>>,
+    interrupt: bool,
+}
+
+impl Transcriber for CountingProvider {
+    fn name(&self) -> &'static str {
+        "local"
+    }
+    fn model(&self) -> &'static str {
+        "test"
+    }
+    fn transcribe(&self, request: TranscriptRequest<'_>) -> Result<String, TranscriptionError> {
+        let id = request.audio_path.parent().unwrap().file_name().unwrap();
+        self.calls
+            .lock()
+            .unwrap()
+            .push(id.to_str().unwrap().to_owned());
+        assert!(!self.interrupt, "interrupted after submitting");
+        Ok("one\n\ntwo".into())
+    }
+}
+
+const FIRST: &str = "11111111-1111-4111-8111-111111111111";
+const SECOND: &str = "22222222-2222-4222-8222-222222222222";
+
+#[test]
+fn damaged_results_never_submit_or_block_later_recordings() {
+    for damage in ["torn", "unreadable", "wrong capture", "dangling link"] {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::new(root.path()).unwrap();
+        ingest(&store, FIRST);
+        let path = root.path().join(FIRST).join("transcript.json");
+        match damage {
+            "torn" => std::fs::write(&path, "{").unwrap(),
+            "unreadable" => std::fs::create_dir(&path).unwrap(),
+            "dangling link" => std::os::unix::fs::symlink("missing", &path).unwrap(),
+            _ => std::fs::write(
+                &path,
+                serde_json::json!({
+                    "capture_id": SECOND, "schema_version": 1, "provider":"local",
+                    "model":"test", "created_at_ms": 1000, "text":"private"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        }
+        let provider = CountingProvider::default();
+        let pass = TranscriptionWorker::new(&store, &provider).process_ready(1000);
+        assert_eq!(provider.calls.lock().unwrap().len(), 0, "{damage}");
+        pass.unwrap();
+        let job = store.capture(FIRST).unwrap().state.transcription;
+        assert_eq!(job.status, "failed");
+        assert_eq!(job.attempts, 0);
+        let message = match damage {
+            "unreadable" | "dangling link" => "transcript is unreadable",
+            _ => "transcript is invalid",
+        };
+        assert_eq!(job.last_error.as_deref(), Some(message));
+        ingest(&store, SECOND);
+        let reopened = Store::new(root.path()).unwrap();
+        TranscriptionWorker::new(&reopened, &provider)
+            .process_ready(2000)
+            .unwrap();
+        assert_eq!(*provider.calls.lock().unwrap(), [SECOND]);
+        assert_eq!(reopened.transcript(SECOND).unwrap().text, "one\n\ntwo");
+        if damage == "torn" {
+            assert_eq!(std::fs::read(&path).unwrap(), b"{");
+        }
+    }
+}
+
+#[test]
+fn interrupted_submission_cannot_automatically_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path()).unwrap();
+    ingest(&store, FIRST);
+    let interrupted = CountingProvider {
+        interrupt: true,
+        ..Default::default()
+    };
+    assert!(
+        std::panic::catch_unwind(
+            || TranscriptionWorker::new(&store, &interrupted).process_ready(1000)
+        )
+        .is_err()
+    );
+    assert_eq!(*interrupted.calls.lock().unwrap(), [FIRST]);
+    let reopened = Store::new(root.path()).unwrap();
+    let provider = CountingProvider::default();
+    TranscriptionWorker::new(&reopened, &provider)
+        .process_ready(2000)
+        .unwrap();
+    assert_eq!(provider.calls.lock().unwrap().len(), 0);
+    assert_eq!(
+        reopened.capture(FIRST).unwrap().state.transcription.status,
+        "failed"
+    );
+}
+
+#[test]
+fn published_result_recovers_before_state_acknowledgement() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path()).unwrap();
+    ingest(&store, FIRST);
+    let path = root.path().join(FIRST).join("state.json");
+    let mut unacknowledged = store.capture(FIRST).unwrap().state;
+    unacknowledged.transcription.status = "submitting".into();
+    unacknowledged.transcription.attempts = 1;
+    let provider = CountingProvider::default();
+    TranscriptionWorker::new(&store, &provider)
+        .process_ready(1000)
+        .unwrap();
+    std::fs::write(path, serde_json::to_vec(&unacknowledged).unwrap()).unwrap();
+    let reopened = Store::new(root.path()).unwrap();
+    TranscriptionWorker::new(&reopened, &provider)
+        .process_ready(2000)
+        .unwrap();
+    assert_eq!(*provider.calls.lock().unwrap(), [FIRST]);
+    assert_eq!(
+        reopened.capture(FIRST).unwrap().state.transcription.status,
+        "completed"
+    );
+}
+
+#[test]
+fn missing_completed_result_and_unreadable_state_do_not_block_new_audio() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path()).unwrap();
+    ingest(&store, FIRST);
+    let provider = CountingProvider::default();
+    let worker = TranscriptionWorker::new(&store, &provider);
+    worker.process_ready(1000).unwrap();
+    std::fs::remove_file(root.path().join(FIRST).join("transcript.json")).unwrap();
+    assert!(
+        matches!(store.retry_transcription(FIRST), Err(louiselm_capture::StoreError::InvalidCapture(message)) if message == "completed transcript is missing")
+    );
+    worker.process_ready(2000).unwrap();
+    std::fs::write(root.path().join(FIRST).join("state.json"), "{").unwrap();
+    ingest(&store, SECOND);
+    worker.process_ready(3000).unwrap();
+    assert_eq!(*provider.calls.lock().unwrap(), [FIRST, SECOND]);
+}

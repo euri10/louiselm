@@ -421,6 +421,22 @@ configuration, and rejected-input failures stop until `retry CAPTURE_UUID`.
 Errors are sanitized before persistence and responses never include credentials,
 audio, prompts, or provider response bodies.
 
+Before sending audio, the worker saves `submitting` and counts the attempt.
+It syncs the complete transcript to a private file, then publishes
+`transcript.json` atomically without replacing an existing result. After a
+restart, a valid result completes the recording without another Provider call.
+If submission was interrupted and no result exists, the worker marks the
+recording failed. Check the Provider before choosing `retry CAPTURE_UUID`.
+An explicit retry can incur a second charge.
+
+`list` and `:LouiselmCaptureInbox` show a failed row for an invalid or
+unreadable transcript, or a missing result for a completed recording.
+Other recordings remain available. If the manifest, state or audio cannot
+be loaded, the row identifies the affected directory by UUID. Preserve the
+damaged files and restore the original result or repair access before
+retrying. The worker and `retry` both refuse to submit audio over a damaged
+result. With a valid restored transcript, `retry` only updates the state.
+
 If the enabled worker has a missing or blank key, or a blank configured Model,
 `serve` reports transcription unavailable and keeps other configured capabilities,
 including ordinary capture upload, running. No voice job is admitted until the

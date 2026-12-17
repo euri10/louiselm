@@ -996,3 +996,94 @@ fn metadata_and_interface_refusal_do_not_create_state() {
         "metadata/refusal must have no storage effects"
     );
 }
+
+#[test]
+fn list_isolates_damaged_records_and_reports_only_safe_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let state = root.path().join("state");
+    let audio = root.path().join("idea.wav");
+    fs::write(&audio, b"speech").unwrap();
+    let healthy = "11111111-1111-4111-8111-111111111111";
+    let damaged = "22222222-2222-4222-8222-222222222222";
+    for id in [healthy, damaged] {
+        assert!(
+            command(&data, &state)
+                .args([
+                    "ingest-local",
+                    "--file",
+                    audio.to_str().unwrap(),
+                    "--id",
+                    id,
+                    "--recorded-at-ms",
+                    "1000",
+                    "--duration-ms",
+                    "120",
+                    "--mime",
+                    "audio/wav"
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let captures = data.join("louiselm/captures");
+    fs::write(
+        captures.join(healthy).join("transcript.json"),
+        serde_json::json!({
+            "schema_version":1, "capture_id":healthy, "provider":"local", "model":"test",
+            "created_at_ms":1100, "text":"one\n\ntwo"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let check = |message: &str| {
+        let output = command(&data, &state).arg("list").output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stderr.len(), 0);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private"));
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["record"]["id"], healthy);
+        assert_eq!(rows[0]["transcript"]["text"], "one\n\ntwo");
+        assert_eq!(rows[1]["record"]["id"], damaged);
+        assert!(rows[1]["transcript"].is_null());
+        let job = &rows[1]["state"]["transcription"];
+        assert_eq!(job["status"], "failed");
+        assert_eq!(job["last_error"], message);
+        let status = command(&data, &state).arg("status").output().unwrap();
+        assert!(status.status.success());
+        let summary: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(summary["captures"], 2);
+        assert_eq!(summary["transcription"]["failed"], 1);
+    };
+    let directory = captures.join(damaged);
+    let path = directory.join("transcript.json");
+    fs::write(&path, "{").unwrap();
+    check("transcript is invalid");
+    fs::write(
+        &path,
+        serde_json::json!({
+            "schema_version":1, "capture_id":damaged, "provider":"local", "model":"test",
+            "created_at_ms":1100, "text":"private", "unknown":true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    check("transcript is invalid");
+    fs::write(&path, r#"{"schema_version":"private"}"#).unwrap();
+    check("transcript is invalid");
+    let retry = command(&data, &state)
+        .args(["retry", damaged])
+        .output()
+        .unwrap();
+    assert!(!retry.status.success());
+    assert!(String::from_utf8_lossy(&retry.stderr).contains("transcript is invalid"));
+    assert!(!String::from_utf8_lossy(&retry.stderr).contains("private"));
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    check("transcript is unreadable");
+    fs::write(directory.join("state.json"), "{").unwrap();
+    check("capture metadata or audio is unavailable");
+}
