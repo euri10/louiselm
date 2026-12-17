@@ -399,6 +399,8 @@ function M.codex_system_error(value)
   return type(thread_status) == "table" and thread_status.type == "systemError"
 end
 
+local FAILURE_TITLE_LIMIT = 256
+
 ---Validate the supported JetBrains AIR session-failure metadata fields.
 ---Unknown extension fields are deliberately ignored.
 ---@param value unknown ACP session update `_meta` value.
@@ -410,10 +412,10 @@ function M.session_failure(value)
   end
   local jetbrains = value.jetbrains
   local air = type(jetbrains) == "table" and jetbrains.air or nil
-  local failure = type(air) == "table" and air.sessionFailure or nil
-  if type(air) ~= "table" or air.version ~= 1 or failure == nil then
+  if type(air) ~= "table" or air.version ~= 1 or air.sessionFailure == nil then
     return nil
   end
+  local failure = air.sessionFailure
   if
     type(failure) ~= "table"
     or not non_empty_string(failure.id)
@@ -425,11 +427,15 @@ function M.session_failure(value)
   then
     return nil, "malformed Session failure metadata"
   end
+  local title = failure.title:gsub("%c+", " ")
+  if nvim.str_byteindex(title, "utf-32", FAILURE_TITLE_LIMIT, false) < #title then
+    title = title:sub(1, nvim.str_byteindex(title, "utf-32", FAILURE_TITLE_LIMIT - 1)) .. "…"
+  end
   return {
     id = failure.id,
     revision = failure.revision,
     severity = failure.severity,
-    title = failure.title,
+    title = title,
   }
 end
 

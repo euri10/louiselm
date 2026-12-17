@@ -222,10 +222,18 @@ confirmed, input remains a draft; restore baseline availability or select a
 manual pin and submit explicitly. A dead Session requires operator restore and
 resume or explicit Handoff; it never changes Agents or claims prompt delivery.
 
-Codex's preceding `systemError` notification marks the turn as failed but does
-not terminate its process before the detailed response arrives. A response
-without detailed failure metadata still reports the generic Codex turn error.
-Actual protocol and process failures continue to terminate the Session.
+When Codex sends `systemError`, LouiseLM waits for the prompt response before
+settling the failed turn. Even an `end_turn` response can carry an AIR v1
+error. The callback, `error` event, `Session:inspect().session_failure.title`
+and Chat share one diagnostic. LouiseLM replaces runs of ASCII control
+characters with a space and limits the title to 256 Unicode characters,
+including the ellipsis when truncated. If the Model is at capacity, wait
+and retry or select another Model in the same Session.
+
+After `systemError`, a response without a detailed error still reports the
+generic Codex turn error. Malformed AIR v1 `sessionFailure` on a prompt
+response, including an explicit `false`, is a protocol failure. Protocol
+and process failures terminate the Session.
 
 Recording failures publish `recording_changed` with a typed, sanitized error and
 pending-write state. `Session:inspect()` exposes the same fields. Active work

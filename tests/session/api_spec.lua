@@ -4095,26 +4095,61 @@ for _, with_status in ipairs({ true, false }) do
   end
 end
 
-T["new"]["rejects malformed terminal failure metadata instead of reporting success"] = function()
-  local processes, original_system = fake_processes()
+T["new"]["keeps one bounded capacity diagnostic across the prompt and attached Chat"] = function()
+  -- Same captured systemError order and adapter response contract as above.
+  -- Control characters and the oversized UTF-8 suffix are synthetic.
+  local processes = fake_processes()
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
-  MiniTest.finally(function()
-    api:dispose()
-    restore_processes(original_system)
-  end)
   local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local chat = assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
   local completed
   local id = assert(submit(session, "hello", function(result, err)
     completed = { result = result, error = err }
   end))
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = { sessionUpdate = "session_info_update", _meta = { codex = { threadStatus = { type = "systemError" } } } },
+  })
+  local title = "Selected model is at capacity.\r\nPlease try a different model.\0" .. string.rep("é", 300)
+  local failure = { id = "turn:error", revision = 1, severity = "error", title = title }
   respond(process, id, {
     stopReason = "end_turn",
-    _meta = { jetbrains = { air = { version = 1, sessionFailure = { title = 7 } } } },
+    _meta = { jetbrains = { air = { version = 1, sessionFailure = failure } } },
   })
-  MiniTest.expect.equality(completed.result, nil)
-  MiniTest.expect.equality(completed.error, "ACP session/prompt returned malformed Session failure metadata")
-  MiniTest.expect.equality(session:inspect().status, "error")
-  MiniTest.expect.equality(process.closed, true)
+  local prefix = "Selected model is at capacity. Please try a different model. "
+  local expected = prefix .. string.rep("é", 255 - #prefix) .. "…"
+  MiniTest.expect.equality(completed, { error = expected })
+  MiniTest.expect.equality(session:inspect().status, "ready")
+  MiniTest.expect.equality(session:inspect().session_failure.title, expected)
+  MiniTest.expect.equality(process.closed, false)
+  assert(nvim.wait(1000, function()
+    local lines = nvim.api.nvim_buf_get_lines(chat:buffer(), 0, -1, false)
+    return nvim.tbl_contains(lines, "Error: " .. expected) and lines[2]:find(expected, 1, true) ~= nil
+  end, 10))
+end
+
+for _, failure in ipairs({ { title = 7 }, false }) do
+  T["new"]["rejects malformed terminal failure metadata of type " .. type(failure)] = function()
+    local processes = fake_processes()
+    local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+    local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+    local completed
+    local id = assert(submit(session, "hello", function(result, err)
+      completed = { result = result, error = err }
+    end))
+    respond(process, id, {
+      stopReason = "end_turn",
+      _meta = { jetbrains = { air = { version = 1, sessionFailure = failure } } },
+    })
+    MiniTest.expect.equality(completed.result, nil)
+    MiniTest.expect.equality(completed.error, "ACP session/prompt returned malformed Session failure metadata")
+    MiniTest.expect.equality(session:inspect().status, "error")
+    MiniTest.expect.equality(process.closed, true)
+  end
 end
 
 T["new"]["suppresses a failed turn callback when its error observer disposes the Session"] = function()
