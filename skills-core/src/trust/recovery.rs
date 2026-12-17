@@ -33,6 +33,9 @@ pub struct ReplacementKey {
     pub role: Role,
     /// OpenSSH public key; assertion policy is inherited from the bound state.
     pub public_key: String,
+    /// Optional unverified evidence covered by the same proofs as this key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<super::Attestation>,
 }
 
 /// Public bytes reviewed by the operator and signed by replacement keys.
@@ -270,7 +273,7 @@ pub fn apply(
             sk_policy: policy,
             enrolled_at_ms: at_ms,
             enrolled_by: "recovery-change".to_owned(),
-            attestation: None,
+            attestation: replacement.attestation.clone(),
         });
     }
     if let Some(next) = &change.next_verifier
@@ -342,6 +345,15 @@ pub(crate) fn validate(trust: &TrustStore, change: &RecoveryChange) -> Result<()
     let mut roles = BTreeSet::new();
     let mut keys = BTreeSet::new();
     for replacement in &change.replacements {
+        if replacement
+            .attestation
+            .as_ref()
+            .is_some_and(|evidence| evidence.validated)
+        {
+            return Err(RecoveryError::InvalidChange(
+                "unsupported attestation validation claim",
+            ));
+        }
         if !roles.insert(replacement.role.name())
             || !keys.insert(&replacement.public_key)
             || replacement.public_key.is_empty()

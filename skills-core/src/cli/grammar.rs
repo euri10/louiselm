@@ -15,6 +15,22 @@ fn leaf(name: &'static str) -> Command {
     Command::new(name)
 }
 
+pub(super) fn attestation_args(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("--attestation")
+                .long("attestation")
+                .value_name("file")
+                .help("Record unverified evidence for Primary or the sole replacement key"),
+        )
+        .arg(
+            Arg::new("--release-attestation")
+                .long("release-attestation")
+                .value_name("file")
+                .help("Record unverified evidence for Release"),
+        )
+}
+
 fn operation(name: &str, verb: &'static str) -> Command {
     if name == "launcher" && verb == "qa-fault" {
         return super::qa_fault::command();
@@ -23,6 +39,9 @@ fn operation(name: &str, verb: &'static str) -> Command {
         return super::qa_policy::command();
     }
     let mut command = Options::augment_args(leaf(verb));
+    if (name, verb) == ("trust", "bootstrap") {
+        command = attestation_args(command);
+    }
     let required: &[&str] = match (name, verb) {
         ("trust", "bootstrap") => &["primary", "release_key"],
         ("trust", "reset") => &["confirm"],

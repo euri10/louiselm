@@ -139,6 +139,7 @@ fn a_phrase_replaces_the_primary_and_is_consumed_in_the_same_change() {
     let change = RecoveryChange::new(
         &trust,
         vec![ReplacementKey {
+            attestation: None,
             role: Role::Primary,
             public_key: replacement.public_key(),
         }],
@@ -221,6 +222,7 @@ fn wrong_phrase_confirmation_and_missing_possession_leave_every_byte_unchanged()
     let change = RecoveryChange::new(
         &trust,
         vec![ReplacementKey {
+            attestation: None,
             role: Role::Primary,
             public_key: replacement.public_key(),
         }],
@@ -391,6 +393,7 @@ fn consumed_phrases_and_retired_keys_cannot_be_reenrolled() {
     let change = RecoveryChange::new(
         &trust,
         vec![ReplacementKey {
+            attestation: None,
             role: Role::Primary,
             public_key: replacement.public_key(),
         }],
@@ -419,6 +422,7 @@ fn consumed_phrases_and_retired_keys_cannot_be_reenrolled() {
         RecoveryChange::new(
             &recovered,
             vec![ReplacementKey {
+                attestation: None,
                 role: Role::Primary,
                 public_key: primary.public_key()
             }],
@@ -450,6 +454,7 @@ fn hardware_policy_is_inherited_and_cannot_be_downgraded_by_paper() {
     let change = RecoveryChange::new(
         &trust,
         vec![ReplacementKey {
+            attestation: None,
             role: Role::Primary,
             public_key: software.public_key(),
         }],
@@ -572,6 +577,7 @@ fn paper_recovery_preserves_history_but_old_keys_cannot_make_new_admissions() {
     let change = RecoveryChange::new(
         &trust,
         vec![ReplacementKey {
+            attestation: None,
             role: Role::Primary,
             public_key: replacement.public_key(),
         }],
@@ -613,10 +619,12 @@ fn both_signing_roles_require_exact_distinct_possession_proofs() {
     let release = SshKey::generate(&fixture, "new-release");
     let keys = vec![
         ReplacementKey {
+            attestation: None,
             role: Role::Primary,
             public_key: primary.public_key(),
         },
         ReplacementKey {
+            attestation: None,
             role: Role::Release,
             public_key: release.public_key(),
         },

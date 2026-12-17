@@ -93,6 +93,173 @@ fn bootstrap(fixture: &Fixture) -> (TrustStore, SshKey) {
     (trust, recovery)
 }
 
+fn bootstrap_with_attestation(fixture: &Fixture, path: &std::path::Path) -> Output {
+    run(
+        fixture,
+        &[
+            "trust",
+            "bootstrap",
+            "--primary",
+            "ssh-ed25519 AAAA",
+            "--release",
+            "ssh-ed25519 BBBB",
+            "--attestation",
+            path.to_str().unwrap(),
+            "--robot-json",
+        ],
+    )
+}
+
+#[test]
+fn bootstrap_records_binary_attestation_only_for_primary() {
+    let fixture = Fixture::new();
+    let path = fixture.path("attestation");
+    fs::write(&path, b"\0\xff\n ").unwrap();
+    let output = bootstrap_with_attestation(&fixture, &path);
+    assert!(output.status.success(), "{output:?}");
+    let trust = TrustStore::load(&fixture.store()).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<TrustStore>(&output.stdout).unwrap(),
+        trust
+    );
+    let evidence = trust.admission_key().unwrap().attestation.as_ref().unwrap();
+    assert_eq!(evidence.blob, "AP8KIA==");
+    assert!(!evidence.validated);
+    assert!(trust.key_for(Role::Release).unwrap().attestation.is_none());
+}
+
+#[test]
+fn bootstrap_keeps_distinct_evidence_when_primary_is_retired() {
+    let fixture = Fixture::new();
+    let primary = SshKey::generate(&fixture, "primary");
+    let release = SshKey::generate(&fixture, "release");
+    let first = fixture.path("first");
+    let second = fixture.path("second");
+    fs::write(&first, b"one").unwrap();
+    fs::write(&second, b"two").unwrap();
+    let output = run(
+        &fixture,
+        &[
+            "trust",
+            "bootstrap",
+            "--primary",
+            &primary.public_key(),
+            "--release",
+            &release.public_key(),
+            "--attestation",
+            first.to_str().unwrap(),
+            "--release-attestation",
+            second.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let trust = TrustStore::load(&fixture.store()).unwrap().unwrap();
+    let replacement = SshKey::generate(&fixture, "replacement");
+    let change = support::key_change(&trust, Role::Primary, &replacement.public_key());
+    let signature = release.sign(RECOVERY_NAMESPACE, &change.canonical_bytes());
+    let current =
+        support::apply_key_change(&fixture.store(), &change, &signature, &replacement, 2).unwrap();
+    assert!(current.admission_key().unwrap().attestation.is_none());
+    assert_eq!(
+        current.retired[0].attestation.as_ref().unwrap().blob,
+        "b25l"
+    );
+    let evidence = current
+        .key_for(Role::Release)
+        .unwrap()
+        .attestation
+        .as_ref()
+        .unwrap();
+    assert_eq!(evidence.blob, "dHdv");
+    assert!(!evidence.validated);
+}
+
+#[test]
+fn unreadable_attestation_refuses_bootstrap_before_enrollment() {
+    let fixture = Fixture::new();
+    assert_refused(
+        &bootstrap_with_attestation(&fixture, &fixture.path("absent")),
+        "cannot read",
+    );
+    assert_refused(
+        &bootstrap_with_attestation(&fixture, &fixture.store_root()),
+        "expected a regular attestation file",
+    );
+    assert!(!fixture.path("store/trust/roles.json").exists());
+}
+
+#[test]
+fn rotation_binds_attestation_to_the_signed_replacement() {
+    let fixture = Fixture::new();
+    let (trust, recovery) = bootstrap(&fixture);
+    let replacement = SshKey::generate(&fixture, "replacement");
+    let change = support::key_change(&trust, Role::Primary, &replacement.public_key());
+    let signature = recovery.sign(RECOVERY_NAMESPACE, &change.canonical_bytes());
+    let mut plan = serde_json::to_value(&change).unwrap();
+    plan["replacements"][0]["attestation"] =
+        serde_json::json!({"blob":"AP8KIA==","validated":false});
+    let attested: RecoveryChange = serde_json::from_value(plan).unwrap();
+    assert!(matches!(
+        support::apply_key_change(&fixture.store(), &attested, &signature, &replacement, 2),
+        Err(RecoveryError::Signature(
+            louiselm_skills::sshsig::SignatureError::Cryptographic(_)
+        ))
+    ));
+    assert_eq!(TrustStore::load(&fixture.store()).unwrap().unwrap(), trust);
+    let signature = recovery.sign(RECOVERY_NAMESPACE, &attested.canonical_bytes());
+    support::apply_key_change(&fixture.store(), &attested, &signature, &replacement, 2).unwrap();
+    let current = TrustStore::load(&fixture.store()).unwrap().unwrap();
+    let evidence = current
+        .admission_key()
+        .unwrap()
+        .attestation
+        .as_ref()
+        .unwrap();
+    assert_eq!(evidence.blob, "AP8KIA==");
+    assert!(!evidence.validated);
+    assert_eq!(
+        current.retired,
+        vec![trust.admission_key().unwrap().clone()]
+    );
+    assert_eq!(current.key_for(Role::Release), trust.key_for(Role::Release));
+}
+
+#[test]
+fn attestation_cannot_claim_validation_or_add_fields() {
+    let fixture = Fixture::new();
+    let (trust, _) = bootstrap(&fixture);
+    let mut state = serde_json::to_value(&trust).unwrap();
+    let mut claim = serde_json::json!({"blob":"AP8KIA==","validated":true});
+    state["keys"][0]["attestation"] = claim.clone();
+    fs::write(
+        fixture.path("store/trust/roles.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        matches!(TrustStore::load(&fixture.store()), Err(TrustError::Malformed(message)) if message.contains("unsupported attestation validation claim"))
+    );
+    let key = louiselm_skills::trust::recovery::ReplacementKey {
+        role: Role::Primary,
+        public_key: "ssh-ed25519 AAAA".into(),
+        attestation: Some(serde_json::from_value(claim.clone()).unwrap()),
+    };
+    assert!(matches!(
+        RecoveryChange::new(&trust, vec![key], None),
+        Err(RecoveryError::InvalidChange(
+            "unsupported attestation validation claim"
+        ))
+    ));
+    claim["validated"] = false.into();
+    claim["extra"] = true.into();
+    assert!(
+        serde_json::from_value::<louiselm_skills::trust::Attestation>(claim)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field")
+    );
+}
+
 #[test]
 fn another_process_holding_the_lock_refuses_bootstrap_and_reset() {
     let fixture = Fixture::new();
@@ -116,6 +283,8 @@ fn another_process_holding_the_lock_refuses_bootstrap_and_reset() {
     release_lock(lock);
     let output = run(&fixture, &arguments);
     assert!(output.status.success(), "{output:?}");
+    let trust = TrustStore::load(&fixture.store()).unwrap().unwrap();
+    assert!(trust.keys.iter().all(|key| key.attestation.is_none()));
     drop(inherited);
 
     let original = fs::read(fixture.path("store/trust/roles.json")).expect("enrollment");

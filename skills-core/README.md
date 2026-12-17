@@ -122,6 +122,7 @@ workspace export --snapshot DIR --digest SHA256 --workspace DIR --output NEW_DIR
 workspace apply --snapshot DIR --digest SHA256 --bundle DIR --bundle-digest SHA256 --output NEW_DIR [--robot-json]
 
 trust bootstrap --primary PUBLIC_KEY --release PUBLIC_KEY [--require-hardware]
+                [--attestation FILE] [--release-attestation FILE]
 trust show
 trust reset --confirm  # development stores only
 
@@ -145,6 +146,7 @@ recovery status --store PATH
 recovery change --store PATH --via primary|release|paper|passkey
                 [--authorizer PRIVATE_KEY] [--primary NEW_PRIVATE_KEY]
                 [--release NEW_PRIVATE_KEY] [--paper replace] [--passkey replace]
+                [--attestation FILE] [--release-attestation FILE]
 recovery reset --store PATH
 
 generation admit --member DIGEST[:DEPTH][=AGENT,...] ... --key PRIVKEY
@@ -429,10 +431,12 @@ reaching every Session.
 ### What v1 trusts
 
 The ceremony trusts the kernel, the root-owned `louiselm-skills` binary, and the
-local TTY. Hardware attestation bytes may be recorded alongside an enrolled key,
-but nothing here validates a manufacturer certificate chain, so the record says
-`validated: false` and the bytes are evidence only — never proof that a key is
-genuine hardware.
+local TTY. On `trust bootstrap` and signing-key rotation via `recovery change`,
+`--attestation FILE` records the exact bytes from `ssh-keygen -O write-attestation=FILE`
+as Base64 for Primary or the sole replacement key. Use `--release-attestation FILE`
+for separate Release evidence. Omitted evidence stays absent. The record says
+`validated: false` because the tool does not verify the manufacturer chain or
+check that the file belongs to the key. Evidence grants no signing authority.
 
 Root-owned release installation and protected trust have passed the disposable-VM
 acceptance recorded in `louiselm-lm70`. A development store remains writable by

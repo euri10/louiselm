@@ -78,6 +78,9 @@ pub(super) fn command() -> clap::Command {
                     .value_parser(clap::builder::NonEmptyStringValueParser::new()),
             );
         }
+        if name == "change" {
+            command = super::grammar::attestation_args(command);
+        }
         root = root.subcommand(command);
     }
     root
@@ -94,6 +97,9 @@ fn validate(command: &str, flags: &Flags<'_>) -> Result<(), CliError> {
         }
     }
     if command == "change" {
+        if flags.contains_key("--release-attestation") && !flags.contains_key("--release") {
+            return Err(invalid());
+        }
         match flags.get("--via").copied() {
             Some("primary" | "release") if flags.contains_key("--authorizer") => (),
             Some("paper")
@@ -111,9 +117,8 @@ fn validate(command: &str, flags: &Flags<'_>) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(super) fn run(matches: &clap::ArgMatches) -> Result<i32, CliError> {
-    let (command, matches) = matches.subcommand().ok_or_else(invalid)?;
-    let flags: Flags<'_> = matches
+fn parse_flags<'a>(command: &str, matches: &'a clap::ArgMatches) -> Result<Flags<'a>, CliError> {
+    let mut flags: Flags<'_> = matches
         .ids()
         .filter_map(|id| {
             matches
@@ -121,7 +126,22 @@ pub(super) fn run(matches: &clap::ArgMatches) -> Result<i32, CliError> {
                 .map(|value| (id.as_str(), value.as_str()))
         })
         .collect();
+    // A single replacement takes the unqualified file, whichever role it has.
+    if !flags.contains_key("--primary")
+        && let Some(file) = flags.remove("--attestation")
+    {
+        if flags.contains_key("--release-attestation") {
+            return Err(invalid());
+        }
+        flags.insert("--release-attestation", file);
+    }
     validate(command, &flags)?;
+    Ok(flags)
+}
+
+pub(super) fn run(matches: &clap::ArgMatches) -> Result<i32, CliError> {
+    let (command, matches) = matches.subcommand().ok_or_else(invalid)?;
+    let flags = parse_flags(command, matches)?;
     let path = Path::new(flags.get("--store").ok_or_else(invalid)?);
     if command == "status" {
         // Do not manufacture provenance for an absent store.
@@ -159,18 +179,28 @@ pub(super) fn run(matches: &clap::ArgMatches) -> Result<i32, CliError> {
     change(&store, &trust, &flags)
 }
 
-fn replacement_keys(flags: &Flags<'_>) -> Result<Vec<ReplacementKey>, RecoveryError> {
-    [(Role::Primary, "--primary"), (Role::Release, "--release")]
-        .into_iter()
-        .filter_map(|(role, flag)| flags.get(flag).map(|path| (role, *path)))
-        .map(|(role, path)| {
-            let mut public_path = Path::new(path).as_os_str().to_os_string();
-            public_path.push(".pub");
-            fs::read_to_string(&public_path)
-                .map(|public_key| ReplacementKey { role, public_key })
-                .map_err(RecoveryError::Io)
+fn replacement_keys(flags: &Flags<'_>) -> Result<Vec<ReplacementKey>, CliError> {
+    [
+        (Role::Primary, "--primary", "--attestation"),
+        (Role::Release, "--release", "--release-attestation"),
+    ]
+    .into_iter()
+    .filter_map(|(role, flag, evidence)| flags.get(flag).map(|path| (role, *path, evidence)))
+    .map(|(role, path, evidence_flag)| {
+        let mut public_path = Path::new(path).as_os_str().to_os_string();
+        public_path.push(".pub");
+        let public_key = fs::read_to_string(&public_path).map_err(RecoveryError::Io)?;
+        let attestation = flags
+            .get(evidence_flag)
+            .map(|path| super::read_attestation(path))
+            .transpose()?;
+        Ok(ReplacementKey {
+            role,
+            public_key,
+            attestation,
         })
-        .collect()
+    })
+    .collect()
 }
 
 fn proofs(
@@ -247,11 +277,10 @@ fn review(bytes: &[u8], via: &str, deadline: Instant) -> Result<Terminal, Recove
 
 fn prepare_change(
     trust: &TrustStore,
-    flags: &Flags<'_>,
+    keys: Vec<ReplacementKey>,
     paper: Option<&PaperPhrase>,
     registration: Option<&Registration>,
 ) -> Result<RecoveryChange, RecoveryError> {
-    let keys = replacement_keys(flags)?;
     if keys.is_empty() && paper.is_none() {
         return RecoveryChange::enroll_passkey(trust, registration.ok_or(RecoveryError::Passkey)?);
     }
@@ -266,6 +295,7 @@ fn prepare_change(
 
 fn change(store: &Store, trust: &TrustStore, flags: &Flags<'_>) -> Result<i32, CliError> {
     let deadline = Instant::now() + passkey::TIMEOUT;
+    let keys = replacement_keys(flags)?;
     let via = flags.get("--via").ok_or_else(invalid)?;
     let mut terminal = Terminal::open()?;
     terminal.write(&format!(
@@ -291,7 +321,7 @@ fn change(store: &Store, trust: &TrustStore, flags: &Flags<'_>) -> Result<i32, C
         .then(|| register(&mut terminal, trust, deadline))
         .transpose()?;
     terminal.restore()?;
-    let change = prepare_change(trust, flags, paper.as_ref(), registration.as_ref())?;
+    let change = prepare_change(trust, keys, paper.as_ref(), registration.as_ref())?;
     let bytes = change.canonical_bytes();
     let mut terminal = review(&bytes, via, deadline)?;
     let proofs = proofs(flags, recovery::POSSESSION_NAMESPACE, &bytes, deadline)?;
@@ -338,4 +368,68 @@ fn change(store: &Store, trust: &TrustStore, flags: &Flags<'_>) -> Result<i32, C
     }
     terminal.write("\r\nRecovery change committed. Any replaced method/key is retired. Keep only the new paper if paper changed.\r\n")?;
     Ok(0)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "Disposable public key and evidence fixtures."
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn change_rejects_unassigned_and_duplicate_attestations() {
+        for extra in [
+            vec!["--paper", "replace", "--attestation", "unused"],
+            vec!["--primary", "key", "--release-attestation", "unused"],
+            vec![
+                "--release",
+                "key",
+                "--attestation",
+                "one",
+                "--release-attestation",
+                "two",
+            ],
+        ] {
+            let args = [
+                "recovery", "change", "--store", "/unused", "--via", "passkey",
+            ];
+            let matches = command()
+                .try_get_matches_from(args.into_iter().chain(extra))
+                .unwrap();
+            let (name, args) = matches.subcommand().unwrap();
+            assert!(matches!(parse_flags(name, args), Err(CliError::Invalid(_))));
+        }
+    }
+
+    #[test]
+    fn change_includes_attestation_in_the_release_only_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("release");
+        let file = dir.path().join("attestation");
+        fs::write(key.with_extension("pub"), "ssh-ed25519 BBBB").unwrap();
+        fs::write(&file, b"\0\xff\n ").unwrap();
+        let args = [
+            "recovery",
+            "change",
+            "--store",
+            "/unused",
+            "--via",
+            "passkey",
+            "--release",
+            key.to_str().unwrap(),
+            "--attestation",
+            file.to_str().unwrap(),
+        ];
+        let matches = command().try_get_matches_from(args).unwrap();
+        let (name, args) = matches.subcommand().unwrap();
+        let flags = parse_flags(name, args).unwrap();
+        let keys = serde_json::to_value(replacement_keys(&flags).unwrap()).unwrap();
+        assert_eq!(keys[0]["role"], "release");
+        assert_eq!(
+            keys[0]["attestation"],
+            serde_json::json!({"blob":"AP8KIA==","validated":false})
+        );
+    }
 }

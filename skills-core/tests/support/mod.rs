@@ -22,6 +22,7 @@ pub fn key_change(
     RecoveryChange::new(
         trust,
         vec![ReplacementKey {
+            attestation: None,
             role,
             public_key: public_key.to_owned(),
         }],

@@ -57,6 +57,14 @@ before device access, reporting `Key enrollment failed: invalid format`
 If any token/file overwrite prompt appears, answer `n` and stop. Hardware
 attestation is not validated, but signatures must prove presence and verification.
 
+To keep optional evidence, add `-O write-attestation=FILE` to each desired
+`ssh-keygen` invocation, using a separate new file per key. On `trust bootstrap`,
+add `--attestation FILE` for Primary and `--release-attestation FILE` for Release.
+Supply regular files directly, without symlinks. The tool records the exact
+file bytes as Base64 with `validated: false`. It does not check the manufacturer
+chain or match evidence to a key. Only supply public evidence since the bytes
+appear in the trust record and bootstrap JSON.
+
 ```sh
 ssh-keygen -t ed25519-sk -O resident -O verify-required \
   -O user=louiselm-primary -C louiselm-primary -f "$HOME/.ssh/id_louiselm_primary"
@@ -164,6 +172,12 @@ credentials as above before invoking a key replacement, with new unused
 resident user IDs as well as new file paths (for example `-O user=louiselm-primary2`
 and `id_louiselm_primary2`). Reusing an existing resident identity can replace
 the old token credential before the recovery transaction is authorized.
+
+On `recovery change`, `--attestation FILE` applies to the sole replacement
+key, including a Release-only change. When replacing both keys, use
+`--attestation FILE` for Primary and `--release-attestation FILE` for Release.
+The public plan includes this evidence before review and signing. Omitting a
+file leaves the new key without evidence. The retired key keeps its own record.
 
 | Available authority | Example operation |
 | --- | --- |

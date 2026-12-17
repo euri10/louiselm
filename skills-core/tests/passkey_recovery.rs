@@ -534,6 +534,7 @@ fn passkey_alone_replaces_signing_key_and_preserves_paper() {
     let change = RecoveryChange::new(
         &trust,
         vec![ReplacementKey {
+            attestation: None,
             role: Role::Primary,
             public_key: replacement.public_key(),
         }],

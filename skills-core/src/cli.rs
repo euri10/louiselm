@@ -51,7 +51,7 @@ use crate::{
     signer::SshKeygenSigner,
     sshsig::SkPolicy,
     store::{PublishOutcome, Store, StoreError},
-    trust::{TrustError, TrustStore},
+    trust::{Attestation, TrustError, TrustStore},
     witness::GitWitness,
 };
 
@@ -237,7 +237,7 @@ pub fn run() -> Result<i32, CliError> {
         "dossier" => dossier(&options),
         "list" => list(&options),
         "policy" => policy(&options),
-        "trust" => trust(&options),
+        "trust" => trust(&options, leaf),
         "endorser" => endorser::run(&options),
         "endorsement" => endorsement::run(&options),
         "generation" => generation(&options),
@@ -817,20 +817,54 @@ fn policy(options: &Options) -> Result<i32, CliError> {
     Ok(0)
 }
 
-fn trust(options: &Options) -> Result<i32, CliError> {
-    let store = options.store()?;
+fn read_attestation(path: &str) -> Result<Attestation, CliError> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::io::Read;
+
+    let io_error = |source| CliError::Read {
+        path: crate::scan::escape(path),
+        source,
+    };
+    let mut file = std::fs::File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|error| io_error(error.into()))?,
+    );
+    if !file.metadata().map_err(io_error)?.is_file() {
+        return Err(io_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "expected a regular attestation file",
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io_error)?;
+    Ok(Attestation::from_bytes(&bytes))
+}
+
+fn trust(options: &Options, matches: &clap::ArgMatches) -> Result<i32, CliError> {
     match options.subject("trust")? {
         "bootstrap" => {
             let primary = Options::key_material("--primary", options.primary.as_deref())?;
             let release = Options::key_material("--release", options.release_key.as_deref())?;
-            let trust = TrustStore::bootstrap(
-                &store,
+            let evidence = |flag: &str| {
+                matches
+                    .get_one::<String>(flag)
+                    .map(|path| read_attestation(path))
+                    .transpose()
+            };
+            let primary = (primary.as_str(), evidence("--attestation")?);
+            let release = (release.as_str(), evidence("--release-attestation")?);
+            let trust = TrustStore::bootstrap_with_evidence(
+                &options.store()?,
                 options
                     .trust_domain
                     .as_deref()
                     .unwrap_or(DEFAULT_TRUST_DOMAIN),
-                &primary,
-                &release,
+                primary,
+                release,
                 options.sk_policy(),
                 now_ms(),
             )?;
@@ -842,7 +876,7 @@ fn trust(options: &Options) -> Result<i32, CliError> {
             })
         }
         "show" => {
-            let status = crate::trust::status::read(&store)?;
+            let status = crate::trust::status::read(&options.store()?)?;
             report(options, &status, |status| {
                 format!(
                     "domain {}: recovery_ready={} next_action={}",
@@ -853,6 +887,7 @@ fn trust(options: &Options) -> Result<i32, CliError> {
             })
         }
         "reset" => {
+            let store = options.store()?;
             if store.provenance()?.trusted {
                 return Err(TrustError::ProvisionalOnly.into());
             }

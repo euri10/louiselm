@@ -46,7 +46,8 @@ impl PendingSetup {
         policy: SkPolicy,
         at_ms: u64,
     ) -> Result<Self, RecoveryError> {
-        let mut trust = TrustStore::initial(domain, primary, release, policy, at_ms)?;
+        let mut trust =
+            TrustStore::initial(domain, (primary, None), (release, None), policy, at_ms)?;
         let ceremony = format!("setup/{}", Uuid::new_v4());
         for key in &mut trust.keys {
             key.enrolled_by.clone_from(&ceremony);

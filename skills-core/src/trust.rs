@@ -67,11 +67,21 @@ impl Role {
 /// hardware; `validated` says so in the record itself rather than in a comment
 /// someone has to find.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Attestation {
-    /// Base64 attestation blob as produced by `ssh-keygen -O write-attestation`.
+    /// Base64 encoding of the exact file bytes from `ssh-keygen -O write-attestation`.
     pub blob: String,
     /// Always false in this build.
     pub validated: bool,
+}
+
+impl Attestation {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        Self {
+            blob: crate::sshsig::base64_encode(bytes),
+            validated: false,
+        }
+    }
 }
 
 /// One enrolled key.
@@ -190,6 +200,15 @@ impl TrustStore {
                 "invalid approval history or paper authority".to_owned(),
             ));
         }
+        if self.keys.iter().chain(&self.retired).any(|key| {
+            key.attestation
+                .as_ref()
+                .is_some_and(|evidence| evidence.validated)
+        }) {
+            return Err(TrustError::Malformed(
+                "unsupported attestation validation claim".to_owned(),
+            ));
+        }
         let mut roles = BTreeSet::new();
         if self
             .retired_passkeys
@@ -232,6 +251,24 @@ impl TrustStore {
         sk_policy: SkPolicy,
         enrolled_at_ms: u64,
     ) -> Result<Self, TrustError> {
+        Self::bootstrap_with_evidence(
+            store,
+            trust_domain,
+            (primary, None),
+            (release, None),
+            sk_policy,
+            enrolled_at_ms,
+        )
+    }
+
+    pub(crate) fn bootstrap_with_evidence(
+        store: &Store,
+        trust_domain: &str,
+        primary: (&str, Option<Attestation>),
+        release: (&str, Option<Attestation>),
+        sk_policy: SkPolicy,
+        enrolled_at_ms: u64,
+    ) -> Result<Self, TrustError> {
         if store.provenance()?.trusted {
             return Err(TrustError::ProvisionalOnly);
         }
@@ -246,8 +283,8 @@ impl TrustStore {
 
     pub(crate) fn initial(
         trust_domain: &str,
-        primary: &str,
-        release: &str,
+        (primary, primary_attestation): (&str, Option<Attestation>),
+        (release, release_attestation): (&str, Option<Attestation>),
         sk_policy: SkPolicy,
         enrolled_at_ms: u64,
     ) -> Result<Self, TrustError> {
@@ -280,7 +317,7 @@ impl TrustStore {
                     sk_policy,
                     enrolled_at_ms,
                     enrolled_by: "bootstrap".to_owned(),
-                    attestation: None,
+                    attestation: primary_attestation,
                 },
                 EnrolledKey {
                     role: Role::Release,
@@ -288,7 +325,7 @@ impl TrustStore {
                     sk_policy,
                     enrolled_at_ms,
                     enrolled_by: "bootstrap".to_owned(),
-                    attestation: None,
+                    attestation: release_attestation,
                 },
             ],
         })
