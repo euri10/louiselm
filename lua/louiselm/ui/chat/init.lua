@@ -1,4 +1,6 @@
 local Context = require("louiselm.ui.context")
+local Catalog = require("louiselm.ui.context.catalog")
+local Instructions = require("louiselm.instructions")
 local Attention = require("louiselm.ui.attention")
 local Decisions = require("louiselm.ui.chat.decisions")
 local Inspector = require("louiselm.ui.chat.inspector")
@@ -32,10 +34,11 @@ local nvim = vim
 ---@class louiselm.ui.ChatOptions
 ---@field agents? string[] Agent names shown by the new-session picker.
 ---@field skills? louiselm.skills.Skill[] Skills shown by the invocation picker.
----@field skill_paths? string[] Configured roots rediscovered when the invocation picker opens.
+---@field skill_paths? string[] Skill roots resolved for each new inject Session and when its picker opens.
 ---@field initial_contexts? louiselm.ui.ContextItem[] Context queued for every new session.
 ---@field skill_catalog? string Hidden catalog held for the first accepted model prompt in a new inject session.
----@field instructions_context? louiselm.ui.ContextItem Project instructions resource link queued only for brand-new sessions.
+---@field instructions_file? string Instructions path resolved for each new Session.
+---@field instructions_context? louiselm.ui.ContextItem Explicit instructions overriding instructions_file.
 ---@field workflow? louiselm.routing.Coordinator Phase-aware routing coordinator.
 ---@field attention? boolean Explicit durable Attention opt-in; defaults to false.
 ---@field attention_paste? louiselm.ui.AttentionPaste Shared paste dispatcher required when Attention is enabled.
@@ -83,11 +86,12 @@ local nvim = vim
 ---@field api louiselm.session.Api Session API used to create sessions.
 ---@field agents string[] Agent names for the picker.
 ---@field skills louiselm.skills.Skill[] Skills for the invocation picker.
----@field skill_paths string[] Configured roots rediscovered when the invocation picker opens.
+---@field skill_paths string[] Skill roots resolved for each new inject Session and when its picker opens.
 ---@field skill_warning_signature string? Last reported discovery diagnostics, for notification deduplication.
 ---@field initial_contexts louiselm.ui.ContextItem[] Context queued for every new session.
 ---@field skill_catalog? string Hidden catalog copied only into brand-new inject sessions.
----@field instructions_context? louiselm.ui.ContextItem Project instructions resource link queued only for brand-new sessions.
+---@field instructions_file? string Instructions path resolved for each new Session.
+---@field instructions_context? louiselm.ui.ContextItem Explicit instructions overriding instructions_file.
 ---@field markdown_highlighting boolean Whether chat buffers start Markdown tree-sitter highlighting.
 ---@field start_insert_on_switch boolean Whether switching to a chat starts Insert mode.
 ---@field attention? louiselm.ui.Attention Shared durable Attention controller when enabled.
@@ -1680,6 +1684,7 @@ function M.new(api, options)
         and key ~= "skill_paths"
         and key ~= "initial_contexts"
         and key ~= "skill_catalog"
+        and key ~= "instructions_file"
         and key ~= "instructions_context"
         and key ~= "workflow"
         and key ~= "attention"
@@ -1733,6 +1738,9 @@ function M.new(api, options)
   if options ~= nil and options.start_insert_on_switch ~= nil and type(options.start_insert_on_switch) ~= "boolean" then
     return nil, "chat start_insert_on_switch must be a boolean"
   end
+  if options and options.instructions_file ~= nil and type(options.instructions_file) ~= "string" then
+    return nil, "chat instructions file must be a string"
+  end
   local instructions_contexts, instructions_context_error =
     copy_initial_contexts(options and options.instructions_context and { options.instructions_context } or nil)
   if instructions_contexts == nil then
@@ -1762,6 +1770,7 @@ function M.new(api, options)
     skill_warning_signature = nil,
     initial_contexts = initial_contexts,
     skill_catalog = skill_catalog,
+    instructions_file = options and options.instructions_file,
     instructions_context = instructions_contexts[1],
     markdown_highlighting = markdown_highlighting,
     start_insert_on_switch = start_insert_on_switch,
@@ -3429,17 +3438,21 @@ function Chat:new_session(agent_name, options)
   if not attached then
     return nil, attach_error
   end
+  local state = session:inspect()
+  local view = self.views[state.id]
   for _, item in ipairs(self.initial_contexts) do
-    local queued, queue_error = self:queue_context(item)
+    local queued, queue_error = queue_context(self, view, item)
     if not queued then
       return nil, queue_error
     end
   end
-  if session:inspect().skills_policy == "inject" and self.skill_catalog ~= nil then
-    self.views[session:inspect().id].draft:set_catalog(self.skill_catalog)
+  local catalog = Catalog.resolve(state, self.skill_paths, self.skill_catalog)
+  if catalog then
+    view.draft:set_catalog(catalog)
   end
-  if self.instructions_context ~= nil then
-    local queued, queue_error = self:queue_context(self.instructions_context)
+  local instructions = self.instructions_context or Instructions.link(self.instructions_file, state.working_dir)
+  if instructions then
+    local queued, queue_error = queue_context(self, view, instructions)
     if not queued then
       return nil, queue_error
     end

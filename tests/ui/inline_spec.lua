@@ -47,7 +47,8 @@ end
 
 local function fake_api(session)
   return {
-    create_session = function(_, _, _, ready_callback)
+    create_session = function(_, _, options, ready_callback)
+      session.state.working_dir = options.cwd or nvim.fn.getcwd()
       if ready_callback ~= nil then
         ready_callback(session)
       end
@@ -74,6 +75,29 @@ T["inline"] = MiniTest.new_set({
     end,
   },
 })
+
+T["inline"]["binds the workspace with the selection before waiting for input"] = function()
+  local original = nvim.fn.getcwd()
+  local other = nvim.fn.tempname()
+  assert(nvim.fn.mkdir(other) == 1)
+  MiniTest.finally(function()
+    nvim.fn.chdir(original)
+    nvim.fn.delete(other, "d")
+  end)
+  new_buffer({ "source" })
+  for _, options in ipairs({ { agents = { "mock" } }, { agents = { "mock" }, cwd = other } }) do
+    nvim.fn.chdir(original)
+    local session = fake_session()
+    local inline = assert(Inline.new(fake_api(session), options))
+    MiniTest.finally(function()
+      inline:dispose()
+    end)
+    local send = assert(inline:prepare())
+    nvim.fn.chdir(other)
+    assert(send("rewrite"))
+    MiniTest.expect.equality(session:inspect().working_dir, options.cwd or original)
+  end
+end
 
 T["inline"]["replaces a visual selection with streamed output"] = function()
   local buffer = new_buffer({ "before old after" })

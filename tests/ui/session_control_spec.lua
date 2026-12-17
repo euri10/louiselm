@@ -10,7 +10,7 @@ end
 
 -- Doubles retain the asynchronous production signatures. Readiness is delivered
 -- from a real fast callback, so attaching a child must cross the scheduling seam.
-local function fixture(skills_policy, skill_catalog)
+local function fixture(skills_policy, skill_paths)
   local children, attached = {}, {}
   local api = {}
   function api:create_session(agent, options, ready)
@@ -89,7 +89,7 @@ local function fixture(skills_policy, skill_catalog)
     assert(not nvim.in_fast_event(), "UI attachment in fast event")
     attached[#attached + 1] = session
     return 100 + #attached
-  end, skill_catalog)
+  end, skill_paths)
   MiniTest.finally(function()
     control:dispose()
   end)
@@ -571,22 +571,38 @@ T["bounded failure truncation preserves complete UTF-8 characters"] = function()
   MiniTest.expect.equality(state.error, prefix)
 end
 
-T["inject policy includes its configured catalog and native policy does not"] = function()
-  for _, policy in ipairs({ "inject", "native" }) do
-    local control, children, _, ready = fixture(policy, "configured skill catalog")
-    local req = request("catalog-" .. policy)
-    req.context = { { name = "brief", text = "explicit task context" } }
-    assert(control:request(req))
-    wait_for(function()
-      return #children == 1
-    end)
-    ready(1)
-    wait_for(function()
-      return #children[1].prompts == 1
-    end)
-    local sent = nvim.inspect(children[1].prompts[1])
-    MiniTest.expect.equality(sent:find("configured skill catalog", 1, true) ~= nil, policy == "inject")
-    assert(sent:find("explicit task context", 1, true))
+T["delegation resolves Skill roots per child and retains explicit context under every policy"] = function()
+  local root = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(root, "rf")
+  end)
+  for _, name in ipairs({ "alpha", "beta" }) do
+    local dir = nvim.fs.joinpath(root, name, ".skills", name)
+    assert(nvim.fn.mkdir(dir, "p") == 1)
+    assert(nvim.fn.writefile({ "---", "name: " .. name, "description: Local", "---" }, dir .. "/SKILL.md") == 0)
+  end
+  assert(nvim.fn.mkdir(root .. "/empty/.skills", "p") == 1)
+  for _, policy in ipairs({ "inject", "native", "off" }) do
+    local control, children, _, ready = fixture(policy, { ".skills" })
+    for index, name in ipairs({ "alpha", "beta", "empty" }) do
+      local req = request("catalog-" .. index)
+      req.cwd = root .. "/" .. name
+      req.context = { { name = "brief", text = "explicit task context" } }
+      assert(control:request(req))
+      wait_for(function()
+        return #children == index
+      end)
+      ready(index)
+      wait_for(function()
+        return #children[index].prompts == 1
+      end)
+      local sent = nvim.json.encode(children[index].prompts[1])
+      for _, skill in ipairs({ "alpha", "beta" }) do
+        local path = root .. "/" .. skill .. "/.skills/" .. skill .. "/SKILL.md"
+        MiniTest.expect.equality(nvim.fn.count(sent, path), policy == "inject" and skill == name and 1 or 0)
+      end
+      assert(sent:find("explicit task context", 1, true))
+    end
   end
 end
 

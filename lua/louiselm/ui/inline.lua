@@ -2,7 +2,7 @@
 
 ---@class louiselm.ui.InlineOptions
 ---@field agents? string[] Agent names shown when starting a session.
----@field cwd? string Working directory for newly created sessions.
+---@field cwd? string Override the working directory captured with each selection.
 ---@field decisions? louiselm.ui.Decisions Shared permission owner; the caller retains its lifecycle.
 
 ---@class louiselm.ui.Inline
@@ -151,10 +151,11 @@ end
 ---@param self louiselm.ui.Inline
 ---@param target louiselm.ui.Selection
 ---@param context string
+---@param cwd string
 ---@param prompt string
 ---@param agent_name? string
 ---@return string|number?, string?
-local function submit(self, target, context, prompt, agent_name)
+local function submit(self, target, context, cwd, prompt, agent_name)
   if self.disposed then
     return nil, "inline UI is disposed"
   end
@@ -207,7 +208,7 @@ local function submit(self, target, context, prompt, agent_name)
       end
     end)
   end
-  session, session_error = self.api:create_session(agent_name, { cwd = self.cwd }, ready)
+  session, session_error = self.api:create_session(agent_name, { cwd = cwd }, ready)
   if session == nil then
     self.running = false
     return nil, session_error
@@ -253,13 +254,14 @@ function Inline:prepare()
   elseif target.mode ~= "v" and target.mode ~= "V" then
     return nil, "inline selection mode is unavailable; select the text again"
   end
+  local cwd = self.cwd or nvim.fn.getcwd()
   local path = nvim.fs.normalize(nvim.api.nvim_buf_get_name(target.buffer))
   local context = "File: "
     .. (path == "" and "[No Name]" or path)
     .. "\nSelected text:\n"
     .. table.concat(target.lines, "\n")
   return function(prompt, agent_name)
-    return submit(self, target, context, prompt, agent_name)
+    return submit(self, target, context, cwd, prompt, agent_name)
   end, nil
 end
 

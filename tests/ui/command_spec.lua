@@ -217,6 +217,18 @@ local function buffer_contains(buffer, needle)
   return false
 end
 
+local function submit_buffer(buffer)
+  local submit
+  for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(buffer, "i")) do
+    if mapping.desc == "Submit louiselm prompt" then
+      submit = mapping.callback
+      break
+    end
+  end
+  assert(type(submit) == "function")
+  nvim.api.nvim_buf_call(buffer, submit)
+end
+
 T["command"] = MiniTest.new_set({
   hooks = {
     post_case = function()
@@ -1029,15 +1041,7 @@ T["command"]["queues the source buffer as context through LouiselmMentionBuffer 
   local prompt_line = nvim.api.nvim_buf_line_count(buffer) - 1
   local line = nvim.api.nvim_buf_get_lines(buffer, prompt_line, prompt_line + 1, false)[1]
   nvim.api.nvim_buf_set_lines(buffer, prompt_line, prompt_line + 1, false, { line .. "hello" })
-  local submit
-  for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(buffer, "i")) do
-    if mapping.desc == "Submit louiselm prompt" then
-      submit = mapping.callback
-      break
-    end
-  end
-  assert(type(submit) == "function")
-  nvim.api.nvim_buf_call(buffer, submit)
+  submit_buffer(buffer)
   assert(nvim.wait(6000, function()
     return #process.writes >= 3
   end, 10))
@@ -1945,6 +1949,72 @@ T["command"]["groups upgrade guidance after async checks in either completion or
   assert(ok, err)
 end
 
+T["command"]["new workspaces never receive the first chat's automatic context"] = function()
+  local cwd = nvim.fn.getcwd()
+  local root = nvim.fn.tempname()
+  local process, original_system = fake_process()
+  MiniTest.finally(function()
+    Command.configure(nil)
+    rawset(nvim, "system", original_system)
+    nvim.fn.chdir(cwd)
+    nvim.fn.delete(root, "rf")
+  end)
+  for _, name in ipairs({ "alpha", "beta" }) do
+    local dir = nvim.fs.joinpath(root, name, ".skills", name)
+    assert(nvim.fn.mkdir(dir, "p") == 1)
+    assert(nvim.fn.writefile({ "---", "name: " .. name, "description: Local", "---" }, dir .. "/SKILL.md") == 0)
+    assert(nvim.fn.writefile({ "# Contract" }, root .. "/" .. name .. "/AGENTS.md") == 0)
+  end
+  assert(nvim.fn.mkdir(root .. "/empty") == 1)
+  assert(Louiselm.setup({
+    agents = { mock = { provider = "test-service", command = "mock-agent" } },
+    skills = { paths = { ".skills" }, policy = "inject" },
+    context = { instructions_file = "AGENTS.md" },
+  }))
+  local function start(name, command)
+    nvim.cmd.cd(root .. "/" .. name)
+    nvim.cmd(command)
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
+    local request = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+    MiniTest.expect.equality(request.method, "session/new")
+    MiniTest.expect.equality(request.params.cwd, root .. "/" .. name)
+    respond(process, 2, { sessionId = name })
+  end
+  local function send()
+    local before = #process.writes
+    local buffer = nvim.api.nvim_get_current_buf()
+    local line = nvim.api.nvim_buf_get_lines(buffer, -2, -1, false)[1]
+    nvim.api.nvim_buf_set_lines(buffer, -2, -1, false, { line .. "hello" })
+    submit_buffer(buffer)
+    assert(nvim.wait(6000, function()
+      return #process.writes > before
+    end, 10))
+    local request = assert(Protocol.decode(process.writes[before + 1]:sub(1, -2)))
+    MiniTest.expect.equality(request.method, "session/prompt")
+    return request.params.prompt
+  end
+  start("alpha", "LouiselmChat")
+  start("beta", "LouiselmSessionNew")
+  local beta = send()
+  start("empty", "LouiselmSessionNew")
+  local empty = send()
+  Command.winbar_click(1, 1, "l", "")
+  nvim.cmd.cd(root .. "/beta")
+  local alpha = send()
+  local function check(prompt, name, other)
+    MiniTest.expect.equality(nvim.json.encode(prompt):find(other, 1, true), nil)
+    MiniTest.expect.equality(#prompt, 3)
+    MiniTest.expect.equality(nvim.fn.count(prompt[1].text, "<name>" .. name .. "</name>"), 1)
+    local workspace = root .. "/" .. name
+    MiniTest.expect.equality(nvim.fn.count(prompt[1].text, workspace .. "/.skills/" .. name .. "/SKILL.md"), 1)
+    MiniTest.expect.equality(prompt[2].uri, "file://" .. workspace .. "/AGENTS.md")
+    MiniTest.expect.equality(prompt[3].text, "hello")
+  end
+  check(beta, "beta", "alpha")
+  check(alpha, "alpha", "beta")
+  MiniTest.expect.equality(empty, { { type = "text", text = "hello" } })
+end
+
 T["command"]["injects the hidden bounded catalog through the normal chat path"] = function()
   local skill_root = nvim.fn.tempname()
   local source_root = nvim.fs.joinpath(skill_root, "source")
@@ -1978,15 +2048,7 @@ T["command"]["injects the hidden bounded catalog through the normal chat path"] 
   MiniTest.expect.equality(buffer_contains(buffer, "skill-index"), false)
   MiniTest.expect.equality(buffer_contains(buffer, "available_skills"), false)
   nvim.api.nvim_buf_set_lines(buffer, 5, 6, false, { "> list skills" })
-  local submit
-  for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(buffer, "i")) do
-    if mapping.desc == "Submit louiselm prompt" then
-      submit = mapping.callback
-      break
-    end
-  end
-  assert(type(submit) == "function")
-  nvim.api.nvim_buf_call(buffer, submit)
+  submit_buffer(buffer)
   assert(nvim.wait(6000, function()
     return #process.writes >= 3
   end, 10))
@@ -2025,15 +2087,7 @@ T["command"]["attaches a project instructions resource_link on a new session thr
   local buffer = nvim.api.nvim_get_current_buf()
   local prompt_line = nvim.api.nvim_buf_line_count(buffer) - 1
   nvim.api.nvim_buf_set_lines(buffer, prompt_line, prompt_line + 1, false, { "> [context: AGENTS.md] hello" })
-  local submit
-  for _, mapping in ipairs(nvim.api.nvim_buf_get_keymap(buffer, "i")) do
-    if mapping.desc == "Submit louiselm prompt" then
-      submit = mapping.callback
-      break
-    end
-  end
-  assert(type(submit) == "function")
-  nvim.api.nvim_buf_call(buffer, submit)
+  submit_buffer(buffer)
   assert(nvim.wait(6000, function()
     return #process.writes >= 3
   end, 10))
@@ -2443,6 +2497,25 @@ T["command"]["inline process permission flow"]["uses native controls with the mo
   MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), {
     action == "cancel" and "old" or "replacement",
   })
+  if action == "no_request" then
+    local second = nvim.fs.joinpath(root, "second")
+    assert(nvim.fn.mkdir(second) == 1)
+    nvim.api.nvim_cmd({ cmd = "lcd", args = { second } }, {})
+    nvim.api.nvim_feedkeys("ggV" .. nvim.keycode("<Esc>"), "nx!", false)
+    nvim.api.nvim_feedkeys(":LouiselmInline\rrewrite\r", "xt", false)
+    local next_session
+    assert(nvim.wait(3000, function()
+      for _, row in ipairs(Session.exit_verdict()) do
+        if row.session ~= session then
+          next_session = row.session
+          local state = next_session:inspect()
+          return state.current_turn == 1 and state.status == "ready"
+        end
+      end
+      return false
+    end, 5))
+    MiniTest.expect.equality(next_session:inspect().working_dir, second)
+  end
   -- The scripted peer acknowledges the decision; it never applies the proposed edit.
   MiniTest.expect.equality(nvim.fn.readfile(path), { "old" })
 end

@@ -129,14 +129,6 @@ local function exit_snapshot(chat)
   return sessions, blocked
 end
 
-local function skills_module()
-  return require("louiselm.skills")
-end
-
-local function instructions_module()
-  return require("louiselm.instructions")
-end
-
 ---@param value table<string, louiselm.agent.Definition>
 ---@return string[] names
 local function sorted_agent_names(value)
@@ -166,84 +158,7 @@ end
 ---@return string? error_message
 local function configured_skill_policy(config)
   local value = type(config.skills) == "table" and config.skills.policy or nil
-  return skills_module().policy(value)
-end
-
----@param definitions table<string, louiselm.agent.Definition>
----@param default_policy louiselm.skills.Policy
----@return boolean enabled
-local function inject_policy_enabled(definitions, default_policy)
-  for _, definition in pairs(definitions) do
-    local override = type(definition.skills) == "table" and definition.skills.policy or nil
-    local policy = override or default_policy
-    if policy == "inject" then
-      return true
-    end
-  end
-  return false
-end
-
----@param config table
----@param definitions table<string, louiselm.agent.Definition>
----@param default_policy louiselm.skills.Policy
----@return louiselm.skills.Skill[] skills
----@return string? skill_catalog
----@return string? error_message
-local function configured_skills(config, definitions, default_policy)
-  if type(config.skills) ~= "table" then
-    return {}, nil
-  end
-
-  local skill_config = config.skills
-  if not inject_policy_enabled(definitions, default_policy) then
-    return {}, nil
-  end
-  local skills = {}
-  if skill_config.paths ~= nil then
-    local discovery_errors
-    skills, discovery_errors = skills_module().discover(skill_config.paths)
-    for _, discovery_error in ipairs(discovery_errors) do
-      if discovery_error.code == "missing_dependency" then
-        return {}, nil, discovery_error.message
-      end
-    end
-    if #discovery_errors > 0 then
-      nvim.notify(
-        string.format(
-          "louiselm: skill discovery found %d issue(s); run :checkhealth louiselm for details",
-          #discovery_errors
-        ),
-        nvim.log.levels.WARN
-      )
-    end
-  end
-
-  if #skills == 0 then
-    return skills, nil
-  end
-
-  local catalog, catalog_error = skills_module().inject(skills)
-  if catalog == nil then
-    return {}, nil, catalog_error
-  end
-  if #catalog.truncated > 0 or #catalog.omitted > 0 then
-    nvim.notify(
-      string.format(
-        "louiselm: injected skill catalog shortened %d description(s) and omitted %d skill(s) to fit 8000 bytes",
-        #catalog.truncated,
-        #catalog.omitted
-      ),
-      nvim.log.levels.WARN
-    )
-  end
-  return skills, catalog.text
-end
-
----@param config table
----@return louiselm.ui.ContextItem? instructions_context
-local function configured_instructions(config)
-  local filename = type(config.context) == "table" and config.context.instructions_file or nil
-  return instructions_module().link(filename)
+  return require("louiselm.skills").policy(value)
 end
 
 ---@param definitions louiselm.agent.Definitions
@@ -613,15 +528,6 @@ function M.register()
       nvim.notify("louiselm: invalid agent configuration (" .. #session_errors .. " errors)", nvim.log.levels.ERROR)
       return nil
     end
-    local skills, skill_catalog, skills_error = {}, nil, nil
-    local instructions_context
-    if configured ~= nil then
-      skills, skill_catalog, skills_error = configured_skills(configured, definitions, default_policy)
-      instructions_context = configured_instructions(configured)
-    end
-    if skills_error ~= nil then
-      nvim.notify("louiselm: skill injection is unavailable: " .. skills_error, nvim.log.levels.WARN)
-    end
     local workflow, workflow_error = configured_workflow(definitions)
     if workflow == nil then
       nvim.notify("louiselm: " .. (workflow_error or "could not initialize workflow routing"), nvim.log.levels.ERROR)
@@ -630,10 +536,8 @@ function M.register()
     local new_chat, chat_error = require("louiselm.ui.chat").new(sessions, {
       agents = names,
       decisions = decisions,
-      skills = skills,
       skill_paths = configured and configured.skills and configured.skills.paths or nil,
-      skill_catalog = skill_catalog,
-      instructions_context = instructions_context,
+      instructions_file = configured and configured.context and configured.context.instructions_file or nil,
       workflow = workflow,
       attention = Config.enabled(configured, "attention"),
       attention_paste = attention_paste,
@@ -704,7 +608,7 @@ function M.register()
             current:discard_empty_background(id)
           end
         end,
-        current.skill_catalog,
+        current.skill_paths,
         function(acp_session_id)
           if not current.disposed and current.attention ~= nil then
             current.attention:session_resumed(acp_session_id)
@@ -1377,7 +1281,6 @@ function M.register()
       end
       inline = assert(require("louiselm.ui.inline").new(sessions, {
         agents = names,
-        cwd = nvim.fn.getcwd(),
         decisions = decisions,
       }))
     end

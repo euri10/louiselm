@@ -1160,8 +1160,9 @@ context                                              *louiselm-config-context*
 context.instructions_file          *louiselm-config-context-instructions-file*
     Type: string
     Default: ""
-    Description: Project-root filename attached as a resource_link on new
-    sessions; empty disables.
+    Description: Attach an existing file as a resource_link on the first model
+    prompt in a new chat. Relative paths use the Session workspace. Absolute
+    paths apply across workspaces. Empty disables the link.
 
 ------------------------------------------------------------------------------
 keymaps                                              *louiselm-config-keymaps*
@@ -1261,8 +1262,8 @@ skills.management.enabled          *louiselm-config-skills-management-enabled*
 skills.paths                                    *louiselm-config-skills-paths*
     Type: array of string
     Default: {}
-    Description: Global directories searched for Agent Skills; relative paths
-    resolve against each session workspace.
+    Description: Skill directories. Relative paths resolve in each Session
+    workspace. Absolute paths are shared across workspaces.
 
 ------------------------------------------------------------------------------
 skills.policy                                  *louiselm-config-skills-policy*

@@ -28,6 +28,12 @@ T["link"]["returns a resource-link context item when the file exists"] = functio
   MiniTest.expect.equality(item, { label = "AGENTS.md", uri = "file://" .. path })
 end
 
+T["link"]["preserves an explicitly absolute path across workspaces"] = function()
+  local path = nvim.fs.joinpath(temp_dir, "AGENTS.md")
+  assert(nvim.fn.writefile({ "# Contract" }, path) == 0)
+  MiniTest.expect.equality(Instructions.link(path, temp_dir), { label = path, uri = "file://" .. path })
+end
+
 T["link"]["returns nil when the file is absent"] = function()
   local item = Instructions.link("AGENTS.md", temp_dir)
 

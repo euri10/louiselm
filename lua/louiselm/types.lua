@@ -118,7 +118,7 @@
 ---@field service? string[] Capture-service argv prefix.
 
 ---@class louiselm.ConfigContext
----@field instructions_file? string Project-root filename attached as a resource_link on new sessions; empty disables.
+---@field instructions_file? string Attach an existing file as a resource_link on the first model prompt in a new chat. Relative paths use the Session workspace. Absolute paths apply across workspaces. Empty disables the link.
 
 ---@class louiselm.ConfigMcp
 ---@field default_servers? string[] Ordered server names inherited by ordinary Sessions unless their Agent overrides the selection; empty by default.
@@ -137,7 +137,7 @@
 
 ---@class louiselm.ConfigSkills
 ---@field management? louiselm.ConfigSkillsManagement Trusted skill-management integration; independent of skill invocation and Admission.
----@field paths? string[] Global directories searched for Agent Skills; relative paths resolve against each session workspace.
+---@field paths? string[] Skill directories. Relative paths resolve in each Session workspace. Absolute paths are shared across workspaces.
 ---@field policy? string Default Agent Skills policy: native delegates to the adapter, inject uses LouiseLM discovery, and off disables automation.
 
 ---@class louiselm.ConfigSkillsManagement

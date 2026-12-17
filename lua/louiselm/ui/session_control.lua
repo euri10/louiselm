@@ -1,3 +1,4 @@
+local Catalog = require("louiselm.ui.context.catalog")
 local Coordination = require("louiselm.ui.coordination")
 local Draft = require("louiselm.ui.chat.draft")
 local ResumePermissions = require("louiselm.session.resume_permissions")
@@ -45,7 +46,7 @@ local nvim = vim
 ---@field operations table<string, louiselm.ui.SessionControlOperation>
 ---@field count integer
 ---@field disposed boolean
----@field skill_catalog? string Configured injected catalog, used only by inject-policy children.
+---@field skill_paths string[] Configured Skill roots resolved in each child workspace.
 ---@field resumed? fun(acp_session_id: string) Mark a successfully loaded Session resumed.
 ---@field request fun(self: louiselm.ui.SessionControl, request: unknown): louiselm.SessionControlSnapshot?, string?
 ---@field knows fun(self: louiselm.ui.SessionControl, id: string): boolean
@@ -773,8 +774,9 @@ local function submit(self, op)
     end
   end
   local draft = Draft.new()
-  if not op.launch and state.skills_policy == "inject" and self.skill_catalog ~= nil then
-    draft:set_catalog(self.skill_catalog)
+  local catalog = not op.launch and Catalog.resolve(state, self.skill_paths)
+  if catalog then
+    draft:set_catalog(catalog)
   end
   for _, item in ipairs(op.request.context or {}) do
     draft:add_context({ label = item.name, text = item.text })
@@ -1008,14 +1010,14 @@ end
 ---The caller owns the API and supplies background Chat attachment on the main loop.
 ---@param api louiselm.session.Api Existing configured owner; never reconstructed from process state.
 ---@param attach fun(session: louiselm.session.Session): integer?, string?, (fun())? Attach without changing focus; return a view-release callback.
----@param skill_catalog? string Existing configured injection catalog; never applied to native-policy children.
+---@param skill_paths? string[] Skill roots for new inject-policy children.
 ---@param resumed? fun(acp_session_id: string) Publish successful Session recovery.
 ---@return louiselm.ui.SessionControl controller Explicitly disposed by the command registration.
-function M.new(api, attach, skill_catalog, resumed)
+function M.new(api, attach, skill_paths, resumed)
   return setmetatable({
     api = api,
     attach = attach,
-    skill_catalog = skill_catalog,
+    skill_paths = skill_paths or {},
     resumed = resumed,
     operations = {},
     count = 0,

@@ -183,7 +183,7 @@ M.schema = assert(Schema.define({
         type = "array-of",
         items = "string",
         default = {},
-        description = "Global directories searched for Agent Skills; relative paths resolve against each session workspace.",
+        description = "Skill directories. Relative paths resolve in each Session workspace. Absolute paths are shared across workspaces.",
       },
       policy = {
         type = "string",
@@ -213,7 +213,7 @@ M.schema = assert(Schema.define({
       instructions_file = {
         type = "string",
         default = "",
-        description = "Project-root filename attached as a resource_link on new sessions; empty disables.",
+        description = "Attach an existing file as a resource_link on the first model prompt in a new chat. Relative paths use the Session workspace. Absolute paths apply across workspaces. Empty disables the link.",
       },
     },
   },
