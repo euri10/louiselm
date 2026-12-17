@@ -416,12 +416,12 @@ fixtures repeatedly hash executables (louiselm-klm35). Project code remains
 unoptimized; debug assertions, overflow checks, and security verification stay
 enabled. Release settings are unchanged.
 
-Run that suite from outside your own ACP Session. `acp-proxy` is a child
-subreaper that never reaps adopted orphans, so a killed descendant lingers as a
-zombie, keeps its process group probeable, and fails three `bounded_system_runner`
-group-death tests on a clean tree — deterministically, with no source change
-involved (louiselm-2fb5). Six sessions have now rediscovered this and one nearly
-attributed it to the launcher. Wrap the script in a transient service, which
+Run that suite from outside your own ACP Session. Linux `acp-proxy` builds
+predating daa-proxy-live-reap-unhx reap adopted orphans only at shutdown.
+A killed descendant can linger as a zombie, keeping its process group probeable
+and failing three `bounded_system_runner` tests on a clean tree (louiselm-2fb5).
+Updating the binary leaves existing Sessions on the old build.
+Wrap the script in a transient service, which
 double-forks under the user manager and out of the proxy's reach:
 `systemd-run --user --pipe --wait --collect --working-directory="$PWD" --setenv PATH="$PATH" ./scripts/test-skills-core`.
 `--scope` does not work: it leaves the process in the same parent chain.
