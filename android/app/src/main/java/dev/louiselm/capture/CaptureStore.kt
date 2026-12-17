@@ -116,6 +116,15 @@ internal class CaptureStore(context: Context, voice: Boolean = false) {
             .forEach { metadata -> runCatching { recover(metadata, receiverIdentitySha256) } }
     }
 
+    /** Only fresh pending records need automatic scheduling after an interrupted save. */
+    fun hasPendingUploadFor(receiverIdentitySha256: String): Boolean {
+        require(decodeSha256(receiverIdentitySha256) != null) { "receiver identity is invalid" }
+        return pendingDirectories().any {
+            val state = readState(it)
+            queueBelongsToReceiver(owner(state), receiverIdentitySha256) && state.getString("status") == "pending"
+        }
+    }
+
     /** Size rejections remain pending for status and migration, but cannot benefit from retry. */
     fun uploadableFor(receiverIdentitySha256: String): List<CaptureRecord> {
         require(decodeSha256(receiverIdentitySha256) != null) { "receiver identity is invalid" }

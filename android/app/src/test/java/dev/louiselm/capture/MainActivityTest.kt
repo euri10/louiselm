@@ -18,6 +18,8 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.work.Configuration
+import androidx.work.NetworkType
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.impl.WorkManagerImpl
 import org.json.JSONArray
@@ -48,6 +50,7 @@ class MainActivityTest {
     private lateinit var controller: ActivityController<MainActivity>
     private lateinit var activity: MainActivity
     private lateinit var executor: PausedExecutorService
+    private lateinit var taskExecutor: PausedExecutorService
     private lateinit var workExecutor: PausedExecutorService
 
     @Test
@@ -63,10 +66,11 @@ class MainActivityTest {
         shadowOf(application)
             .grantPermissions(Manifest.permission.RECORD_AUDIO)
         shadowOf(application.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
+        taskExecutor = PausedExecutorService()
         workExecutor = PausedExecutorService()
         WorkManager.initialize(application, Configuration.Builder()
             .setExecutor(workExecutor)
-            .setTaskExecutor(workExecutor)
+            .setTaskExecutor(taskExecutor)
             .build())
         createActivity()
     }
@@ -94,8 +98,8 @@ class MainActivityTest {
         } finally {
             if (::executor.isInitialized) executor.shutdownNow()
             if (::workExecutor.isInitialized) workExecutor.shutdownNow()
-            // Robolectric does not reset this library's static singleton. No
-            // work tasks ran; close its database/scope before the next sandbox.
+            if (::taskExecutor.isInitialized) taskExecutor.shutdownNow()
+            // Robolectric does not reset this library's static singleton.
             if (WorkManagerImpl.isInitialized()) {
                 WorkManagerImpl.getInstance(RuntimeEnvironment.getApplication()).closeDatabase()
             }
@@ -673,10 +677,16 @@ class MainActivityTest {
         assertTrue(status.text.toString(), status.text.contains("Pending: 1"))
         assertTrue(status.text.contains(activity.getString(R.string.saved_status, id)))
         assertFalse(File(activity.filesDir, "captures/$id/uploaded").exists())
+        assertTrue(uploadWork().isEmpty()) // Unpaired recordings await confirmation.
     }
 
     @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
     fun destroyedActivityIgnoresQueuedCaptureCompletion() {
+        assertTrue(uploadWork().isEmpty())
         val status = statusView()
         val id = recordFixture()
         executor.runAll() // Queue successful completion, then destroy its owner.
@@ -685,6 +695,112 @@ class MainActivityTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(before, status.text.toString())
         assertTrue(File(activity.filesDir, "captures/$id/capture.json").isFile)
+        val work = queuedUpload()
+        createActivity()
+        assertEquals(work.id, queuedUpload().id)
+        assertEquals(id, CaptureStore(activity).uploadableFor("aa".repeat(32)).single().id)
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
+    fun reopeningReconcilesSaveInterruptedBeforeEnqueue() {
+        controller.close()
+        val store = CaptureStore(activity)
+        val pending = store.begin()
+        pending.file.writeBytes(byteArrayOf(1))
+        store.complete(pending, 1000, "aa".repeat(32))
+        assertTrue(uploadWork().isEmpty())
+
+        createActivity()
+        queuedUpload()
+        assertTrue(statusView().text.contains("Pending: 1"))
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
+    fun backgroundStopQueuesBeforeMainThreadCompletion() {
+        val id = startFixture()
+        controller.pause().stop()
+        executor.runAll()
+        queuedUpload()
+        assertEquals(id, CaptureStore(activity).uploadableFor("aa".repeat(32)).single().id)
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
+    fun failedSaveDoesNotQueueWork() {
+        val status = statusView()
+        button(R.string.start_capture).performClick()
+        button(R.string.stop_capture).performClick() // No audio bytes.
+        drainStatus()
+        assertTrue(status.text.contains("recorder produced no audio"))
+        assertTrue(uploadWork().isEmpty())
+    }
+
+    @Test
+    @Config(
+        sdk = [37],
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
+    fun deniedReceiverAccessKeepsRecordingLocalAcrossRestart() {
+        val id = recordFixture()
+        drainStatus()
+        controller.close()
+        createActivity()
+        assertEquals(id, CaptureStore(activity).uploadableFor("aa".repeat(32)).single().id)
+        assertTrue(uploadWork().isEmpty())
+    }
+
+    @Test
+    @Config(
+        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
+        instrumentedPackages = ["dev.louiselm.capture"],
+    )
+    fun reopeningSkipsUnownedMigratedRejectedAndUploadedCaptures() {
+        controller.close()
+        val store = CaptureStore(activity)
+        val owner = "aa".repeat(32)
+        fun save(receiver: String?): String {
+            val pending = store.begin()
+            pending.file.writeBytes(byteArrayOf(1))
+            return store.complete(pending, 1000, receiver).id
+        }
+        save(null)
+        save(owner)
+        assertEquals(1, store.migratePending(owner, "bb".repeat(32)))
+        assertTrue(store.markUploadError(save(owner), owner, "413", tooLarge = true))
+        assertTrue(store.markUploadError(save(owner), owner, "401"))
+        assertTrue(store.markUploaded(save(owner), owner))
+
+        createActivity()
+        assertTrue(uploadWork().isEmpty())
+        assertEquals(4, store.queueStatus().pending)
+    }
+
+    private fun uploadWork(): List<WorkInfo> {
+        val result = WorkManager.getInstance(RuntimeEnvironment.getApplication())
+            .getWorkInfosForUniqueWork(UploadWorker.UNIQUE_WORK)
+        taskExecutor.runAll() // Persist and query work, leaving workers paused.
+        return result.get()
+    }
+
+    private fun queuedUpload(): WorkInfo {
+        val work = uploadWork()
+        assertEquals(1, work.size)
+        val upload = work.single()
+        assertEquals(WorkInfo.State.ENQUEUED, upload.state)
+        assertEquals(NetworkType.CONNECTED, upload.constraints.requiredNetworkType)
+        return upload
     }
 
     @Test
@@ -748,6 +864,12 @@ class MainActivityTest {
     }
 
     private fun recordFixture(): String {
+        val id = startFixture()
+        button(R.string.stop_capture).performClick()
+        return id
+    }
+
+    private fun startFixture(): String {
         button(R.string.start_capture).performClick()
         // Robolectric shadows MediaRecorder: no microphone or real audio. Only
         // the app-private test file is populated so the real store can finalize.
@@ -755,7 +877,6 @@ class MainActivityTest {
             .single { it.name.startsWith(".recording-") && it.extension == "json" }
         val id = metadata.name.removePrefix(".recording-").removeSuffix(".json")
         File(metadata.parentFile, ".recording-$id.m4a").writeBytes(byteArrayOf(1, 2, 3, 4))
-        button(R.string.stop_capture).performClick()
         return id
     }
 

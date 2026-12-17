@@ -33,6 +33,7 @@ import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
 import java.io.File
 import java.io.IOException
+import java.lang.ref.WeakReference
 
 private data class PairingPlan(
     val offer: PairingOffer,
@@ -80,7 +81,7 @@ class MainActivity : Activity() {
         }
         setContentView(page)
         if (intent.action == ATTENTION_INBOX_ACTION) focusAttentionInbox()
-        refreshStatus()
+        refreshStatus(reconcileUploads = true)
         refreshAttention()
     }
 
@@ -274,21 +275,21 @@ class MainActivity : Activity() {
         resetRecordingUi()
         captureButton.isEnabled = false
         statusView.text = getString(R.string.saving_status)
+        val app = applicationContext
+        val owner = WeakReference(this)
         networkExecutor.execute {
-            val result = runCatching {
-                val receiverIdentity = runCatching { pairingStore.load()?.receiverIdentitySha256 }.getOrNull()
-                captureStore.complete(pending, durationMs, receiverIdentity)
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                captureButton.isEnabled = true
-                result.onSuccess { record ->
-                    UploadWorker.enqueue(applicationContext, replaceExisting = true)
-                    refreshStatus(getString(R.string.saved_status, record.id))
-                }.onFailure { error ->
-                    statusView.text = getString(R.string.recording_failed, error.message ?: "capture storage failed")
-                }
-            }
+            val result = saveRecording(app, pending, durationMs)
+            app.mainExecutor.execute { owner.get()?.showCaptureResult(result) }
+        }
+    }
+
+    private fun showCaptureResult(result: Result<CaptureRecord>) {
+        if (isDestroyed) return
+        captureButton.isEnabled = true
+        result.onSuccess { record ->
+            refreshStatus(getString(R.string.saved_status, record.id))
+        }.onFailure { error ->
+            statusView.text = getString(R.string.recording_failed, error.message ?: "capture storage failed")
         }
     }
 
@@ -457,11 +458,14 @@ class MainActivity : Activity() {
 
     private fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80)
 
-    private fun refreshStatus(message: String? = null) {
+    private fun refreshStatus(message: String? = null, reconcileUploads: Boolean = false) {
         networkExecutor.execute {
             val status = runCatching {
                 val pairing = pairingStore.load()
                 captureStore.recover(pairing?.receiverIdentitySha256)
+                if (reconcileUploads && pairing != null) {
+                    UploadWorker.reconcile(applicationContext, captureStore, pairing.receiverIdentitySha256)
+                }
                 val pairingText = if (pairing == null) {
                     getString(R.string.unpaired_status)
                 } else {

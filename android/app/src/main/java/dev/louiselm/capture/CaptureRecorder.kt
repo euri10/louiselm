@@ -1,6 +1,8 @@
 package dev.louiselm.capture
 
+import android.content.Context
 import android.media.MediaRecorder
+import org.json.JSONException
 import java.io.File
 import java.io.IOException
 
@@ -25,4 +27,34 @@ internal fun startCaptureRecorder(file: File): MediaRecorder {
         recorder.release()
         throw error
     }
+}
+
+/**
+ * Publish a stopped recording on the background executor and schedule its upload.
+ * Storage failures leave the original available for recovery. An unreadable pairing
+ * leaves it unowned, with the credential error surfaced by the queue status read.
+ */
+internal fun saveRecording(app: Context, pending: PendingRecording, durationMs: Long): Result<CaptureRecord> {
+    val receiver = try {
+        PairingStore(app).load()?.receiverIdentitySha256
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: JSONException) {
+        null
+    }
+    val record = try {
+        CaptureStore(app).complete(pending, durationMs, receiver)
+    } catch (error: IOException) {
+        return Result.failure(error)
+    } catch (error: RuntimeException) {
+        return Result.failure(error)
+    } catch (error: JSONException) {
+        return Result.failure(error)
+    }
+    if (receiver != null && hasReceiverNetworkAccess(app)) {
+        UploadWorker.enqueue(app, replaceExisting = true)
+    }
+    return Result.success(record)
 }

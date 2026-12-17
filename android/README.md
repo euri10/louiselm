@@ -107,6 +107,12 @@ Moving pending captures to a different receiver identity requires a separate
 confirmation that states the affected count; reassignment resets upload retry
 state but never changes or removes the original audio or capture UUID.
 
+With pairing and network permission in place, saving a recording schedules
+its upload even if the capture screen closes before you see the confirmation.
+WorkManager waits for connectivity. If the app stops between saving and
+scheduling, reopening the capture screen restores missing work for the paired
+receiver without replacing an existing retry.
+
 The phone status shows the current endpoint, pending count and oldest age, last
 successful sync, and the latest actionable upload failure. **Sync now** remains
 the manual WorkManager retry path.
@@ -789,6 +795,12 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   recording still saves. Grant access and retry Pair, Sync, and Refresh. Revoke
   access with pending captures; verify originals remain and Sync resumes after
   access is restored.
+- In **LouiseLM QA**, pair with a disposable receiver and start with an empty
+  queue. Disconnect, record, tap Stop and immediately close the screen.
+  Reopen offline and check for one pending recording. Reconnect without
+  tapping **Sync now** or recording again. Verify one matching UUID at the
+  receiver, zero pending on the phone and the original audio still present.
+  Repeat with the app backgrounded during recording so `onStop` saves it.
 - Record while offline, stop, force-stop the app, reopen it, and confirm the
   capture remains queued.
 - Start recording, background the app, and confirm `onStop` saves the capture.

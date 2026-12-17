@@ -53,7 +53,17 @@ internal class UploadWorker(context: Context, parameters: WorkerParameters) : Wo
     companion object {
         internal const val UNIQUE_WORK = "capture-upload"
 
-        fun enqueue(context: Context, replaceExisting: Boolean = false) {
+        fun enqueue(context: Context, replaceExisting: Boolean = false) =
+            enqueue(context, uploadWorkPolicy(replaceExisting))
+
+        /** After recovery, fill the publication-to-enqueue gap without disturbing active work or backoff. */
+        fun reconcile(context: Context, store: CaptureStore, receiver: String) {
+            if (hasReceiverNetworkAccess(context) && store.hasPendingUploadFor(receiver)) {
+                enqueue(context, ExistingWorkPolicy.KEEP)
+            }
+        }
+
+        private fun enqueue(context: Context, policy: ExistingWorkPolicy) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
@@ -61,7 +71,7 @@ internal class UploadWorker(context: Context, parameters: WorkerParameters) : Wo
                 .setConstraints(constraints)
                 .build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_WORK, uploadWorkPolicy(replaceExisting), request)
+                .enqueueUniqueWork(UNIQUE_WORK, policy, request)
         }
     }
 }
