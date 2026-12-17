@@ -250,7 +250,7 @@ class PhoneDraftSendEndToEndTest {
                 it !is EditText && it.text.toString() == "Newer edit after the uncertain Send"
             })
             assertFalse(controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_send) }.isEnabled)
-            assertTrue(controls2().filterIsInstance<TextView>().any { it.text == activity2.getString(R.string.phone_send_unknown) })
+            assertTrue(controls2().filterIsInstance<TextView>().any { it.text == activity2.getString(R.string.phone_send_blocked_unknown) })
             activity2.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity2.packageName))
             drain2()
         } finally {

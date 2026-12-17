@@ -4049,7 +4049,7 @@ class PhoneControlActivityTest {
 
     private fun assertBlockedPreviousSend(nonLive: Boolean = false) {
         val send = button(R.string.phone_send)
-        val reason = "The previous send's result is unknown." +
+        val reason = "Previous send outcome unknown. Check the original Session on your computer. Don’t resend." +
             if (nonLive) "\nThis Session is no longer live." else ""
         val label = shownText(reason)
         val check = buttonText("Check previous send")
@@ -4280,7 +4280,12 @@ class PhoneControlActivityTest {
         val session = "Session was live when checked."
         val step = "Don’t resend. Check this Session on your computer."
         val card = submittedCard(exact)
-        assertEquals(listOf("Previous instruction", "Not sure if it was sent.", exact, "$session\n$step",
+        // Pixel QA Garden (cp30n #8620) showed the next step below the text and
+        // context. The exact viewport when the operator answered is unknown.
+        val guidance = "Open the original Session on your computer. Look for this instruction. Don’t resend it.\n$session"
+        assertInViewport(shownText(guidance))
+        assertEquals(guidance, shownText(guidance).createAccessibilityNodeInfo().text.toString())
+        assertEquals(listOf("Previous instruction", "Not sure if it was sent.", guidance, exact,
             "View send history", "Copy to box", "Remove saved copy"), visibleLabels(card))
         assertFalse(send.isEnabled)
         fun assertFocusOrder(group: View, expected: List<View>) {
@@ -4355,10 +4360,14 @@ class PhoneControlActivityTest {
     fun previousSendCheckStaysBySendWithLongDraftAndMultipleMissingActions() {
         val store = openBusyFixture()
         PhoneScreenFixture.loseReplacementReply = true
-        draftInput(R.string.phone_send_hint).setText("first instruction")
+        val previous = "first instruction\n".repeat(80)
+        draftInput(R.string.phone_send_hint).setText(previous)
         repeat(5) { drainBackground() }
         submitTextAction { chooseReplacement() }
         val original = store.pending().single()
+        val card = submittedCard(previous)
+        val guidance = "Open the original Session on your computer. Look for this instruction. Don’t resend it.\nSession was live when checked."
+        assertEquals(listOf(guidance, previous), visibleLabels(card).drop(2).take(2))
         val next = "more work\n".repeat(80)
         draftInput(R.string.phone_send_hint).setText(next)
         repeat(5) { drainBackground() }
@@ -4370,6 +4379,7 @@ class PhoneControlActivityTest {
             phoneControlSendPayload("another instruction"), "55".repeat(16), 1, true, 3))
         reconcileTextActions()
         assertFalse(visibleText("View send history"))
+        assertFalse(visibleText(guidance))
         assertBlockedPreviousSend()
         val before = PhoneScreenFixture.evidenceRequests.size
         shownButtonText("Check previous send").performClick()
@@ -5672,7 +5682,7 @@ class PhoneControlActivityTest {
         submittedCard("retain this instruction")
         assertTrue(input.visibility == View.VISIBLE)
         assertFalse(button(R.string.phone_send).isEnabled)
-        assertTrue(hasText(R.string.phone_send_unknown))
+        assertTrue(hasText(R.string.phone_send_blocked_unknown))
         button(R.string.phone_send).performClick()
         drain()
         assertEquals(1, PhoneScreenFixture.sendCalls)
@@ -5858,7 +5868,7 @@ class PhoneControlActivityTest {
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("Chosen Session") }.performClick()
         repeat(5) { drainBackground() }
         assertFalse(button(R.string.phone_send).isEnabled)
-        assertTrue(hasText(R.string.phone_send_unknown))
+        assertTrue(hasText(R.string.phone_send_blocked_unknown))
         assertEquals("edited later", views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
         assertEquals(0, PhoneScreenFixture.sendCalls)
     }

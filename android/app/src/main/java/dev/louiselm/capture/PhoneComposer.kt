@@ -469,7 +469,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         return when {
             untrackedSubmissions(related).isNotEmpty() || states.any { it == null || it == PhoneActionState.UNKNOWN } ||
                 uncertainReservationActions(related).isNotEmpty() ->
-                R.string.phone_send_unknown
+                R.string.phone_send_blocked_unknown
             PhoneActionState.DETAILS_REMOVED in states -> R.string.phone_send_history_missing
             PhoneActionState.REJECTED in states -> R.string.phone_send_rejected
             related.any(::requiresSendReview) -> R.string.phone_send_review
@@ -679,14 +679,14 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 }
                 card.addView(status)
+                val guidance = TextView(activity).apply { setTypeface(typeface, Typeface.BOLD) }
+                card.addView(guidance)
                 val body = TextView(activity).apply {
                     text = requireNotNull(draft.submitted).text
                     isSaveEnabled = false
                     setTextIsSelectable(true)
                 }
                 card.addView(body)
-                val guidance = TextView(activity)
-                card.addView(guidance)
                 val history = Button(activity).apply {
                     setText(R.string.phone_submission_history)
                     isAllCaps = false
@@ -723,9 +723,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val card = missing?.draft?.let(submittedViews::get)
         if (card != null) {
             val session = previousSendSessionStatus(missing)
-            val step = activity.getString(R.string.phone_previous_send_check)
+            val step = activity.getString(R.string.phone_submission_check_delivery)
             val guidance = if (session == null) step else
-                activity.getString(R.string.phone_status_with_notice, activity.getString(session), step)
+                activity.getString(R.string.phone_status_with_notice, step, activity.getString(session))
             if (card.guidance.text.toString() != guidance) card.guidance.text = guidance
         }
         for ((reference, views) in submittedViews) {
