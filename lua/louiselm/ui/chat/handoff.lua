@@ -41,23 +41,6 @@ end
 ---`submit_handoff` refuses to send while this exact text is still present.
 local HANDOFF_TASK_PLACEHOLDER = "<replace with the concrete action the target must take>"
 
----Read the filled takeover task from a Handoff review buffer's contents, or nil
----when the line is missing, blank, or still holds the template placeholder.
----@param text string
----@return string? task
-local function takeover_task(text)
-  for line in text:gmatch("[^\n]+") do
-    local value = line:match("^%s*%-%s*takeover task:%s*(.-)%s*$")
-    if value ~= nil then
-      if value == "" or value:find(HANDOFF_TASK_PLACEHOLDER, 1, true) ~= nil then
-        return nil
-      end
-      return value
-    end
-  end
-  return nil
-end
-
 ---Open a Handoff review buffer for another session: an editable three-section
 ---brief — a `## Handoff` takeover-task template first, the compacted source
 ---transcript as `## Context`, and `## Source` metadata — that `submit_handoff`
@@ -106,7 +89,7 @@ function Handoffs:open(target_session, source_state, entries)
   local brief = table.concat({
     "## Handoff",
     "",
-    "- source: `" .. source_ref .. "`",
+    "- source: `" .. source_ref:gsub("[\r\n]+", " ") .. "`",
     "- takeover task: " .. HANDOFF_TASK_PLACEHOLDER,
     "- constraints: (none)",
     "",
@@ -141,50 +124,40 @@ function Handoffs:open(target_session, source_state, entries)
   return buffer
 end
 
----Split a reviewed Handoff brief at its `## Context` header, or nil when the
----header is absent (the operator edited it out). The Handoff section — the
----takeover instruction — travels as the prompt's text block; everything from
----`## Context` on, including `## Source`, travels as the resource block.
----@param text string
----@return string? handoff_section
----@return string? context_section
-local function split_handoff_brief(text)
-  local marker = text:find("\n## Context", 1, true)
-  if marker == nil then
-    return nil, nil
+---Validate only the opening Handoff section. Even without the Context heading,
+---a transcript or compaction summary starts a new section and can contain its
+---own Handoff, task lines and Context headings.
+---@param lines string[]
+---@return boolean valid
+---@return integer? context_line First line of the optional resource.
+local function parse_handoff(lines)
+  if lines[1] ~= "## Handoff" then
+    return false
   end
-  return text:sub(1, marker - 1), text:sub(marker + 1)
-end
-
----Build the reviewed brief's transport blocks. An edited-out Context header
----falls back to text; the host prepends staged content through the draft owner.
----@param handoff louiselm.ui.Handoff Review record.
----@param text string Reviewed brief text.
----@return string|table[] content
-local function handoff_content(handoff, text)
-  ---@type string|table[]
-  local content = text
-  if handoff.target_session:inspect().embedded_context == true then
-    local handoff_section, context_section = split_handoff_brief(text)
-    if handoff_section ~= nil then
-      local source_ref = handoff.source_session_id or handoff.source_id
-      content = {
-        { type = "text", text = handoff_section },
-        {
-          type = "resource",
-          resource = {
-            uri = "louiselm://handoff/" .. source_ref,
-            mimeType = "text/markdown",
-            text = context_section,
-          },
-        },
-      }
+  local found = false
+  for index = 2, #lines do
+    local line = lines[index]
+    if line:match("^%s*#") then
+      return found, line == "## Context" and index or nil
+    end
+    -- Require the instruction in the opening list, before any examples or
+    -- quoted material. Keep checking for duplicates throughout the section.
+    if not found and line:match("%S") and not line:match("^%-%s+") then
+      return false
+    end
+    local value = line:match("^%-%s+takeover task:%s*(.-)%s*$")
+    if value then
+      if found or value == "" or value:find(HANDOFF_TASK_PLACEHOLDER, 1, true) then
+        return false
+      end
+      found = true
     end
   end
-  return content
+  return found
 end
 
----Submit the current contents of a handoff review buffer.
+---Submit the reviewed text only with one filled task in the opening Handoff list.
+---Validation failures leave the review open for editing.
 ---@param self louiselm.ui.Handoffs
 ---@param buffer integer Handoff buffer returned by `open_handoff`.
 ---@return boolean sent
@@ -194,14 +167,31 @@ function Handoffs:submit(buffer)
   if handoff == nil or not nvim.api.nvim_buf_is_valid(buffer) then
     return false, "handoff buffer is not open"
   end
-  local text = table.concat(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n")
+  local lines = nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+  local text = table.concat(lines, "\n")
   if text:match("%S") == nil then
     return false, "handoff prompt must be a non-empty string"
   end
-  if takeover_task(text) == nil then
+  local valid, context_line = parse_handoff(lines)
+  if not valid then
     return false, "handoff takeover task must be filled in before submitting"
   end
-  local sent, send_error = self.options.submit(handoff, text, handoff_content(handoff, text))
+  ---@type string|table[]
+  local content = text
+  if context_line and handoff.target_session:inspect().embedded_context == true then
+    content = {
+      { type = "text", text = table.concat(lines, "\n", 1, context_line - 1) },
+      {
+        type = "resource",
+        resource = {
+          uri = "louiselm://handoff/" .. (handoff.source_session_id or handoff.source_id),
+          mimeType = "text/markdown",
+          text = table.concat(lines, "\n", context_line),
+        },
+      },
+    }
+  end
+  local sent, send_error = self.options.submit(handoff, text, content)
   if not sent then
     return false, send_error
   end

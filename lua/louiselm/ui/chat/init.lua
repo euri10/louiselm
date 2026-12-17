@@ -145,8 +145,8 @@ local nvim = vim
 ---@field collect_forensics fun(self: louiselm.ui.Chat, callback?: fun(path: string?, error_message?: string)): boolean, string? Collect and queue a Forensics resource link.
 ---@field latest_forensics_path fun(self: louiselm.ui.Chat): string?, string? Return the most recently collected Forensics record path for the current session.
 ---@field to_markdown fun(self: louiselm.ui.Chat, session_id: string?, path: string?, callback: fun(path: string?, error_message: string?), fetch?: fun(session_id: string, callback: fun(payload: string?)): fun()): fun()?, string? Export a full transcript after a current provenance read.
----@field open_handoff fun(self: louiselm.ui.Chat, target_session: louiselm.session.Session, source_session_id?: string): integer?, string? Open an editable transcript for a target session.
----@field submit_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Submit and close a handoff buffer.
+---@field open_handoff fun(self: louiselm.ui.Chat, target_session: louiselm.session.Session, source_session_id?: string): integer?, string? Open an editable Handoff brief and compacted context for a target Session.
+---@field submit_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Require one filled takeover task in the opening Handoff list before sending.
 ---@field abandon_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Close a handoff buffer without sending it.
 ---@field set_config_option fun(self: louiselm.ui.Chat, id: string, value: string|boolean, callback?: fun(options: louiselm.session.ConfigOption[]?, error?: string)): string|number?, string? Change an idle session option.
 ---@field set_auto fun(self: louiselm.ui.Chat, enabled: boolean, callback?: fun(error?: string)): boolean, string? Persist the current Session's routing choice.

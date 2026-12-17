@@ -198,8 +198,9 @@ Session creation/loading options when an operation needs no supplied servers.
   Handoff opens a separate Session while preserving the source Session.
   It reuses the latest usable completed compaction summary with recent
   conversation when available, or falls back to the filtered full transcript.
-  You review the context and supply the takeover task before sending; the
-  source Agent is never asked for another turn to prepare the Handoff.
+  Review the context and fill in exactly one `- takeover task:` line in the
+  opening `## Handoff` list. Task lines in the transcript or source metadata
+  do not count. Preparing the Handoff requires no new source turn.
 - **Send editor context.** Queue the current buffer, a file, a Visual selection,
   or diagnostics for the next prompt. In Visual mode, `<leader>ls` queues the
   selected text for Chat. `<leader>le` captures the selection before asking for

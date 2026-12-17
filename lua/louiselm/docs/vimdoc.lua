@@ -417,7 +417,12 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "A Handoff creates a new Session with a configured Agent after you fill in its takeover task and review the context. When available, it uses the latest usable completed ACP compaction summary plus recent conversation, including conservative overlap for the current instruction and open tools. Otherwise it uses the filtered full transcript. This is lossy context, not the Agent's complete replacement history. No new source turn is requested; the source Session and full transcript remain intact.",
+        "In the opening ## Handoff list, replace the placeholder on the - takeover task: line with the action the target Agent should take. Keep exactly one such line. A missing, blank, duplicate or unfilled task leaves the review open. Tasks in Context or Source do not count.",
+        context
+      )
+      append_prose(
+        lines,
+        "Review the context before sending. LouiseLM uses the latest usable completed ACP compaction summary plus recent conversation when available, including conservative overlap for the current instruction and open tools. Otherwise it uses the filtered full transcript. This context can omit details. The source Session and full transcript remain intact without another source turn.",
         context
       )
       append_prose(

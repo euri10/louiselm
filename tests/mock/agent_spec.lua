@@ -517,6 +517,62 @@ T["mock agent"]["advertises commands through session/update and delivers them on
   assert(api:dispose())
 end
 
+T["mock agent"]["an old task in the source turn cannot authorize a Handoff"] = function()
+  local api = assert(Session.new({ source = mock_definition("echo"), target = mock_definition("echo") }))
+  MiniTest.finally(function()
+    local disposed
+    assert(api:dispose(function(ok)
+      disposed = ok
+    end))
+    wait_for(function()
+      return disposed ~= nil
+    end)
+    assert(disposed)
+  end)
+  local chat = assert(Chat.new(api, { agents = { "source", "target" } }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local source = assert(chat:new_session("source", { cwd = project_root }))
+  wait_for(function()
+    return source:inspect().status == "ready"
+  end)
+  local previous = "old handoff\n- takeover task: previous task"
+  assert(chat:submit(previous))
+  wait_for(function()
+    local state = source:inspect()
+    return state.status == "ready" and state.current_turn == 1
+  end)
+  local target = assert(chat:new_session("target", { cwd = project_root }))
+  local dispatched, echo = 0, nil
+  target:on(function(event)
+    if event.type == "prompt_dispatched" then
+      dispatched = dispatched + 1
+    elseif event.type == "chunk" then
+      echo = event.data.content.text
+    end
+  end)
+  wait_for(function()
+    return target:inspect().status == "ready"
+  end)
+  local buffer = assert(chat:open_handoff(target, source:inspect().id))
+  local refusal = { false, "handoff takeover task must be filled in before submitting" }
+  MiniTest.expect.equality({ chat:submit_handoff(buffer) }, refusal)
+  nvim.api.nvim_buf_set_lines(buffer, 3, 4, false, {})
+  MiniTest.expect.equality({ chat:submit_handoff(buffer) }, refusal)
+  MiniTest.expect.equality(dispatched, 0)
+  nvim.api.nvim_buf_set_lines(buffer, 3, 3, false, { "- takeover task: verify the change" })
+  local reviewed = table.concat(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n")
+  assert(reviewed:find(previous, 1, true))
+  assert(chat:submit_handoff(buffer))
+  wait_for(function()
+    return echo ~= nil and target:inspect().status == "ready"
+  end)
+  MiniTest.expect.equality(echo == reviewed, true)
+  MiniTest.expect.equality(dispatched, 1)
+  MiniTest.expect.equality(source:inspect().current_turn, 1)
+end
+
 T["mock agent"]["defers and consumes a hidden catalog once across the process boundary"] = function()
   local api = track(assert(Session.new({ mock = mock_definition("echo") }, "inject")), "dispose")
   local chat = assert(Chat.new(api, {
