@@ -18,7 +18,7 @@ use crate::phone_control::evidence::{
 };
 use crate::phone_control::{
     ActionEvidence, ActionEvidenceError, ActionEvidenceStore, ActionIdentity, ActionOutcome,
-    ActionReservation, MAX_FRAME, MAX_INTEGER, barrier::BarrierBinding,
+    ActionReservation, MAX_FRAME, barrier::BarrierBinding,
 };
 
 #[cfg(test)]
@@ -334,34 +334,20 @@ impl OwnerJournal {
         identity: &ActionIdentity,
         at_ms: u64,
     ) -> Result<Fence, ActionEvidenceError> {
-        if at_ms < identity.recorded_at_ms || at_ms > MAX_INTEGER {
-            return Err(ActionEvidenceError::Malformed);
-        }
-        match self.store.reserve_owner(identity)? {
+        let mut binding = identity.clone();
+        binding.recorded_at_ms = 0;
+        let bytes = serde_json::to_vec(&binding).map_err(|_| ActionEvidenceError::Unavailable)?;
+        let mut digest = Sha256::new();
+        digest.update(b"louiselm-phone-owner-fence-v1\0");
+        digest.update(bytes);
+        let evidence = lower_hex(&digest.finalize());
+        match self.store.reserve_fence(identity, &evidence, at_ms)? {
+            ActionReservation::New => Ok(Fence::Fenced(evidence)),
             ActionReservation::Existing => {
                 match self.store.lookup(&identity.operation_id)?.outcome {
                     ActionOutcome::FencedNoEffect { evidence } => Ok(Fence::Fenced(evidence)),
                     _ => Ok(Fence::Uncertain),
                 }
-            }
-            ActionReservation::New => {
-                // Reservation wins against every late begin before this report is written.
-                let mut binding = identity.clone();
-                binding.recorded_at_ms = 0;
-                let bytes =
-                    serde_json::to_vec(&binding).map_err(|_| ActionEvidenceError::Unavailable)?;
-                let mut digest = Sha256::new();
-                digest.update(b"louiselm-phone-owner-fence-v1\0");
-                digest.update(bytes);
-                let evidence = lower_hex(&digest.finalize());
-                self.store.report_under_barrier(
-                    identity,
-                    &ActionOutcome::FencedNoEffect {
-                        evidence: evidence.clone(),
-                    },
-                    at_ms,
-                )?;
-                Ok(Fence::Fenced(evidence))
             }
         }
     }

@@ -233,6 +233,13 @@ authorized Read grant can inspect scoped history while Neovim is offline;
 history checks do not renew either period. Missing or damaged evidence is
 unavailable, not proof that an action was never sent.
 
+The native owner journal records a fresh no-effect fence and the operation's
+replay guard in one durable update. A delayed request with the same identity
+returns the retained outcome even after restart. Changed bindings conflict.
+Once the owner has reserved an operation, a fence request alone cannot
+resolve it. Only the living owner can establish that no effect occurred,
+exclude late execution and durably report that proof.
+
 To remove the archived details of an ordinary phone Send that completed or was
 durably fenced without effect by its original Session, run the following
 command while the receiver is running. The operation ID is in phone action

@@ -153,6 +153,20 @@ pub struct ActionEvidence {
     pub updated_at_ms: u64,
 }
 
+#[derive(Clone, Copy)]
+enum Reservation<'a> {
+    Archive,
+    Prompt {
+        independent: &'a [String],
+        replacement: Option<&'a ReplacementLink>,
+    },
+    Begin,
+    Fence {
+        evidence: &'a str,
+        at_ms: u64,
+    },
+}
+
 /// Whether a request acquired a new durable reservation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActionReservation {
@@ -453,14 +467,22 @@ impl ActionEvidenceStore {
         &self,
         identity: &ActionIdentity,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        if self
-            .guard
-            .as_ref()
-            .is_some_and(|guard| guard.kind != ActionEvidenceKind::Owner)
-        {
-            return Err(ActionEvidenceError::Unavailable);
+        self.reserve_inner(identity, Reservation::Begin)
+    }
+
+    // A fresh fence must publish its proof in the reservation itself. A
+    // separate report could strand an Unknown if only the first write fits.
+    pub(super) fn reserve_fence(
+        &self,
+        identity: &ActionIdentity,
+        evidence: &str,
+        at_ms: u64,
+    ) -> Result<ActionReservation, ActionEvidenceError> {
+        if at_ms < identity.recorded_at_ms || at_ms > MAX_INTEGER {
+            return Err(ActionEvidenceError::Malformed);
         }
-        self.reserve_inner(identity, None, None)
+        fixed::<32>(evidence).map_err(|_| ActionEvidenceError::Malformed)?;
+        self.reserve_inner(identity, Reservation::Fence { evidence, at_ms })
     }
 
     /// Reserve an authenticated action before forwarding or effect.
@@ -478,7 +500,9 @@ impl ActionEvidenceStore {
         generation: &str,
         identity: &ActionIdentity,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        self.with_archive_generation(generation, || self.reserve_inner(identity, None, None))
+        self.with_archive_generation(generation, || {
+            self.reserve_inner(identity, Reservation::Archive)
+        })
     }
 
     #[cfg(test)]
@@ -486,7 +510,7 @@ impl ActionEvidenceStore {
         &self,
         identity: &ActionIdentity,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        self.reserve_inner(identity, None, None)
+        self.reserve_inner(identity, Reservation::Archive)
     }
 
     /// Reserve a Session prompt or Answer only after conflicting actions are accounted for.
@@ -546,7 +570,7 @@ impl ActionEvidenceStore {
         if identity.action != 51 {
             return Err(ActionEvidenceError::Malformed);
         }
-        self.reserve_inner(identity, None, None)
+        self.reserve_inner(identity, Reservation::Archive)
     }
 
     fn with_archive_generation<T>(
@@ -595,15 +619,37 @@ impl ActionEvidenceStore {
         for operation in independent {
             fixed::<16>(operation).map_err(|_| ActionEvidenceError::Malformed)?;
         }
-        self.reserve_inner(identity, Some(independent), replacement)
+        self.reserve_inner(
+            identity,
+            Reservation::Prompt {
+                independent,
+                replacement,
+            },
+        )
     }
 
     fn reserve_inner(
         &self,
         identity: &ActionIdentity,
-        independent: Option<&[String]>,
-        replacement: Option<&ReplacementLink>,
+        reservation: Reservation<'_>,
     ) -> Result<ActionReservation, ActionEvidenceError> {
+        let (independent, replacement) = match reservation {
+            Reservation::Prompt {
+                independent,
+                replacement,
+            } => (Some(independent), replacement),
+            Reservation::Archive => (None, None),
+            Reservation::Begin | Reservation::Fence { .. } => {
+                if self
+                    .guard
+                    .as_ref()
+                    .is_some_and(|guard| guard.kind != ActionEvidenceKind::Owner)
+                {
+                    return Err(ActionEvidenceError::Unavailable);
+                }
+                (None, None)
+            }
+        };
         validate_identity(identity)?;
         self.check_receiver(&identity.receiver_identity)?;
         self.access(|snapshot| {
@@ -646,14 +692,23 @@ impl ActionEvidenceStore {
             if project != Path::new(&identity.project) || !project.is_dir() {
                 return Err(ActionEvidenceError::Malformed);
             }
+            let (outcome, updated_at_ms) = match reservation {
+                Reservation::Fence { evidence, at_ms } => (
+                    ActionOutcome::FencedNoEffect {
+                        evidence: evidence.to_owned(),
+                    },
+                    at_ms,
+                ),
+                _ => (ActionOutcome::Unknown, identity.recorded_at_ms),
+            };
             snapshot.actions.insert(
                 identity.operation_id.clone(),
                 ActionEvidence {
                     identity: identity.clone(),
                     replacement: replacement.cloned(),
-                    outcome: ActionOutcome::Unknown,
+                    outcome,
                     phases: Vec::new(),
-                    updated_at_ms: identity.recorded_at_ms,
+                    updated_at_ms,
                 },
             );
             Ok((ActionReservation::New, true))
@@ -1864,11 +1919,8 @@ mod tests {
         drop(inherited);
     }
 
-    #[test]
-    fn full_store_refuses_new_records_without_disabling_existing_history() {
-        let root = tempfile::tempdir().unwrap();
-        let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
-        let original = ActionIdentity {
+    fn capacity_request(project: &std::path::Path) -> ActionIdentity {
+        ActionIdentity {
             operation_id: "01".repeat(16),
             receiver_identity: "02".repeat(32),
             controller_id: "03".repeat(16),
@@ -1879,14 +1931,65 @@ mod tests {
             grant_revision: 1,
             period_id: "07".repeat(16),
             expected_revision: 1,
-            project: std::fs::canonicalize(root.path())
+            project: std::fs::canonicalize(project)
                 .unwrap()
                 .to_str()
                 .unwrap()
                 .into(),
             agent: "codex".into(),
             recorded_at_ms: 1,
-        };
+        }
+    }
+
+    #[test]
+    fn oversized_fence_does_not_leave_a_begun_operation_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("owner");
+        let store = ActionEvidenceStore::create_fixture(&path).unwrap();
+        let request = capacity_request(root.path());
+        store.reserve_owner(&request).unwrap();
+        // Fill to the exact limit with the request included as Unknown. A
+        // fence needs more bytes. Remove only the request before the test.
+        store
+            .access(|snapshot| {
+                let template = snapshot.actions[&request.operation_id].clone();
+                for number in 0..2048 {
+                    let mut record = template.clone();
+                    record.identity.operation_id = format!("{number:032x}");
+                    snapshot
+                        .actions
+                        .insert(record.identity.operation_id.clone(), record);
+                }
+                let mut remaining = usize::try_from(super::MAX_STORE_BYTES).unwrap()
+                    - super::snapshot_bytes(snapshot)?.len();
+                snapshot.actions.remove(&request.operation_id);
+                for record in snapshot.actions.values_mut() {
+                    let extra = remaining.min(8192 - record.identity.agent.len());
+                    record.identity.agent.push_str(&"x".repeat(extra));
+                    remaining -= extra;
+                }
+                assert_eq!(remaining, 0);
+                Ok(((), true))
+            })
+            .unwrap();
+        drop(store);
+
+        let owner = super::owner_journal::OwnerJournal::open(&path).unwrap();
+        assert_eq!(
+            owner.fence(&request, 2),
+            Err(ActionEvidenceError::Unavailable)
+        );
+        drop(owner);
+        let reopened = ActionEvidenceStore::open_existing(&path).unwrap();
+        assert!(!reopened.is_reserved(&request.operation_id).unwrap());
+        assert!(reopened.is_reserved(&"00".repeat(16)).unwrap());
+    }
+
+    #[test]
+    fn full_store_refuses_new_records_without_disabling_existing_history() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ActionEvidenceStore::create_fixture(root.path().join("actions")).unwrap();
+        let original = capacity_request(root.path());
         store.reserve_fixture(&original).unwrap();
         let result = store.access(|snapshot| {
             for number in 0..2_100 {
