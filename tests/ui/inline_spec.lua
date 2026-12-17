@@ -171,6 +171,134 @@ T["inline"]["normalizes native Visual selections"]["streams into exactly the sel
   MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), expected)
 end
 
+local function drain()
+  local done = false
+  nvim.schedule(function()
+    done = true
+  end)
+  assert(nvim.wait(1000, function()
+    return done
+  end, 1))
+end
+
+local function chunk(session, text)
+  session:emit({ type = "chunk", data = { text = text } })
+  drain()
+end
+
+local targets = MiniTest.new_set({
+  parametrize = {
+    { "ggjV", "old", "", "" },
+    { "ggj0wve", "a old z", "a ", " z" },
+  },
+})
+T["inline"]["pending target"] = targets
+
+local function prepare(keys, line)
+  local buffer = new_buffer({ "one", line, "keep" })
+  nvim.api.nvim_feedkeys(keys .. nvim.keycode("<Esc>"), "nx!", false)
+  local session = fake_session()
+  local inline = assert(Inline.new(fake_api(session), { agents = { "mock" } }))
+  MiniTest.finally(function()
+    inline:dispose()
+  end)
+  return buffer, session, inline, assert(inline:prepare())
+end
+
+targets["follows edits before submission and between multiline chunks"] = function(keys, line, left, right)
+  local buffer, session, _, send = prepare(keys, line)
+  nvim.api.nvim_buf_set_lines(buffer, 0, 0, true, { "intro" })
+  assert(send("rewrite"))
+  drain()
+  chunk(session, "é\nnext")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, true), {
+    "intro",
+    "one",
+    left .. "é",
+    "next" .. right,
+    "keep",
+  })
+  nvim.api.nvim_buf_set_lines(buffer, 0, 2, true, {})
+  nvim.api.nvim_buf_set_text(buffer, 0, #left, 0, #left, { "prefix" })
+  chunk(session, "!")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, true), {
+    left .. "prefixé",
+    "next!" .. right,
+    "keep",
+  })
+end
+
+targets["rejects edits during input before creating a Session"] = function(keys, line, left)
+  local buffer, _, inline, send = prepare(keys, line)
+  nvim.api.nvim_buf_set_text(buffer, 1, #left + 1, 1, #left + 2, { "X" })
+  MiniTest.expect.equality({ send("rewrite") }, { nil, "inline target changed, select the text again" })
+  MiniTest.expect.equality(inline.session, nil)
+end
+
+targets["preserve edits inside the selection or partial response"] = function(keys, line, left, right)
+  for _, partial in ipairs({ false, true }) do
+    local buffer, session, _, send = prepare(keys, line)
+    assert(send("rewrite"))
+    drain()
+    if partial then
+      chunk(session, "new")
+    end
+    nvim.api.nvim_buf_set_text(buffer, 1, #left + 1, 1, #left + 2, { "X" })
+    chunk(session, "late")
+    chunk(session, "later")
+    MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, true), {
+      "one",
+      left .. (partial and "nXw" or "oXd") .. right,
+      "keep",
+    })
+  end
+end
+
+targets["never retarget a deleted selection to identical text"] = function(keys, line)
+  local buffer, session, _, send = prepare(keys, line)
+  nvim.api.nvim_buf_set_lines(buffer, 2, 2, true, { line })
+  assert(send("rewrite"))
+  drain()
+  nvim.api.nvim_buf_set_lines(buffer, 1, 2, true, {})
+  chunk(session, "late")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, true), { "one", line, "keep" })
+end
+
+targets["drop queued output on cancellation or source deletion"] = function(keys, line)
+  for _, cancel in ipairs({ true, false }) do
+    local buffer, session, inline, send = prepare(keys, line)
+    assert(send("rewrite"))
+    drain()
+    session:emit({ type = "chunk", data = { text = "late" } })
+    if cancel then
+      assert(inline:cancel())
+      MiniTest.expect.equality(nvim.api.nvim_buf_get_extmarks(buffer, inline.namespace, 0, -1, {}), {})
+    else
+      nvim.api.nvim_buf_delete(buffer, { force = true })
+    end
+    local other = new_buffer({ "other" })
+    session:emit({ type = "turn_done" })
+    drain()
+    MiniTest.expect.equality(inline.running, false)
+    MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(other, 0, -1, true), { "other" })
+    if cancel then
+      MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, true), { "one", line, "keep" })
+    end
+  end
+end
+
+T["inline"]["superseded input cannot release a newer selection"] = function()
+  local buffer, session, inline, stale = prepare("ggjV", "old")
+  local send = assert(inline:prepare())
+  MiniTest.expect.equality({ stale("stale") }, { nil, "inline selection is no longer pending" })
+  assert(send("rewrite"))
+  drain()
+  chunk(session, "new")
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buffer, 0, -1, true), { "one", "new", "keep" })
+  inline:dispose()
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_extmarks(buffer, inline.namespace, 0, -1, {}), {})
+end
+
 T["inline"]["refuses a blockwise selection before starting a Session"] = function()
   local lines = { "abc first", "def second" }
   local buffer = new_buffer(lines)

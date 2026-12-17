@@ -532,6 +532,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Inline tracks the selection while you enter the instruction and while the response streams. Adding or removing lines above it moves the target. If the selected text or partial response changes, Inline warns you and stops writing. Select the text again to retry.",
+        context
+      )
+      append_prose(
+        lines,
         "In Normal mode, :LouiselmSendSelection uses the last selection in the chat source buffer. :LouiselmInline uses the last selection in the current buffer or inserts at the cursor if there is none.",
         context
       )

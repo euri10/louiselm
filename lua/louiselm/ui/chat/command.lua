@@ -1294,7 +1294,7 @@ function M.register()
       return
     end
     nvim.ui.input({ prompt = "louiselm inline: " }, function(prompt)
-      if prompt == nil or disposed or inline == nil then
+      if disposed or inline == nil then
         return
       end
       local _, inline_error = send(prompt)

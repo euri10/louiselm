@@ -1,6 +1,7 @@
 ---@class louiselm.dev.MockAgentOptions
 ---@field mode? "echo"|"static"|"permission"|"crash"|"hold" Response behavior. Defaults to echo.
 ---@field response? string Static response text.
+---@field chunks? fun(): string? Iterator of text chunks to emit before the final response.
 ---@field crash_on? "initialize"|"session/new"|"session/load"|"session/prompt" Crash before handling a request.
 ---@field fail_session_load? boolean Respond to `session/load` with an ACP `RequestError.resourceNotFound`
 ---(-32002) instead of succeeding, while `initialize` still advertises `loadSession: true`. Models an Agent
@@ -75,10 +76,7 @@ local function prompt_text(prompt)
   return "mock response"
 end
 
----@param state louiselm.dev.MockAgentState
----@param prompt { id: louiselm.acp.JsonRpcId, session_id: string, text: string }
----@param response string
-local function finish_prompt(state, prompt, response, usage)
+local function write_chunk(prompt, response)
   write_notification("session/update", {
     sessionId = prompt.session_id,
     update = {
@@ -86,6 +84,13 @@ local function finish_prompt(state, prompt, response, usage)
       content = { type = "text", text = response },
     },
   })
+end
+
+---@param state louiselm.dev.MockAgentState
+---@param prompt { id: louiselm.acp.JsonRpcId, session_id: string, text: string }
+---@param response string
+local function finish_prompt(state, prompt, response, usage)
+  write_chunk(prompt, response)
   write_notification("session/update", {
     sessionId = prompt.session_id,
     update = { sessionUpdate = "turn_done", stopReason = "end_turn" },
@@ -370,6 +375,11 @@ local function handle_message(message, state, options, interaction)
         end
         response = observed.stdout
       end
+      if options.chunks then
+        for chunk in options.chunks do
+          write_chunk(prompt, chunk)
+        end
+      end
       finish_prompt(state, prompt, generated or (response ~= "" and response or prompt.text), options.usage)
     end
     return true
@@ -438,6 +448,7 @@ function M.run(options)
   local configured = {
     mode = mode,
     response = response,
+    chunks = options.chunks,
     crash_on = crash_on,
     fail_session_load = fail_session_load,
     replay_user_message = replay_user_message,

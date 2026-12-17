@@ -205,7 +205,9 @@ Session creation/loading options when an operation needs no supplied servers.
   or diagnostics for the next prompt. In Visual mode, `<leader>ls` queues the
   selected text for Chat. `<leader>le` captures the selection before asking for
   an instruction. Inline replaces characterwise or linewise selections as the
-  response streams and refuses blockwise edits.
+  response streams and refuses blockwise edits. Inline follows the selection
+  when you edit above it. If you change the selected text or the partial
+  response, Inline warns you and stops writing.
   Inline uses the same permission review as chat; `:LouiselmCancel` from its
   source buffer or permission review cancels that inline turn.
 - **Control side effects.** Permission requests require a human decision by

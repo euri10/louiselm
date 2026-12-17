@@ -116,7 +116,9 @@ Default shortcuts:
 - In Visual mode, `<leader>ls` queues the selected text for your next prompt.
 - To edit in place, select characters or whole lines and press `<leader>le`.
   Type an instruction and press Enter, or press Escape to cancel. Inline
-  uses the selection you made before the prompt opened.
+  follows your selection if you add or remove lines above it. If you edit
+  the selection or the partial response, Inline keeps your edits and stops
+  writing. Select the text again to retry.
 
 You can also type `:` in Visual mode and leave Neovim’s `'<,'>` range in
 place for `LouiselmSendSelection` or `LouiselmInline`.

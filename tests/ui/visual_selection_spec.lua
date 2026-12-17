@@ -5,7 +5,7 @@ local T = MiniTest.new_set()
 local nvim = vim
 
 -- Keep real mappings, input providers and the local ACP peer in a disposable editor.
-local function start(mode)
+local function start(mode, gate)
   local child = MiniTest.new_child_neovim()
   MiniTest.finally(function()
     if child.is_running() then
@@ -16,7 +16,19 @@ local function start(mode)
   child.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
   child.lua(
     [[
-    local mode = ...
+    local mode, gate = ...
+    local run = "lua require('louiselm.dev.mock_agent').run()"
+    if gate then
+      -- Synthetic ordering. Each file releases one chunk after the editor has made its edit.
+      run = [=[
+        lua local i = 0
+        require("louiselm.dev.mock_agent").run({ chunks = function()
+          i = i + 1
+          assert(vim.wait(10000, function() return vim.fn.filereadable(vim.env.INLINE_GATE .. i) == 1 end, 5))
+          if i == 1 then return "PART" end
+        end })
+      ]=]
+    end
     vim.opt.rtp:prepend(vim.fn.getcwd())
     vim.g.mapleader = " "
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first", "middle", "third" })
@@ -24,13 +36,18 @@ local function start(mode)
       provider = "test-service",
       command = vim.v.progpath,
       args = { "--headless", "--noplugin", "-i", "NONE", "-u", vim.fn.getcwd() .. "/tests/mock/init.lua",
-        "-c", "lua require('louiselm.dev.mock_agent').run()" },
-      env = { LOUISELM_MOCK_MODE = mode, LOUISELM_MOCK_RESPONSE = "NEW" },
+        "-c", run },
+      env = { LOUISELM_MOCK_MODE = mode, LOUISELM_MOCK_RESPONSE = "NEW", INLINE_GATE = gate },
     } } }))
   ]],
-    { mode }
+    { mode, gate }
   )
   return child
+end
+
+local function expect_released(child)
+  local namespace = child.api.nvim_get_namespaces()["louiselm.inline"]
+  MiniTest.expect.equality(child.api.nvim_buf_get_extmarks(0, namespace, 0, -1, {}), {})
 end
 
 local function wait_for_turn(child)
@@ -61,6 +78,47 @@ T["Inline"]["replaces only the selected line"] = function(keys)
   MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), { "first", "middle", "NEW" })
 end
 
+T["streaming Inline"] = MiniTest.new_set({
+  parametrize = {
+    { "ggOintro<Esc>", "ggdd", { "intro", "one", "PART", "keep" }, { "one", "PARTNEW", "keep" } },
+    { "ggdd", "ggOintro<Esc>", { "PART", "keep" }, { "intro", "PARTNEW", "keep" } },
+    { "ggj0lrX", "", { "one", "oXd", "keep" }, { "one", "oXd", "keep" }, true },
+    { "", "ggj0lrX", { "one", "PART", "keep" }, { "one", "PXRT", "keep" }, true },
+  },
+})
+
+T["streaming Inline"]["checks the target at every chunk"] = function(before, between, partial, expected, conflict)
+  local gate = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(gate .. "1")
+    nvim.fn.delete(gate .. "2")
+  end)
+  local child = start("static", gate)
+  child.api.nvim_buf_set_lines(0, 0, -1, false, { "one", "old", "keep" })
+  child.type_keys("ggjV:LouiselmInline<CR>replace<CR><Esc>" .. before)
+  child.lua([[
+    local session = assert(require("louiselm.session").exit_verdict()[1]).session
+    session:on(function(event)
+      if event.type == "chunk" then vim.schedule(function() vim.g.received = true end) end
+    end)
+  ]])
+  assert(nvim.fn.writefile({}, gate .. "1") == 0)
+  child.lua("assert(vim.wait(6000, function() return vim.g.received end, 5), 'missing first chunk')")
+  MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), partial)
+  if between ~= "" then
+    child.type_keys(between)
+  end
+  assert(nvim.fn.writefile({}, gate .. "2") == 0)
+  wait_for_turn(child)
+  MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), expected)
+  expect_released(child)
+  local messages = child.lua_get('vim.fn.execute("messages")')
+  local _, warnings = messages:gsub("inline target changed", "")
+  MiniTest.expect.equality(warnings, conflict and 1 or 0)
+  child.lua('require("louiselm.ui.chat.command").register()')
+  MiniTest.expect.equality(child.lua_get('#require("louiselm.session").exit_verdict()'), 0)
+end
+
 T["unrelated Ex addresses cannot replace the last selection"] = function()
   local child = start("static")
   child.type_keys("ggV<Esc>")
@@ -73,6 +131,7 @@ end
 T["cancelled Inline starts no Session"] = function()
   local child = start("static")
   child.type_keys("ggV<Esc>GV le<Esc>")
+  expect_released(child)
   MiniTest.expect.equality(child.lua_get('#require("louiselm.session").exit_verdict()'), 0)
   MiniTest.expect.equality(child.api.nvim_buf_get_lines(0, 0, -1, false), { "first", "middle", "third" })
 end
