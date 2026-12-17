@@ -46,7 +46,12 @@ internal data class PairingOffer(
     }
 }
 
-internal sealed class UploadAttempt {
+// Notification registration shares the transport outcomes but cannot reject a recording.
+internal sealed interface CaptureUpload {
+    data object TooLarge : CaptureUpload
+}
+
+internal sealed class UploadAttempt : CaptureUpload {
     data object Success : UploadAttempt()
     data class Retry(val message: String) : UploadAttempt()
     data class OperatorAction(val message: String) : UploadAttempt()
@@ -288,7 +293,13 @@ internal object PinnedHttps {
         )
     }
 
-    fun upload(config: PairingConfig, record: CaptureRecord): UploadAttempt = try {
+    fun upload(config: PairingConfig, record: CaptureRecord): CaptureUpload {
+        // A Content-Length rejection can interrupt the streaming PUT before we see the 413.
+        if (record.bytes > MAX_CAPTURE_BYTES) return CaptureUpload.TooLarge
+        return putCapture(config, record)
+    }
+
+    private fun putCapture(config: PairingConfig, record: CaptureRecord): CaptureUpload = try {
         val connection = connection(
             "${config.receiverUrl}/v1/captures/${record.id}",
             config.receiverIdentitySha256,
@@ -303,13 +314,17 @@ internal object PinnedHttps {
             setRequestProperty("X-Louiselm-Sha256", record.sha256)
             setFixedLengthStreamingMode(record.bytes)
         }
-        FileInputStream(record.audio).use { input ->
-            connection.outputStream.use { output -> input.copyTo(output) }
+        val status = try {
+            FileInputStream(record.audio).use { input ->
+                connection.outputStream.use { output -> input.copyTo(output) }
+            }
+            connection.responseCode
+        } finally {
+            connection.disconnect()
         }
-        val status = connection.responseCode
-        connection.disconnect()
         when (uploadDisposition(status)) {
             UploadDisposition.SUCCESS -> UploadAttempt.Success
+            UploadDisposition.TOO_LARGE -> CaptureUpload.TooLarge
             UploadDisposition.RETRY -> UploadAttempt.Retry("receiver is temporarily unavailable ($status)")
             UploadDisposition.OPERATOR_ACTION -> UploadAttempt.OperatorAction("receiver rejected capture ($status)")
         }

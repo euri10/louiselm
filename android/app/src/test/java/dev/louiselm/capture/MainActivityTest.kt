@@ -708,6 +708,25 @@ class MainActivityTest {
     }
 
     @Test
+    fun oversizedRecordingStillShowsItsUuidAndActionAfterRestart() {
+        val id = recordFixture()
+        drainStatus()
+        val receiver = "a".repeat(64)
+        val store = CaptureStore(activity)
+        assertEquals(1, store.assignUnowned(receiver))
+        val reason = activity.getString(R.string.capture_too_large, id)
+        assertTrue(store.markUploadError(id, receiver, reason, tooLarge = true))
+        controller.close()
+        drainStatus()
+        createActivity()
+
+        val status = statusView().text
+        assertTrue(status.contains("Pending: 1"))
+        assertTrue(status.contains("Need attention: 1"))
+        assertTrue(status.contains("Latest failure: $reason"))
+    }
+
+    @Test
     fun destroyedActivityIgnoresQueuedStatusRender() {
         val status = statusView()
         recordFixture()

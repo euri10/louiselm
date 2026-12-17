@@ -18,25 +18,29 @@ internal class UploadWorker(context: Context, parameters: WorkerParameters) : Wo
         val pairing = runCatching { PairingStore(applicationContext).load() }
             .getOrElse { return Result.failure(workDataOf("error" to "pairing credential needs attention")) }
             ?: return Result.success()
+        val receiver = pairing.receiverIdentitySha256
         val store = CaptureStore(applicationContext)
         val captures = runCatching {
-            store.run {
-                recover(pairing.receiverIdentitySha256)
-                pendingFor(pairing.receiverIdentitySha256)
-            }
-        }
-            .getOrElse { return Result.failure(workDataOf("error" to "capture queue needs attention")) }
+            store.recover(receiver)
+            store.uploadableFor(receiver)
+        }.getOrElse { return Result.failure(workDataOf("error" to "capture queue needs attention")) }
         for (capture in captures) {
             if (!hasReceiverNetworkAccess(applicationContext)) {
                 return Result.failure(workDataOf("error" to applicationContext.getString(R.string.local_network_denied)))
             }
             when (val attempt = PinnedHttps.upload(pairing, capture)) {
+                CaptureUpload.TooLarge -> {
+                    val message = applicationContext.getString(R.string.capture_too_large, capture.id)
+                    if (!store.markUploadError(capture.id, receiver, message, tooLarge = true)) {
+                        return Result.success()
+                    }
+                }
                 UploadAttempt.Success -> {
-                    if (!store.markUploaded(capture.id, pairing.receiverIdentitySha256)) return Result.success()
+                    if (!store.markUploaded(capture.id, receiver)) return Result.success()
                 }
                 is UploadAttempt.Retry -> return Result.retry()
                 is UploadAttempt.OperatorAction -> {
-                    if (!store.markUploadError(capture.id, pairing.receiverIdentitySha256, attempt.message)) {
+                    if (!store.markUploadError(capture.id, receiver, attempt.message)) {
                         return Result.success()
                     }
                     return Result.failure(workDataOf("error" to attempt.message))

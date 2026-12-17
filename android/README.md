@@ -111,6 +111,14 @@ The phone status shows the current endpoint, pending count and oldest age, last
 successful sync, and the latest actionable upload failure. **Sync now** remains
 the manual WorkManager retry path.
 
+The receiver accepts recordings up to 20 MiB. If a recording exceeds that
+limit or the receiver returns HTTP 413, the phone keeps the original and
+shows its UUID under **Latest failure**. It still counts as pending and needs
+attention. Later recordings can sync. Neither **Sync now** nor a restart
+resends the rejected recording to the same receiver. Moving the queue to a
+different receiver resets the rejection, and the phone checks the size again.
+For long sessions, stop and save shorter recordings separately.
+
 ## Phone-control workspace
 
 Phone control requires an already-paired receiver that supports the phone-control
@@ -788,6 +796,12 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   `:LouiselmCaptureInbox`.
 - Interrupt an upload, reconnect, and confirm the receiver contains one capture
   with that UUID rather than duplicates.
+- In **LouiseLM QA**, queue a recording over 20 MiB offline and a small one
+  with a later UUID in sort order. Reconnect to the disposable receiver, tap
+  **Sync now**, restart the app and sync again. Verify the large UUID stays
+  local with unchanged audio, no uploaded marker and a visible size warning.
+  The receiver should acknowledge the small UUID once and never receive the
+  oversized body.
 - Reboot the phone with queued work and confirm WorkManager eventually uploads
   after connectivity returns.
 - Revoke the device with `louiselm-capture revoke-device`, record again, and

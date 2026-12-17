@@ -323,6 +323,7 @@
     <string name="phone_offline_budget_apply">Save limit</string>
     <string name="phone_offline_budget_invalid">Enter a positive whole number of MiB.</string>
     <string name="phone_offline_unsupported">Saved-result previews are not available for offline download yet.</string>
+    <string name="capture_too_large">Recording %1$s is too large to upload. The original stays on this phone. Use shorter recordings for sync.</string>
     <string name="status_format">%1$s\nPending: %2$d · oldest: %3$s\nLast sync: %4$s\nNeed attention: %5$d\nLatest failure: %6$s</string>
     <string name="paired_status">Paired with %1$s</string>
     <string name="unpaired_status">Not paired; recording still works offline</string>

@@ -28,20 +28,11 @@ import kotlin.coroutines.EmptyCoroutineContext
 class ReceiverNetworkTest {
     @Test
     @Config(sdk = [37])
-    @SuppressLint("RestrictedApi") // Construct real Worker parameters without a scheduler or receiver.
     fun backgroundUploadReportsMissingPermissionBeforeReadingPairing() {
         val application = RuntimeEnvironment.getApplication()
-        val executor = Executor { it.run() }
-        val parameters = WorkerParameters(
-            UUID.randomUUID(), Data.EMPTY, emptyList(), WorkerParameters.RuntimeExtras(), 0, 0,
-            executor, EmptyCoroutineContext, WorkManagerTaskExecutor(executor),
-            Configuration.Builder().build().workerFactory,
-            { _, _, _ -> throw AssertionError("Permission refusal must not publish progress") },
-            { _, _, _ -> throw AssertionError("Permission refusal must not start foreground work") },
-        )
         assertEquals(
             ListenableWorker.Result.failure(workDataOf("error" to application.getString(R.string.local_network_denied))),
-            UploadWorker(application, parameters).doWork(),
+            UploadWorker(application, uploadParameters()).doWork(),
         )
     }
 
@@ -62,4 +53,16 @@ class ReceiverNetworkTest {
         assertFalse(hasReceiverNetworkAccess(application))
         assertThrows(SecurityException::class.java) { requireReceiverNetworkAccess(application) }
     }
+}
+
+@SuppressLint("RestrictedApi") // Construct real Worker parameters without a scheduler or receiver.
+internal fun uploadParameters(): WorkerParameters {
+    val executor = Executor { it.run() }
+    return WorkerParameters(
+        UUID.randomUUID(), Data.EMPTY, emptyList(), WorkerParameters.RuntimeExtras(), 0, 0,
+        executor, EmptyCoroutineContext, WorkManagerTaskExecutor(executor),
+        Configuration.Builder().build().workerFactory,
+        { _, _, _ -> throw AssertionError("Upload worker must not publish progress") },
+        { _, _, _ -> throw AssertionError("Upload worker must not start foreground work") },
+    )
 }

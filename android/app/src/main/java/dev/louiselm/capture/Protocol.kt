@@ -4,8 +4,12 @@ import org.json.JSONObject
 import org.json.JSONException
 import java.net.URI
 
+// capture-service/src/store.rs MAX_CAPTURE_BYTES
+internal const val MAX_CAPTURE_BYTES = 20L * 1024 * 1024
+
 internal enum class UploadDisposition {
     SUCCESS,
+    TOO_LARGE,
     RETRY,
     OPERATOR_ACTION,
 }
@@ -358,6 +362,7 @@ internal fun queueBelongsToReceiver(ownerIdentity: String?, receiverIdentity: St
 
 internal fun uploadDisposition(status: Int): UploadDisposition = when {
     status == 200 || status == 201 -> UploadDisposition.SUCCESS
+    status == 413 -> UploadDisposition.TOO_LARGE
     status == 408 || status == 429 || status >= 500 -> UploadDisposition.RETRY
     else -> UploadDisposition.OPERATOR_ACTION
 }

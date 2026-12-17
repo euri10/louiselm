@@ -116,11 +116,15 @@ internal class CaptureStore(context: Context, voice: Boolean = false) {
             .forEach { metadata -> runCatching { recover(metadata, receiverIdentitySha256) } }
     }
 
-    fun pendingFor(receiverIdentitySha256: String): List<CaptureRecord> {
+    /** Size rejections remain pending for status and migration, but cannot benefit from retry. */
+    fun uploadableFor(receiverIdentitySha256: String): List<CaptureRecord> {
         require(decodeSha256(receiverIdentitySha256) != null) { "receiver identity is invalid" }
         return pendingDirectories()
             .asSequence()
-            .filter { queueBelongsToReceiver(owner(readState(it)), receiverIdentitySha256) }
+            .filter {
+                val state = readState(it)
+                queueBelongsToReceiver(owner(state), receiverIdentitySha256) && state.getString("status") != TOO_LARGE
+            }
             .map(::load)
             .sortedBy { it.id }
             .toList()
@@ -177,12 +181,17 @@ internal class CaptureStore(context: Context, voice: Boolean = false) {
         return true
     }
 
-    fun markUploadError(id: String, receiverIdentitySha256: String, message: String): Boolean {
+    fun markUploadError(
+        id: String,
+        receiverIdentitySha256: String,
+        message: String,
+        tooLarge: Boolean = false,
+    ): Boolean {
         val directory = captureDirectory(id)
         val state = readState(directory)
         if (!queueBelongsToReceiver(owner(state), receiverIdentitySha256)) return false
         state
-            .put("status", "operator_action")
+            .put("status", if (tooLarge) TOO_LARGE else "operator_action")
             .put("error", message.take(300))
             .put("failed_at_ms", System.currentTimeMillis())
         writeState(directory, state)
@@ -215,7 +224,8 @@ internal class CaptureStore(context: Context, voice: Boolean = false) {
             val recordedAtMs = JSONObject(File(directory, MANIFEST_NAME).readText()).getLong("recorded_at_ms")
             oldestRecordedAtMs = minOf(oldestRecordedAtMs ?: recordedAtMs, recordedAtMs)
             val state = readState(directory)
-            if (state.optString("status") == "operator_action") {
+            val status = state.getString("status")
+            if (status == "operator_action" || status == TOO_LARGE) {
                 attention += 1
                 val failedAtMs = state.optLong("failed_at_ms", 0)
                 if (failedAtMs > (latestFailureAtMs ?: 0)) {
@@ -359,6 +369,7 @@ internal class CaptureStore(context: Context, voice: Boolean = false) {
         private const val MANIFEST_NAME = "capture.json"
         private const val STATE_NAME = "upload.json"
         private const val UPLOADED_NAME = "uploaded"
+        private const val TOO_LARGE = "too_large"
         private const val STATE_SCHEMA_VERSION = 1
 
         private fun writeSynced(file: File, value: String) {

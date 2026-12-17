@@ -92,7 +92,10 @@ class ProtocolTest {
 
     @Test
     fun uploadStatusDistinguishesRetriesFromOwnerAttention() {
+        assertEquals(UploadDisposition.SUCCESS, uploadDisposition(200))
         assertEquals(UploadDisposition.SUCCESS, uploadDisposition(201))
+        assertEquals(UploadDisposition.TOO_LARGE, uploadDisposition(413))
+        assertEquals(UploadDisposition.RETRY, uploadDisposition(408))
         assertEquals(UploadDisposition.RETRY, uploadDisposition(429))
         assertEquals(UploadDisposition.RETRY, uploadDisposition(503))
         assertEquals(UploadDisposition.OPERATOR_ACTION, uploadDisposition(401))
