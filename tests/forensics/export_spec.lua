@@ -23,7 +23,12 @@ local function fixture(lines)
     id = "private-record",
     observed_at = 100,
     subject = { agent = "private-agent", acp_session_id = "private-session" },
-    observations = { cwd = "/private/project", capabilities = { load_session = true }, model = "private-model" },
+    observations = {
+      cwd = "/private/project",
+      capabilities = { load_session = true },
+      model = "private-model",
+      git_branch = "release/0.1.0",
+    },
     evidence_sources = {
       { kind = "acp_log", state = "present", path = source },
       { kind = "agent_transcript", state = "present", path = root .. "/missing" },
@@ -152,6 +157,8 @@ T["exports only selected redacted evidence without mutating inputs"] = function(
   MiniTest.expect.equality(artifact.items[1].value.load_session, true)
   MiniTest.expect.equality(artifact.items[2].state, "exported")
   MiniTest.expect.equality(artifact.items[2].lines[1].value.method, "session/update")
+  MiniTest.expect.equality(bytes:find("git_branch", 1, true), nil)
+  MiniTest.expect.equality(bytes:find("release/0.1.0", 1, true), nil)
   for _, secret in ipairs({ "PRIVATE", "TOKEN", "private", "UNSELECTED", "SECRET", "secret-key" }) do
     MiniTest.expect.equality(bytes:find(secret, 1, true), nil)
   end

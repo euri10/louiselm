@@ -8,7 +8,7 @@ local T = MiniTest.new_set()
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 
-local function fake_processes()
+local function fake_processes(git_status)
   local processes = {}
   local original_system = nvim.system
   MiniTest.finally(function()
@@ -37,8 +37,14 @@ local function fake_processes()
       end,
     }
     if command[1] == "git" then
-      nvim.schedule(function()
-        on_exit({ code = 128, stdout = "", stderr = "not a repository" })
+      local timer = assert(nvim.uv.new_timer())
+      timer:start(0, 0, function()
+        timer:close()
+        if git_status and command[4] == "status" then
+          on_exit({ code = 0, stdout = git_status })
+        else
+          on_exit({ code = 128, stdout = "" })
+        end
       end)
     end
     processes[#processes + 1] = process
@@ -1217,10 +1223,10 @@ T["forensics"]["collects an asynchronous private record for a live Session"] = f
   MiniTest.expect.equality(record.id:match("^%d+%-%d+$") ~= nil, true)
 end
 
-local function forensics_fixture()
+local function forensics_fixture(git_status)
   local root = nvim.fn.tempname()
   assert(nvim.fn.mkdir(root, "p") == 1)
-  local processes = fake_processes()
+  local processes = fake_processes(git_status)
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }, nil, {
     forensics_directory = nvim.fs.joinpath(root, "records"),
   }))
@@ -1230,6 +1236,34 @@ local function forensics_fixture()
   end)
   start_ready_session(api, processes, "agent", root)
   return api, root
+end
+
+for _, case in ipairs({
+  { "release/0.1.0", "release/0.1.0" },
+  { "release/0.1.0...origin/release/0.1.0", "release/0.1.0" },
+  { "fix/v1.2...origin/main [ahead 2, behind 1]", "fix/v1.2" },
+  { "HEAD (no branch)", "HEAD (no branch)" },
+  { "No commits yet on release/0.1.0", "release/0.1.0" },
+}) do
+  T["forensics"]["records the local Git state for " .. case[1]] = function()
+    local status = { "## " .. case[1] }
+    for i = 1, 101 do
+      status[#status + 1] = "?? file." .. i
+    end
+    local api = forensics_fixture(table.concat(status, "\n") .. "\n")
+    local path, failure
+    assert(api:collect_forensics("agent", "agent-acp", nil, function(value, err)
+      path, failure = value, err
+    end))
+    assert(nvim.wait(1000, function()
+      return path ~= nil or failure ~= nil
+    end))
+    assert(path, failure)
+    local observations = nvim.json.decode(table.concat(nvim.fn.readfile(path), "\n")).observations
+    MiniTest.expect.equality(observations.git_branch, case[2])
+    MiniTest.expect.equality(#observations.dirty_files, 100)
+    MiniTest.expect.equality(observations.dirty_files[100], "file.100")
+  end
 end
 
 T["forensics"]["owns an exact declared source without reading its content"] = function()

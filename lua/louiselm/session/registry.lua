@@ -195,7 +195,8 @@ local function git_status(output)
   local dirty_files = {}
   for line in output:gmatch("[^\n]+") do
     if line:sub(1, 2) == "##" then
-      branch = line:match("^## ([^%.]+)") or line:match("^## (.+)")
+      local upstream = line:find("...", 4, true)
+      branch = line:sub(4, upstream and upstream - 1):gsub("^No commits yet on ", "")
     elseif #dirty_files < 100 and #line >= 4 then
       local path = line:sub(4)
       if path:sub(1, 1) == '"' then

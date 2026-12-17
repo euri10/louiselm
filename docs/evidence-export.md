@@ -56,6 +56,14 @@ Forensics view displays current status when it can recheck the broker.
 Selectors are `observation:FIELD` and `source:INDEX:FIRST:LAST`. Observation fields
 are `agent`, `agent_version`, `cwd`, `model`, `options`, `capabilities`,
 `neovim_version`, `louiselm_version`, `git_commit`, `git_branch`, and `dirty_files`.
+
+Forensics records the local branch name in `git_branch`, including periods
+as in `release/0.1.0`, without the upstream or ahead/behind counts. Before
+the first commit it records the branch name. A detached HEAD appears as
+`HEAD (no branch)`. The snapshot limits branch names to 256 bytes and
+`dirty_files` to 100 entries. Selecting only `observation:capabilities`
+omits Git evidence.
+
 Source ranges support indexed `acp_log` and `agent_transcript` regular JSONL files.
 Collection without an explicit source has no log pointer: export reports that
 selection as missing; it does not discover or load another Session's logs. Use
