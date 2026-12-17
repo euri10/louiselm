@@ -160,6 +160,11 @@ def cli(binary, arguments, value=None):
     result = subprocess.run([str(PREFIX / binary), *arguments],
                             input=None if value is None else encoded(value),
                             capture_output=True, timeout=40, check=False)
+    if result.returncode and binary == "louiselm-control" and arguments[:2] == ["launch-inputs", "stage"]:
+        # InspectError::exit_code is stable. Never echo the subprocess streams.
+        reason = {2: "invalid request", 3: "broker unavailable", 4: "authentication refused",
+                  6: "status unavailable", 7: "insufficient staging space"}.get(result.returncode, "outcome unknown")
+        raise ValueError(f"Installed louiselm-control launch-inputs stage: {reason}; no automatic retry")
     require(result.returncode == 0 and 0 < len(result.stdout) <= 3_000_000,
             f"Installed {binary} {' '.join(arguments[:2])} refused or became unavailable; no automatic retry")
     return json.loads(result.stdout)

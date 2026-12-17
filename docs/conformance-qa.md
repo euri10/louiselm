@@ -67,6 +67,13 @@ does not enroll skill supply or promote a permanently untrusted signing store.
 Arrange only the input tree's required operator/broker readability; do not make
 private signing keys or unrelated home directories readable.
 
+For each new Run, repeat `workspace launch-inputs prepare` into a fresh
+directory. This gives the proposal a fresh Run ID even when its manifest
+digest is unchanged. Reusing the previous proposal repeats its Run ID and
+Run authorization will refuse it. The installed broker can reuse the same
+immutable publication across Runs after rechecking the selected and retained
+bytes. Each Run still needs its own review and approval.
+
 After the two releases and input tree are reviewed, prepare shortly before the
 window, as the one-hour absolute expiry starts at preparation:
 
@@ -129,6 +136,10 @@ installed owner (`workspace qa-runtime inspect-installation --robot-json`),
 authorizes the exact parent once, stages the immutable inputs once, authorizes
 one child and starts the installed launcher. It consumes one of twelve planned
 authorizations **before** effects. At most one active/Parked identity is retained.
+If staging fails, the coordinator reports the installed command's exit category
+without showing its output. An unavailable status or unknown outcome cannot
+establish whether publication succeeded. Preserve the pending journal and
+inspect the broker before taking further action.
 `start` is `authorize` followed by `launch`. Use them separately for the
 [initial-waiver flow](broker-lifecycle.md#interactive-live-conformance-waivers):
 `authorize` leaves the interactive authorization pending and writes the exact
@@ -270,6 +281,8 @@ Park/Resume, five sequential Sessions in a four-slot pool and terminal disposal.
 The later Sessions reuse only identities with verified disposal receipts; all
 five authorizations still count toward the Run ceiling. Broker restart keeps
 commands revoked until explicit Park/Resume, without refilling their uses.
+A second Run with fresh inputs and the same manifest must start, spend one
+command use and dispose with a separate authorization.
 It runs with `LOUISELM_REQUIRE_QA_ENTRYPOINT=1`, `LOUISELM_TEST_LUA_ROOT=/home/vm`,
 private mount/network namespaces and root **only inside the disposable guest**.
 It installs two real software-key fixture releases through the release and

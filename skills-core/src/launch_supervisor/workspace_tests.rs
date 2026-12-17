@@ -121,6 +121,49 @@ fn manifest_fixture(
 }
 
 #[test]
+fn reuse_remeasures_both_the_new_selection_and_the_retained_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (_, agent, runtime) = registry_fixture(root);
+    let manifest = manifest_fixture(root, agent, &runtime);
+    let staged = root.join(manifest.digest().hex());
+    let first = launch_inputs::stage(
+        &manifest,
+        &root.join("snapshot"),
+        &root.join("cache"),
+        None,
+        &staged,
+    )
+    .unwrap();
+
+    let next = root.join("next");
+    fs::create_dir(&next).unwrap();
+    let other = manifest_fixture(&next, manifest.agent.clone(), &runtime);
+    let reuse = || {
+        launch_inputs::reuse(
+            &other,
+            &next.join("snapshot"),
+            &next.join("cache"),
+            None,
+            &staged,
+        )
+    };
+    assert_eq!(other.digest(), manifest.digest());
+    assert_eq!(
+        serde_json::to_vec(&reuse().unwrap()).unwrap(),
+        serde_json::to_vec(&first).unwrap()
+    );
+    for path in [next.join("cache/extra"), staged.join("cache/extra")] {
+        fs::write(&path, b"changed").unwrap();
+        assert!(matches!(
+            reuse(),
+            Err(WorkspaceError::Invalid("source or cache binding mismatch"))
+        ));
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn rehearsal_counts_every_new_private_tree_after_the_first_launch_input() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

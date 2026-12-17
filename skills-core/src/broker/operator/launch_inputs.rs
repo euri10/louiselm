@@ -93,10 +93,12 @@ impl LaunchInputBinding {
 }
 
 /// Stages exact inputs through the authenticated broker, without authorizing a launch.
+/// A fresh Run can reuse a matching publication after the broker remeasures
+/// the selected inputs and the retained copy. Each Run needs its own approval.
 /// Run this blocking exchange outside an editor/event-loop callback.
 /// # Errors
 /// Refuses malformed or oversized requests, foreign peers, changed input bytes,
-/// duplicate publication and replies not binding every selected input.
+/// corrupt retained inputs and replies not binding every selected input.
 pub fn stage_launch_inputs(
     path: &Path,
     broker_uid: u32,

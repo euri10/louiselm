@@ -153,26 +153,28 @@ fn privileged_installed_no_provider_qa_entrypoint() {
     let cache = operator.join("empty-cache");
     fs::create_dir(&cache).unwrap();
     let cache_base = crate::cache::CacheBase::capture(&cache).unwrap();
-    let inputs = operator.join("inputs");
     let store = crate::Store::open(&operator.join("empty-mask-store")).unwrap();
-    let prepared = crate::workspace::launch_inputs::prepare(
-        &store,
-        &crate::Policy::embedded(),
-        &trusted,
-        &crate::workspace::launch_inputs::Preparation {
-            agent_id: registered["agent_id"].as_str().unwrap(),
-            skills: SkillsMode::Off,
-            envelope_id: "desktop-qa-denied",
-            snapshot: &snapshot,
-            snapshot_digest: &Digest::parse(&preview.snapshot_digest).unwrap(),
-            cache: &cache,
-            cache_digest: cache_base.digest(),
-            project_instructions: &["AGENTS.md".into()],
-        },
-        &inputs,
-    )
-    .unwrap();
-    share(&inputs, config.operator_uid);
+    let prepare_inputs = |inputs: &Path| {
+        let prepared = crate::workspace::launch_inputs::prepare(
+            &store,
+            &crate::Policy::embedded(),
+            &trusted,
+            &crate::workspace::launch_inputs::Preparation {
+                agent_id: registered["agent_id"].as_str().unwrap(),
+                skills: SkillsMode::Off,
+                envelope_id: "desktop-qa-denied",
+                snapshot: &snapshot,
+                snapshot_digest: &Digest::parse(&preview.snapshot_digest).unwrap(),
+                cache: &cache,
+                cache_digest: cache_base.digest(),
+                project_instructions: &["AGENTS.md".into()],
+            },
+            inputs,
+        )
+        .unwrap();
+        share(inputs, config.operator_uid);
+        prepared
+    };
     let mut daemon = process(&manager, BROKER_UID, false);
     ready(&config);
     let parent = rustix::process::getppid()
@@ -258,43 +260,48 @@ fn privileged_installed_no_provider_qa_entrypoint() {
             .env("PATH", "/usr/bin:/bin");
         command
     };
-    let prepared_round = run_as_operator("scripts/conformance-qa.py")
-        .args(["prepare", "--input"])
-        .arg(&inputs)
-        .args([
-            "--digest",
-            &prepared.manifest_digest,
-            "--releases",
-            &current,
-            &other,
-            "--output",
-        ])
-        .arg(&artifact)
-        .output()
-        .unwrap();
-    assert!(
-        prepared_round.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared_round.stderr)
-    );
-    let selection_path = artifact.join("selection.json");
-    let selection: serde_json::Value =
-        serde_json::from_slice(&fs::read(&selection_path).unwrap()).unwrap();
-    // Python preserves its selection wire order; the exact file bytes are the reviewed identity.
-    let selection_digest = Digest::of(&fs::read(&selection_path).unwrap()).to_string();
-    let mut coordinator = run_as_operator("scripts/conformance-qa.py")
-        .arg("run")
-        .arg(&selection_path)
-        .args([
-            "--reviewed",
-            &selection_digest,
-            "--exclusive-enforced-window",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let start_round = |inputs: &Path, artifact: &Path| {
+        let prepared = prepare_inputs(inputs);
+        let prepared_round = run_as_operator("scripts/conformance-qa.py")
+            .args(["prepare", "--input"])
+            .arg(inputs)
+            .args([
+                "--digest",
+                &prepared.manifest_digest,
+                "--releases",
+                &current,
+                &other,
+                "--output",
+            ])
+            .arg(artifact)
+            .output()
+            .unwrap();
+        assert!(
+            prepared_round.status.success(),
+            "{}",
+            String::from_utf8_lossy(&prepared_round.stderr)
+        );
+        let selection_path = artifact.join("selection.json");
+        let bytes = fs::read(&selection_path).unwrap();
+        let selection: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        // Python preserves its selection wire order; the exact file bytes are the reviewed identity.
+        let selection_digest = Digest::of(&bytes).to_string();
+        let coordinator = run_as_operator("scripts/conformance-qa.py")
+            .arg("run")
+            .arg(&selection_path)
+            .args([
+                "--reviewed",
+                &selection_digest,
+                "--exclusive-enforced-window",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        (selection, coordinator)
+    };
+    let (selection, mut coordinator) = start_round(&operator.join("inputs"), &artifact);
     let mut foreground = coordinator.stdin.take().unwrap();
     foreground.write_all(b"start\nstatus\ncommand\n").unwrap();
     let config = retired::exercise(&paths, &releases, &artifact, &selection);
@@ -428,6 +435,33 @@ fn privileged_installed_no_provider_qa_entrypoint() {
     );
     let first: GrantRequest = serde_json::from_value(selection["grants"][0].clone()).unwrap();
     assert!(first.provider_requests.is_none() && first.beads_mutations.is_none());
+
+    // A fresh proposal can name the same immutable bytes across Runs.
+    let (next, mut coordinator) =
+        start_round(&operator.join("next-inputs"), &operator.join("next-round"));
+    assert_ne!(next["envelope"]["run_id"], selection["envelope"]["run_id"]);
+    assert_eq!(next["manifest_digest"], selection["manifest_digest"]);
+    coordinator
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"start\ncommand\ndispose\nquit\n")
+        .unwrap();
+    let completed = coordinator.wait_with_output().unwrap();
+    assert!(
+        completed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completed.stderr)
+    );
+    let output = String::from_utf8_lossy(&completed.stdout);
+    assert!(output.contains("QA_OK; spent 1 of 2"));
+    assert!(output.contains("dispose confirmed"));
+    assert_eq!(
+        authorizations
+            .session_count_for_run(next["envelope"]["run_id"].as_str().unwrap())
+            .unwrap(),
+        1
+    );
     let restored = policy_command(&config, "pre_cutover");
     assert!(
         restored.status.success(),
@@ -441,7 +475,7 @@ fn privileged_installed_no_provider_qa_entrypoint() {
         expected
     );
     println!(
-        "INSTALLED_NO_PROVIDER_QA_ENTRYPOINT_PASSED (five Sessions over four slots; terminal cleanup; no desktop/hardware acceptance)"
+        "INSTALLED_NO_PROVIDER_QA_ENTRYPOINT_PASSED (five Sessions over four slots; second Run reused identical inputs; terminal cleanup; no desktop/hardware acceptance)"
     );
     terminate(&mut daemon);
 }

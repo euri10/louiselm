@@ -33,6 +33,18 @@ def inputs():
 
 
 class Bounds(unittest.TestCase):
+    def test_staging_failure_reports_only_the_operator_exit_category(self):
+        for code, reason in ((2, "invalid request"), (3, "broker unavailable"),
+                             (4, "authentication refused"), (6, "status unavailable"),
+                             (7, "insufficient staging space"), (99, "outcome unknown")):
+            result = SimpleNamespace(returncode=code, stdout=b"private input", stderr=b"private error")
+            with self.subTest(code=code), patch.object(qa.subprocess, "run", return_value=result) as run:
+                with self.assertRaises(ValueError) as refused:
+                    qa.cli("louiselm-control", ["launch-inputs", "stage", "--json"], {"manifest": {}})
+                self.assertEqual(str(refused.exception),
+                                 f"Installed louiselm-control launch-inputs stage: {reason}; no automatic retry")
+                run.assert_called_once()
+
     def test_real_proposal_selects_only_exact_finite_denied_authority(self):
         proposal, manifest = inputs()
         record = qa.records(proposal, manifest, 1000, 1_000)

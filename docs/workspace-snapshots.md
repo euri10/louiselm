@@ -135,12 +135,15 @@ The payload-free `louiselm.launch-inputs.staged/1` reply binds `manifest_digest`
 The broker checks the snapshot's HEAD and remeasures source/cache bytes before
 publication. Staging neither approves a Run nor authorizes a Session.
 
-Publication is immutable: a duplicate request refuses rather than overwriting.
+The installed broker can return the same binding across Runs, even when the
+operator selects a fresh input directory. It checks the expected HEAD and
+current Admission and Operator profile, then remeasures both the selected
+inputs and the retained copy against the manifest. A mismatch refuses staging
+and leaves the publication untouched. Each Run requires separate approval.
+Every launch independently remeasures the private staging before starting an Agent.
+
 After an uncertain exchange, stop for operator inspection of the original
-manifest-digest publication; do not automatically retry or select a new identity.
-A controller may reuse its previously confirmed
-binding for an identical manifest within the same Run. Every launch independently
-remeasures the private broker staging before starting an Agent.
+manifest-digest publication. Do not automatically retry or select a new identity.
 
 Before any Agent starts, the supervisor creates a fresh root-owned barrier,
 independent source/Git metadata and a writable cache overlay. It assigns only
