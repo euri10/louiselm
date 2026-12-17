@@ -324,7 +324,7 @@ function M.build(query, quote)
     [[
 CREATE TEMP TABLE matching_turns AS
 SELECT t.*,o.data AS outcome_data,
- (t.import_mixed OR EXISTS(SELECT 1 FROM option_events e WHERE e.turn_id=t.id)) AS mixed
+ (t.import_mixed OR EXISTS(SELECT 1 FROM active_options e WHERE e.turn_id=t.id)) AS mixed
 FROM usage_turns t LEFT JOIN turn_events o ON o.turn_id=t.id AND o.kind='outcome'
 WHERE EXISTS(SELECT 1 FROM turn_events d WHERE d.turn_id=t.id AND d.kind='dispatch') AND
 ]] .. predicates(query, quote, "t", view ~= "events") .. ";",
@@ -436,7 +436,7 @@ UNION ALL SELECT e.id,'options',e.turn_id,e.observed_at,e.sequence,e.observer_id
 json_object('agent',e.agent,'acp_session_id',e.acp_session_id,'previous_options',json(e.previous_options),
 'options',json(e.options),'source',e.source,'request',json(e.request),
 'attribution',json(coalesce(i.attribution,'{"source":"machine"}')))
-FROM option_events e LEFT JOIN imported_options i ON i.event_id=e.id WHERE e.turn_id IN (SELECT id FROM selected_turns)]] .. (between and " OR (" .. table.concat(
+FROM active_options e LEFT JOIN imported_options i ON i.event_id=e.id WHERE e.turn_id IN (SELECT id FROM selected_turns)]] .. (between and " OR (" .. table.concat(
         event_clauses,
         " AND "
       ) .. ")" or "") .. ";"

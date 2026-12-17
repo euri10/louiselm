@@ -1,10 +1,21 @@
 -- Explicit headless apply consumer; never selects a destination or sources.
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns this process.
 local nvim = vim
-local selection_ok, selection = pcall(nvim.json.decode, nvim.env.LOUISELM_USAGE_APPLY_SELECTION or "")
-local declaration_ok, declaration = pcall(nvim.json.decode, nvim.env.LOUISELM_USAGE_APPLY_DECLARATION or "")
-if not selection_ok or not declaration_ok then
-  io.stderr:write("Invalid selection or declaration JSON\n")
+local import = require("louiselm.session.usage_import")
+local withdraw = nvim.env.LOUISELM_USAGE_APPLY_MODE == "withdraw"
+local selection = nvim.env.LOUISELM_USAGE_APPLY_SELECTION or ""
+if not withdraw then
+  local ok, decoded = pcall(nvim.json.decode, selection)
+  if not ok then
+    io.stderr:write("Invalid selection JSON\n")
+    nvim.cmd("cquit 2")
+    return
+  end
+  selection = decoded
+end
+local ok, declaration = pcall(nvim.json.decode, nvim.env.LOUISELM_USAGE_APPLY_DECLARATION or "")
+if not ok then
+  io.stderr:write("Invalid declaration or withdrawal JSON\n")
   nvim.cmd("cquit 2")
   return
 end
@@ -18,7 +29,7 @@ if not store then
   nvim.cmd("cquit 2")
   return
 end
-require("louiselm.session.usage_import").apply(store, selection, declaration, function(report, err)
+local function finish(report, err)
   if err then
     io.stderr:write(err.message .. "\n")
     nvim.cmd("cquit 2")
@@ -26,4 +37,9 @@ require("louiselm.session.usage_import").apply(store, selection, declaration, fu
   end
   io.stdout:write(nvim.json.encode(report) .. "\n")
   nvim.cmd("qa!")
-end)
+end
+if withdraw then
+  import.withdraw(store, selection, declaration, finish)
+else
+  import.apply(store, selection, declaration, finish)
+end

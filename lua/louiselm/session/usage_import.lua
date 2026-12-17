@@ -147,6 +147,14 @@ local RegularFile = require("louiselm.workflow.read_regular_file")
 ---@field exclusions louiselm.session.ImportExclusion[] Bounded, payload-free reasons.
 ---@alias louiselm.session.ImportApplyCallback fun(report: louiselm.session.ImportApplyReport?, error: louiselm.session.ImportError|louiselm.session.RecordingError?)
 
+---@class louiselm.session.ImportWithdrawal
+---@field actor string Operator withdrawing the batch.
+---@field withdrawn_at string UTC withdrawal time.
+---@field reference string Review reference for the withdrawal.
+---@class louiselm.session.ImportWithdrawalReceipt: louiselm.session.ImportWithdrawal
+---@field batch_id string Withdrawn declaration identity.
+---@alias louiselm.session.ImportWithdrawalCallback fun(receipt: louiselm.session.ImportWithdrawalReceipt?, error: louiselm.session.RecordingError?)
+
 local M = {}
 local MAX_FILES, MAX_BYTES, MAX_SOURCES = 32, 8 * 1024 * 1024, 16
 local TIMEOUT_MS = 5000
@@ -431,6 +439,16 @@ end
 ---@return fun() cancel Suppresses delivery before writing begins; an accepted transaction cannot be cancelled.
 function M.apply(store, selection, declaration, callback)
   return store:apply_import(selection, declaration, callback)
+end
+
+---Withdraw one confirmed batch from analytics without changing its facts.
+---Retries return the first receipt. Unknown batches and invalid audit data fail.
+---@param store louiselm.session.RecordingStore Private destination selected by the caller.
+---@param batch_id string Exact identity returned by apply.
+---@param audit louiselm.session.ImportWithdrawal Explicit operator decision.
+---@param callback louiselm.session.ImportWithdrawalCallback Called once on the main loop with the receipt or error.
+function M.withdraw(store, batch_id, audit, callback)
+  store:withdraw_import(batch_id, audit, callback)
 end
 
 return M

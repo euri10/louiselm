@@ -1065,6 +1065,25 @@ fun(report?: louiselm.session.ImportReport, error?: louiselm.session.ImportError
 fun(report?: louiselm.session.ImportApplyReport, error?: louiselm.session.ImportError|louiselm.session.RecordingError)
 ```
 
+### louiselm.session.ImportWithdrawal
+
+- `actor: string` -- Operator withdrawing the batch.
+- `reference: string` -- Review reference for the withdrawal.
+- `withdrawn_at: string` -- UTC withdrawal time.
+
+### louiselm.session.ImportWithdrawalReceipt
+
+- `actor: string` -- Operator withdrawing the batch.
+- `batch_id: string` -- Withdrawn declaration identity.
+- `reference: string` -- Review reference for the withdrawal.
+- `withdrawn_at: string` -- UTC withdrawal time.
+
+### louiselm.session.ImportWithdrawalCallback
+
+```lua
+fun(receipt?: louiselm.session.ImportWithdrawalReceipt, error?: louiselm.session.RecordingError)
+```
+
 ### louiselm.session.SelectedContentLimits
 
 - `input_bytes: integer` -- 1..131072, complete encoded prompt bytes.

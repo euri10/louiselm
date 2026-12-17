@@ -649,8 +649,8 @@ The directory must meet the recorder's existing ownership and mode checks. A
 successful JSON report names the durable `batch_id`, digest, admitted and
 existing turn counts, and excluded evidence count and bounded reasons. The
 exclusion count includes preview reasons and option transitions as well as
-excluded turns. A repeated declaration of the same selection returns the same
-batch ID; already imported facts remain owned by their original batch. An
+excluded turns. Repeating an active declaration returns its batch ID.
+Already imported facts remain owned by their original batch. An
 overlapping or conflicting import never rewrites them. Ambiguous request-ID
 overlap with live records is excluded; separate historical connections are
 distinguished only where their reviewed source bytes and boundaries prove it.
@@ -664,9 +664,7 @@ Unobserved outcomes and unreported measurements remain absent; mixed turns
 stay excluded from fixed-configuration comparisons. An incomplete cost stream
 cannot produce a complete cost delta, and currencies are never combined.
 Storage failures return sanitized errors and do not leave an import queued for
-an implicit retry. Retry explicitly with a fresh evidence check. The stored
-batch identity and fact ownership support a later explicit withdrawal feature;
-this operation does not withdraw or correct earlier facts.
+an implicit retry. Retry explicitly with a fresh evidence check.
 
 The headless consumer is also available from Lua:
 
@@ -683,7 +681,59 @@ end)
 -- cancel() suppresses delivery before writing starts; an accepted write finishes.
 ```
 
-Import-capable writers migrate the private database to schema 6. Older writers
-reject that schema instead of silently modifying a store containing imports;
-new readers can still inspect older schemas without migrating them. Do not run
-an older LouiseLM writer against the migrated database.
+## Withdrawing and correcting a confirmed import
+
+Use the exact `batch_id` from the apply report or the turn's human attribution.
+Withdrawal affects every turn and option observation owned by that batch.
+Check the scope first. Live observations and facts owned by other batches
+remain visible, including any turns reported as `existing` in this batch.
+
+```sh
+audit='{"actor":"reviewer","withdrawn_at":"2026-09-02T10:00:00Z","reference":"review-456"}'
+scripts/apply-acp-usage --withdraw /absolute/private/usage "$batch_id" "$audit"
+```
+
+Supply the operator's name, UTC decision time and a review reference. The
+command returns a JSON receipt with the batch ID and the original audit fields.
+Retrying after a failure or a lost response is safe. The first committed receipt
+stands even if a retry supplies a different actor, time or reference. An unknown
+batch fails. Nothing schedules a withdrawal or a retry automatically.
+
+The Lua API accepts the same store and batch ID, with a Lua table for the audit.
+
+```lua
+import.withdraw(store, batch_id, {
+  actor = "reviewer",
+  withdrawn_at = "2026-09-02T10:00:00Z",
+  reference = "review-456",
+}, function(receipt, err)
+  -- Runs once on the main loop with the stored receipt or a sanitized error.
+end)
+```
+
+Subsequent statistics, picker comparisons, event timelines, attribution filters
+and replay reads exclude withdrawn evidence. The private database retains the
+declaration, source references, normalized turns, events and option observations.
+Inspect the audit locally with a read-only SQLite connection to `turns.sqlite3`.
+
+```sql
+SELECT b.id, CASE WHEN w.batch_id IS NULL THEN 'active' ELSE 'withdrawn' END AS status,
+       b.declaration, b.selection, w.actor, w.withdrawn_at, w.reference
+FROM import_batches b LEFT JOIN import_withdrawals w ON w.batch_id = b.id;
+```
+
+Use `import_turns.batch_id` and `import_options.batch_id` to trace the retained
+rows to `turns.id`, `turn_events.turn_id` and `option_events.id` via their
+`turn_id` and `event_id` fields. These tables include withdrawn history.
+
+To correct attribution, preview the selected evidence again with the correct
+Agent and Provider. Confirm the new digest and bindings with a fresh review
+reference, then apply that declaration. Check the new batch ID, counts and
+exclusions. A withdrawn declaration cannot be reactivated, and an earlier
+overlapping declaration cannot acquire its facts on retry. Active evidence
+still prevents double counting. Live overlap and conflicting active attribution
+still produce exclusions.
+
+Writers upgrade the private database to schema 7 in the write transaction.
+Older writers reject that schema. Current readers can inspect older stores
+without migrating them. Update all writers before using the upgraded store.

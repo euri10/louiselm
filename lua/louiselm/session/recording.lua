@@ -78,6 +78,7 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@field usage_summaries fun(self: louiselm.session.RecordingStore, cohorts: louiselm.session.UsageCohort[], callback: louiselm.session.UsageSummariesCallback)
 ---@field usage_query fun(self: louiselm.session.RecordingStore, query: louiselm.session.UsageQuery, callback: louiselm.session.UsageQueryCallback): fun()
 ---@field apply_import fun(self: louiselm.session.RecordingStore, selection: louiselm.session.ImportSelection, declaration: louiselm.session.ImportDeclaration, callback: louiselm.session.ImportApplyCallback): fun()
+---@field withdraw_import fun(self: louiselm.session.RecordingStore, batch_id: string, audit: louiselm.session.ImportWithdrawal, callback: louiselm.session.ImportWithdrawalCallback)
 ---@field save_routing_preference fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, preference: louiselm.session.RoutingPreference, callback: louiselm.session.RecordingCallback)
 ---@field routing_preference fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, callback: louiselm.session.RoutingPreferenceCallback): fun()
 ---@field save_session_name fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, name: string, callback?: louiselm.session.RecordingCallback)
@@ -147,6 +148,10 @@ CREATE TABLE IF NOT EXISTS session_names (
 CREATE TABLE IF NOT EXISTS import_batches (
   id TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL, declaration TEXT NOT NULL,
   selection TEXT NOT NULL, sources TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS import_withdrawals (
+  batch_id TEXT PRIMARY KEY NOT NULL REFERENCES import_batches(id),
+  actor TEXT NOT NULL, withdrawn_at TEXT NOT NULL, reference TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS import_turns (
   turn_id TEXT PRIMARY KEY NOT NULL REFERENCES turns(id),
@@ -264,8 +269,10 @@ local TOKEN_FIELDS = {
 }
 
 ---@param record louiselm.session.PreparedTurn|louiselm.session.TurnObservation|louiselm.session.OptionTransition|louiselm.session.AdmissionObservation
+---@param condition? string Internal SQL admission predicate.
+---@param ids? table<string,string> Internal SQL expressions resolving existing import identities.
 ---@return string?
-local function record_sql(record, condition)
+local function record_sql(record, condition, ids)
   if type(record) ~= "table" then
     return nil
   end
@@ -506,7 +513,10 @@ local function record_sql(record, condition)
     table_name, key = "turn_events", "turn_id,sequence"
   end
   equal = {}
-  for _, column in ipairs(columns) do
+  for index, column in ipairs(columns) do
+    if ids and ids[column] then
+      values[index] = ids[column]
+    end
     equal[#equal + 1] = table_name .. "." .. column .. " IS excluded." .. column
   end
   -- A conflicting retry deliberately violates NOT NULL, rolling back the batch.
@@ -580,6 +590,12 @@ end
 ---@param stderr string
 ---@return louiselm.session.RecordingError
 local function sqlite_error(stderr)
+  if stderr:find("CHECK constraint failed: active_import_batch", 1, true) then
+    return { code = "conflict", message = "Withdrawn evidence requires a new confirmed import" }
+  end
+  if stderr:find("CHECK constraint failed: known_import_batch", 1, true) then
+    return { code = "invalid", message = "Unknown import batch" }
+  end
   if stderr:find("locked", 1, true) then
     return failure("locked")
   end
@@ -613,9 +629,12 @@ local function write_header()
       .. " AND (SELECT journal_mode = 'delete' FROM pragma_journal_mode)"
       .. " AND (SELECT synchronous = 3 FROM pragma_synchronous)"
       .. " AND (SELECT foreign_keys = 1 FROM pragma_foreign_keys)"
-      .. " AND (SELECT user_version IN (0,1,2,3,4,5,6) FROM pragma_user_version);",
+      .. " AND (SELECT user_version IN (0,1,2,3,4,5,6,7) FROM pragma_user_version);",
+    -- A missing audit table in a current store must never reactivate history.
+    "INSERT INTO recording_guard SELECT user_version<7 OR EXISTS(SELECT 1 FROM sqlite_schema"
+      .. " WHERE type='table' AND name='import_withdrawals') FROM pragma_user_version;",
     SCHEMA,
-    "PRAGMA user_version=6;",
+    "PRAGMA user_version=7;",
   }
 end
 
@@ -856,7 +875,7 @@ INSERT INTO history_guard SELECT
   (CAST(sqlite_version() AS INTEGER)>3 OR
     (CAST(sqlite_version() AS INTEGER)=3 AND CAST(substr(sqlite_version(),3) AS INTEGER)>=38))
   AND json_valid('{}')
-  AND (SELECT user_version IN (1,2,3,4,5,6) FROM pragma_user_version)
+  AND (SELECT user_version IN (1,2,3,4,5,6,7) FROM pragma_user_version)
   AND (SELECT journal_mode='delete' FROM pragma_journal_mode)
   AND (SELECT synchronous=3 FROM pragma_synchronous)
   AND (SELECT foreign_keys=1 FROM pragma_foreign_keys);
@@ -900,6 +919,46 @@ COMMIT;
   end
 end
 
+local ImportSQL = require("louiselm.session.usage_import_sql")
+
+-- Older stores have no import tables. Probe without migrating, then require the
+-- same schema inside the actual snapshot so a concurrent migration cannot hide
+-- imported rows from a successful query.
+local function read_active(self, query, callback, attribution)
+  local cancelled = false
+  local cancel_read
+  cancel_read = read(self, "SELECT user_version AS version FROM pragma_user_version;", function(rows, err)
+    if cancelled then
+      return
+    end
+    if not rows or #rows == 0 then
+      callback(rows, err)
+      return
+    end
+    local version = rows[1].version
+    local setup = "INSERT INTO history_guard SELECT (SELECT user_version FROM pragma_user_version)="
+      .. tostring(version)
+      .. ";\n"
+      .. (
+        version >= 7 and ImportSQL.active
+        or [[
+CREATE TEMP VIEW active_turns AS SELECT * FROM turns;
+CREATE TEMP VIEW active_options AS SELECT * FROM option_events;
+]]
+      )
+    if attribution then
+      setup = setup .. attribution(version)
+    end
+    cancel_read = read(self, setup .. query, callback)
+  end)
+  return function()
+    cancelled = true
+    if cancel_read then
+      cancel_read()
+    end
+  end
+end
+
 ---@class louiselm.session.QueueEvidence
 ---@field await_exit? boolean Allow an in-flight exit write to finish.
 ---@field rebooted? boolean The saved dispatch predates the current boot.
@@ -920,7 +979,7 @@ function Store:queue_reconciliation(agent, acp_session_id, turn_id, callback, op
   local sql = string.format(
     [[
 WITH subject AS (
-  SELECT id FROM turns WHERE agent=%s AND acp_session_id=%s
+  SELECT id FROM active_turns WHERE agent=%s AND acp_session_id=%s
 ), missing AS (
   SELECT s.id, (SELECT count(*)=1 FROM turn_events d WHERE d.turn_id=s.id AND d.kind='dispatch') AS dispatched
   FROM subject s LEFT JOIN turn_events e ON e.turn_id=s.id AND e.kind='outcome'
@@ -950,7 +1009,7 @@ FROM pending;
     if cancelled then
       return
     end
-    cancel_read = read(self, sql, function(rows, err)
+    cancel_read = read_active(self, sql, function(rows, err)
       cancel_read = nil
       if err ~= nil or rows == nil then
         callback(nil, nil, err or failure("storage"))
@@ -1004,21 +1063,8 @@ FROM pending;
   end
 end
 
--- Older stores have no import tables. Probe without migrating, then require the
--- same schema inside the actual snapshot so a concurrent migration cannot hide
--- imported rows from a successful query.
 local function read_usage(self, query, callback)
-  local cancelled = false
-  local cancel_read
-  cancel_read = read(self, "SELECT user_version AS version FROM pragma_user_version;", function(rows, err)
-    if cancelled then
-      return
-    end
-    if not rows or #rows == 0 then
-      callback(rows, err)
-      return
-    end
-    local version = rows[1].version
+  return read_active(self, query, callback, function(version)
     local imported = version >= 6
         and [[
 INSERT INTO history_guard SELECT NOT EXISTS (
@@ -1060,24 +1106,14 @@ FROM import_options i JOIN import_batches b ON b.id=i.batch_id;
 CREATE TEMP TABLE imported_usage(turn_id TEXT,mixed INTEGER,telemetry_gap INTEGER,attribution TEXT);
 CREATE TEMP TABLE imported_options(event_id TEXT,attribution TEXT);
 ]]
-    local setup = "INSERT INTO history_guard SELECT (SELECT user_version FROM pragma_user_version)="
-      .. tostring(version)
-      .. ";\n"
-      .. imported
+    return imported
       .. [[
 CREATE TEMP VIEW usage_turns AS
 SELECT t.*,CASE WHEN i.turn_id IS NULL THEN 'machine' ELSE 'human' END AS attribution_source,
  i.attribution,coalesce(i.telemetry_gap,0) AS telemetry_gap,coalesce(i.mixed,0) AS import_mixed
-FROM turns t LEFT JOIN imported_usage i ON i.turn_id=t.id;
+FROM active_turns t LEFT JOIN imported_usage i ON i.turn_id=t.id;
 ]]
-    cancel_read = read(self, setup .. query, callback)
   end)
-  return function()
-    cancelled = true
-    if cancel_read then
-      cancel_read()
-    end
-  end
 end
 
 ---@param value unknown
@@ -1347,10 +1383,10 @@ function Store:usage_history(agent, acp_session_id, callback)
     end)
     return
   end
-  read(self, [[
+  read_active(self, [[
 SELECT t.id, json_extract(d.data,'$.transcript_turn') AS turn,
        json_extract(o.data,'$.usage') AS usage
-FROM turns t JOIN turn_events d ON d.turn_id=t.id AND d.kind='dispatch'
+FROM active_turns t JOIN turn_events d ON d.turn_id=t.id AND d.kind='dispatch'
 LEFT JOIN turn_events o ON o.turn_id=t.id AND o.kind='outcome'
 WHERE t.agent=]] .. sql_text(agent) .. " AND t.acp_session_id=" .. sql_text(acp_session_id) .. [[
  AND json_type(d.data,'$.transcript_turn')='integer'
@@ -1426,7 +1462,7 @@ SELECT c.candidate,t.*,o.data AS outcome_data
 FROM candidates c JOIN usage_turns t ON t.agent=c.agent AND t.provider=c.provider AND t.options=c.options
 LEFT JOIN turn_events o ON o.turn_id=t.id AND o.kind='outcome'
 WHERE EXISTS (SELECT 1 FROM turn_events d WHERE d.turn_id=t.id AND d.kind='dispatch')
-AND t.import_mixed=0 AND NOT EXISTS (SELECT 1 FROM option_events e WHERE e.turn_id=t.id);
+AND t.import_mixed=0 AND NOT EXISTS (SELECT 1 FROM active_options e WHERE e.turn_id=t.id);
 
 ]] .. UsageQuery.metrics .. [[
 SELECT * FROM metrics ORDER BY candidate,kind,name;
@@ -1515,6 +1551,10 @@ local function import_string(value, limit)
   return type(value) == "string" and #value > 0 and #value <= limit and not value:find("[%z\1-\31\127]")
 end
 
+local function valid_digest(value)
+  return type(value) == "string" and #value == 71 and value:match("^sha256:[0-9a-f]+$") ~= nil
+end
+
 local function valid_declaration(value)
   if type(value) ~= "table" or nvim.tbl_count(value) ~= 5 or type(value.bindings) ~= "table" then
     return false
@@ -1535,9 +1575,7 @@ local function valid_declaration(value)
       return false
     end
   end
-  return type(value.digest) == "string"
-    and #value.digest == 71
-    and value.digest:match("^sha256:[0-9a-f]+$") ~= nil
+  return valid_digest(value.digest)
     and import_string(value.confirmer, 256)
     and import_string(value.reference, 512)
     and require("louiselm.session.validation").timestamp_key(value.confirmed_at) ~= nil
@@ -1559,14 +1597,12 @@ local function matches_bindings(selection, declaration)
   return nvim.tbl_count(declaration.bindings) == count
 end
 
-local ImportSQL = require("louiselm.session.usage_import_sql")
-
-local function run_import(self, report, sql, entries, batch_id, transition_entries, callback)
+local function import_transaction(self, sql, create, callback)
   if nvim.fn.executable("sqlite3") ~= 1 then
     callback(nil, failure("unavailable"))
     return
   end
-  local err = private_store(self, true)
+  local err = private_store(self, create)
   if err then
     callback(nil, err)
     return
@@ -1589,56 +1625,114 @@ local function run_import(self, report, sql, entries, batch_id, transition_entri
         callback(nil, sqlite_error(result.stderr or ""))
         return
       end
-      local decoded, decisions = pcall(nvim.json.decode, result.stdout ~= "" and result.stdout or "[]")
-      if not decoded or type(decisions) ~= "table" or #decisions < #entries then
+      local decoded, rows = pcall(nvim.json.decode, result.stdout ~= "" and result.stdout or "[]")
+      if not decoded or type(rows) ~= "table" then
         callback(nil, failure("corrupt"))
         return
       end
-      local applied = {
-        batch_id = batch_id,
-        digest = report.digest,
-        counts = { admitted = 0, existing = 0, excluded = report.counts.exclusions },
-        exclusions = nvim.deepcopy(report.exclusions),
-      }
-      local by_key = {}
-      for _, entry in ipairs(entries) do
-        by_key[entry.key] = entry
-      end
-      local seen = 0
-      for _, decision in ipairs(decisions) do
-        local entry = by_key[decision.key]
-        local transition = transition_entries[decision.key]
-        if not entry and not transition then
-          callback(nil, failure("corrupt"))
-          return
-        end
-        if entry then
-          seen = seen + 1
-          by_key[decision.key] = nil
-        end
-        if entry and (decision.decision == "admitted" or decision.decision == "existing") then
-          applied.counts[decision.decision] = applied.counts[decision.decision] + 1
-        else
-          applied.counts.excluded = applied.counts.excluded + 1
-          if #applied.exclusions < 256 then
-            applied.exclusions[#applied.exclusions + 1] = {
-              source = entry and entry.candidate.evidence.dispatch.source or transition.source,
-              reason = decision.decision,
-              evidence = entry and entry.candidate.evidence.dispatch or transition,
-            }
-          end
-        end
-      end
-      if seen ~= #entries then
-        callback(nil, failure("corrupt"))
-        return
-      end
-      callback(applied)
+      callback(rows)
     end)
   )
   if not started or process == nil then
     callback(nil, failure("unavailable"))
   end
+end
+
+---Record the first withdrawal atomically. Invalid requests and failed writes
+---return a sanitized error and are never queued for automatic retry.
+---@param batch_id string Confirmed import identity.
+---@param audit louiselm.session.ImportWithdrawal
+---@param callback louiselm.session.ImportWithdrawalCallback Scheduled once.
+function Store:withdraw_import(batch_id, audit, callback)
+  if type(callback) ~= "function" then
+    error("import withdrawal requires a callback")
+  end
+  if
+    not valid_digest(batch_id)
+    or type(audit) ~= "table"
+    or nvim.tbl_count(audit) ~= 3
+    or not import_string(audit.actor, 256)
+    or not audit.actor:find("%S")
+    or not import_string(audit.reference, 512)
+    or not audit.reference:find("%S")
+    or not require("louiselm.session.validation").timestamp_key(audit.withdrawn_at)
+  then
+    nvim.schedule(function()
+      callback(nil, { code = "invalid", message = "Invalid import batch or withdrawal audit" })
+    end)
+    return
+  end
+  local id = sql_text(batch_id)
+  local sql = write_header()
+  table.insert(sql, 1, ".output /dev/null")
+  sql[#sql + 1] = "CREATE TEMP TABLE withdrawal_guard(ok INTEGER CONSTRAINT known_import_batch CHECK(ok=1));"
+  sql[#sql + 1] = "INSERT INTO withdrawal_guard SELECT EXISTS(SELECT 1 FROM import_batches WHERE id=" .. id .. ");"
+  sql[#sql + 1] = "INSERT INTO import_withdrawals(batch_id,actor,withdrawn_at,reference) VALUES("
+    .. table.concat({ id, sql_text(audit.actor), sql_text(audit.withdrawn_at), sql_text(audit.reference) }, ",")
+    .. ") ON CONFLICT(batch_id) DO NOTHING;"
+  sql[#sql + 1] = ".output stdout"
+  sql[#sql + 1] = "SELECT batch_id,actor,withdrawn_at,reference FROM import_withdrawals WHERE batch_id=" .. id .. ";"
+  sql[#sql + 1] = "COMMIT;"
+  nvim.schedule(function()
+    import_transaction(self, sql, false, function(rows, err)
+      if not rows then
+        callback(nil, err)
+      elseif #rows ~= 1 then
+        callback(nil, failure("corrupt"))
+      else
+        callback(rows[1])
+      end
+    end)
+  end)
+end
+
+local function run_import(self, report, sql, entries, batch_id, transition_entries, callback)
+  import_transaction(self, sql, true, function(decisions, err)
+    if not decisions then
+      callback(nil, err)
+      return
+    end
+    local applied = {
+      batch_id = batch_id,
+      digest = report.digest,
+      counts = { admitted = 0, existing = 0, excluded = report.counts.exclusions },
+      exclusions = nvim.deepcopy(report.exclusions),
+    }
+    local by_key = {}
+    for _, entry in ipairs(entries) do
+      by_key[entry.key] = entry
+    end
+    local seen = 0
+    for _, decision in ipairs(decisions) do
+      local entry = by_key[decision.key]
+      local transition = transition_entries[decision.key]
+      if not entry and not transition then
+        callback(nil, failure("corrupt"))
+        return
+      end
+      if entry then
+        seen = seen + 1
+        by_key[decision.key] = nil
+      end
+      if entry and (decision.decision == "admitted" or decision.decision == "existing") then
+        applied.counts[decision.decision] = applied.counts[decision.decision] + 1
+      else
+        applied.counts.excluded = applied.counts.excluded + 1
+        if #applied.exclusions < 256 then
+          applied.exclusions[#applied.exclusions + 1] = {
+            source = entry and entry.candidate.evidence.dispatch.source or transition.source,
+            reason = decision.decision,
+            evidence = entry and entry.candidate.evidence.dispatch or transition,
+          }
+        end
+      end
+    end
+    if seen ~= #entries then
+      callback(nil, failure("corrupt"))
+      return
+    end
+    callback(applied)
+  end)
 end
 
 -- Bounded previews can contain thousands of normalized facts. Yield while

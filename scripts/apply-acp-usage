@@ -1,8 +1,14 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 3 ]; then
+if [ "$#" -eq 4 ] && [ "$1" = "--withdraw" ]; then
+  export LOUISELM_USAGE_APPLY_MODE=withdraw
+  shift
+elif [ "$#" -eq 3 ]; then
+  export LOUISELM_USAGE_APPLY_MODE=apply
+else
   printf '%s\n' 'Usage: apply-acp-usage <private-store-directory> <selection-json> <declaration-json>' >&2
+  printf '%s\n' '       apply-acp-usage --withdraw <private-store-directory> <batch-id> <audit-json>' >&2
   exit 2
 fi
 

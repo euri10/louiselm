@@ -134,6 +134,175 @@ end
 
 local T = MiniTest.new_set()
 
+local audit = { actor = "operator", withdrawn_at = "2026-09-02T10:00:00Z", reference = "review-456" }
+
+local function withdraw(store, id, fields)
+  return await(function(callback)
+    Import.withdraw(store, id, fields or audit, callback)
+  end)
+end
+
+local function picker(store, row)
+  return assert(await(function(callback)
+    store:usage_summaries({ { agent = row.agent, provider = row.provider, options = row.options } }, callback)
+  end))[1].turns
+end
+
+local function history(store)
+  return assert(await(function(callback)
+    store:usage_history("sample-agent", fixture.session, callback)
+  end))
+end
+
+T["withdrawal retains the first audit and facts, correction counts once"] = function()
+  local selection, store = setup()
+  local original = declaration(assert(preview(selection)))
+  local id = assert(apply(selection, store, original)).batch_id
+  local before = assert(query(store, { view = "turns" }))
+  local events = assert(query(store, { view = "events" }))
+  eq(picker(store, before.rows[1]), 1)
+  -- Seed an observed ordinal to exercise replay. The importer never infers one.
+  sql(store, [[UPDATE turn_events SET data=json_set(data,'$.transcript_turn',1) WHERE kind='dispatch']])
+  eq(#history(store), 2)
+  local function facts()
+    local snapshot = {}
+    for _, name in ipairs({
+      "turns",
+      "turn_events",
+      "option_events",
+      "import_turns",
+      "import_options",
+      "import_batches",
+    }) do
+      snapshot[name] = sql(store, "SELECT * FROM " .. name .. " ORDER BY rowid")
+    end
+    return snapshot
+  end
+  local saved = facts()
+  local receipt = assert(withdraw(store, id))
+  eq(receipt, nvim.tbl_extend("force", audit, { batch_id = id }))
+  eq(assert(withdraw(store, id, nvim.tbl_extend("force", audit, { actor = "later" }))), receipt)
+  eq(facts(), saved)
+  eq(sql(store, "SELECT * FROM import_withdrawals"), { receipt })
+  eq(assert(query(store, {})).summary.turns, 0)
+  eq(assert(query(store, { view = "dimensions" })).total, 0)
+  for _, attribution in ipairs({ "human", "machine" }) do
+    eq(assert(query(store, { view = "events", filters = { attribution = attribution } })).total, 0)
+  end
+  eq(picker(store, before.rows[1]), 0)
+  eq(history(store), {})
+  local result, err = apply(selection, store, original)
+  eq(result, nil)
+  eq(err.code, "conflict")
+  for _, source in ipairs(selection.sources) do
+    source.proposal = { agent = "corrected", provider = "corrected-service" }
+  end
+  local correction = declaration(assert(preview(selection)))
+  correction.reference = "review-789"
+  local corrected = assert(apply(selection, store, correction))
+  assert(corrected.batch_id ~= id)
+  eq(corrected.counts, { admitted = 2, existing = 0, excluded = 0 })
+  eq(assert(apply(selection, store, correction)).counts.existing, 2)
+  eq(assert(withdraw(store, id)), receipt)
+  local after = assert(query(store, { view = "turns", filters = { attribution = "human" } }))
+  eq(after.summary, before.summary)
+  eq(after.rows[1].agent, "corrected")
+  eq(after.rows[1].provider, "corrected-service")
+  eq(after.rows[1].attribution.batch_id, corrected.batch_id)
+  eq(picker(store, after.rows[1]), 1)
+  eq(assert(query(store, { view = "events" })).total, events.total)
+  eq(assert(query(store, { filters = { attribution = "machine" } })).summary.turns, 0)
+  for name, rows in pairs(saved) do
+    eq(sql(store, "SELECT * FROM " .. name .. " ORDER BY rowid LIMIT " .. #rows), rows)
+  end
+  selection.sources[1].proposal.provider = "conflict"
+  selection.sources = { selection.sources[1] }
+  local duplicate = assert(apply(selection, store, declaration(assert(preview(selection)))))
+  eq(duplicate.exclusions[1].reason, "conflicting_import")
+  eq(assert(query(store, {})).summary.turns, 2)
+end
+
+T["schema 6 evidence stays active until withdrawn and remains inspectable afterwards"] = function()
+  local selection, store = setup()
+  local confirmation = declaration(assert(preview(selection)))
+  local id = assert(apply(selection, store, confirmation)).batch_id
+  -- Restore the schema 6 fixture's unscoped physical identities.
+  sql(
+    store,
+    [[
+    PRAGMA foreign_keys=OFF;
+    DROP TABLE import_withdrawals;
+    UPDATE turns SET id='import:'||substr(id,-71);
+    UPDATE turn_events SET turn_id='import:'||substr(turn_id,-71);
+    UPDATE import_turns SET turn_id='import:'||substr(turn_id,-71),evidence_key=substr(evidence_key,-71);
+    UPDATE option_events SET id='import-option:'||substr(id,-71),observer_id='import-stream:'||substr(observer_id,-71);
+    UPDATE import_options SET event_id='import-option:'||substr(event_id,-71);
+    PRAGMA user_version=6;
+  ]]
+  )
+  local events = assert(query(store, { view = "events" }))
+  eq(events.summary.turns, 2)
+  eq(sql(store, "PRAGMA user_version")[1].user_version, 6)
+  local overlap = nvim.tbl_extend("force", confirmation, { reference = "overlap" })
+  eq(assert(apply(selection, store, overlap)).counts, { admitted = 0, existing = 2, excluded = 0 })
+  eq(assert(query(store, { view = "events" })), events)
+  assert(withdraw(store, id))
+  eq(assert(query(store, { view = "events" })).total, 0)
+  local result, err = apply(selection, store, overlap)
+  eq(result, nil)
+  eq(err.code, "conflict")
+  local fresh = nvim.tbl_extend("force", confirmation, { reference = "fresh" })
+  eq(assert(apply(selection, store, fresh)).counts.admitted, 2)
+  eq(assert(query(store, { view = "events" })).total, events.total)
+  eq(
+    sql(
+      store,
+      [[SELECT count(*) AS n FROM import_turns i JOIN import_withdrawals w USING(batch_id)
+    JOIN import_batches b ON b.id=i.batch_id WHERE json_extract(b.declaration,'$.reference')='review-123']]
+    ),
+    { { n = 2 } }
+  )
+end
+
+T["invalid and failed withdrawals leave the batch active until explicit retry"] = function()
+  local selection, store = setup()
+  local id = assert(apply(selection, store, declaration(assert(preview(selection))))).batch_id
+  for _, change in ipairs({ { actor = "" }, { withdrawn_at = "today" }, { reference = "\n" }, { extra = true } }) do
+    local result, err = withdraw(store, id, nvim.tbl_extend("force", audit, change))
+    eq(result, nil)
+    eq(err.code, "invalid")
+  end
+  for _, unknown in ipairs({ "invalid", "sha256:" .. string.rep("0", 64) }) do
+    local result, err = withdraw(store, unknown)
+    eq(result, nil)
+    eq(err.code, "invalid")
+  end
+  sql(
+    store,
+    [[CREATE TRIGGER reject_withdrawal AFTER INSERT ON import_withdrawals
+    BEGIN SELECT RAISE(ABORT, 'PRIVATE failure'); END;]]
+  )
+  local result, err = withdraw(store, id)
+  eq(result, nil)
+  eq(err.code, "storage")
+  eq(err.message:find("PRIVATE", 1, true), nil)
+  eq(sql(store, "SELECT * FROM import_withdrawals"), {})
+  eq(assert(query(store, {})).summary.turns, 2)
+  sql(store, "DROP TRIGGER reject_withdrawal")
+  local process = nvim
+    .system({
+      nvim.fn.getcwd() .. "/scripts/apply-acp-usage",
+      "--withdraw",
+      store.directory,
+      id,
+      nvim.json.encode(audit),
+    }, { text = true })
+    :wait(10000)
+  eq(process.code, 0)
+  eq(nvim.json.decode(process.stdout), nvim.tbl_extend("force", audit, { batch_id = id }))
+  eq(assert(query(store, {})).summary.turns, 0)
+end
+
 T["confirmed preview is atomic, idempotent and visible to shared readers"] = function()
   local selection, store = setup()
   local reviewed = assert(preview(selection))
@@ -356,6 +525,17 @@ T["live and pending turns conservatively exclude overlap without changing histor
   eq(live.rows[1].provider, "live-provider")
   eq(live.rows[1].attribution.source, "machine")
   eq(assert(query(store, { filters = { attribution = "human" } })).summary.turns, 1)
+
+  assert(withdraw(store, report.batch_id))
+  eq(assert(query(store, { view = "turns" })).rows, live.rows)
+  eq(history(store), { { id = "live-turn", turn = 1 } })
+  for _, source in ipairs(selection.sources) do
+    source.proposal.provider = "corrected"
+  end
+  local correction = assert(apply(selection, store, declaration(assert(preview(selection)))))
+  eq(correction.counts.admitted, 1)
+  eq(correction.exclusions[1].reason, "live_overlap")
+  eq(assert(query(store, { view = "turns", filters = { attribution = "machine" } })).rows, live.rows)
 
   local other_selection, other_store = setup()
   eq(
@@ -830,14 +1010,14 @@ T["the importer upgrades older stores and keeps the older writer guard closed"] 
   eq(assert(query(store, {})).summary.turns, 0)
   eq(sql(store, "PRAGMA user_version")[1].user_version, 5)
   assert(apply(selection, store, declaration(assert(preview(selection)))))
-  eq(sql(store, "PRAGMA user_version")[1].user_version, 6)
+  eq(sql(store, "PRAGMA user_version")[1].user_version, 7)
   local older_guard = nvim
     .system({
       "sqlite3",
       store.path,
       [[
     CREATE TEMP TABLE old_guard(ok INTEGER NOT NULL CHECK(ok=1));
-    INSERT INTO old_guard SELECT user_version IN (0,1,2,3,4,5) FROM pragma_user_version;
+    INSERT INTO old_guard SELECT user_version IN (0,1,2,3,4,5,6) FROM pragma_user_version;
   ]],
     }, { text = true })
     :wait()
