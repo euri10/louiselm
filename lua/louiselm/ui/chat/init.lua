@@ -149,7 +149,7 @@ local nvim = vim
 ---@field submit fun(self: louiselm.ui.Chat, text?: string): boolean?, string? Submit the current prompt to its Session queue.
 ---@field queue_context fun(self: louiselm.ui.Chat, item: louiselm.ui.ContextItem): boolean, string? Queue context for the next prompt.
 ---@field mention_buffer fun(self: louiselm.ui.Chat): boolean, string? Queue the source buffer context.
----@field send_selection fun(self: louiselm.ui.Chat): boolean, string? Queue the source visual selection.
+---@field send_selection fun(self: louiselm.ui.Chat, buffer?: integer): boolean, string? Queue the active or completed Visual selection.
 ---@field mention_diagnostics fun(self: louiselm.ui.Chat): boolean, string? Queue the source buffer's diagnostics.
 ---@field pick_file fun(self: louiselm.ui.Chat, root?: string): boolean, string? Pick and queue a file context.
 ---@field pick_skill fun(self: louiselm.ui.Chat): boolean, string? Pick and queue a skill invocation.
@@ -3279,16 +3279,17 @@ function Chat:mention_diagnostics()
   return queue_context(self, view, Context.diagnostics.context(view.source_buffer))
 end
 
----Queue the visual selection from the source buffer of the active chat view.
+---Queue the active Visual selection or the last selection in the source buffer.
 ---@param self louiselm.ui.Chat
+---@param buffer? integer Override the source buffer for completed marks.
 ---@return boolean queued
 ---@return string? error_message Context or selection error.
-function Chat:send_selection()
+function Chat:send_selection(buffer)
   local view = self.current_id and self.views[self.current_id]
   if view == nil then
     return false, "no chat session is attached"
   end
-  local item, selection_error = Context.selection(view.source_buffer)
+  local item, selection_error = Context.selection(buffer or view.source_buffer)
   if item == nil then
     return false, selection_error
   end

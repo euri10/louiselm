@@ -113,7 +113,13 @@ Default shortcuts:
 
 - `<leader>lb` queues the current buffer.
 - `<leader>lf` picks a file.
-- `<leader>ls` sends a Visual selection.
+- In Visual mode, `<leader>ls` queues the selected text for your next prompt.
+- To edit in place, select characters or whole lines and press `<leader>le`.
+  Type an instruction and press Enter, or press Escape to cancel. Inline
+  uses the selection you made before the prompt opened.
+
+You can also type `:` in Visual mode and leave Neovim’s `'<,'>` range in
+place for `LouiselmSendSelection` or `LouiselmInline`.
 
 ## 6. Stay in control
 

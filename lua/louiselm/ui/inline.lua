@@ -1,3 +1,5 @@
+---@alias louiselm.ui.InlineSubmission fun(prompt: string, agent_name?: string): string|number?, string?
+
 ---@class louiselm.ui.InlineOptions
 ---@field agents? string[] Agent names shown when starting a session.
 ---@field cwd? string Working directory for newly created sessions.
@@ -21,10 +23,12 @@
 ---@field end_col integer? Zero-based replacement end column.
 ---@field response string Accumulated response text.
 ---@field new fun(api: louiselm.session.Api, options?: louiselm.ui.InlineOptions): louiselm.ui.Inline?, string?
+---@field prepare fun(self: louiselm.ui.Inline): louiselm.ui.InlineSubmission?, string? Capture the target before asking for input.
 ---@field run fun(self: louiselm.ui.Inline, prompt: string, agent_name?: string): string|number?, string? Start the prompt; returns the session id while startup is pending.
 ---@field dispose fun(self: louiselm.ui.Inline): boolean
 ---@field cancel fun(self: louiselm.ui.Inline): boolean, string? Cancel this inline turn without affecting other Sessions.
 
+local Selection = require("louiselm.ui.context.selection")
 local Decisions = require("louiselm.ui.chat.decisions")
 local M = {}
 local Inline = {}
@@ -92,51 +96,6 @@ local function handle_event(self, session, event)
   end
 end
 
----@param self louiselm.ui.Inline
----@return string? context
----@return string? error_message
-local function capture_context(self)
-  local buffer = nvim.api.nvim_get_current_buf()
-  local start = nvim.fn.getpos("'<")
-  local finish = nvim.fn.getpos("'>")
-  local lines
-  if start[2] > 0 and finish[2] > 0 then
-    local mode = nvim.fn.visualmode()
-    if mode == "\22" then
-      return nil, "inline does not support blockwise selections; use a characterwise or linewise selection"
-    end
-    if mode ~= "v" and mode ~= "V" then
-      return nil, "inline selection mode is unavailable; select the text again"
-    end
-    -- Neovim owns Visual mode, exclusive endpoints and multibyte geometry.
-    local captured, selected, regions = pcall(function()
-      return nvim.fn.getregion(start, finish, { type = mode }),
-        nvim.fn.getregionpos(start, finish, { type = mode, eol = true })
-    end)
-    if not captured then
-      return nil, "could not capture inline selection: " .. tostring(selected)
-    end
-    if #selected == 0 or #regions == 0 then
-      return nil, "inline selection is unavailable; select the text again"
-    end
-    lines = selected
-    local first = regions[1][1]
-    local last = regions[#regions][1]
-    self.start_row, self.start_col = first[2] - 1, first[3] - 1
-    self.end_row = last[2] - 1
-    local last_line = nvim.api.nvim_buf_get_lines(buffer, self.end_row, self.end_row + 1, false)[1]
-    self.end_col = math.min(#last_line, last[3] - 1 + #lines[#lines])
-  else
-    local cursor = nvim.api.nvim_win_get_cursor(0)
-    self.start_row, self.start_col = cursor[1] - 1, cursor[2]
-    self.end_row, self.end_col = self.start_row, self.start_col
-    lines = nvim.api.nvim_buf_get_lines(buffer, self.start_row, self.start_row + 1, false)
-  end
-  self.buffer = buffer
-  local path = nvim.fs.normalize(nvim.api.nvim_buf_get_name(buffer))
-  return "File: " .. (path == "" and "[No Name]" or path) .. "\nSelected text:\n" .. table.concat(lines, "\n"), nil
-end
-
 ---Create an inline assistant using the headless session API.
 ---@param api louiselm.session.Api Headless session API.
 ---@param options? louiselm.ui.InlineOptions Agent and working-directory options.
@@ -189,13 +148,13 @@ function M.new(api, options)
   return inline, nil
 end
 
----Start an inline prompt and replace the current selection with its response.
 ---@param self louiselm.ui.Inline
----@param prompt string Instruction for the agent.
----@param agent_name? string Configured agent name.
----@return string|number? request_id ACP request id, or nil on failure.
----@return string? error_message Validation, lifecycle, or session error.
-function Inline:run(prompt, agent_name)
+---@param target louiselm.ui.Selection
+---@param context string
+---@param prompt string
+---@param agent_name? string
+---@return string|number?, string?
+local function submit(self, target, context, prompt, agent_name)
   if self.disposed then
     return nil, "inline UI is disposed"
   end
@@ -209,10 +168,12 @@ function Inline:run(prompt, agent_name)
   if type(agent_name) ~= "string" or agent_name == "" then
     return nil, "no inline agent configured"
   end
-  local context, context_error = capture_context(self)
-  if context == nil then
-    return nil, context_error
+  if not nvim.api.nvim_buf_is_loaded(target.buffer) then
+    return nil, "inline source buffer is no longer loaded"
   end
+  self.buffer = target.buffer
+  self.start_row, self.start_col = target.start_row, target.start_col
+  self.end_row, self.end_col = target.end_row, target.end_col
   if self.unsubscribe ~= nil then
     self.unsubscribe()
     self.unsubscribe = nil
@@ -265,6 +226,55 @@ function Inline:run(prompt, agent_name)
   end)
   self.decisions:present_next()
   return session:inspect().id, nil
+end
+
+---Capture the source and return a submission bound to it, without starting a Session.
+---@param self louiselm.ui.Inline
+---@return louiselm.ui.InlineSubmission? send Nil on capture failure.
+---@return string? error_message Unsupported or unavailable selection.
+function Inline:prepare()
+  local target, err = Selection.capture()
+  if err then
+    return nil, err
+  end
+  if not target then
+    local cursor = nvim.api.nvim_win_get_cursor(0)
+    target = {
+      buffer = nvim.api.nvim_get_current_buf(),
+      mode = "",
+      lines = { nvim.api.nvim_get_current_line() },
+      start_row = cursor[1] - 1,
+      start_col = cursor[2],
+      end_row = cursor[1] - 1,
+      end_col = cursor[2],
+    }
+  elseif target.mode == "\22" then
+    return nil, "inline does not support blockwise selections; use a characterwise or linewise selection"
+  elseif target.mode ~= "v" and target.mode ~= "V" then
+    return nil, "inline selection mode is unavailable; select the text again"
+  end
+  local path = nvim.fs.normalize(nvim.api.nvim_buf_get_name(target.buffer))
+  local context = "File: "
+    .. (path == "" and "[No Name]" or path)
+    .. "\nSelected text:\n"
+    .. table.concat(target.lines, "\n")
+  return function(prompt, agent_name)
+    return submit(self, target, context, prompt, agent_name)
+  end, nil
+end
+
+---Start an inline prompt and replace the current selection with its response.
+---@param self louiselm.ui.Inline
+---@param prompt string Instruction for the agent.
+---@param agent_name? string Configured agent name.
+---@return string|number? request_id ACP request id, or nil on failure.
+---@return string? error_message Validation, lifecycle, or session error.
+function Inline:run(prompt, agent_name)
+  local send, err = self:prepare()
+  if not send then
+    return nil, err
+  end
+  return send(prompt, agent_name)
 end
 
 ---Cancel this inline turn and discard late output; startup cancellation disposes its unsent Session.

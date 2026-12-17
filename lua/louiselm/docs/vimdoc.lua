@@ -522,6 +522,16 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "In Visual mode, <leader>ls queues the selected text for Chat. <leader>le captures the selection before asking for an Inline instruction. Both :LouiselmSendSelection and :LouiselmInline accept the Visual range that Neovim supplies when you type a colon. Inline supports characterwise and linewise edits and refuses blockwise selections.",
+        context
+      )
+      append_prose(
+        lines,
+        "In Normal mode, :LouiselmSendSelection uses the last selection in the chat source buffer. :LouiselmInline uses the last selection in the current buffer or inserts at the cursor if there is none.",
+        context
+      )
+      append_prose(
+        lines,
         "Submitted context is folded above the user prompt. With the inject skills policy, open that fold with zo to see the skill-index resource type and URI. Its catalog body stays in a separate [body: skill-index] fold; use zo there to inspect it and zc to close it.",
         context
       )

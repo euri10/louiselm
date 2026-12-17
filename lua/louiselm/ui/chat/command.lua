@@ -549,7 +549,7 @@ function M.register()
     end,
   })
 
-  ---@param method "switch_session"|"hand_off"|"inspect_tool"|"inspect_mcp"|"close_session"|"cancel"|"stop_and_send"|"manage_queue"|"session_options"|"pick_skill"|"mention_buffer"|"send_selection"|"mention_diagnostics"
+  ---@param method "switch_session"|"hand_off"|"inspect_tool"|"inspect_mcp"|"close_session"|"cancel"|"stop_and_send"|"manage_queue"|"session_options"|"pick_skill"|"mention_buffer"|"mention_diagnostics"
   ---@return fun()
   local function chat_command(method)
     return function()
@@ -1320,11 +1320,26 @@ function M.register()
     { desc = "Queue the source buffer as louiselm context", force = true }
   )
 
-  nvim.api.nvim_create_user_command(
-    "LouiselmSendSelection",
-    chat_command("send_selection"),
-    { desc = "Queue the visual selection as louiselm context", force = true }
-  )
+  -- Visual ':' supplies line addresses. Keep its character columns and refuse
+  -- an unrelated Ex range instead of applying stale marks to another target.
+  local function valid_visual_range(args)
+    if args.range == 0 or (args.line1 == nvim.fn.line("'<") and args.line2 == nvim.fn.line("'>")) then
+      return true
+    end
+    report_error("range does not match the visual selection")
+    return false
+  end
+
+  nvim.api.nvim_create_user_command("LouiselmSendSelection", function(args)
+    if chat == nil then
+      report_error("no chat session is open")
+      return
+    end
+    if valid_visual_range(args) then
+      local _, err = chat:send_selection(args.range > 0 and 0 or nil)
+      report_error(err)
+    end
+  end, { desc = "Queue the visual selection as louiselm context", range = true, force = true })
 
   nvim.api.nvim_create_user_command(
     "LouiselmDiagnostics",
@@ -1338,7 +1353,10 @@ function M.register()
     report_error(err)
   end, { desc = "Toggle compact JSONL display; cursor record stays raw", force = true })
 
-  nvim.api.nvim_create_user_command("LouiselmInline", function()
+  nvim.api.nvim_create_user_command("LouiselmInline", function(args)
+    if not valid_visual_range(args) then
+      return
+    end
     if inline == nil then
       local definitions = require_configured_agents()
       if definitions == nil then
@@ -1367,14 +1385,19 @@ function M.register()
       report_error("a louiselm permission decision is open; answer it first")
       return
     end
+    local send, err = inline:prepare()
+    if not send then
+      report_error(err)
+      return
+    end
     nvim.ui.input({ prompt = "louiselm inline: " }, function(prompt)
       if prompt == nil or disposed or inline == nil then
         return
       end
-      local _, inline_error = inline:run(prompt)
+      local _, inline_error = send(prompt)
       report_error(inline_error)
     end)
-  end, { desc = "Replace the current selection with louiselm output", force = true })
+  end, { desc = "Replace the current selection with louiselm output", range = true, force = true })
   dispose_registered = function()
     disposed = true
     local function dispose_api(api)

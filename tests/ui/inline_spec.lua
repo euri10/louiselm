@@ -104,6 +104,8 @@ T["inline"]["normalizes native Visual selections"] = MiniTest.new_set({
       "first old\nsecond old",
       { "keep before", "new", "value", "keep after" },
     },
+    { { "aéz!", "next" }, "gg0lvj0", "exclusive", "éz!\n", { "anew", "valuenext" } },
+    { { "aéz!", "next" }, "gg0lv$", "inclusive", "éz!\n", { "anew", "valuenext" } },
     { { "old", "" }, "ggVj", "inclusive", "old\n", { "new", "value" } },
     { { "aéz!" }, "gg0lv", "inclusive", "é", { "anew", "valuez!" } },
     { { "aéz!" }, "gg0lvl", "inclusive", "éz", { "anew", "value!" } },

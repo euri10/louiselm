@@ -371,6 +371,16 @@ Context and skills                                          *louiselm-context*
   for the next prompt. Queued context is sent only when you submit that
   prompt.
 
+  In Visual mode, <leader>ls queues the selected text for Chat. <leader>le
+  captures the selection before asking for an Inline instruction. Both
+  |:LouiselmSendSelection| and |:LouiselmInline| accept the Visual range that
+  Neovim supplies when you type a colon. Inline supports characterwise and
+  linewise edits and refuses blockwise selections.
+
+  In Normal mode, |:LouiselmSendSelection| uses the last selection in the chat
+  source buffer. |:LouiselmInline| uses the last selection in the current
+  buffer or inserts at the cursor if there is none.
+
   Submitted context is folded above the user prompt. With the inject skills
   policy, open that fold with zo to see the skill-index resource type and URI.
   Its catalog body stays in a separate [body: skill-index] fold; use zo there

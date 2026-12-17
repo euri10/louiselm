@@ -36,6 +36,56 @@ T["selection"]["captures visual text and its location"] = function()
   nvim.api.nvim_buf_delete(buffer, { force = true })
 end
 
+T["selection"]["uses completed source marks only outside Visual mode"] = function()
+  local source = nvim.api.nvim_create_buf(false, true)
+  local other = nvim.api.nvim_create_buf(false, true)
+  MiniTest.finally(function()
+    nvim.api.nvim_feedkeys(nvim.keycode("<Esc>"), "nx!", false)
+    nvim.api.nvim_buf_delete(source, { force = true })
+    nvim.api.nvim_buf_delete(other, { force = true })
+  end)
+  nvim.api.nvim_set_current_buf(source)
+  nvim.api.nvim_set_current_line("source")
+  nvim.api.nvim_feedkeys(nvim.keycode("V<Esc>"), "nx!", false)
+  nvim.api.nvim_set_current_buf(other)
+  nvim.api.nvim_set_current_line("other")
+  MiniTest.expect.equality(assert(Context.selection(source)).text, "Selection from [No Name]:1-1\n```\nsource\n```")
+  nvim.api.nvim_feedkeys("v", "nx!", false)
+  MiniTest.expect.equality(assert(Context.selection(source)).text, "Selection from [No Name]:1-1\n```\no\n```")
+end
+
+T["selection"]["native geometry"] = MiniTest.new_set({
+  parametrize = {
+    { "gg0lv", "inclusive" },
+    { "gg0llvh", "exclusive" },
+    { "G0lvgg0l", "inclusive" },
+    { "gg0lvj0", "exclusive" },
+    { "GVk", "inclusive" },
+    { "gg0<C-v>jl", "inclusive" },
+  },
+})
+
+T["selection"]["native geometry"]["matches a yank while active and after leaving Visual mode"] = function(keys, option)
+  local buffer = nvim.api.nvim_create_buf(false, true)
+  local previous = nvim.o.selection
+  local register = nvim.fn.getreginfo("z")
+  MiniTest.finally(function()
+    nvim.api.nvim_feedkeys(nvim.keycode("<Esc>"), "nx!", false)
+    nvim.o.selection = previous
+    nvim.fn.setreg("z", register)
+    nvim.api.nvim_buf_delete(buffer, { force = true })
+  end)
+  nvim.o.selection = option
+  nvim.api.nvim_set_current_buf(buffer)
+  nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "aéz!", "b中x", "cöd" })
+  nvim.api.nvim_feedkeys(nvim.keycode("ggjV<Esc>" .. keys), "nx!", false)
+  local active = assert(Context.selection())
+  nvim.api.nvim_feedkeys('"zy', "nx!", false)
+  local expected = table.concat(nvim.fn.getreg("z", 1, true), "\n")
+  MiniTest.expect.equality(active.text:match("\n```\n(.*)\n```$"), expected)
+  MiniTest.expect.equality(assert(Context.selection()), active)
+end
+
 T["files"] = MiniTest.new_set()
 
 T["files"]["lists files and picks one through the native picker"] = function()
