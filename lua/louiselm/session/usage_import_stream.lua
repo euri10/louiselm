@@ -39,10 +39,11 @@ end
 
 local function id_key(id)
   if type(id) == "string" and #id > 0 and #id <= 256 and not id:find("[%z\1-\31\127]") then
-    return "s:" .. id
+    return id
   end
-  if type(id) == "number" and id % 1 == 0 then
-    return "n:" .. tostring(id)
+  -- Lua table keys preserve the wire type. tostring rounds distinct large IDs.
+  if type(id) == "number" and id % 1 == 0 and math.abs(id) <= 9007199254740991 then
+    return id
   end
 end
 
@@ -155,7 +156,7 @@ local function prepare_connection(records, source, finished, cancelled)
           finished(nil, "invalid_start", line)
           return
         end
-        startup = { id = entry.payload.id, method = "session/new", line = line }
+        startup = { id = entry.payload.id, method = "session/new", line = line, at = at }
       end
     end
     if cursor <= #records then
@@ -174,6 +175,7 @@ local function process_session(records, source, index, connection, selection, li
     finished(nil, "line_range")
     return
   end
+  local previous_exit
   if source.first_line > 1 then
     local previous = decode(records[source.first_line - 1])
     if
@@ -186,12 +188,13 @@ local function process_session(records, source, index, connection, selection, li
       finished(nil, "unverified_connection_boundary", source.first_line - 1)
       return
     end
+    previous_exit = Validation.timestamp_key(previous.timestamp)
   end
   local from = Validation.timestamp_key(selection.from)
   local until_time = Validation.timestamp_key(selection.until_time)
   local state = {
     cursor = source.first_line,
-    last = nil,
+    last = previous_exit,
     started = false,
     ready = false,
     ended = false,
@@ -215,14 +218,18 @@ local function process_session(records, source, index, connection, selection, li
     add_exclusion(state, index, reason, line)
   end
 
+  local function invalidate_options(reason, line)
+    if state.active and not state.active.outside_selection then
+      state.active.mixed, state.active.options_uncertain = true, true
+    end
+    state.options, state.model, state.option_evidence = nil, nil, nil
+    exclude(reason, line)
+  end
+
   local function accept_options(raw, entry, line, request, request_evidence)
     local next_options, model = options(raw)
     if not next_options then
-      if state.active and not state.active.outside_selection then
-        state.active.mixed, state.active.options_uncertain = true, true
-      end
-      state.options, state.model, state.option_evidence = nil, nil, nil
-      exclude("invalid_options", line)
+      invalidate_options("invalid_options", line)
       return
     end
     if state.ready and state.options and not nvim.deep_equal(state.options, next_options) then
@@ -305,7 +312,10 @@ local function process_session(records, source, index, connection, selection, li
       if not is_load and not is_new_response then
         return "missing_start"
       end
-      if connection.binding.at < at then
+      if is_load and connection.startup then
+        return "invalid_start"
+      end
+      if connection.binding.at < at or (connection.startup and connection.startup.at > at) then
         return "invalid_binding_order"
       end
       state.started = true
@@ -323,6 +333,7 @@ local function process_session(records, source, index, connection, selection, li
         if payload.method == "session/set_config_option" then
           if
             not params
+            or params.sessionId ~= source.session_id
             or not bounded_string(params.configId, 128)
             or (type(params.value) ~= "boolean" and not bounded_string(params.value, 256))
           then
@@ -377,6 +388,8 @@ local function process_session(records, source, index, connection, selection, li
         state.pending[key] = request
       elseif payload.id ~= nil then
         return "invalid_request_id"
+      elseif payload.method == "session/prompt" or payload.method == "session/set_config_option" then
+        return "missing_request_id"
       end
     elseif entry.direction == "agent_to_client" and payload.method == "session/update" then
       local update = params and params.update
@@ -440,8 +453,7 @@ local function process_session(records, source, index, connection, selection, li
         elseif request.method == "session/set_config_option" then
           if not payload.error then
             if type(payload.result) ~= "table" then
-              state.options, state.model, state.option_evidence = nil, nil, nil
-              exclude("invalid_options", line)
+              invalidate_options("invalid_options", line)
             else
               accept_options(
                 payload.result.configOptions,
@@ -484,8 +496,7 @@ local function process_session(records, source, index, connection, selection, li
           end
         end
       elseif type(payload.result) == "table" and payload.result.configOptions ~= nil then
-        state.options, state.model, state.option_evidence = nil, nil, nil
-        exclude("unmatched_options", line)
+        invalidate_options("unmatched_options", line)
       end
     end
   end

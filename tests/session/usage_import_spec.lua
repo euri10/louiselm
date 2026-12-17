@@ -286,6 +286,79 @@ T["selection end does not invent a later completion and file changes change its 
   eq(changed.digest ~= report.digest, true)
 end
 
+T["historical proposals require a nonblank Agent and Provider"] = function()
+  for _, field in ipairs({ "agent", "provider" }) do
+    local input = selection()
+    input.sources = { input.sources[1] }
+    input.sources[1].proposal[field] = "   "
+    local report, err = preview(input)
+    eq(report == nil, true)
+    eq(err.code, "invalid")
+  end
+end
+
+-- Synthetic contradictions in the sanitized connection and Session pair.
+T["a new Session response cannot predate its request"] = function()
+  local input, records = selection()
+  records[1].timestamp = "2026-08-31T17:00:48.999Z"
+  write_records(input.sources[1].session_path, records)
+  local report = assert(preview(input))
+  eq(#report.candidates, 1)
+  eq(report.candidates[1].connection_id, "resumed-connection")
+  eq(report.exclusions[1].reason, "invalid_binding_order")
+  eq(report.exclusions[1].evidence.line, 1)
+end
+
+T["a load cannot satisfy a connection that started a new Session"] = function()
+  local input = selection()
+  local request = nvim.deepcopy(fixture.connection[1])
+  request.timestamp = "2026-08-31T17:02:01.000Z"
+  request.payload.id = 99
+  write_records(input.sources[2].connection_path, { request, fixture.resumed_connection[1] })
+  local report = assert(preview(input))
+  eq(#report.candidates, 1)
+  eq(report.candidates[1].connection_id, "first-connection")
+  eq(report.exclusions[1].reason, "invalid_start")
+end
+
+T["a resumed request must not precede the previous exit"] = function()
+  local input, records = selection()
+  records[#fixture.first + 1].timestamp = "2026-08-31T17:01:29.000Z"
+  write_records(input.sources[1].session_path, records)
+  local report = assert(preview(input))
+  eq(#report.candidates, 1)
+  eq(report.exclusions[1].reason, "unordered_session")
+end
+
+T["invalid prompt IDs and unbound option requests exclude the segment"] = function()
+  for _, reason in ipairs({ "missing_request_id", "invalid_request_id", "malformed_option_request" }) do
+    local input, records = selection()
+    if reason == "missing_request_id" then
+      records[6].payload.id = nil
+    elseif reason == "invalid_request_id" then
+      records[6].payload.id = 9007199254740992
+    else
+      records[4].payload.params.sessionId = nil
+    end
+    write_records(input.sources[1].session_path, records)
+    local report = assert(preview(input))
+    eq(report.sources[1].status, "excluded")
+    eq(report.exclusions[1].reason, reason)
+    eq(report.candidates[1].connection_id, "resumed-connection")
+  end
+end
+
+T["distinct numeric request IDs with identical Lua display text never share a response"] = function()
+  local input, records = selection()
+  records[6].payload.id = 100000000000000
+  records[9].payload.id = 100000000000001
+  write_records(input.sources[1].session_path, records)
+  local report = assert(preview(input))
+  eq(report.candidates[1].request_id, 100000000000000)
+  eq(report.candidates[1].outcome, nil)
+  eq(report.candidates[1].usage, nil)
+end
+
 T["malformed stream ordering excludes its source rather than borrowing another request"] = function()
   local input, records = selection()
   records[4].timestamp = "2026-08-31T17:00:50.000Z"

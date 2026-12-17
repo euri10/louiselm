@@ -898,8 +898,8 @@ fun(page?: louiselm.session.UsagePage, error?: louiselm.session.RecordingError)
 
 ### louiselm.session.ImportProposal
 
-- `agent: string` -- Proposed configured Agent; never inferred from the log.
-- `provider: string` -- Proposed access/quota Provider; never inferred from the Model.
+- `agent: string` -- Nonblank configured Agent name proposed by the operator.
+- `provider: string` -- Nonblank access/quota Provider name proposed independently of the Model.
 
 ### louiselm.session.ImportSource
 
@@ -954,9 +954,9 @@ fun(page?: louiselm.session.UsagePage, error?: louiselm.session.RecordingError)
 
 ### louiselm.session.ImportAttribution
 
-- `agent: string` -- Proposed configured Agent; never inferred from the log.
+- `agent: string` -- Nonblank configured Agent name proposed by the operator.
 - `confirmation: "unconfirmed"` -- Always unconfirmed in this preview.
-- `provider: string` -- Proposed access/quota Provider; never inferred from the Model.
+- `provider: string` -- Nonblank access/quota Provider name proposed independently of the Model.
 
 ### louiselm.session.ImportCostObservation
 
@@ -982,15 +982,15 @@ fun(page?: louiselm.session.UsagePage, error?: louiselm.session.RecordingError)
 - `costs_truncated: boolean?` -- The per-turn cost observation limit was reached.
 - `dispatched_at: string` -- UTC prompt-dispatch timestamp.
 - `evidence: louiselm.session.ImportCandidateEvidence` -- Source references.
-- `mixed: boolean` -- A confirmed option replacement occurred during this turn.
+- `mixed: boolean` -- Options changed or became uncertain during this turn.
 - `model: (boolean|string)?` -- Observed model-category value.
 - `options: table<string, boolean|string>` -- Complete supported starting tuple.
-- `options_uncertain: boolean?` -- A malformed option update prevented a complete tuple.
+- `options_uncertain: boolean?` -- Malformed or unmatched option evidence interrupted the known tuple.
 - `outcome: ("cancelled"|"completed"|"failed")?` -- Absent when completion was not established.
 - `outcome_at: string?` -- UTC timestamp of the established terminal response.
 - `peer_response: boolean?` -- A matching terminal response was observed.
 - `proposal: louiselm.session.ImportAttribution` -- Unconfirmed human attribution.
-- `request_id: string|number` -- Request ID scoped to this connection and dispatch evidence.
+- `request_id: string|number` -- String or safe integer scoped to this connection and dispatch evidence.
 - `session_id: string` -- Observed ACP Session identifier.
 - `stop_reason: string?` -- Valid observed ACP stop reason, when supplied.
 - `telemetry_gap: boolean?` -- Some cost telemetry was malformed or omitted by a report bound.
@@ -1051,9 +1051,9 @@ fun(report?: louiselm.session.ImportReport, error?: louiselm.session.ImportError
 
 - `bindings: table<string, louiselm.session.ImportProposal>` -- Explicit Agent/Provider for each one-based ACP source index.
 - `confirmed_at: string` -- UTC confirmation time.
-- `confirmer: string` -- Human who confirmed the Agent/Provider proposals.
+- `confirmer: string` -- Nonblank name of the human who confirmed the Agent/Provider proposals.
 - `digest: string` -- Exact digest of the reviewed selection and source bytes.
-- `reference: string` -- Human-review reference.
+- `reference: string` -- Nonblank human-review reference.
 
 ### louiselm.session.ImportApplyReport
 

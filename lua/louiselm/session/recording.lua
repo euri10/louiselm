@@ -1,5 +1,6 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns process and filesystem effects.
 local nvim = vim
+local Validation = require("louiselm.session.validation")
 local UsageQuery = require("louiselm.session.usage_query")
 
 ---@alias louiselm.session.RecordingErrorCode "invalid"|"unavailable"|"permissions"|"locked"|"corrupt"|"conflict"|"storage"|"attribution"
@@ -1547,10 +1548,6 @@ function Store:usage_query(query, callback)
   end)
 end
 
-local function import_string(value, limit)
-  return type(value) == "string" and #value > 0 and #value <= limit and not value:find("[%z\1-\31\127]")
-end
-
 local function valid_digest(value)
   return type(value) == "string" and #value == 71 and value:match("^sha256:[0-9a-f]+$") ~= nil
 end
@@ -1569,16 +1566,16 @@ local function valid_declaration(value)
       or tonumber(source) > 16
       or type(binding) ~= "table"
       or nvim.tbl_count(binding) ~= 2
-      or not import_string(binding.agent, 128)
-      or not import_string(binding.provider, 128)
+      or not Validation.import_string(binding.agent, 128)
+      or not Validation.import_string(binding.provider, 128)
     then
       return false
     end
   end
   return valid_digest(value.digest)
-    and import_string(value.confirmer, 256)
-    and import_string(value.reference, 512)
-    and require("louiselm.session.validation").timestamp_key(value.confirmed_at) ~= nil
+    and Validation.import_string(value.confirmer, 256)
+    and Validation.import_string(value.reference, 512)
+    and Validation.timestamp_key(value.confirmed_at) ~= nil
 end
 
 local function matches_bindings(selection, declaration)
@@ -1651,11 +1648,9 @@ function Store:withdraw_import(batch_id, audit, callback)
     not valid_digest(batch_id)
     or type(audit) ~= "table"
     or nvim.tbl_count(audit) ~= 3
-    or not import_string(audit.actor, 256)
-    or not audit.actor:find("%S")
-    or not import_string(audit.reference, 512)
-    or not audit.reference:find("%S")
-    or not require("louiselm.session.validation").timestamp_key(audit.withdrawn_at)
+    or not Validation.import_string(audit.actor, 256)
+    or not Validation.import_string(audit.reference, 512)
+    or not Validation.timestamp_key(audit.withdrawn_at)
   then
     nvim.schedule(function()
       callback(nil, { code = "invalid", message = "Invalid import batch or withdrawal audit" })

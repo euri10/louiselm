@@ -267,7 +267,14 @@ end
 T["invalid and failed withdrawals leave the batch active until explicit retry"] = function()
   local selection, store = setup()
   local id = assert(apply(selection, store, declaration(assert(preview(selection))))).batch_id
-  for _, change in ipairs({ { actor = "" }, { withdrawn_at = "today" }, { reference = "\n" }, { extra = true } }) do
+  for _, change in ipairs({
+    { actor = "" },
+    { actor = " " },
+    { withdrawn_at = "today" },
+    { reference = "\n" },
+    { reference = " " },
+    { extra = true },
+  }) do
     local result, err = withdraw(store, id, nvim.tbl_extend("force", audit, change))
     eq(result, nil)
     eq(err.code, "invalid")
@@ -445,6 +452,19 @@ T["a later declaration cannot assign a Session to a different Agent"] = function
   eq(result.counts.admitted, 0)
   eq(result.exclusions[1].reason, "conflicting_agent")
   eq(assert(query(store, {})).summary.turns, 1)
+end
+
+T["blank confirmation fields cannot authorize an import"] = function()
+  local selection, store = setup()
+  local reviewed = assert(preview(selection))
+  for _, field in ipairs({ "confirmer", "reference" }) do
+    local confirmation = declaration(reviewed)
+    confirmation[field] = "   "
+    local result, err = apply(selection, store, confirmation)
+    eq(result, nil)
+    eq(err.code, "invalid")
+    eq(nvim.uv.fs_stat(store.path), nil)
+  end
 end
 
 T["changed evidence and expanded selections never reach the store"] = function()
@@ -696,6 +716,34 @@ T["an option change in an unselected turn is not misrecorded between turns"] = f
     changed_during_turn = changed_during_turn or event.kind == "options"
   end
   eq(changed_during_turn, true)
+end
+
+T["uncertain option responses during a turn exclude it from fixed comparisons"] = function()
+  for _, matched in ipairs({ false, true }) do
+    local selection, store, records = setup()
+    selection.sources = { selection.sources[1] }
+    -- Synthetic option evidence after dispatch, before the prompt response.
+    local response = nvim.deepcopy(records[5])
+    response.timestamp = records[7].timestamp
+    table.insert(records, 8, response)
+    if matched then
+      local request = nvim.deepcopy(records[4])
+      request.timestamp = response.timestamp
+      table.insert(records, 8, request)
+      response.payload.result = nvim.NIL
+    end
+    selection.sources[1].last_line = #records - #fixture.second
+    write_records(selection.sources[1].session_path, records)
+    local reviewed = assert(preview(selection))
+    eq(reviewed.exclusions[1].reason, matched and "invalid_options" or "unmatched_options")
+    eq(reviewed.candidates[1].options_uncertain, true)
+    local applied = assert(apply(selection, store, declaration(reviewed)))
+    eq(applied.counts.admitted, 1)
+    local row = assert(query(store, { view = "turns" })).rows[1]
+    eq(row.mixed, true)
+    eq(picker(store, row), 0)
+    eq(assert(query(store, { filters = { provider = row.provider } })).excluded_mixed, 1)
+  end
 end
 
 T["sparse telemetry and typed mixed turns retain their coverage"] = function()

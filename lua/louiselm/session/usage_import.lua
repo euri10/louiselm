@@ -5,8 +5,8 @@ local Stream = require("louiselm.session.usage_import_stream")
 local RegularFile = require("louiselm.workflow.read_regular_file")
 
 ---@class louiselm.session.ImportProposal
----@field agent string Proposed configured Agent; never inferred from the log.
----@field provider string Proposed access/quota Provider; never inferred from the Model.
+---@field agent string Nonblank configured Agent name proposed by the operator.
+---@field provider string Nonblank access/quota Provider name proposed independently of the Model.
 
 ---@class louiselm.session.ImportSource
 ---@field kind "acp"|"native"
@@ -73,14 +73,14 @@ local RegularFile = require("louiselm.workflow.read_regular_file")
 ---@class louiselm.session.ImportCandidate
 ---@field session_id string Observed ACP Session identifier.
 ---@field connection_id string Selected connection file identity.
----@field request_id string|number Request ID scoped to this connection and dispatch evidence.
+---@field request_id string|number String or safe integer scoped to this connection and dispatch evidence.
 ---@field dispatched_at string UTC prompt-dispatch timestamp.
 ---@field options table<string, string|boolean> Complete supported starting tuple.
 ---@field model? string|boolean Observed model-category value.
 ---@field cost_baseline? louiselm.session.Cost Last observed cumulative cost before dispatch.
 ---@field costs louiselm.session.ImportCostObservation[] Observed cumulative readings and clearings.
----@field mixed boolean A confirmed option replacement occurred during this turn.
----@field options_uncertain? boolean A malformed option update prevented a complete tuple.
+---@field mixed boolean Options changed or became uncertain during this turn.
+---@field options_uncertain? boolean Malformed or unmatched option evidence interrupted the known tuple.
 ---@field telemetry_gap? boolean Some cost telemetry was malformed or omitted by a report bound.
 ---@field costs_truncated? boolean The per-turn cost observation limit was reached.
 ---@field peer_response? boolean A matching terminal response was observed.
@@ -137,9 +137,9 @@ local RegularFile = require("louiselm.workflow.read_regular_file")
 ---@class louiselm.session.ImportDeclaration
 ---@field digest string Exact digest of the reviewed selection and source bytes.
 ---@field bindings table<string, louiselm.session.ImportProposal> Explicit Agent/Provider for each one-based ACP source index.
----@field confirmer string Human who confirmed the Agent/Provider proposals.
+---@field confirmer string Nonblank name of the human who confirmed the Agent/Provider proposals.
 ---@field confirmed_at string UTC confirmation time.
----@field reference string Human-review reference.
+---@field reference string Nonblank human-review reference.
 ---@class louiselm.session.ImportApplyReport
 ---@field batch_id string Durable identity of this declaration and selection.
 ---@field digest string Revalidated selection digest.
@@ -171,12 +171,8 @@ local function fields(value, allowed)
   return true
 end
 
-local function string_value(value, limit)
-  return type(value) == "string" and #value > 0 and #value <= limit and not value:find("[%z\1-\31\127]")
-end
-
 local function path(value)
-  return string_value(value, 4096) and value:sub(1, 1) == "/"
+  return Validation.import_string(value, 4096) and value:sub(1, 1) == "/"
 end
 
 local function integer(value, lower, upper)
@@ -227,8 +223,8 @@ local function valid(selection)
     elseif source.kind == "acp" then
       if
         not fields(source, acp_fields)
-        or not string_value(source.session_id, 512)
-        or not string_value(source.connection_id, 512)
+        or not Validation.import_string(source.session_id, 512)
+        or not Validation.import_string(source.connection_id, 512)
         or not path(source.connection_path)
         or not source.connection_id:match("^[%w_.-]+$")
         or source.connection_id == "."
@@ -240,8 +236,8 @@ local function valid(selection)
         or not integer(source.last_line, source.first_line, 1000000)
         or source.last_line - source.first_line >= 10000
         or not fields(source.proposal, proposal_fields)
-        or not string_value(source.proposal.agent, 128)
-        or not string_value(source.proposal.provider, 128)
+        or not Validation.import_string(source.proposal.agent, 128)
+        or not Validation.import_string(source.proposal.provider, 128)
         or connection_ids[source.connection_id]
       then
         return false

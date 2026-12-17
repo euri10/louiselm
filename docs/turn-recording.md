@@ -558,11 +558,12 @@ complete.
 For each connection, select its `connections/<connection-id>.jsonl` file and
 the inclusive line range belonging to that connection in the paired Session's
 `log.jsonl`. The Session range must start with the `session/new` response or
-the `session/load` request. A range starting after line 1 requires the preceding
-line to be an observed exit. When selecting multiple connections from the same
-Session file, the selected ranges must also be adjacent, and the next binding
-must follow that exit. A missing or ambiguous
-boundary is excluded rather than assigned by request ID or timestamp alone.
+the `session/load` request. A new Session response must match a request at
+or before the response time. A load cannot share a connection with a new
+Session request. A range starting after line 1 requires an observed exit on
+the preceding line and cannot predate that exit. Multiple ranges from the
+same Session file must be adjacent, and each new binding must follow the
+preceding exit. The preview excludes missing or ambiguous boundaries.
 Use exact paths and line ranges already identified by the operator; the preview
 does not discover or scan histories. The connection ID is the selected filename
 without `.jsonl`; it is not a claim about a renamed file's origin.
@@ -576,6 +577,14 @@ selected dispatch. A response at or after `until_time` is outside the preview,
 so that dispatch remains without an observed outcome. Agent and Provider are
 human proposals, always marked `unconfirmed`; no Model name or current
 configuration establishes them.
+
+Prompt and option requests must identify the selected Session. Responses
+match request IDs by type and exact value within the connection. Numeric IDs
+must be integers between −9007199254740991 and 9007199254740991 inclusive.
+If malformed or unmatched option evidence interrupts a turn, the preview
+marks it `options_uncertain` and `mixed`. Its dispatch still counts in overall
+statistics. Fixed-configuration comparisons omit it, and later dispatches
+need a new complete option snapshot.
 
 The report contains the exact selection, a proposed attribution batch for each
 ACP source segment, per-file status and digest, candidate dispatches and option
@@ -653,6 +662,7 @@ scripts/apply-acp-usage /absolute/private/usage "$selection" "$declaration"
 
 `bindings` explicitly names the Agent and Provider for every selected ACP
 source index; its entries must match the reviewed proposals exactly.
+Agent, Provider, confirmer and review reference must all be nonblank.
 The directory must meet the recorder's existing ownership and mode checks. A
 successful JSON report names the durable `batch_id`, digest, admitted and
 existing turn counts, and excluded evidence count and bounded reasons. The

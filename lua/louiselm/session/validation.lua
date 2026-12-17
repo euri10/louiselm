@@ -56,6 +56,14 @@ local function non_empty_string(value)
   return type(value) == "string" and value ~= ""
 end
 
+---Check an import identity, path or audit field without changing its bytes.
+---@param value unknown
+---@param limit integer Maximum bytes.
+---@return boolean valid False for blank, oversized or control-bearing strings.
+function M.import_string(value, limit)
+  return type(value) == "string" and #value <= limit and value:find("%S") ~= nil and not value:find("[%z\1-\31\127]")
+end
+
 -- Parse the calendar once for both the UTC recording format and ACP reset
 -- times. os.time would reinterpret the peer's clock in the editor's timezone.
 ---@param value string
