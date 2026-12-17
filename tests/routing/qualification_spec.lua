@@ -231,6 +231,11 @@ T["approval"]["corrupt saved decisions fail closed"] = function()
   local qualified, error_message = lookup(store(path), request(selected))
   MiniTest.expect.equality(qualified, nil)
   MiniTest.expect.equality(error_message, "comparison approvals have invalid schema")
+  for _ = 1, 2 do
+    local saved, err = decide(store(path), { report = selected, action = "reject" })
+    MiniTest.expect.equality(saved, nil)
+    MiniTest.expect.equality(err, "comparison approvals have invalid schema")
+  end
   nvim.fn.delete(path)
 end
 
@@ -269,7 +274,103 @@ T["approval"]["failed publication keeps the preceding decision and revision"] = 
   MiniTest.expect.equality(select(2, decide(failing, { report = selected, action = "reject" })), "disk full")
   MiniTest.expect.equality(revision(store(path)), 1)
   MiniTest.expect.equality(assert(lookup(store(path), request(selected))).report_id, selected.id)
+  MiniTest.expect.equality(assert(decide(store(path), { report = selected, action = "reject" })).revision, 2)
   nvim.fn.delete(path)
+end
+
+T["approval"]["independent stores commit same-turn decisions against the latest revision"] = function()
+  local path = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(path)
+  end)
+  local a, b = report(), report()
+  b.id, b.workload.id = "comparison-b", "workload-b"
+  local first, second = store(path), store(path)
+  assert(decide(first, { report = a, action = "approve" }))
+  local revisions = {}
+  local function record(result, err)
+    revisions[#revisions + 1] = result and result.revision or err
+  end
+  local rejection = { report = a, action = "reject" }
+  first:decide(rejection, record)
+  rejection.action = "approve"
+  second:decide({ report = b, action = "approve" }, record)
+  assert(nvim.wait(2000, function()
+    return #revisions >= 2
+  end))
+  MiniTest.expect.equality(revisions, { 2, 3 })
+  local reopened = store(path)
+  MiniTest.expect.equality(revision(reopened), 3)
+  MiniTest.expect.equality({ lookup(reopened, request(a), 3) }, {})
+  MiniTest.expect.equality(assert(lookup(reopened, request(b), 3)).revision, 3)
+end
+
+local function shared_editor()
+  local child = MiniTest.new_child_neovim()
+  local root = nvim.fn.tempname()
+  MiniTest.finally(function()
+    child.stop()
+    nvim.fn.delete(root, "rf")
+  end)
+  child.start({ "--noplugin", "-u", "tests/minimal_init.lua" })
+  child.lua(
+    [[
+    vim.env.XDG_STATE_HOME = ...
+    assert(require("louiselm").setup({}))
+  ]],
+    { root }
+  )
+  return child, root, root .. "/louiselm/routing-evidence.json.qualifications.json"
+end
+
+T["approval"]["a pending rejection excludes same-scope writers across stores and editors"] = function()
+  local child, root, path = shared_editor()
+  local selected = report()
+  local other = store(path)
+  assert(decide(other, { report = selected, action = "approve" }))
+  local release
+  local held = store(path, {
+    write = function(destination, state, callback)
+      release = function()
+        other.write(destination, state, callback)
+      end
+    end,
+  })
+  local results = {}
+  held:decide({ report = selected, action = "reject" }, function(result, err)
+    results[#results + 1] = result and result.revision or err
+  end)
+  assert(nvim.wait(2000, function()
+    return release ~= nil
+  end))
+  local conflict = "comparison approval conflict: store locked, review and retry"
+  local saved, err = decide(other, { report = selected, action = "approve" })
+  MiniTest.expect.equality(saved, nil)
+  MiniTest.expect.equality(err, conflict)
+  assert(decide(store(root .. "/independent.json"), { report = selected, action = "approve" }))
+  local file = root .. "/comparison.json"
+  assert(nvim.fn.writefile({ nvim.json.encode(selected) }, file) == 0)
+  local function approve_in_child()
+    return child.lua(
+      [[
+      vim.cmd("messages clear")
+      vim.cmd("LouiselmApproveComparison " .. vim.fn.fnameescape(...))
+      assert(vim.wait(2000, function() return vim.fn.execute("messages"):find("louiselm:") end))
+      return vim.trim(vim.fn.execute("messages"))
+    ]],
+      { file }
+    )
+  end
+  MiniTest.expect.equality(approve_in_child(), "louiselm: " .. conflict)
+  MiniTest.expect.equality(revision(other), 1)
+  release()
+  assert(nvim.wait(2000, function()
+    return #results > 0
+  end))
+  MiniTest.expect.equality(results, { 2 })
+  MiniTest.expect.equality({ lookup(store(path), request(selected), 2) }, {})
+  MiniTest.expect.equality(approve_in_child(), "louiselm: comparison approved at approval revision 3")
+  MiniTest.expect.equality(assert(lookup(store(path), request(selected), 3)).revision, 3)
 end
 
 T["approval"]["completed turns and Good feedback are not qualification"] = function()
@@ -309,6 +410,45 @@ T["command"]["selected report command makes durable approve and reject decisions
   MiniTest.expect.equality(lookup(store(path), request(selected)), nil)
   nvim.fn.delete(report_path)
   nvim.fn.delete(path)
+end
+
+T["command"]["same-turn rejection and approval preserve every acknowledged decision"] = function()
+  local child, root, path = shared_editor()
+  local a, b = report(), report()
+  b.id, b.workload.id = "comparison-b", "workload-b"
+  local messages = child.lua(
+    [[
+    local root, a, b = ...
+    assert(vim.fn.mkdir(root, "p", 448) == 1)
+    local file_a, file_b = root .. "/A.json", root .. "/B.json"
+    assert(vim.fn.writefile({ vim.json.encode(a) }, file_a) == 0)
+    assert(vim.fn.writefile({ vim.json.encode(b) }, file_b) == 0)
+    vim.cmd("LouiselmApproveComparison " .. file_a)
+    assert(vim.wait(2000, function() return vim.fn.execute("messages"):find("approval revision 1") end))
+    vim.cmd("LouiselmRejectComparison " .. file_a)
+    vim.cmd("LouiselmApproveComparison " .. file_b)
+    assert(vim.wait(2000, function()
+      local _, count = vim.fn.execute("messages"):gsub("approval revision", "")
+      return count >= 3
+    end))
+    assert(#require("louiselm.session").exit_verdict() == 0)
+    return vim.trim(vim.fn.execute("messages"))
+  ]],
+    { root, a, b }
+  )
+  MiniTest.expect.equality(nvim.split(messages, "\n"), {
+    "louiselm: comparison approved at approval revision 1",
+    "louiselm: comparison rejected at approval revision 2",
+    "louiselm: comparison approved at approval revision 3",
+  })
+  local state = nvim.json.decode(table.concat(nvim.fn.readfile(path)))
+  local history = {}
+  for _, decision in ipairs(state.decisions) do
+    history[#history + 1] = { decision.revision, decision.action, decision.report.id }
+  end
+  MiniTest.expect.equality(history, { { 1, "approve", a.id }, { 2, "reject", a.id }, { 3, "approve", b.id } })
+  MiniTest.expect.equality({ lookup(store(path), request(a), 3) }, {})
+  MiniTest.expect.equality(assert(lookup(store(path), request(b), 3)).report_id, b.id)
 end
 
 return T

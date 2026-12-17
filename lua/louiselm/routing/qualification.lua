@@ -61,10 +61,8 @@ local PrivateFile = require("louiselm.private_file")
 
 ---@class louiselm.routing.Qualification
 ---@field path string
----@field read fun(path: string, callback: fun(state?: table, error_message?: string))
 ---@field write fun(path: string, state: table, callback: fun(ok: boolean, error_message?: string))
----@field busy boolean
----@field decide fun(self: louiselm.routing.Qualification, input: unknown, callback: fun(result?: louiselm.routing.QualificationResult, error_message?: string)) Persist an explicit decision before publishing it.
+---@field decide fun(self: louiselm.routing.Qualification, input: unknown, callback: fun(result?: louiselm.routing.QualificationResult, error_message?: string)) Append under exclusive destination ownership. A conflict returns no result and requires an explicit retry.
 ---@field main_choices fun(self: louiselm.routing.Qualification, scopes: table<string, louiselm.routing.SelectionScope>, callback: fun(approved: table<string, louiselm.routing.QualificationResult>, revision?: integer)) Read matching main approvals together.
 ---@field lookup fun(self: louiselm.routing.Qualification, scope: unknown, expected_revision: integer?, callback: fun(result?: louiselm.routing.QualificationResult, error_message?: string)) Return only a matching approved report at the expected revision.
 ---@field revision fun(self: louiselm.routing.Qualification, callback: fun(revision?: integer, error_message?: string)) Read the durable revision.
@@ -300,9 +298,12 @@ end
 
 local function read_state(path)
   local editor = nvim()
-  local stat = editor.uv.fs_stat(path)
+  local stat, _, code = editor.uv.fs_lstat(path)
   if stat == nil then
-    return empty_state(), nil
+    if code == "ENOENT" then
+      return empty_state(), nil
+    end
+    return nil, "could not inspect comparison approvals"
   end
   if stat.type ~= "file" then
     return nil, "comparison approval path is not a regular file"
@@ -337,28 +338,38 @@ local function read_state(path)
   return decoded, nil
 end
 
-local function write_state(path, state)
+local function acquire(path)
   local editor = nvim()
   local directory = editor.fs.dirname(path)
-  if editor.fn.mkdir(directory, "p", 448) == 0 and editor.fn.isdirectory(directory) ~= 1 then
-    return false, "could not create comparison approval directory"
+  local ok, created = pcall(editor.fn.mkdir, directory, "p", 448)
+  if not ok or (created == 0 and editor.fn.isdirectory(directory) ~= 1) then
+    return nil, "could not create comparison approval directory"
   end
+  -- The JSON inode changes on replacement. Exclude writers on a stable sibling.
+  local lock = path .. ".lock"
+  local acquired, _, code = editor.uv.fs_mkdir(lock, 448)
+  if not acquired then
+    if code == "EEXIST" then
+      return nil, "comparison approval conflict: store locked, review and retry"
+    end
+    return nil, "could not lock comparison approvals"
+  end
+  return lock
+end
+
+local function write_state(path, state, callback)
+  local editor = nvim()
   local encoded_ok, content = pcall(editor.json.encode, state)
   if not encoded_ok then
-    return false, "could not encode comparison approvals"
+    callback(false, "could not encode comparison approvals")
+    return
   end
-  return PrivateFile.write(editor.uv, path, content, "comparison approvals", "replace")
+  callback(PrivateFile.write(editor.uv, path, content, "comparison approvals", "replace"))
 end
 
-local function default_read(path, callback)
+local function read(path, callback)
   nvim().schedule(function()
     callback(read_state(path))
-  end)
-end
-
-local function default_write(path, state, callback)
-  nvim().schedule(function()
-    callback(write_state(path, state))
   end)
 end
 
@@ -381,7 +392,7 @@ end
 
 ---Open the private, payload-free comparison approval record.
 ---@param path string Persistent JSON path.
----@param io? { read?: fun(path: string, callback: fun(state?: table, error_message?: string)), write?: fun(path: string, state: table, callback: fun(ok: boolean, error_message?: string)) } Callback-shaped filesystem double for tests.
+---@param io? { write?: fun(path: string, state: table, callback: fun(ok: boolean, error_message?: string)) } Callback-shaped filesystem double for tests.
 ---@return louiselm.routing.Qualification? store
 ---@return string? error_message
 function M.new(path, io)
@@ -390,15 +401,14 @@ function M.new(path, io)
   end
   io = io or {}
   return setmetatable({
-    path = nvim().fs.normalize(path),
-    read = io.read or default_read,
-    write = io.write or default_write,
-    busy = false,
+    path = nvim().fs.abspath(nvim().fs.normalize(path)),
+    write = io.write or write_state,
   }, Qualification),
     nil
 end
 
 ---Persist one explicit operator approval or rejection of a selected report.
+---A competing writer gets a conflict without appending or retrying its decision.
 ---@param self louiselm.routing.Qualification
 ---@param input unknown louiselm.routing.ComparisonDecisionInput
 ---@param callback fun(result?: louiselm.routing.QualificationResult, error_message?: string)
@@ -422,30 +432,39 @@ function Qualification:decide(input, callback)
     refuse(callback, "comparison economics or allowance has invalid schema")
     return
   end
-  if self.busy then
-    refuse(callback, "comparison approval write is in progress")
-    return
-  end
-  self.busy = true
-  self.read(self.path, function(state, read_error)
-    if state == nil then
-      self.busy = false
-      callback(nil, read_error)
+  local decision = nvim().deepcopy(input)
+  local path = self.path
+  nvim().schedule(function()
+    local lock, lock_error = acquire(path)
+    if not lock then
+      callback(nil, lock_error)
       return
     end
-    local decision = nvim().deepcopy(input)
+    local function finish(written, err)
+      local released = nvim().uv.fs_rmdir(lock)
+      if not released then
+        callback(
+          nil,
+          written and "comparison saved but lock removal failed" or "comparison save and lock removal failed"
+        )
+      elseif not written then
+        callback(nil, err)
+      else
+        callback(result(decision), nil)
+      end
+    end
+
+    -- Only a validated snapshot read under the lock can assign the next revision.
+    local state, read_error = read_state(path)
+    if not state then
+      finish(false, read_error)
+      return
+    end
     decision.revision = state.revision + 1
     decision.decided_at = os.time()
-    state.decisions[#state.decisions + 1] = decision
+    state.decisions[decision.revision] = decision
     state.revision = decision.revision
-    self.write(self.path, state, function(written, write_error)
-      self.busy = false
-      if not written then
-        callback(nil, write_error)
-        return
-      end
-      callback(result(decision), nil)
-    end)
+    self.write(path, state, finish)
   end)
 end
 
@@ -472,7 +491,7 @@ end
 ---@param scopes table<string, louiselm.routing.SelectionScope>
 ---@param callback fun(approved: table<string, louiselm.routing.QualificationResult>, revision?: integer)
 function Qualification:main_choices(scopes, callback)
-  self.read(self.path, function(state)
+  read(self.path, function(state)
     local approved = {}
     if state then
       for key, scope in pairs(scopes) do
@@ -499,7 +518,7 @@ function Qualification:lookup(scope, expected_revision, callback)
     refuse(callback, "qualification scope has invalid schema")
     return
   end
-  self.read(self.path, function(state, read_error)
+  read(self.path, function(state, read_error)
     if state == nil then
       callback(nil, read_error)
       return
@@ -516,7 +535,7 @@ end
 ---@param self louiselm.routing.Qualification
 ---@param callback fun(revision?: integer, error_message?: string)
 function Qualification:revision(callback)
-  self.read(self.path, function(state, read_error)
+  read(self.path, function(state, read_error)
     callback(state and state.revision or nil, read_error)
   end)
 end

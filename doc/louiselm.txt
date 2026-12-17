@@ -257,10 +257,11 @@ Workflow                                                   *louiselm-workflow*
   reader workload, selected fixture provenance, acceptance checks, and
   required human assessment. Only fully accepted reports can be approved;
   phase recommendations, completed turns and Good feedback never qualify a
-  route. Decisions are private, durable and revisioned. The headless
-  qualification API accepts optional estimated or measured economics and a
-  separate explicit API-for-quota allowance; these never alter factual usage.
-  Approval records alone do not enable Auto or Provider disclosure. See
+  route. Each saved decision adds one private revision. A lock conflict leaves
+  the decision unsaved. Review the latest decisions before retrying. The
+  headless qualification API accepts optional estimated or measured economics
+  and a separate explicit API-for-quota allowance; these never alter factual
+  usage. Approval records alone do not enable Auto or Provider disclosure. See
   docs/routing-qualification.md for the report and lookup contract.
 
   An Agent's auto.rules maps exact workload keys to candidate Model/effort

@@ -6,6 +6,16 @@ report, then run `:LouiselmApproveComparison {report-file}` or
 qualify a route. These commands record a decision only; they do not start a
 trial, submit a prompt, enable Auto, or change Provider disclosure permissions.
 
+Each successful decision appends one revision. The latest decision for the
+exact scope determines eligibility. Editors sharing a store take an exclusive
+lock before reading and validating its history. If you see `comparison approval
+conflict`, your decision was not saved. Review the current decisions before
+retrying. LouiseLM never retries a conflicting approval automatically.
+
+An interrupted writer can leave an empty `.lock` directory beside the JSON
+file. If conflicts persist, stop all writers using that store, check the last
+recorded revision and remove only the empty lock directory before retrying.
+
 The report has this version 1 shape (the values below are synthetic):
 
 ```json
