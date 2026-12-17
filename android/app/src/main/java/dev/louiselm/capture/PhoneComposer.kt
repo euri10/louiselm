@@ -616,13 +616,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 authority.period?.grant?.receiverIdentity == original.receiverIdentity
         }
         return when (record?.state) {
-            PhoneActionState.COMPLETED -> if (action?.action != 10) R.string.phone_submission_completed
+            PhoneActionState.COMPLETED -> if (action.action != 10) R.string.phone_submission_completed
                 else when (reservation?.status) {
                     "unsent" -> R.string.phone_submission_not_sent
                     "acknowledged" -> R.string.phone_submission_stopped
                     else -> R.string.phone_submission_stopped_unknown
                 }
-            PhoneActionState.ACCEPTED -> if (action?.action == 10) {
+            PhoneActionState.ACCEPTED -> if (action.action == 10) {
                 when {
                     reservation?.status == "unsent" -> R.string.phone_submission_not_sent
                     reservation?.status == "acknowledged" -> R.string.phone_submission_stopped
@@ -640,7 +640,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             PhoneActionState.DETAILS_REMOVED -> R.string.phone_submission_history_missing
             else -> when {
                 action?.action != 10 && record?.dispatchedEvidence?.isNotEmpty() == true -> R.string.phone_submission_sent_unknown
-                record?.acceptedEvidence?.isNotEmpty() == true -> if (action?.action == 10) R.string.phone_submission_stop_unknown
+                record?.acceptedEvidence?.isNotEmpty() == true -> if (action.action == 10) R.string.phone_submission_stop_unknown
                     else R.string.phone_submission_accepted_unknown
                 else -> R.string.phone_submission_unknown
             }

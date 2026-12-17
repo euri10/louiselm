@@ -276,7 +276,7 @@ class PhoneQueueEndToEndTest {
                 outcome = background {
                     (client.readActionHistory(period, send.pending, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
                 }
-                if (outcome?.state != PhoneActionState.REMOVED) Thread.sleep(100)
+                if (outcome.state != PhoneActionState.REMOVED) Thread.sleep(100)
             }
             assertEquals(PhoneActionState.REMOVED, requireNotNull(outcome).state)
             assertTrue(requireNotNull(outcome).acceptedEvidence.isNotEmpty())

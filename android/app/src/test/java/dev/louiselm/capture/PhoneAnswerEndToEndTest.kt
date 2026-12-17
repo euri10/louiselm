@@ -158,9 +158,9 @@ class PhoneAnswerEndToEndTest {
             }
             when {
                 interrupted && action == 4 -> PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
-                interrupted && action == 2 && request?.optString("payload") == "00$originalOperation" && !allowHistory ->
+                interrupted && action == 2 && request.optString("payload") == "00$originalOperation" && !allowHistory ->
                     PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
-                interrupted && action == 2 && request?.optString("payload") == "00$originalOperation" &&
+                interrupted && action == 2 && request.optString("payload") == "00$originalOperation" &&
                     reply is PhoneControlReply.ActionHistory && reply.record.operationId == originalOperation -> {
                     reconciledPeriod = request.getString("period_id")
                     reconciledRecord = reply.record

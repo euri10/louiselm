@@ -243,7 +243,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                         if (submitted in settledSubmissions) return@any false
                         if (!inspectDrafts || submitted in submissions || submitted in textSubmissions) return@any true
                         val result = offlineResult {
-                            val secret = local?.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                            val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                             PhoneControlResult.Value(activity.draftStore.hasSubmission(submitted, secret))
                         }
                         result !is PhoneControlResult.Value || result.value

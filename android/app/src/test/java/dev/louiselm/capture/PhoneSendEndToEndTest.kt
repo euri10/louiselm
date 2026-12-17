@@ -133,7 +133,7 @@ class PhoneSendEndToEndTest {
                     PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
                 } else reply
             } else if (reply is PhoneControlReply.ActionHistoryPage && firstReceipt != null) {
-                originalHistory = reply.records.singleOrNull { it.operationId == firstReceipt?.operationId }
+                originalHistory = reply.records.singleOrNull { it.operationId == firstReceipt.operationId }
                 reply
             } else if (loseAcknowledgement && reply is PhoneControlReply.ActionHistory && reply.record.operationId == original) {
                 if (reconnected) {

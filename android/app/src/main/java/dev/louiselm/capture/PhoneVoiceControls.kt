@@ -345,7 +345,6 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                                     PhoneVoiceIntent.REQUESTED -> activity.voiceStore.markSubmitted(record.id, permitted)
                                     PhoneVoiceIntent.CANCEL_PENDING -> activity.voiceStore.markCancelled(record.id, permitted)
                                     PhoneVoiceIntent.RETRY_PENDING -> activity.voiceStore.markRetried(record.id, requireNotNull(record.retryOperation), permitted)
-                                    else -> false
                                 }
                                 if (!stored) pending = true
                                 if (record.intent == PhoneVoiceIntent.REQUESTED || record.intent == PhoneVoiceIntent.RETRY_PENDING) pending = true
