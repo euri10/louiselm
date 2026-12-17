@@ -89,7 +89,7 @@ M.schema = assert(Schema.define({
   reader = {
     type = "table",
     optional = true,
-    description = "Standing permission for automatic selected reads on the maintained v1 adapter. Independent of Auto. Requires an approved comparison and eligible economics.",
+    description = "Standing permission for selected reads on the maintained ACP v1 adapter, including explicit whole-file analysis within the encoded input cap. Independent of Auto. Requires an approved comparison and eligible economics.",
     validator = function(value)
       local total = count(value.paths) + count(value.directories)
       if total < 1 or total > 64 then

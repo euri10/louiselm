@@ -82,6 +82,7 @@ end
 ---@return louiselm.routing.ReaderJob? owned
 ---@return string? prompt
 ---@return string? error_message
+---@return string? error_code
 local function validate(job)
   if
     not closed(job, {
@@ -134,7 +135,7 @@ local function validate(job)
       end
       line_bytes = line_bytes + #line + 3
       if line_bytes > limits.input_bytes then
-        return nil, nil, "complete reader input exceeds its byte limit"
+        return nil, nil, "complete reader input exceeds its byte limit", "input_limit"
       end
     end
   end
@@ -147,7 +148,7 @@ local function validate(job)
     return nil, nil, "reader input could not be encoded"
   end
   if #prompt > limits.input_bytes then
-    return nil, nil, "complete reader input exceeds its byte limit"
+    return nil, nil, "complete reader input exceeds its byte limit", "input_limit"
   end
   local owned = nvim.deepcopy(job)
   owned.limits = nvim.deepcopy(limits)
@@ -402,9 +403,10 @@ end
 ---@return louiselm.routing.Reader? reader
 ---@return louiselm.routing.ReaderError? error
 function M.start(api, job, callback, automatic)
-  local owned, prompt, err = validate(job)
+  local owned, prompt, err, code = validate(job)
   if api.disposed or type(callback) ~= "function" or owned == nil then
-    return nil, { code = "invalid_job", message = err or "reader requires a live owner and completion callback" }
+    return nil,
+      { code = code or "invalid_job", message = err or "reader requires a live owner and completion callback" }
   end
   local started_ns = nvim.uv.hrtime()
   local self = setmetatable({

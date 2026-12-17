@@ -2,7 +2,7 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
 local nvim = vim
 local Reader = require("louiselm.agent.reader")
-local VERSION = 2
+local VERSION = 3
 local M = { key = "io.github.euri10.louiselm.bulkRead" }
 
 ---@class louiselm.session.ReadTurn
@@ -12,6 +12,7 @@ local M = { key = "io.github.euri10.louiselm.bulkRead" }
 ---@field worker? louiselm.routing.Reader
 ---@field attempts integer
 ---@field failed table<string,boolean> Turn-local digests only.
+---@field answered? string Digest awaiting the adapter's source recheck.
 
 ---Only dedicated, unmanaged main Sessions on the advertised v1 contract qualify.
 ---@param session louiselm.session.Session
@@ -209,7 +210,7 @@ local function valid(value, limit)
   return type(value) == "string" and #value <= limit and value:find("%S") and not value:find("%z")
 end
 
-local fields = { sessionId = true, turnId = true, path = true, question = true, content = true }
+local fields = { sessionId = true, turnId = true, path = true, question = true, content = true, wholeFile = true }
 
 local function selected(session, turn, p)
   if
@@ -219,6 +220,7 @@ local function selected(session, turn, p)
     or session.state.turn_id ~= turn.id
     or not valid(p.path, 512)
     or not valid(p.question, 4096)
+    or type(p.wholeFile) ~= "boolean"
     or not valid(p.content, 131072)
     or p.content:find("\r", 1, true)
     or #p.content < turn.policy.min_bytes
@@ -249,8 +251,13 @@ function M.request(session, p, reply)
   if turn.worker then
     return reply({ reason = "busy" })
   end
+  local lines = nvim.split(p.content, "\n", { plain = true })
+  if not p.wholeFile and (#lines >= 200 or nvim.fn.strchars(p.content) > 65536) then
+    return reply({ reason = "ineligible" })
+  end
   -- Length-delimited to keep distinct source/question boundaries unambiguous.
-  local key = nvim.fn.sha256(#p.path .. ":" .. p.path .. #p.question .. ":" .. p.question .. p.content)
+  local extent = p.wholeFile and "whole:" or "window:"
+  local key = nvim.fn.sha256(extent .. #p.path .. ":" .. p.path .. #p.question .. ":" .. p.question .. p.content)
   local function fallback(reason)
     outcome(session, turn, "fallback", reason)
     turn.worker = nil
@@ -286,12 +293,9 @@ function M.request(session, p, reply)
     id = "read",
     path = p.path,
     first_line = 1,
-    lines = nvim.split(p.content, "\n", { plain = true }),
+    lines = lines,
     provenance = "sha256:" .. nvim.fn.sha256(p.content),
   }
-  if #source.lines >= 200 then
-    return reply({ reason = "ineligible" })
-  end
   if #p.content > policy.limits.input_bytes then
     return fallback("input_limit")
   end
@@ -321,6 +325,7 @@ function M.request(session, p, reply)
     for _, ref in ipairs(result.references) do
       references[#references + 1] = { first = ref.first_line, last = ref.last_line }
     end
+    turn.answered = key
     outcome(session, turn, "completed", nil, result)
     turn.worker = nil
     publish(session)
@@ -362,15 +367,20 @@ function M.report(session, output)
     publish(session)
     return
   end
-  if not last or last.status ~= "completed" or last.parent_turn_id ~= turn.id then
+  if not turn.answered or not last or last.status ~= "completed" or last.parent_turn_id ~= turn.id then
     return
   end
-  if
+  if reason == "answered" then
+    turn.answered = nil
+  elseif
     reason == "source_changed"
     or reason == "source_unavailable"
     or reason == "bridge_failed"
     or reason == "deadline"
+    or reason == "invalid_answer"
   then
+    turn.failed[turn.answered] = true
+    turn.answered = nil
     last.status, last.reason = "fallback", reason
     publish(session)
   end

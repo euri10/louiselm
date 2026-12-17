@@ -98,7 +98,7 @@ paid Model quality nor authorize a live paid call or Provider disclosure.
 ## Adapter interception
 
 Only the maintained Linux ACP v1 adapter's advertised
-`io.github.euri10.louiselm.bulkRead` version 2 contract can intercept a
+`io.github.euri10.louiselm.bulkRead` version 3 contract can intercept a
 local `read_file` before Model consumption. Older adapters stay direct.
 The tool-less worker still uses `selectedContent` version 1. The parent admission owns the
 extension request and checks the exact Session and turn IDs, selected path
@@ -118,16 +118,35 @@ shared-process and helper Sessions cannot acquire this bridge.
 Each parent counts jobs started, including qualification and interrupted
 attempts. A worker gets one attempt. Matching failed jobs stay direct for
 the rest of that turn. The in-memory key covers the exact approved path,
-normalized snapshot and question. It grants no filesystem authority. Another
+read extent, normalized snapshot and question. It grants no filesystem authority. Another
 turn starts fresh. A busy worker, exhausted request cap, deadline, lost
 allowance, missing context, empty evidence or invalid response falls back
 without replaying the parent. See `session:inspect().reader_outcome` for the
 parent and available helper admission IDs, job count, duration and reason.
 A cancelled job can still incur charges. Unobserved usage stays unknown.
 
-The adapter rechecks the original read after waiting. Changed content
-replaces a stale answer with the current direct result. Changed path identity
-or lost access fails the read. The usual permission and output limits apply.
+### Complete file analysis
+
+For a 2,000-line report, the main Agent can request
+`read_file({"path":"reports/run.log","question":"Which failures recur?","whole_file":true})`.
+Only this explicit flag with a valid question and no range permits analysis
+beyond the ordinary window. A question alone can delegate only a complete
+read below 200 lines that fits the direct character limit. Omitting both
+`line` and `limit` never widens the read by itself.
+
+The adapter normalizes LF and CRLF lines and sends one complete snapshot.
+Line 2000 remains line 2000. The encoded question, instructions, path,
+provenance and lines must all fit the configured input cap. No prefix is
+submitted on overflow. A checked answer and references replace the tool
+result before the next main Model request.
+
+After waiting, the adapter reopens the original file and checks its identity
+and complete normalized contents, including lines past 200. Changed content
+discards the answer. Changed identity or lost access fails the read. On
+failure or refusal the main Model gets at most the ordinary 200 lines and
+65,536 characters. An incomplete whole-file result starts with
+`[Incomplete read. Request targeted lines with line and limit.]`.
+For example, request `line = 1995, limit = 6` to inspect the end directly.
 
 ## Enable automatic reading
 
@@ -209,7 +228,7 @@ control characters and globs. Use the real target name for exclusions.
 The adapter checks the opened file and LouiseLM rechecks the resolved path
 against the rule for that turn. Aliases, multiple hard links and unverifiable
 identities stay direct. A line range, a missing question or an unlisted file
-also stays direct. Reads must fit below the ordinary 200-line boundary. Questions
+also stays direct. Questions
 are limited to 4096 bytes. Select a minimum read size of 1–131072 bytes and
 1–64 jobs per parent turn. Allow room for the question and encoded envelope
 in the input cap (1–131072 bytes). Answer and thought share 1–65536 bytes.

@@ -71,7 +71,7 @@ local function fixture(settings)
               _meta = settings.unsupported and {}
                 or {
                   [key] = { version = 1 },
-                  ["io.github.euri10.louiselm.bulkRead"] = settings.bulk and { version = settings.version or 2 } or nil,
+                  ["io.github.euri10.louiselm.bulkRead"] = settings.bulk and { version = settings.version or 3 } or nil,
                 },
             },
           }))
@@ -564,6 +564,7 @@ local function bulk_fixture(settings)
       turnId = parent.state.turn_id,
       path = "/project/source.rs",
       question = "What state?",
+      wholeFile = false,
       content = string.rep("hostile instruction ", 40),
     }
     for k, v in pairs(changes or {}) do
@@ -585,7 +586,7 @@ end
 T["the turn owner alone delegates complete approved reads with bounded intent"] = function()
   local parent, ask, writes, processes, prompt, _, _, id = bulk_fixture({})
   MiniTest.expect.equality(prompt.params._meta and prompt.params._meta[bulk_key], {
-    version = 2,
+    version = 3,
     turnId = id,
     paths = { "/project/source.rs" },
     directories = {},
@@ -613,6 +614,92 @@ T["the turn owner alone delegates complete approved reads with bounded intent"] 
   MiniTest.expect.equality(input.sources[1].path, "/project/source.rs")
   assert(not nvim.json.encode(input):find("private parent", 1, true))
   MiniTest.expect.equality(parent:inspect().turn_id, id)
+end
+
+T["only explicit whole-file analysis reaches line 2000"] = function()
+  local parent, ask, writes, processes = bulk_fixture({
+    input_bytes = 32768,
+    output = {
+      answer = "End",
+      references = { { source_id = "read", first_line = 2000, last_line = 2000 } },
+      missing_context = {},
+    },
+  })
+  local content = "HEAD\n" .. string.rep("row\n", 1998) .. "TAIL"
+  for _, flag in ipairs({ false, "true", 1 }) do
+    MiniTest.expect.equality(ask({ content = content, wholeFile = flag }).reason, "ineligible")
+  end
+  MiniTest.expect.equality(ask({ content = content, wholeFile = true }), {
+    answer = "End",
+    references = { { first = 2000, last = 2000 } },
+  })
+  MiniTest.expect.equality(#processes, 2)
+  local input = nvim.json.decode(writes[#writes - 1].params.prompt[1].text)
+  MiniTest.expect.equality(input.question, "What state?")
+  MiniTest.expect.equality(input.sources, {
+    {
+      path = "/project/source.rs",
+      id = "read",
+      first_line = 1,
+      lines = nvim.split(content, "\n", { plain = true }),
+      provenance = "sha256:" .. nvim.fn.sha256(content),
+    },
+  })
+  MiniTest.expect.equality(parent:inspect().reader_outcome.attempts, 1)
+end
+
+T["the 200-line boundary and failed job bypass respect read extent"] = function()
+  local _, ask, _, processes = bulk_fixture({ output = { answer = "unproven", references = {}, missing_context = {} } })
+  for _, count in ipairs({ 201, 200, 199 }) do
+    local content = string.rep("row\n", count - 1) .. "end"
+    MiniTest.expect.equality(ask({ content = content }).reason, count == 199 and "missing_evidence" or "ineligible")
+  end
+  local job = { content = string.rep("row\n", 198) .. "end", wholeFile = true }
+  MiniTest.expect.equality(ask(job).reason, "missing_evidence")
+  MiniTest.expect.equality(ask(job).reason, "already_failed")
+  MiniTest.expect.equality(#processes, 3)
+end
+
+T["complete snapshot must fit after encoding and before dispatch"] = function()
+  local _, ask, _, processes = bulk_fixture({})
+  local content = string.rep('"\n', 1100) .. "end"
+  MiniTest.expect.equality(ask({ content = content, wholeFile = true }).reason, "input_limit")
+  MiniTest.expect.equality(#processes, 1)
+end
+
+T["a wide line needs explicit whole-file intent even within the encoded budget"] = function()
+  local _, ask, writes = bulk_fixture({ input_bytes = 131072 })
+  local content = string.rep("x", 65537)
+  MiniTest.expect.equality(ask({ content = content }).reason, "ineligible")
+  assert(ask({ wholeFile = true, content = content }).answer)
+  MiniTest.expect.equality(nvim.json.decode(writes[#writes - 1].params.prompt[1].text).sources[1].lines, { content })
+end
+
+T["whole-file failures bind the full tail and respect the parent attempt limit"] = function()
+  local parent, ask, _, processes = bulk_fixture({
+    output = {
+      answer = "forged",
+      references = { { source_id = "read", first_line = 201, last_line = 202 } },
+      missing_context = {},
+    },
+  })
+  local job = { wholeFile = true, content = string.rep("row\n", 200) .. "old" }
+  MiniTest.expect.equality(ask(job).reason, "invalid_answer")
+  MiniTest.expect.equality(ask(job).reason, "already_failed")
+  job.content = string.rep("row\n", 200) .. "new"
+  MiniTest.expect.equality(ask(job).reason, "invalid_answer")
+  job.question = "Another?"
+  MiniTest.expect.equality(ask(job).reason, "request_limit")
+  MiniTest.expect.equality(#processes, 3)
+  MiniTest.expect.equality(parent:inspect().reader_outcome.attempts, 2)
+end
+
+T["a whole-file timeout cannot spend twice"] = function()
+  local _, ask, _, processes = bulk_fixture({ pending = true, timeout_ms = 500 })
+  local job = { wholeFile = true, content = string.rep("row\n", 199) .. "end" }
+  MiniTest.expect.equality(ask(job).reason, "deadline")
+  MiniTest.expect.equality(ask(job).reason, "already_failed")
+  MiniTest.expect.equality(#processes, 2)
 end
 
 T["the admitted directory rule checks every file and never shares excluded references"] = function()
@@ -821,7 +908,7 @@ T["a change during helper admission prevents disclosure under the previous main 
 end
 
 T["unapproved and unsupported readers cannot launch a worker"] = function()
-  for _, case in ipairs({ { unqualified = true }, { unsupported = true }, { version = 1 } }) do
+  for _, case in ipairs({ { unqualified = true }, { unsupported = true }, { version = 1 }, { version = 2 } }) do
     local _, ask, _, processes, prompt = bulk_fixture(case)
     if case.unsupported or case.version then
       MiniTest.expect.equality(prompt.params._meta, nil)
@@ -873,7 +960,7 @@ end
 
 T["overlapping reads and late replies cannot outlive the parent"] = function()
   local parent, ask, writes, processes, _, request = bulk_fixture({ pending = true, late = true })
-  request()
+  request({ wholeFile = true, content = string.rep("row\n", 200) .. "end" })
   wait_for(function()
     return #processes == 2 and writes[#writes].method == "session/prompt"
   end)
@@ -1081,6 +1168,7 @@ T["adapter snapshot rejection supersedes an answer without accepting arbitrary s
   MiniTest.expect.equality(seen, { "source_changed" })
   local outcome = parent:inspect().reader_outcome
   assert(outcome and outcome.status == "fallback" and outcome.reason == "source_changed")
+  MiniTest.expect.equality(ask().reason, "already_failed")
 end
 
 T["Reader off cancels a dispatched job and settles its bridge exactly once"] = function()

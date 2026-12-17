@@ -282,19 +282,21 @@ Workflow                                                   *louiselm-workflow*
   allowance semantics.
 
   Set agents.<name>.reader to allow a single qualified route for selected
-  local reads on the maintained v1 adapter. Omission disables the feature.
-  Enabling grants standing permission to send the real path, current contents
-  and main Agent's question (possibly private text) to the worker Provider
-  without another prompt. Each submission must explicitly match
-  reader.workload or select the single Skill named by reader.skill. If both
-  are supplied, both must match. Unmarked follow-ups stay direct. Exclude
-  instructions and required references. Toggle Reader in
-  |:LouiselmSessionOptions| independently of Auto or Pinned, or call
-  session:set_reader(enabled). While busy you can turn Reader off. This
-  cancels the job immediately and lets the active parent use the ordinary
-  permitted read. Cancellation cannot retract sent data or reverse charges.
-  Enabling applies to future eligible submissions. See
-  session:inspect().reader, the reader_changed event and
+  local reads on the maintained ACP v1 adapter with bulkRead/3. Omission
+  disables the feature. Enabling grants standing permission to send the real
+  path, current contents and main Agent's question (possibly private text) to
+  the worker Provider without another prompt. Each submission must explicitly
+  match reader.workload or select the single Skill named by reader.skill. If
+  both are supplied, both must match. Unmarked follow-ups stay direct. Exclude
+  instructions and required references. Only read_file with whole_file=true, a
+  question and no range may send a complete file beyond the ordinary window.
+  The encoded input must fit. Incomplete fallback returns at most 200 lines
+  and suggests targeted reads. Toggle Reader in |:LouiselmSessionOptions|
+  independently of Auto or Pinned, or call session:set_reader(enabled). While
+  busy you can turn Reader off. This cancels the job immediately and lets the
+  active parent use the ordinary permitted read. Cancellation cannot retract
+  sent data or reverse charges. Enabling applies to future eligible
+  submissions. See session:inspect().reader, the reader_changed event and
   docs/selected-content-reader.md.
 
   Session buffers always install these buffer-local Normal-mode motions,
@@ -779,9 +781,10 @@ agents.<name>.provider.prefixes
 ------------------------------------------------------------------------------
 agents.<name>.reader                      *louiselm-config-agents-name-reader*
     Type: table
-    Description: Standing permission for automatic selected reads on the
-    maintained v1 adapter. Independent of Auto. Requires an approved
-    comparison and eligible economics.
+    Description: Standing permission for selected reads on the maintained ACP
+    v1 adapter, including explicit whole-file analysis within the encoded
+    input cap. Independent of Auto. Requires an approved comparison and
+    eligible economics.
 
 ------------------------------------------------------------------------------
 agents.<name>.reader.candidate  *louiselm-config-agents-name-reader-candidate*
