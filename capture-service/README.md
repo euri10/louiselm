@@ -106,8 +106,9 @@ phone-control forget --device-id DEVICE_UUID
 
 Phone control also requires `LOUISELM_PHONE_CONTROL_ENABLED=true` and the
 receiver opt-in. Its routes and local sockets are absent when unset. Pairing a
-device only enables capture: on the computer, start enrollment for that paired
-device, compare the eight-digit code with the phone, inspect the submitted
+device lets it upload recordings and read the Attention inbox if enabled.
+For Session access, start enrollment on the computer for that paired device.
+Compare the eight-digit code with the phone, inspect the submitted
 public keys (`enrolled_key` for acting and `read_key` for unlocked-device
 reading), then approve both exact, distinct keys and the intended project roots,
 Agent names and permission groups. Old one-key grants no longer authorize
@@ -213,8 +214,11 @@ uses it after broker authorization and before attaching its first Session.
 Protected durable Run reads now expose bounded accounting and lifecycle for an
 owner-bound Run under current project and complete Agent scope, even without a
 live controller. Android can browse these Runs or open an exact Run Attention
-item to inspect its durable accounting and Park state. Controller status and
-linked Session navigation are not yet connected.
+item to inspect its durable accounting and Park state. With Read access,
+[Android](../android/README.md#runs-and-prepared-selections) can also check
+the live controller's status and open a linked Session for reading only.
+If the owner or Run revision changes, refresh the Run. If the controller
+is offline, the saved Run record remains available.
 `disable` revokes workspace access while retaining capture;
 `forget` revokes both. Re-enabling needs a new enrollment and approval. The
 Neovim controller must use the same capture state directory as the receiver
@@ -272,9 +276,11 @@ at a safe boundary as described in `docs/releases.md`. Rerun health after the
 manual update; health does not install or restart anything.
 
 Set `LOUISELM_RECEIVER_ENABLED=true` and `LOUISELM_PHONE_CONTROL_ENABLED=true`
-for the receiver. In the Neovim configuration shared by your editors, set
-`phone_control = { enabled = true }` and use the same capture state directory
-as the receiver. When you approve enrollment on the computer, include
+for the receiver. Use the same capture state directory in Neovim and the
+receiver. If you disabled the default attachment, remove
+`phone_control = { enabled = false }` from the editors you want to connect.
+Pair the phone, then [enroll it for phone control](../android/README.md#phone-control-workspace).
+When you approve enrollment on the computer, include
 `--group read --group operate_sessions` and the projects and Agents you want
 the phone to use.
 

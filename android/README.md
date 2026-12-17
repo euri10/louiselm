@@ -7,20 +7,35 @@ can happen later.
 
 ## Build
 
-Install Android SDK Platform 37.0, Build Tools 36.0.0, and Platform Tools. Gradle
-must be able to find that SDK through `ANDROID_HOME` or an ignored
+Use JDK 25 as in CI. Install Android SDK Platform 37.0, Build Tools 36.0.0
+and Platform Tools. Gradle finds the SDK through `ANDROID_HOME` or an ignored
 `local.properties` file in this directory:
 
 ```properties
 sdk.dir=/absolute/path/to/Android/Sdk
 ```
 
-Connect an Android 11 / API 30 or newer device, then run:
+From `android/` in a full checkout, run the tests and build without push
+notifications. You need no device or private Firebase files for this step.
 
 ```sh
-./gradlew test lint assembleDebug
-./gradlew installDebug
+./gradlew -PlouiselmFirebase=false test lint assembleDebug
 ```
+
+The APK is at `app/build/outputs/apk/debug/app-debug.apk`. To install it,
+connect an Android 11 (API 30) or newer device and keep the same flag.
+
+```sh
+./gradlew -PlouiselmFirebase=false installDebug
+```
+
+For push notifications, follow [Attention notifications](#attention-notifications)
+first. After you supply `app/src/debug/google-services.json`, omit the flag
+to build and install the debug app with Firebase enabled by default.
+
+You can record offline. Pair with a receiver to upload recordings and see
+the Attention inbox if enabled. Building, installing and pairing the app
+grant no Session access. For that, [enroll the phone](#phone-control-workspace).
 
 ### Side-by-side physical QA
 
@@ -31,7 +46,7 @@ Android Keystore identity. Debug and release package IDs remain unchanged.
 No second Android user or Google account is required.
 
 ```sh
-./gradlew test lint lintQa assembleDebug assembleQa
+./gradlew -PlouiselmFirebase=false test lint lintQa assembleDebug assembleQa
 # Verify this exact APK before installing; never substitute app-debug.apk.
 apkanalyzer manifest application-id app/build/outputs/apk/qa/app-qa.apk
 adb -s DEVICE_SERIAL install --user 0 app/build/outputs/apk/qa/app-qa.apk
@@ -57,7 +72,7 @@ for API 37 support; its SharedSecrets module export applies only to JVM tests.
 Run just that regression with:
 
 ```sh
-./gradlew :app:testDebugUnitTest --tests dev.louiselm.capture.MainActivityTest
+./gradlew -PlouiselmFirebase=false :app:testDebugUnitTest --tests dev.louiselm.capture.MainActivityTest
 ```
 
 Kotlin warnings and Android Lint warnings/errors fail the build. Narrow exceptions
@@ -140,17 +155,18 @@ and Agents, including after you restart Neovim.
 **Check approval** completes enrollment;
 capture pairing alone does not grant workspace access.
 
-With a two-key enrollment and the phone unlocked, **Phone control** opens
-read authority automatically, without a LouiseLM authentication prompt. The
-separate Android Keystore read key requires an unlocked device. It can read
+With **Read content** (`read`) approved, unlock the phone and open **Phone
+control**. You can read without another prompt. The separate Android
+Keystore read key only works while the phone is unlocked. It can read
 authorized Session content (including conversation, queue and action evidence),
 request voice transcriptions (including retry and cancel), and dismiss verified
 stopped-Session Attention items. It can never Send, answer, stop, change a
 queue or settings, create a Session, control a Run or apply a saved result.
 
-The first acting operation (Send, Answer, Stop, queue change, Session creation
-or a setting change) asks Android inline for a strong biometric or device
-credential. The Act period uses a temporary signing key; the phone reserves no
+To send a prompt, answer a request, stop a turn, change the queue or settings,
+or create a Session, also approve **Operate Sessions** (`operate_sessions`).
+The first action asks for a strong biometric or your device credential.
+This opens an Act period with a temporary signing key. The phone reserves no
 action identity until the proof succeeds. Cancelling, failing or timing out
 does not submit an action and keeps typed text. The status shows **Fingerprint
 needed to act** before the first action and the time left after authentication.
@@ -170,7 +186,10 @@ already admitted is not cancelled. A cut controller must be selected and
 reviewed again; it is never silently retargeted. **Refresh** reopens read
 authority without prompting. Disabling workspace access on the computer leaves
 capture pairing and recordings intact. Forgetting the phone also revokes pairing.
-To read a Session, enable `phone_control.enabled` in the owning Neovim.
+
+Neovim tries to attach to the local phone-control service by default.
+If you set `phone_control = { enabled = false }`, remove that setting in
+the Neovim instance that owns the Session.
 **Phone control** lists live Sessions in the approved project and
 Agent scope, even without Attention. The Session list appears first; **More tools**
 contains workspace tools such as Runs, drafts, and offline copies. **Refresh**
@@ -201,14 +220,23 @@ proven no-effect fence. Unavailable values remain
 unavailable, and Agent access mode does not override LouiseLM permission policy.
 **View last turn settings** shows the values retained when the most recent turn
 was dispatched, even if the current settings have since changed.
-Current structured questions and plan reviews awaiting a response appear
-above the conversation history, including offered options and available previews.
-For a complete current single-choice question in an ordinary Session, select one
-offered option and tap **Answer**. Read content permits viewing it; answering
-also requires Operate Sessions. The first valid phone or desktop response wins.
-Multiple-choice questions, incomplete questions and plan reviews remain read-only.
-Matching entry numbers identify questions in the history, where they remain after
-resolution; saved offline copies never claim that a request is still current.
+
+In an ordinary live Session, **Read content** shows pending requests above
+the conversation. To respond, you also need **Operate Sessions** and an Act
+period. For a complete, current request, review your response and tap **Answer**.
+
+- For a permission request, choose one of the offered options.
+- For a question set, choose one or more options as allowed for each question.
+  You can add notes.
+- For a plan, choose **Approve**, **Request changes** (with optional feedback)
+  or **Abandon**.
+
+The first valid response from the phone or desktop wins. Incomplete or
+shortened requests, history entries, offline copies and Sessions opened
+through a [Run](#runs-and-prepared-selections) are read-only.
+See the [Answer formats](../docs/phone-control-wire.md#signed-request-and-first-payload)
+for details.
+
 The phone retains the original Answer identity and checks it with fresh Read
 authority if the reply is interrupted. An unknown outcome is not resent; another
 attempt requires proof of no effect and a fence, followed by a fresh review.
@@ -586,7 +614,7 @@ Firebase Android client through `infra/firebase` and place its generated
 an actionable missing-configuration error if that file is absent. The private
 inbox and recording remain usable without push.
 
-For a config-free offline build, explicitly opt out with
+To build without Firebase configuration, opt out with
 `-PlouiselmFirebase=false`. CI uses this opt-out because Firebase configuration
 is private. For QA, supply
 `android_qa_sha1_fingerprint` in OpenTofu and use the separate sensitive

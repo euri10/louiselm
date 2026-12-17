@@ -39,8 +39,9 @@ For a first chat you need one installed and authenticated ACP Agent. Codex is
 the shortest documented path; install `codex-acp` using its
 [official instructions](https://github.com/agentclientprotocol/codex-acp#installation).
 
-Install `sqlite3` 3.38 or newer with JSON support on `PATH` (for example,
-`sudo apt install sqlite3` on Debian/Ubuntu). Every Session records private
+Install `sqlite3` 3.38 or newer with JSON support on `PATH`. The
+[onboarding guide](docs/onboarding.md) shows how to check both the version
+and JSON support. Every Session records private
 turn metadata before sending a prompt. Recording failures hold new prompts;
 active work can finish. See [durable turn recording](docs/turn-recording.md)
 for storage, recovery, and the asynchronous headless API contract.
@@ -87,11 +88,14 @@ It reads asynchronously and opens health; it does not authorize or start an Agen
 See [artifact preflight](https://github.com/euri10/louiselm/blob/main/skills-core/README.md#prospective-artifact-preflight)
 for the input contract, prior comparison and evidence limits.
 
-Optional integrations default to disabled. Run `:checkhealth louiselm` to discover
-the exact opt-ins for Attention, Beads, capture, workflow Runs, skill invocation
-and trusted skill management, plus their manual setup instructions. Availability
-never enables a feature. See `:help louiselm-optional-capabilities`; service-owned
-receiver, transcription and push choices are independent of editor settings.
+Attention, Beads, capture, workflow Runs, skill invocation and trusted skill
+management start disabled. See `:help louiselm-optional-capabilities` and
+`:checkhealth louiselm` for setup instructions.
+
+By default, Neovim tries to attach to the local phone-control service. Set
+`phone_control = { enabled = false }` in `setup` to skip this and the **Phone
+Send helper** check. The check only runs the helper's help command. A warning
+does not block local chat. A successful check grants no phone access.
 
 Every Agent must declare its access/quota `provider`, independently of the Model
 manufacturer: a Model reached through GitHub Copilot has Provider `GitHub Copilot`.
@@ -431,10 +435,14 @@ the advertised `accountLimits` v1 extension. Ordinary chat works with neither.
 
 ## Optional components
 
-- `capture-service/README.md`: local recording storage,
-  transcription state, Android pairing, Attention, and cold-Parked Run records.
-- `android/README.md`: an offline-first recorder and read-only
-  Attention inbox, not a mobile chat or workflow-control app.
+- The [capture service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#explicit-capability-selection)
+  stores recordings, transcription state, Attention and cold-Parked Run records.
+  You enable the receiver, phone control, transcription and push separately.
+- The [Android app](https://github.com/euri10/louiselm/blob/main/android/README.md#build)
+  records offline. Pair it to upload recordings and view the Attention inbox
+  when enabled. To read Sessions or send messages, also enable phone control
+  on the receiver and [enroll the phone](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace).
+  You choose which projects, Agents and actions to allow on the computer.
 - `skills-core/README.md`: experimental, source-built immutable skill packages,
   deterministic Inspection, reviewer Dossiers, and Skill Admission. Root-owned
   installation and protected trust have passed release acceptance in a disposable

@@ -18,11 +18,21 @@ it is intended for this alpha project's current onboarding flow.
 You need:
 
 - Neovim 0.12 or newer.
+- The `sqlite3` command, version 3.38 or newer with JSON support, on `PATH`.
+  LouiseLM [records each turn](turn-recording.md) before sending your prompt.
+  If it cannot save the record, it holds the prompt.
 - Git and network access for the first plugin download.
 - One installed and authenticated ACP Agent.
 
-The quickstart does not modify your normal Neovim configuration. It downloads
-one Lua file and starts Neovim with that file as its configuration.
+Run this in the terminal where you will start Neovim. Check that the first
+value is at least 3.38 and the second is `1`. The test uses an in-memory database.
+
+```sh
+sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
+```
+
+The quickstart uses a separate configuration file. It leaves your normal
+Neovim configuration unchanged.
 
 ## Quick start: Codex
 
@@ -39,10 +49,12 @@ curl -fL https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickst
   -o quickstart.lua
 ```
 
-Start the isolated onboarding Neovim:
+Start Neovim with a separate profile. This keeps the plugin and its lock
+file out of your normal profile. LouiseLM still uses the same
+[turn records](turn-recording.md) across profiles.
 
 ```sh
-nvim --clean -u quickstart.lua
+NVIM_APPNAME=louiselm-quickstart nvim -u quickstart.lua
 ```
 
 Then run:
@@ -57,6 +69,13 @@ Then run:
 permissions, context, cancellation, and Sessions without requiring an Agent
 to be configured. `:LouiselmChat` opens the actual chat after the health check
 shows that `codex-acp` is available.
+
+You can start a local chat even if health warns about the **Phone Send helper**.
+By default, Neovim tries to connect to the local phone-control service. This
+grants no phone access. To skip the connection and the helper check, add
+`phone_control = { enabled = false },` next to `agents` in `setup`.
+See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop)
+if you want to use a phone.
 
 If downloading a file is inconvenient, create `quickstart.lua` and paste this
 minimal version into it:
