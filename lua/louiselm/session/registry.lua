@@ -388,6 +388,19 @@ function M.exit_verdict()
   return verdict
 end
 
+---@param field "acp_session_id"|"identity_handle"
+---@param value string
+---@return louiselm.session.Session[]
+local function identity_matches(field, value)
+  local matches = {}
+  each_live_session(function(session)
+    if session.state.status ~= "disposing" and session[field] == value then
+      matches[#matches + 1] = session
+    end
+  end)
+  return matches
+end
+
 ---Resolve the durable identity of the live Session a caller is running inside.
 ---
 ---The caller supplies the ACP session id its own interaction already exposes;
@@ -404,12 +417,7 @@ function M.identity(acp_session_id)
   if type(acp_session_id) ~= "string" or acp_session_id == "" then
     return nil, "acp_session_id must be a non-empty string"
   end
-  local matches = {}
-  each_live_session(function(session)
-    if session.state.status ~= "disposing" and session.acp_session_id == acp_session_id then
-      matches[#matches + 1] = session
-    end
-  end)
+  local matches = identity_matches("acp_session_id", acp_session_id)
   if #matches == 0 then
     return nil, "no live Session has ACP session id " .. acp_session_id
   end
@@ -418,6 +426,30 @@ function M.identity(acp_session_id)
       string.format("%d live Sessions have ACP session id %s; ask which one is calling", #matches, acp_session_id)
   end
   return matches[1].state.agent .. "/" .. acp_session_id, nil, matches[1]
+end
+
+---Resolve a dedicated Agent process's launch handle against live Sessions.
+---The handle identifies a launch. The resulting ACP id must still be unique.
+---@param handle string LOUISELM_SESSION_HANDLE from the calling tool shell.
+---@return string? session_id Agent-scoped identity, `<agent>/<acp session id>`.
+---@return string? error_message Why no single initialized Session answered.
+---@return louiselm.session.Session? session Exact live instance.
+function M.identity_from_handle(handle)
+  if type(handle) ~= "string" or #handle ~= 32 or not handle:match("^[0-9a-f]+$") then
+    return nil, "invalid Session handle"
+  end
+  local matches = identity_matches("identity_handle", handle)
+  if #matches == 0 then
+    return nil, "no live Session has this handle"
+  end
+  if #matches > 1 then
+    return nil, "multiple live Sessions have this handle"
+  end
+  local session = matches[1]
+  if session.state.status == "starting" or session.acp_session_id == nil then
+    return nil, "Session is still starting"
+  end
+  return M.identity(session.acp_session_id)
 end
 
 ---Collect Forensics for a subject Session owned by any headless API in this process.

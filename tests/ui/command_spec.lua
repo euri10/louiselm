@@ -1350,7 +1350,9 @@ T["command"]["launches a configured named agent"] = function()
   Command.configure(nil)
 
   MiniTest.expect.equality(process.command, { "claude-agent-acp", "--test" })
-  MiniTest.expect.equality(process.options.env, { TOKEN = "secret" })
+  local handle = process.options.env.LOUISELM_SESSION_HANDLE
+  assert(handle:match("^[0-9a-f]+$") and #handle == 32)
+  MiniTest.expect.equality(process.options.env, { TOKEN = "secret", LOUISELM_SESSION_HANDLE = handle })
   delete_chat_buffers()
 end
 

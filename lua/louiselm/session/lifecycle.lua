@@ -128,6 +128,7 @@ local nvim = vim
 ---@field prompt_callback? fun(result: unknown, error?: string) Current prompt completion callback.
 ---@field admission? louiselm.session.Admission Admission ownership until a terminal settlement.
 ---@field recording_turn? { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response?: boolean } Active recording identity.
+---@field identity_handle? string Random handle for the dedicated Agent process, valid only during this Session.
 ---@field option_observer_id string Random identity of this live observation stream.
 ---@field option_sequence integer Number of confirmed value transitions observed outside replay.
 ---@field transcript_turn integer Observed replay turns plus locally dispatched prompts, excluding unsent attempts.
@@ -250,7 +251,7 @@ end
 local function random_id()
   local bytes, err = nvim.uv.random(16)
   if bytes == nil then
-    return nil, "could not allocate recording identity: " .. tostring(err)
+    return nil, "could not allocate random identity: " .. tostring(err)
   end
   return (bytes:gsub(".", function(byte)
     return string.format("%02x", byte:byte())
@@ -1841,6 +1842,17 @@ function Session:start()
       return false, err
     end
   else
+    -- The Agent process starts before session/new assigns an ACP id.
+    -- Only a dedicated, unmanaged process can carry a per-Session handle.
+    if self.options.launch_request == nil then
+      local handle, handle_error = random_id()
+      if handle == nil then
+        fail(self, handle_error or "could not allocate Session handle")
+        return false, handle_error
+      end
+      self.identity_handle = handle
+      options.identity_handle = handle
+    end
     local client, connect_error = Acp.connect(self.definition, options)
     if client == nil then
       fail(self, connect_error or "could not connect to ACP agent")

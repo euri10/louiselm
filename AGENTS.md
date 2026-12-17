@@ -53,9 +53,9 @@ or in a required reference, never private agent memory.
 - Finish your own claimed work first; another Agent's live claim is protected.
   Claim with `br update <id> --claim --actor "<current session id>"`, never a
   bare status change. Every mutating `br` command requires that attributable
-  actor; resolve your own exposed ACP ID with `session.identity()`. Focused
-  chat identity, process IDs, historical records and fallback actors are invalid.
-  See the workflow reference before mutation; if attribution fails, ask.
+  actor. Follow the workflow reference to resolve your ACP ID with
+  `session.identity()` or, if absent, your `LOUISELM_SESSION_HANDLE`.
+  Never use focus, PIDs, old records or fallback actors. Ask if unresolved.
 - File defects before fixing them, preserving failing evidence. Record unfinished
   or deferred work as issues before handoff. Use dependencies for actual blockers
   and `needs-capability:*` labels for standing capability requirements.

@@ -8,6 +8,7 @@ local nvim = vim
 ---@class louiselm.acp.ClientOptions
 ---@field cwd? string Working directory for the agent process.
 ---@field env? table<string, string> Per-Session process environment overrides.
+---@field identity_handle? string Dedicated Session launch handle. Omit for shared processes and discovery.
 ---@field launch_request? louiselm.acp.LaunchRequest Exact authorized installed-launcher request.
 ---@field on_notification? fun(message: louiselm.acp.JsonRpcNotification) Called for agent notifications.
 ---@field on_request? fun(message: louiselm.acp.JsonRpcRequest, respond: fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?) Owns agent responses when set; otherwise requests receive -32601 and send failures reach on_error.
@@ -109,7 +110,8 @@ end
 local function transport_options(options)
   return {
     cwd = options.cwd,
-    env = options.env,
+    -- Mask inherited and configured handles even for discovery and shared processes.
+    env = nvim.tbl_extend("force", options.env or {}, { LOUISELM_SESSION_HANDLE = options.identity_handle or "" }),
     launch_request = options.launch_request,
     on_message = function(message)
       -- Assigned by connect before a process can answer a request.

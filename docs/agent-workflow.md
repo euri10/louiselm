@@ -21,10 +21,10 @@ Do not claim, implement, or commit work unless asked to proceed.
   claims. The actor is your adapter's session identifier (Claude Code exports
   `CLAUDE_CODE_SESSION_ID`; other adapters may name their session, e.g.
   `deepseek/session-<uuid>`). It must point at a transcript someone can actually
-  open. If your adapter exposes no session id, ask the user before mutating. Do
-  not use the OS username, `br config`'s `_computed.actor`, the br skill's
-  `BR_ACTOR:-assistant` fallback, or `robot-docs`' `$AGENT_NAME` — none of
-  those identify your session.
+  open. If the adapter exposes no id, use the LouiseLM handle recipe below
+  when available. Do not use the OS username, `br config`'s `_computed.actor`,
+  the br skill's `BR_ACTOR:-assistant` fallback, or `robot-docs`' `$AGENT_NAME`.
+  None identifies your Session.
 
 Adapter lookup recipes:
 
@@ -33,15 +33,16 @@ Adapter lookup recipes:
   sessions, but do not replace the current session ID with one copied from a
   session picker.
 - LouiseLM ACP sessions (including OpenCode, Codex, DeepSeek, and Copilot):
-  take the ACP session id your own interaction exposes and resolve it with
-  `session.identity()`, as described in Live-instance introspection below. Never ask
+  resolve your own ACP session id with `session.identity()`. If the adapter
+  exposes no id, use your tool shell's `LOUISELM_SESSION_HANDLE` with
+  `session.identity_from_handle()`. Both recipes are in
+  [Live-instance introspection](#live-instance-introspection). Never ask
   which chat is focused: focus follows the maintainer's window, not the Agent
   that is calling, so a focused-chat lookup names an arbitrary Session whenever
   more than one is live (louiselm-hmmc). Codex exposes its id as
   `CODEX_SESSION_ID` in the shell it spawns for a tool call, not in its own
   process environment, and that value equals the ACP session id (verified
-  2026-09-07). An adapter that exposes no id of its own has nothing to resolve;
-  ask the maintainer.
+  2026-09-07).
 - OpenCode outside LouiseLM: `OPENCODE=1`, `OPENCODE_PID`, and
   `OPENCODE_CLIENT=acp` identify the process, not the current session.
   `opencode session list --format json` is an inventory, not proof of which
@@ -51,8 +52,8 @@ Adapter lookup recipes:
   interaction's `codex/<id>` or ask when it is not exposed.
 - DeepSeek, Copilot, and any other adapter: a historical `deepseek/<id>` or
   `copilot/<id>` actor proves only the stored shape. Use the exact ID exposed
-  by the current interaction or live ACP Chat; never synthesize one from a
-  process name, PID, or old Beads record.
+  by the current interaction or resolved through its LouiseLM handle. Never
+  synthesize one from a process name, PID, or old Beads record.
 
 Bare UUIDs and `assistant` actors are legacy records, not valid sources for a
 new mutation. If no recipe yields an attributable current ID, stop and ask the
@@ -295,8 +296,8 @@ the Agent, match its structure (`'"thinking":{'`) rather than a word from it:
 bare terms like `summarized` also appear in ordinary session prose and read as
 false confirmation.
 
-To learn your own Session identity, resolve the ACP session id your interaction
-already exposes against the live Sessions:
+**When your adapter exposes an ACP session id**, resolve that exact id against
+the live Sessions. A failed lookup must not trigger a different recipe.
 
 ```bash
 timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr \
@@ -317,19 +318,43 @@ holding that id. Use it verbatim as the Beads actor. It reads only the id you
 pass, so it stays correct while several Sessions run and while the maintainer
 switches windows.
 
-Anything else it returns is a question for the maintainer, never a reason to
-name another Session. `no live Session has ACP session id <id>` means what you
-passed is not the Session you are running in. The ambiguous message means two
-live Sessions share that id and only the maintainer can say which one is
-calling. Do not substitute an ID copied from an old Beads record, a different
-Session, or a child-agent task.
+**When your adapter exposes no id**, run this Bash snippet in your own
+LouiseLM-launched Agent's tool shell. For example, OpenCode process markers
+alone provide no ACP id. Check the handle before inserting it into the RPC
+expression. Only a successful lookup sets `actor`.
+
+```bash
+handle=${LOUISELM_SESSION_HANDLE-}
+[[ $handle =~ ^[0-9a-f]{32}$ ]] || { echo 'Missing or invalid Session handle' >&2; exit 1; }
+reply=$(timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr \
+  'luaeval("(function() local id, err = require(\"louiselm.session\").identity_from_handle(_A) return vim.json.encode({actor=id, error=err}) end)()", "'"$handle"'")') || exit "$?"
+actor=$(jq -er '.actor // error(.error)' <<<"$reply") || exit "$?"
+printf '%s\n' "$actor"
+```
+
+LouiseLM reserves `LOUISELM_SESSION_HANDLE` and sets a fresh random value at
+each dedicated Agent launch, including a reload. The ACP id may only arrive
+later. After startup, `identity_from_handle()` matches the unique live launch
+and calls `identity()` on its ACP id. Use only the returned `<agent>/<ACP-session-id>`
+as the Beads actor. The handle expires on failure or Disposal. It grants no
+authority and cannot distinguish an adapter's child tasks from their parent.
+Never use a parent's inherited handle for a child task, or copy a handle from
+another Session. Shared delegated processes, discovery and Contained Sessions
+receive no usable handle. An adapter may also strip it from tool environments.
+
+For either recipe, exit 124 or 137 means the editor is busy. Retry the same
+read after recovery. If the Session is still starting, wait for startup and
+retry. Stop on a missing, invalid, stale or ambiguous identity and ask the
+maintainer before mutating. Even a unique launch handle cannot disambiguate
+an ACP id held by multiple live Sessions. Never substitute a focused Session,
+a historical actor or a child-agent id.
 
 A sandboxed Agent may not reach the socket at all — connecting to `$NVIM` needs
 write access to a path outside the workspace, and Codex's Linux sandbox refuses
-it (louiselm-lkoc). Unreachable does not license a guess. If you also have no id
-of your own, you have nothing to resolve and nothing to fall back on: ask the
-maintainer. Only if you do know your own id may you use `<agent>/<your id>`, and
-you must say it is unverified. Never guess the Agent name: it is a LouiseLM
+it (louiselm-lkoc). A handle alone cannot resolve an actor offline.
+Ask the maintainer if you lack your own ACP id or configured
+Agent name. Only if you independently know both may you use `<agent>/<your id>`
+and you must say it is unverified. Never guess the Agent name: it is a LouiseLM
 config key, not your adapter's name, and the two only happen to match today.
 
 `:LouiselmSessionId` and `Chat:session_id()` answer for the **focused** chat.

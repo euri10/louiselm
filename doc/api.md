@@ -200,6 +200,7 @@ fun(path?: string, error_message?: string)
 - `dispose_all: fun(callback?: fun(disposed: boolean, error_message?: string)):boolean, string?` -- Dispose every live Session in this Neovim process.
 - `exit_verdict: fun():louiselm.session.ExitVerdict[]` -- Inspect live Sessions across every headless API.
 - `identity: fun(acp_session_id: string):string?, string?, (louiselm.session.Session)?` -- Resolve the calling Session's `<agent>/<acp session id>` identity.
+- `identity_from_handle: fun(handle: string):string?, string?, (louiselm.session.Session)?` -- Resolve LOUISELM_SESSION_HANDLE when the caller exposes no ACP id.
 - `new: fun(definitions: unknown, default_skills_policy?: unknown, options?: louiselm.session.ApiOptions):(louiselm.session.Api)?, louiselm.agent.ConfigError[]` -- Create a headless session API.
 
 ### louiselm.session.ResumePermissionMode
@@ -342,6 +343,7 @@ string|table
 - `emitter: louiselm.session.EventEmitter` -- Event subscribers.
 - `enqueue: fun(self: louiselm.session.Session, prompt: string|table, callback: fun(id?: string, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?`
 - `history: louiselm.session.History` -- Bounded projection of this Session's owned conversation.
+- `identity_handle: string?` -- Random handle for the dedicated Agent process, valid only during this Session.
 - `inspect: fun(self: louiselm.session.Session):louiselm.session.State`
 - `interactions: louiselm.session.InteractionEntry[]` -- Pending vendor interactions, in arrival order.
 - `load_session_id: string?` -- Agent-side session identifier to load.

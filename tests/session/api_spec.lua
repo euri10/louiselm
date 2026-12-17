@@ -1694,6 +1694,57 @@ end
 
 T["identity"] = MiniTest.new_set()
 
+T["identity"]["resolves dedicated new and loaded Sessions by their own launch handles"] = function()
+  local processes = fake_processes()
+  local definition = { provider = "test", command = "agent", env = { LOUISELM_SESSION_HANDLE = "configured", A = "1" } }
+  local first_api = assert(new_api({ work = definition }))
+  local second_api = assert(new_api({ work = definition }))
+  local env = { LOUISELM_SESSION_HANDLE = "override", B = "2" }
+  local first = assert(first_api:create_session("work", { env = env }))
+  local second = assert(second_api:load_session("work", "saved"))
+  local launched = processes[1].options.env
+  local a, b = launched.LOUISELM_SESSION_HANDLE, processes[2].options.env.LOUISELM_SESSION_HANDLE
+  assert(a:match("^%x+$") and #a == 32 and b:match("^%x+$") and #b == 32 and a ~= b)
+  MiniTest.expect.equality({ launched.A, launched.B }, { "1", "2" })
+  MiniTest.expect.equality(env.LOUISELM_SESSION_HANDLE, "override")
+  MiniTest.expect.equality(definition.env.LOUISELM_SESSION_HANDLE, "configured")
+  for _, process in ipairs(processes) do
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  end
+  -- A load knows its requested id before the peer accepts it.
+  for _, handle in ipairs({ a, b }) do
+    MiniTest.expect.equality({ Session.identity_from_handle(handle) }, { nil, "Session is still starting" })
+  end
+  respond(processes[2], 2, {})
+  respond(processes[1], 2, { sessionId = "fresh" })
+  wait_ready(second)
+  MiniTest.expect.equality({ Session.identity_from_handle(b) }, { "work/saved", nil, second })
+  MiniTest.expect.equality({ Session.identity_from_handle(a) }, { "work/fresh", nil, first })
+  MiniTest.expect.equality({ Session.identity_from_handle("") }, { nil, "invalid Session handle" })
+  MiniTest.expect.equality({ Session.identity_from_handle("saved") }, { nil, "invalid Session handle" })
+  assert(first:dispose())
+  MiniTest.expect.equality({ Session.identity_from_handle(a) }, { nil, "no live Session has this handle" })
+  MiniTest.expect.equality({ Session.identity_from_handle(b) }, { "work/saved", nil, second })
+  processes[2].on_exit({ code = 1 })
+  MiniTest.expect.equality({ Session.identity_from_handle(b) }, { nil, "no live Session has this handle" })
+end
+
+T["identity"]["never gives a shared process an individual Session handle"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({
+    agent = {
+      provider = "test",
+      command = "agent",
+      share_delegated_process = true,
+      env = { LOUISELM_SESSION_HANDLE = "configured" },
+    },
+  }))
+  assert(api:create_session("agent", { delegated = true }))
+  assert(api:create_session("agent", { delegated = true }))
+  MiniTest.expect.equality(#processes, 1)
+  MiniTest.expect.equality(processes[1].options.env.LOUISELM_SESSION_HANDLE, "")
+end
+
 T["identity"]["answers each caller separately instead of naming one current Session"] = function()
   local processes, original_system = fake_processes()
   local first_api = assert(new_api({ claude = { provider = "test-service", command = "claude", args = {} } }))
@@ -1745,6 +1796,11 @@ T["identity"]["refuses an ambiguous match instead of picking one Session"] = fun
 
   MiniTest.expect.equality(
     { Session.identity("shared-acp") },
+    { nil, "2 live Sessions have ACP session id shared-acp; ask which one is calling" }
+  )
+
+  MiniTest.expect.equality(
+    { Session.identity_from_handle(processes[1].options.env.LOUISELM_SESSION_HANDLE) },
     { nil, "2 live Sessions have ACP session id shared-acp; ask which one is calling" }
   )
 
@@ -2972,6 +3028,7 @@ T["new"]["discovers paginated sessions with adapter-scoped identities"] = functi
   end
   local claude = by_command["claude-agent"]
   local codex = by_command["codex-agent"]
+  MiniTest.expect.equality(claude.options.env.LOUISELM_SESSION_HANDLE, "")
   respond(claude, 1, {
     protocolVersion = 1,
     agentCapabilities = { sessionCapabilities = { list = {} } },

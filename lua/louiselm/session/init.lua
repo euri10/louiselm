@@ -41,6 +41,7 @@
 ---@field new fun(definitions: unknown, default_skills_policy?: unknown, options?: louiselm.session.ApiOptions): louiselm.session.Api?, louiselm.agent.ConfigError[] Create a headless session API.
 ---@field exit_verdict fun(): louiselm.session.ExitVerdict[] Inspect live Sessions across every headless API.
 ---@field identity fun(acp_session_id: string): string?, string?, louiselm.session.Session? Resolve the calling Session's `<agent>/<acp session id>` identity.
+---@field identity_from_handle fun(handle: string): string?, string?, louiselm.session.Session? Resolve LOUISELM_SESSION_HANDLE when the caller exposes no ACP id.
 ---@field collect_forensics fun(agent_name: string, acp_session_id: string, options?: louiselm.session.ForensicsOptions, callback?: louiselm.session.ForensicsCallback): boolean, string? Collect Forensics for any live Session in this process.
 ---@field dispose_all fun(callback?: fun(disposed: boolean, error_message?: string)): boolean, string? Dispose every live Session in this Neovim process.
 ---@field abandon_all fun(): boolean, string? Stop this editor's Sessions and retain saved queues.
@@ -77,6 +78,16 @@ end
 ---@return louiselm.session.Session? session Exact live instance for owner membership checks.
 function M.identity(acp_session_id)
   return Registry.identity(acp_session_id)
+end
+
+---Resolve a dedicated Agent's own launch handle when its adapter exposes no ACP id.
+---Requires a unique live handle and a unique ACP id after startup. Focus is irrelevant.
+---@param handle string LOUISELM_SESSION_HANDLE from the calling tool shell.
+---@return string? session_id Agent-scoped identity, `<agent>/<acp session id>`.
+---@return string? error_message Why no single initialized Session answered.
+---@return louiselm.session.Session? session Exact live instance for owner membership checks.
+function M.identity_from_handle(handle)
+  return Registry.identity_from_handle(handle)
 end
 
 ---Collect Forensics for any live Session in this Neovim process.
