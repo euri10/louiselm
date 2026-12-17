@@ -221,6 +221,7 @@ Session.__index = Session
 ---@field settled boolean
 ---@field guard? { definition: louiselm.agent.Definition, revision?: integer, expected_options?: table<string, string|boolean> } Owned Auto selection snapshot; never persisted.
 ---@field decision louiselm.session.AdmissionDecisionData Owned pending or final decision.
+---@field reader_disabled? boolean Reader was switched off before dispatch.
 ---@field reader_workload? string Submission match frozen before asynchronous routing. Never persisted.
 ---@field decision_recorded boolean Whether its immutable decision has been published.
 ---@field display_text? string Caller-owned visible prompt, distinct from attached context.
@@ -3380,8 +3381,9 @@ function Session:set_config_option_phone(id, value, gate, callback)
   return set_config_option(self, id, value, callback, gate)
 end
 
----Toggle automatic reading for this Session. Disable blocks new jobs immediately.
----An existing job retains its original limits. Enable takes effect on the next prompt.
+---Disable cancels automatic reading immediately. An active parent continues with
+---a permitted direct read. Sent data and charges cannot be recalled.
+---Enable applies to future eligible submissions only.
 ---@param self louiselm.session.Session
 ---@param enabled boolean
 ---@return boolean accepted

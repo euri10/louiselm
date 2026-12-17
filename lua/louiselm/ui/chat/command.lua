@@ -1256,7 +1256,7 @@ function M.register()
   nvim.api.nvim_create_user_command(
     "LouiselmSessionOptions",
     chat_command("session_options"),
-    { desc = "Inspect session options; configure while idle", force = true }
+    { desc = "Inspect Session options or turn Reader off while busy", force = true }
   )
 
   nvim.api.nvim_create_user_command("LouiselmLimits", function(arguments)

@@ -327,6 +327,9 @@ local function reader_summary(reader)
     summary = summary .. " unsupported"
   end
   local outcome = reader.outcome
+  if outcome and outcome.status == "fallback" and outcome.reason == "disabled" then
+    return summary .. " · cancelled · direct read"
+  end
   if outcome then
     summary = summary .. " " .. outcome.status .. (outcome.reason and " " .. outcome.reason or "")
   end

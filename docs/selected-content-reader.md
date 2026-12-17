@@ -196,13 +196,21 @@ The output token cap is 1–8192. Each job gets one attempt and defaults to
 30 seconds. Set `limits.timeout_ms` from 1 to 30000 to shorten that deadline.
 The only supported `limits.version` is 1.
 
-Use **Reader** in `:LouiselmSessionOptions` on an idle Session, or call
-`session:set_reader(true)` or `session:set_reader(false)` and check the returned
-boolean and optional error. The toggle is Session-local. Disabling immediately
-prevents new jobs. A running job can finish with its original limits, and
-parent cancellation or disposal still cancels it. Re-enabling takes effect
-on the next prompt. Pinning the main Model and effort or returning to Auto
-leaves this choice intact. A different main pair needs its own matching approval.
+Use **Reader** in `:LouiselmSessionOptions`, or call `session:set_reader(true)`
+or `session:set_reader(false)` and check the returned boolean and optional
+error. The choice belongs to the Session. In Chat you can turn Reader off
+during a turn. Enabling it and changing other options require an idle Chat.
+The main Model, effort, Auto or pinned selection and permission mode stay
+unchanged. A different main pair needs its own matching approval.
+
+**Reader off cancels the active job immediately**, including during startup.
+It cannot retract data already sent or reverse Provider charges. The attempt
+still counts. An active parent receives one ordinary direct-read fallback
+with the usual permission, source and output checks. Look for `fallback`
+with reason `disabled` in `session:inspect().reader_outcome`. Cancelling or
+disposing the parent stops the pending read without a fallback. Late worker
+replies cannot change the result. Re-enabling applies only to a later
+submission that independently qualifies.
 
 The Chat header and `session:inspect().reader` show the configured route,
 caps and status. “v1 verified” confirms the main adapter handshake only.

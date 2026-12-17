@@ -53,7 +53,7 @@
 
 ---@class louiselm.ConfigAgentsValueReader
 ---@field candidate louiselm.ConfigAgentsValueReaderCandidate The single allowed worker route.
----@field enabled? boolean Enable for new Sessions. The Session toggle affects only new jobs.
+---@field enabled? boolean Enable for new Sessions. Switching Reader off cancels the active job immediately.
 ---@field limits louiselm.ConfigAgentsValueReaderLimits One attempt per read. Cancellation can still incur charges.
 ---@field min_bytes number Minimum complete read size in bytes.
 ---@field paths string[] 1 to 64 exact absolute source files. Exclude all instructions and their required references.

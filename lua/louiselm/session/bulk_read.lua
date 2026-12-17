@@ -56,6 +56,13 @@ local function publish(session)
   end
 end
 
+local function dispose_worker(session, worker)
+  local ok, err = worker:dispose()
+  if not ok then
+    session.disposal_local_failure = err or "reader disposal failed"
+  end
+end
+
 ---Change Session-local authority. Reject invalid or unsupported enablement.
 ---@param session louiselm.session.Session
 ---@param enabled boolean
@@ -75,13 +82,25 @@ function M.set(session, enabled)
   if enabled and not M.supported(session) then
     return false, "reader unsupported by this Session"
   end
-  if policy.enabled ~= enabled then
-    policy.enabled = enabled
-    if not enabled and session.read_turn then
-      session.read_turn.disabled = true
-    end
-    publish(session)
+  if policy.enabled == enabled then
+    return true
   end
+  policy.enabled = enabled
+  if not enabled then
+    local turn = session.read_turn
+    if turn then
+      turn.disabled = true
+      if turn.worker then
+        -- Disposal settles the pending read and publishes the change once.
+        dispose_worker(session, turn.worker)
+        return true
+      end
+    elseif session.admission and not session.admission.settled then
+      -- Off then on during admission must not revive this submission.
+      session.admission.reader_disabled = true
+    end
+  end
+  publish(session)
   return true
 end
 
@@ -112,6 +131,7 @@ function M.begin(session)
     or not policy.enabled
     or not M.supported(session)
     or not admission
+    or admission.reader_disabled
     or admission.id ~= session.state.turn_id
     or admission.decision.parent_turn_id
   then
@@ -143,13 +163,6 @@ local function outcome(session, turn, status, reason, result)
     usage = result and result.usage or (helper and helper.usage),
     duration_ms = worker and math.floor((nvim.uv.hrtime() - worker.started_ns) / 1000000) or nil,
   }
-end
-
-local function dispose_worker(session, worker)
-  local ok, err = worker:dispose()
-  if not ok then
-    session.disposal_local_failure = err or "reader disposal failed"
-  end
 end
 
 ---Invalidate the comparison even during helper startup. Keep the parent
@@ -281,8 +294,11 @@ function M.request(session, p, reply)
     parent_allowance_ms = policy.limits.timeout_ms,
   }
   local worker, err = require("louiselm.routing.reader").start(session.owner, job, function(result, failure)
-    if session.read_turn ~= turn then
+    if session.read_turn ~= turn or session.owner.disposed then
       return
+    end
+    if turn.disabled then
+      return fallback("disabled")
     end
     if session.state.turn_options_changed and failure and failure.code == "cancelled" then
       return fallback("options_changed")

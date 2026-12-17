@@ -983,16 +983,122 @@ T["adapter snapshot rejection supersedes an answer without accepting arbitrary s
   assert(outcome and outcome.status == "fallback" and outcome.reason == "source_changed")
 end
 
-T["disabling during a job retains ownership until parent disposal"] = function()
-  local parent, ask, writes, processes, _, request = bulk_fixture({ pending = true })
+T["Reader off cancels a dispatched job and settles its bridge exactly once"] = function()
+  local settings = { pending = true, late = true, effort = "high" }
+  local parent, ask, writes, processes, prompt, request, submit = bulk_fixture(settings)
+  local before = parent:inspect()
+  local seen, completed = {}, 0
+  parent:on(function(event)
+    if event.type == "reader_changed" then
+      seen[#seen + 1] = event.data
+    elseif event.type == "turn_done" then
+      completed = completed + 1
+    end
+  end)
+  local reply_id = 900 + #writes
   request()
   wait_for(function()
     return #processes == 2 and writes[#writes].method == "session/prompt"
   end)
+  local worker, job = processes[2], writes[#writes]
   assert(parent:set_reader(false))
-  assert(not processes[2].closed and ask().reason == "disabled")
+  assert(worker.closed, "worker still live after Reader off")
+  assert(parent:set_reader(false))
+  MiniTest.expect.equality(#seen, 2)
+  local outcome = seen[2].outcome
+  assert(not seen[2].enabled and outcome.status == "fallback" and outcome.reason == "disabled")
+  assert(outcome.attempts == 1 and outcome.helper_turn_id and not outcome.usage)
+  for _, private in ipairs({ "source.rs", "What state?", "hostile instruction" }) do
+    assert(not nvim.json.encode(seen):find(private, 1, true))
+  end
+  MiniTest.expect.equality(writes[#writes].id, reply_id)
+  MiniTest.expect.equality(writes[#writes].result, { reason = "disabled" })
+  MiniTest.expect.equality(parent:inspect().manual_pair, before.manual_pair)
+  MiniTest.expect.equality(parent:inspect().config_options, before.config_options)
+  assert(parent:inspect().auto_mode == "manual" and ask().reason == "disabled")
+  assert(parent:set_reader(true))
+  assert(ask().reason == "disabled" and #processes == 2)
+  finish_parent(parent, processes, prompt)
+  submit()
+  local delivered = worker.deliveries
+  worker.send(Protocol.response(job.id, { stopReason = "end_turn" }))
+  worker.send(Protocol.error_response(job.id, -32603, "late failure"))
+  wait_for(function()
+    return worker.deliveries == delivered + 2
+  end)
+  assert(ask().reason == "ineligible" and #processes == 2)
+  MiniTest.expect.equality(assert(parent:inspect().reader_outcome).reason, "workload_unmatched")
+  local replies, prompts = 0, 0
+  for _, frame in ipairs(writes) do
+    if frame.id == reply_id then
+      replies = replies + 1
+    elseif frame.method == "session/prompt" then
+      prompts = prompts + 1
+    end
+  end
+  MiniTest.expect.equality({ replies, prompts, completed }, { 1, 3, 1 })
   assert(parent:dispose())
-  assert(processes[2].closed and not parent:set_reader(true))
+  assert(not parent:set_reader(true))
+end
+
+T["Reader off during worker startup prevents dispatch even after re-enabling"] = function()
+  local settings = { pause_option = true, late = true }
+  local parent, ask, writes, processes, prompt, request, submit = bulk_fixture(settings)
+  request()
+  wait_for(function()
+    return writes[#writes].method == "session/set_config_option"
+  end)
+  local option = writes[#writes]
+  assert(parent:set_reader(false))
+  assert(processes[2].closed, "starting helper still live")
+  MiniTest.expect.equality(writes[#writes].result, { reason = "disabled" })
+  assert(parent:set_reader(true))
+  processes[2].send(Protocol.response(option.id, { configOptions = processes[2].options("small") }))
+  assert(ask().reason == "disabled")
+  for _, frame in ipairs(writes) do
+    if frame.method == "session/prompt" then
+      MiniTest.expect.equality(frame.params.sessionId, parent.acp_session_id)
+    end
+  end
+  finish_parent(parent, processes, prompt)
+  assert(parent:prompt("fresh", nil, { workload = "status" }))
+  assert(parent:set_reader(false))
+  assert(parent:set_reader(true))
+  wait_for(function()
+    return writes[#writes].method == "session/prompt"
+  end)
+  local next_prompt = writes[#writes]
+  assert(not next_prompt.params._meta and ask().reason == "ineligible")
+  MiniTest.expect.equality(#processes, 2)
+  finish_parent(parent, processes, next_prompt)
+  settings.pause_option = false
+  submit({ workload = "status" })
+  assert(ask().answer and #processes == 3)
+end
+
+for _, stop in ipairs({ "cancel", "dispose", "registry" }) do
+  T["no direct reply when parent stops during Reader off via " .. stop] = function()
+    local parent, _, writes, processes, _, request = bulk_fixture({ pending = true })
+    local reply_id = 900 + #writes
+    request()
+    wait_for(function()
+      return #processes == 2 and writes[#writes].method == "session/prompt"
+    end)
+    if stop == "registry" then
+      assert(parent.owner:dispose())
+    else
+      parent:on(function(event)
+        if event.type == "reader_changed" and not event.data.enabled then
+          assert(parent[stop](parent))
+        end
+      end)
+      assert(parent:set_reader(false))
+    end
+    assert(processes[2].closed)
+    for _, frame in ipairs(writes) do
+      assert(frame.id ~= reply_id, "stopped parent received a fallback")
+    end
+  end
 end
 
 return T

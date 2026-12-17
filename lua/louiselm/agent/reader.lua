@@ -57,7 +57,7 @@ M.schema = assert(Schema.define({
       enabled = {
         type = "boolean",
         default = false,
-        description = "Enable for new Sessions. The Session toggle affects only new jobs.",
+        description = "Enable for new Sessions. Switching Reader off cancels the active job immediately.",
       },
       paths = {
         type = "array-of",

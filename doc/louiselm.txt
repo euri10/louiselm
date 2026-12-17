@@ -290,9 +290,12 @@ Workflow                                                   *louiselm-workflow*
   are supplied, both must match. Unmarked follow-ups stay direct. Exclude
   instructions and required references. Toggle Reader in
   |:LouiselmSessionOptions| independently of Auto or Pinned, or call
-  session:set_reader(enabled). Disable stops new jobs immediately. An active
-  job keeps its limits. See session:inspect().reader, the reader_changed event
-  and docs/selected-content-reader.md.
+  session:set_reader(enabled). While busy you can turn Reader off. This
+  cancels the job immediately and lets the active parent use the ordinary
+  permitted read. Cancellation cannot retract sent data or reverse charges.
+  Enabling applies to future eligible submissions. See
+  session:inspect().reader, the reader_changed event and
+  docs/selected-content-reader.md.
 
   Session buffers always install these buffer-local Normal-mode motions,
   independently of the global keymaps option:
@@ -575,7 +578,7 @@ Commands                                                   *louiselm-commands*
     Arguments: none
 
 :LouiselmSessionOptions                              *:LouiselmSessionOptions*
-    Inspect session options; configure while idle
+    Inspect Session options or turn Reader off while busy
     Arguments: none
 
 :LouiselmSessionOverview                            *:LouiselmSessionOverview*
@@ -820,8 +823,8 @@ agents.<name>.reader.candidate.provider
 agents.<name>.reader.enabled      *louiselm-config-agents-name-reader-enabled*
     Type: boolean
     Default: false
-    Description: Enable for new Sessions. The Session toggle affects only new
-    jobs.
+    Description: Enable for new Sessions. Switching Reader off cancels the
+    active job immediately.
 
 ------------------------------------------------------------------------------
 agents.<name>.reader.limits        *louiselm-config-agents-name-reader-limits*

@@ -42,7 +42,7 @@
 ---@field helper_turn_id? string
 ---@field attempts integer Jobs started, including interrupted jobs.
 ---@field status "direct"|"running"|"completed"|"fallback"|"cancelled"
----@field reason? string
+---@field reason? string A disabled fallback means Reader off cancelled this job and requested a direct read.
 ---@field usage? louiselm.session.TurnUsage
 ---@field duration_ms? integer
 

@@ -423,6 +423,7 @@ fun(disposed: boolean, error_message?: string, release_unfenced?: fun():boolean,
 - `id: string`
 - `in_flight: boolean`
 - `origin: "auto"|"helper"|"manual"`
+- `reader_disabled: boolean?` -- Reader was switched off before dispatch.
 - `reader_workload: string?` -- Submission match frozen before asynchronous routing. Never persisted.
 - `requested: { model: (boolean|string)?, effort: (boolean|string)? }`
 - `requests: table<string, string|number>`
@@ -1204,7 +1205,7 @@ louiselm.session.EventType:
 - `duration_ms: integer?`
 - `helper_turn_id: string?`
 - `parent_turn_id: string`
-- `reason: string?`
+- `reason: string?` -- A disabled fallback means Reader off cancelled this job and requested a direct read.
 - `status: "cancelled"|"completed"|"direct"|"fallback"|"running"`
 - `usage: (louiselm.session.TurnUsage)?`
 

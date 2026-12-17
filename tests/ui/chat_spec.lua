@@ -8768,7 +8768,7 @@ T["chat"]["explains when the Agent exposes no standard ACP options"] = function(
   chat:dispose()
 end
 
-T["chat"]["routing picker explicitly returns the attached Session to Auto"] = function()
+local function routing_picker()
   local session = fake_session("routing", "agent")
   session.state.auto_available, session.state.auto_mode = true, "manual"
   session.state.config_options = { { id = "model", name = "Model", type = "select", current_value = "large" } }
@@ -8786,15 +8786,15 @@ T["chat"]["routing picker explicitly returns the attached Session to Auto"] = fu
     self.state.reader.enabled = enabled
     return true
   end
-  local calls, selected, acknowledged = {}, nil, false
+  local calls, routing = {}, {}
   local original_select = nvim.ui.select
   function session:set_auto(enabled, callback)
-    selected = enabled
+    routing.selected = enabled
     self.state.status = "configuring"
     nvim.schedule(function()
       self.state.status, self.state.auto_mode = "ready", "auto"
       callback()
-      acknowledged = true
+      routing.acknowledged = true
     end)
     return true
   end
@@ -8806,6 +8806,52 @@ T["chat"]["routing picker explicitly returns the attached Session to Auto"] = fu
     chat:dispose()
     nvim.ui.select = original_select
   end)
+  return chat, session, calls, routing
+end
+
+T["chat"]["busy options allow only Reader off for the same turn"] = function()
+  local chat, session, calls, routing = routing_picker()
+  session.state.status, session.state.turn_id = "prompting", "first"
+  session.state.reader.outcome = { status = "running", parent_turn_id = "first", attempts = 1 }
+  function session:inspect()
+    return nvim.deepcopy(self.state)
+  end
+  function session:option_usage()
+    error("busy Model picker opened")
+  end
+  assert(chat:attach(session))
+  local function choose(index)
+    assert(chat:session_options())
+    local menu = calls[#calls]
+    menu.callback(menu.items[index])
+    return menu
+  end
+  choose(1)
+  choose(3)
+  assert(chat:session_options())
+  local stale = calls[#calls]
+  session.state.turn_id = "second"
+  stale.callback(stale.items[2])
+  assert(session.state.reader.enabled and routing.selected == nil)
+  session.state.reader.outcome.parent_turn_id = "second"
+  local menu = choose(2)
+  assert(not session.state.reader.enabled, "busy Reader off ignored")
+  session.state.reader.outcome = { status = "fallback", reason = "disabled", parent_turn_id = "second", attempts = 1 }
+  assert(menu.options.prompt:find("Reader off", 1, true))
+  local label = menu.options.format_item(menu.items[2])
+  assert(label:find("cancel", 1, true) and label:find("charges", 1, true))
+  assert(nvim.wait(1000, function()
+    return #calls == 5
+  end))
+  local after = calls[5].options.format_item(calls[5].items[2])
+  assert(after:find("cancelled", 1, true) and after:find("direct", 1, true), after)
+  calls[5].callback(calls[5].items[2])
+  assert(not session.state.reader.enabled and session.state.auto_mode == "manual")
+  MiniTest.expect.equality(session.config_changes, {})
+end
+
+T["chat"]["routing picker explicitly returns the attached Session to Auto"] = function()
+  local chat, session, calls, routing = routing_picker()
   assert(chat:attach(session))
   assert(nvim.wait(1000, function()
     return #calls == 1
@@ -8822,9 +8868,9 @@ T["chat"]["routing picker explicitly returns the attached Session to Auto"] = fu
   end))
   assert(not session.state.reader.enabled and session.state.auto_mode == "manual")
   calls[2].callback(calls[2].items[1])
-  MiniTest.expect.equality(selected, true)
+  MiniTest.expect.equality(routing.selected, true)
   assert(nvim.wait(1000, function()
-    return acknowledged and #calls == 3
+    return routing.acknowledged and #calls == 3
   end))
   MiniTest.expect.equality(
     calls[3].options.format_item(calls[3].items[1]),

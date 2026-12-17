@@ -958,6 +958,18 @@ local function usage_details(summary)
   return " (observed: " .. table.concat(details, " · ") .. ")"
 end
 
+---@param status string
+---@return boolean
+local function session_is_active(status)
+  return status == "admitting"
+    or status == "configuring"
+    or status == "preparing"
+    or status == "prompting"
+    or status == "running"
+    or status == "waiting_permission"
+    or status == "cancelling"
+end
+
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
 ---@param initial boolean
@@ -977,17 +989,28 @@ open_session_options = function(self, view, initial)
   end
   view.options_revision = (view.options_revision or 0) + 1
   local revision = view.options_revision
-  local readonly = state.status ~= "ready"
+  local busy = state.status ~= "ready"
+  local can_disable = state.reader
+    and state.reader.enabled
+    and state.reader.runtime == "verified"
+    and session_is_active(state.status)
+    and state.status ~= "cancelling"
   local function current()
-    return not self.disposed
-      and self.views[state.id] == view
-      and self.current_id == state.id
-      and not self.decisions:is_active()
-      and view.options_revision == revision
-      and view.session:inspect().status == "ready"
-      and view.session:inspect().auto_mode == state.auto_mode
-      and nvim.deep_equal(view.session:inspect().reader, state.reader)
-      and nvim.deep_equal(view.session:inspect().config_options, state.config_options)
+    if
+      self.disposed
+      or self.views[state.id] ~= view
+      or self.current_id ~= state.id
+      or self.decisions:is_active()
+      or view.options_revision ~= revision
+    then
+      return false
+    end
+    local now = view.session:inspect()
+    return now.status == state.status
+      and now.turn_id == state.turn_id
+      and now.auto_mode == state.auto_mode
+      and nvim.deep_equal(now.reader, state.reader)
+      and nvim.deep_equal(now.config_options, state.config_options)
   end
   local routing = state.auto_available
       and state.auto_mode ~= nil
@@ -1014,23 +1037,32 @@ open_session_options = function(self, view, initial)
     end)
   end
   Picker.select(items, {
-    prompt = readonly and "louiselm session options (read-only while busy): " or "louiselm session options: ",
+    prompt = can_disable and "louiselm session options (busy, Reader off only): "
+      or busy and "louiselm session options (read-only while busy): "
+      or "louiselm session options: ",
     format_item = function(option)
       if option == routing then
+        if busy then
+          return state.auto_mode == "auto" and "Routing: Auto" or "Routing: Pinned"
+        end
         return state.auto_mode == "auto" and "Routing: Auto (select to pin current pair)"
           or "Routing: Pinned (select to return to Auto)"
       end
       if option == reader and state.reader then
-        return "Reader: "
-          .. Status.reader(state.reader)
-          .. " (select to "
-          .. (state.reader.enabled and "disable" or "enable")
-          .. ")"
+        if can_disable then
+          return "Turn Reader off (cancel now, sent data and charges cannot be recalled) · "
+            .. Status.reader(state.reader)
+        end
+        local label = "Reader: " .. Status.reader(state.reader)
+        if busy then
+          return label
+        end
+        return label .. (state.reader.enabled and " (select to disable)" or " (select to enable)")
       end
       return option.name .. ": " .. Status.option_display_value(option)
     end,
   }, function(option)
-    if readonly or option == nil or not current() then
+    if option == nil or (busy and not (can_disable and option == reader)) or not current() then
       return
     end
     if option == routing then
@@ -2778,18 +2810,6 @@ function Chat:discard_empty_background(session_id)
   close_view(self, view, nil, true)
 end
 
----@param status string
----@return boolean
-local function session_is_active(status)
-  return status == "admitting"
-    or status == "configuring"
-    or status == "preparing"
-    or status == "prompting"
-    or status == "running"
-    or status == "waiting_permission"
-    or status == "cancelling"
-end
-
 ---Dispose Sessions and remove their chat buffers. Explicit IDs always use one
 ---Close/Keep confirmation; without IDs, only an active or queued Session prompts.
 ---@param self louiselm.ui.Chat
@@ -3078,7 +3098,7 @@ function Chat:manage_queue()
   return true
 end
 
----Inspect current configuration, including while busy; changes require an idle Session.
+---Inspect current configuration. While busy only Reader can be switched off.
 ---@param self louiselm.ui.Chat
 ---@return boolean opened
 ---@return string? error_message Lifecycle or state error.
