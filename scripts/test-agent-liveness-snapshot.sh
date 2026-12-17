@@ -267,7 +267,12 @@ case "$*" in
 	cp "$4" "$LIVENESS_TEST_RESERVATIONS"
 	cp "$6" "$LIVENESS_TEST_AGENTS"
 	[ -s "$4" ] || exit 65
+	cat "$LIVENESS_TEST_STATUS"
 	exit "${LIVENESS_TEST_STATUS_EXIT:-0}"
+	;;
+"blocked --limit 0 --json")
+	cat "$LIVENESS_TEST_BLOCKED"
+	exit "${LIVENESS_TEST_BLOCKED_EXIT:-0}"
 	;;
 *) exit 64 ;;
 esac
@@ -279,6 +284,10 @@ export LIVENESS_TEST_ISSUES="$work_dir/issues.json"
 export LIVENESS_TEST_SNAPSHOT_PATH="$work_dir/snapshot-path.txt"
 export LIVENESS_TEST_RESERVATIONS="$work_dir/reservations.jsonl"
 export LIVENESS_TEST_AGENTS="$work_dir/agents.jsonl"
+export LIVENESS_TEST_STATUS="$work_dir/status.json"
+export LIVENESS_TEST_BLOCKED="$work_dir/blocked.json"
+echo '{"claims":[]}' >"$LIVENESS_TEST_STATUS"
+echo '{"issues":[],"total":0,"limit":0,"offset":0,"has_more":false}' >"$LIVENESS_TEST_BLOCKED"
 printf '%s\n' '{"issues":[{"status":"in_progress","assignee":"claude/820e1ab6-83e2-45fd-92f3-79263d4d7141"},{"status":"blocked","assignee":"codex/01a056ef-03ae-7203-885d-c73b4ba00d1b"},{"status":"pinned","assignee":"codex/pinned"},{"status":"deferred","assignee":"codex/deferred"},{"assignee":null}]}' >"$LIVENESS_TEST_ISSUES"
 
 for input in empty whitespace; do
@@ -314,6 +323,55 @@ for input in empty whitespace; do
 		fi
 	done
 done
+
+# br advises reclaim from liveness alone (louiselm-moa3w). Join by issue,
+# even for two abandoned claims held by the same Session.
+cat >"$LIVENESS_TEST_STATUS" <<'JSON'
+{"claims":[
+  {"issue":{"id":"fixture-held","status":"in_progress"},
+   "assessment":{"assignee":"codex/gone","classification":"abandoned_likely","recommended_action":"reclaim_candidate"},
+   "reclaim_allowed_by_policy":true,
+   "suggested_commands":[{"purpose":"reclaim_issue","command":"blocked reclaim"},{"purpose":"inspect","command":"inspect"}]},
+  {"issue":{"id":"fixture-free","status":"in_progress"},
+   "assessment":{"assignee":"codex/gone","classification":"abandoned_likely","recommended_action":"reclaim_candidate"},
+   "reclaim_allowed_by_policy":true,
+   "suggested_commands":[{"purpose":"reclaim_issue","command":"guarded reclaim"}]}
+]}
+JSON
+echo '{"issues":[{"id":"fixture-held","blocked_by":["fixture-a","fixture-b"]}],"total":1,"limit":0,"offset":0,"has_more":false}' >"$LIVENESS_TEST_BLOCKED"
+run_snapshot "$work_dir/shape" "$work_dir/in.txt" --status --json
+if ! jq -e --slurpfile original "$LIVENESS_TEST_STATUS" '
+	.claims[1] == $original[0].claims[1] and
+	(.claims[0] | .assessment.classification == "abandoned_likely" and
+	 .assessment.recommended_action == "blocked_by_dependencies" and
+	 .reclaim_allowed_by_policy == false and .reclaim_blocked_by == ["fixture-a","fixture-b"] and
+	 .suggested_commands == [{"purpose":"inspect","command":"inspect"}])
+' "$work_dir/out.jsonl" >/dev/null; then
+	fail "blocked reclaim advice must name blockers and preserve unrelated advice and guards"
+fi
+if ! run_snapshot "$work_dir/shape" "$work_dir/in.txt" --status ||
+	! grep -q 'fixture-held.*fixture-a.*fixture-b' "$work_dir/out.jsonl" ||
+	grep -q 'blocked reclaim' "$work_dir/out.jsonl"; then
+	fail "plain status must explain blocked claims without offering reclaim"
+fi
+
+for scenario in failed partial malformed; do
+	case "$scenario" in
+	failed) export LIVENESS_TEST_BLOCKED_EXIT=42 ;;
+	partial) echo '{"issues":[],"total":1,"limit":0,"offset":0,"has_more":true}' >"$LIVENESS_TEST_BLOCKED" ;;
+	malformed) echo '{"issues":[{"id":"fixture-held"}],"total":1,"limit":0,"offset":0,"has_more":false}' >"$LIVENESS_TEST_BLOCKED" ;;
+	esac
+	if run_snapshot "$work_dir/shape" "$work_dir/in.txt" --status --json ||
+		[ -s "$work_dir/out.jsonl" ] || [ -e "$(cat "$LIVENESS_TEST_SNAPSHOT_PATH")" ]; then
+		fail "$scenario blocker lookup must refuse advice and clean private evidence"
+	fi
+	unset LIVENESS_TEST_BLOCKED_EXIT
+done
+echo '{"issues":[],"total":0,"limit":0,"offset":0,"has_more":false}' >"$LIVENESS_TEST_BLOCKED"
+run_snapshot "$work_dir/shape" "$work_dir/in.txt" --status --json
+if ! jq -e --slurpfile original "$LIVENESS_TEST_STATUS" '. == $original[0]' "$work_dir/out.jsonl" >/dev/null; then
+	fail "after blockers resolve, fresh status must preserve the original guarded advice"
+fi
 
 # Each status regenerates private evidence; never overwrite another caller's
 # snapshot or retain old heartbeat times after a Session resumes.

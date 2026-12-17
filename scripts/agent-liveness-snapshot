@@ -20,7 +20,7 @@ window_minutes=${LOUISELM_LIVENESS_WINDOW_MINUTES:-45}
 
 usage() {
 	cat >&2 <<'USAGE'
-usage: agent-liveness-snapshot [--status [br args...]]
+usage: agent-liveness-snapshot [--status [--json]]
 
   (no arguments)  Write reservation snapshot JSONL to stdout. Assignees are
                   read from stdin, one per line, or from `br list` when stdin
@@ -29,7 +29,8 @@ usage: agent-liveness-snapshot [--status [br args...]]
                   status`, refusing empty evidence. Successful snapshots are
                   retained in a private temporary directory for guarded reclaim.
                   Regenerate immediately before reclaim; remove the printed
-                  directory when finished. Remaining arguments pass through to br.
+                  directory when finished. Show dependency blockers and withhold
+                  blocked reclaim commands. Use --json for full guarded advice.
 
 environment:
   LOUISELM_LIVENESS_WINDOW_MINUTES   Minutes of transcript silence before a
@@ -142,6 +143,38 @@ read_assignees() {
 	br list --json | jq -r '.issues[] | select(.status != "pinned" and .status != "deferred") | .assignee // empty'
 }
 
+report_status() {
+	local format=$1 reservations=$2 agents=$3 status blockers
+	# Coordination judges liveness. Claim validation also checks dependencies.
+	# Read both successfully before publishing any advice (louiselm-moa3w).
+	status=$(br coordination status --reservations "$reservations" --agents "$agents" --owner-kind unknown --json)
+	blockers=$(br blocked --limit 0 --json | jq -ce '
+		def id: type == "string" and length > 0;
+		def valid_row: (.id | id) and (.blocked_by | type == "array" and length > 0 and all(.[]; id));
+		if .has_more == false and .offset == 0 and .total == (.issues | length)
+			and (.issues | type == "array" and all(.[]; valid_row))
+		then INDEX(.issues[]; .id) | map_values(.blocked_by)
+		else error("incomplete br blocked result") end')
+	printf '%s\n' "$status" "$blockers" | jq -ers --arg format "$format" '
+		if length != 2 then error("expected one status and one blocker report") else . end |
+		.[1] as $blocked | .[0] |
+		.claims[] |= (
+			$blocked[.issue.id] as $ids |
+			if $ids and .reclaim_allowed_by_policy == true then
+				.reclaim_blocked_by = $ids |
+				.reclaim_allowed_by_policy = false |
+				.assessment.recommended_action = "blocked_by_dependencies" |
+				.suggested_commands |= map(select(.purpose != "reclaim_issue"))
+			else . end
+		) |
+		if $format == "json" then . else
+			"\(.claims | length) claims (use --status --json for full advice)",
+			(.claims[] | [.issue.id, .assessment.assignee // "unassigned", .assessment.classification,
+				(if .reclaim_blocked_by then "blocked by " + (.reclaim_blocked_by | join(", ")) else empty end),
+				.issue.title] | @tsv)
+		end'
+}
+
 main() {
 	local mode=emit
 
@@ -151,8 +184,12 @@ main() {
 	fi
 
 	if [ "${1-}" = "--status" ]; then
-		mode=status
-		shift
+		# All three reads must use the same workspace and unfiltered graph.
+		case "$*" in
+		--status) mode=text ;;
+		"--status --json") mode=json ;;
+		*) usage; return 2 ;;
+		esac
 	fi
 
 	local assignees
@@ -183,7 +220,7 @@ main() {
 		"$snapshot_file" >"$agents_file"
 	# Only holders with real transcripts become known swarm agents. Omitted
 	# or unresolved holders remain protected even in a partial stdin snapshot.
-	br coordination status --reservations "$snapshot_file" --agents "$agents_file" --owner-kind unknown "$@"
+	report_status "$mode" "$snapshot_file" "$agents_file"
 	trap - EXIT
 	echo "agent-liveness-snapshot: evidence retained in $snapshot_dir; regenerate immediately before reclaim, remove when finished" >&2
 }

@@ -110,6 +110,15 @@ maintainer rather than falling back to one.
   silent transcript and a silent issue. Age alone is not permission either:
   `no_mail_snapshot`, `ambiguous`, `fresh`, and
   `blocked_by_active_reservation` remain protected regardless of age.
+  Raw `br coordination status` can suggest reclaim even when an open
+  dependency prevents it (louiselm-moa3w). The helper checks
+  `br blocked --limit 0 --json` in the same workspace. For a blocked
+  candidate it keeps the liveness classification, names the blockers in
+  `reclaim_blocked_by`, sets `reclaim_allowed_by_policy` to false and
+  withholds `reclaim_issue`. Leave the claim alone until the blockers
+  resolve. If either read fails, regenerate evidence before proceeding.
+  Use `--status` for a summary or `--status --json` for full advice.
+  The helper no longer forwards arbitrary arguments to just one read.
   Reclaim uses the guarded `br coordination reclaim` command (upstream
   `5830c1e4`, not release 0.7.6). The qualified build includes the digest
   compilation fix recorded in `louiselm-0rm1a`. Its runtime tables are not
@@ -118,7 +127,9 @@ maintainer rather than falling back to one.
   any later writes before restoring a paired tracker/binary backup.
   Immediately before an authorized takeover,
   regenerate `./scripts/agent-liveness-snapshot --status --json`, check both
-  eligibility fields, and use that issue's `reclaim_issue` suggested command.
+  eligibility fields, and proceed only with that issue's suggested
+  `reclaim_issue` command. Dependencies can change between reads.
+  A guarded refusal still wins.
   Bind its `AGENT_NAME` to your verified Session identity, not a fallback.
   The helper retains private snapshot files at the path printed on stderr so
   reclaim can reread them; remove that directory after the operation. Never
