@@ -19,6 +19,12 @@ local summary
 local approvals, heads = 0, { selection.worktree.head }
 local stock = nvim.env.LOUISELM_TEST_STOCK_OPERATOR == "1"
 local startup_only = nvim.env.LOUISELM_TEST_STOCK_STARTUP_ONLY == "1"
+-- Exercise the explicit denial used by the first live draft through Rust dispatch.
+-- The full stock promotion case keeps the broker's omitted-field representation.
+if not stock or startup_only then
+  assert(selection.envelope.skill_requests == nil)
+  selection.envelope.skill_requests = nvim.NIL
+end
 -- Exercise the shipped first-Run entrypoint with the same valid selection.
 -- A fixture pass is never a rehearsal attestation for this boot/release.
 local private_selection = nvim.env.XDG_STATE_HOME .. "/selection.json"

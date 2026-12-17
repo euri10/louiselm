@@ -602,6 +602,61 @@ T["failed result publication preserves producer and stops before review"] = func
   MiniTest.expect.equality(f.ok, false)
 end
 
+local function dispatch_fixture(change)
+  local f = fixture()
+  f.hold_prepare = true
+  f.options.envelope.expires_at_ms = 0
+  f.options.envelope.commands = nvim.NIL
+  f.options.envelope.skill_requests = nvim.NIL
+  f.options.envelope.provider_requests = { max_run_requests = 60, expires_at_ms = 0 }
+  f.options.draft = {
+    schema = "louiselm.broker.run-draft/1",
+    envelope = nvim.deepcopy(f.options.envelope),
+    execution = { kind = "duration", duration_ms = 1800000 },
+  }
+  local system = f.options.system
+  f.options.system = function(argv, options, done)
+    if argv[2] == "run" and options.stdin then
+      local input = nvim.json.decode(options.stdin)
+      if input.kind == "dispatch" then
+        assert(#f.stage_requests == 1 and #f.workers == 0, "check fixed inputs before consuming authority")
+        local dispatched = now_ms()
+        f.expiry = dispatched + input.draft.execution.duration_ms
+        local envelope = nvim.deepcopy(input.draft.envelope)
+        -- Rust serializes disabled commands as null and omits disabled skill requests.
+        envelope.skill_requests = nil
+        envelope.expires_at_ms = f.expiry
+        envelope.bead_scope.expires_at_ms = f.expiry
+        envelope.provider_requests.expires_at_ms = f.expiry
+        if change then
+          change(envelope)
+        end
+        later(done, {
+          code = 0,
+          stdout = nvim.json.encode({
+            kind = "dispatch",
+            receipt = {
+              schema = "louiselm.broker.run-dispatch/1",
+              draft_digest = DIGEST,
+              dispatched_at_ms = dispatched,
+              envelope = envelope,
+              authorization = {
+                schema = "louiselm.broker.run-authorization/1",
+                run_id = envelope.run_id,
+                envelope_revision = 1,
+                envelope_digest = DIGEST,
+              },
+            },
+          }),
+        })
+        return { kill = function() end }
+      end
+    end
+    return system(argv, options, done)
+  end
+  return f
+end
+
 T["verification staging reports only canonical ENOSPC before dispatch"] = function()
   for _, suffix in ipairs({ "", "private" }) do
     local f = fixture()
@@ -632,61 +687,54 @@ T["verification staging reports only canonical ENOSPC before dispatch"] = functi
 end
 
 T["draft dispatch waits for current inputs and activates one fixed deadline"] = function()
-  local f = fixture()
-  f.hold_prepare = true
-  f.options.envelope.expires_at_ms = 0
-  f.options.draft = {
-    schema = "louiselm.broker.run-draft/1",
-    envelope = nvim.deepcopy(f.options.envelope),
-    execution = { kind = "duration", duration_ms = 1800000 },
-  }
-  local system = f.options.system
-  local dispatched, expiry
-  f.options.system = function(argv, options, done)
-    if argv[2] == "run" and options.stdin then
-      local input = nvim.json.decode(options.stdin)
-      if input.kind == "dispatch" then
-        assert(#f.stage_requests == 1 and #f.workers == 0, "check fixed inputs before consuming authority")
-        dispatched = now_ms()
-        expiry = dispatched + input.draft.execution.duration_ms
-        local envelope = nvim.deepcopy(input.draft.envelope)
-        envelope.expires_at_ms = expiry
-        envelope.bead_scope.expires_at_ms = expiry
-        later(done, {
-          code = 0,
-          stdout = nvim.json.encode({
-            kind = "dispatch",
-            receipt = {
-              schema = "louiselm.broker.run-dispatch/1",
-              draft_digest = DIGEST,
-              dispatched_at_ms = dispatched,
-              envelope = envelope,
-              authorization = {
-                schema = "louiselm.broker.run-authorization/1",
-                run_id = envelope.run_id,
-                envelope_revision = 1,
-                envelope_digest = DIGEST,
-              },
-            },
-          }),
-        })
-        return { kill = function() end }
-      end
-    end
-    return system(argv, options, done)
-  end
+  local f = dispatch_fixture()
   f:start()
   MiniTest.expect.equality(#f.calls, 0)
   MiniTest.expect.equality(#f.workers, 0)
   MiniTest.expect.equality(f.runner:start(function() end), false)
   f.prepare_done()
   wait(function()
-    return #f.workers == 1
+    return #f.workers == 1 or f.finished == 1
   end)
-  MiniTest.expect.equality(f.runner.options.envelope.expires_at_ms, expiry)
+  MiniTest.expect.equality(f.error, nil)
+  MiniTest.expect.equality(#f.workers, 1)
+  MiniTest.expect.equality(f.runner.options.envelope.expires_at_ms, f.expiry)
   MiniTest.expect.equality(#f.prepared, 1)
   MiniTest.expect.equality(#f.stage_requests, 1)
   MiniTest.expect.equality(f.runner.options.draft.envelope.expires_at_ms, 0)
+end
+
+T["draft dispatch refuses changed authority before admission"] = function()
+  for _, change in ipairs({
+    function(e)
+      e.skill_requests = { expires_at_ms = e.expires_at_ms }
+    end,
+    function(e)
+      e.provider_requests.max_run_requests = 61
+    end,
+    function(e)
+      e.bead_scope.expires_at_ms = e.expires_at_ms + 1
+    end,
+    function(e)
+      e.envelope_revision = 2
+    end,
+    function(e)
+      e.verification_plan_digest = "sha256:" .. string.rep("b", 64)
+    end,
+    function(e)
+      e.expires_at_ms = e.expires_at_ms + 1
+    end,
+  }) do
+    local f = dispatch_fixture(change)
+    f:start()
+    f.prepare_done()
+    wait(function()
+      return f.finished == 1 or #f.workers > 0
+    end)
+    MiniTest.expect.equality(f.error, "broker returned a mismatched Run authorization")
+    MiniTest.expect.equality(#f.workers, 0)
+    MiniTest.expect.equality(f.runner.envelope_digest, nil)
+  end
 end
 
 T["failed draft preparation never authorizes or admits a Run"] = function()

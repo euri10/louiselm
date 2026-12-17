@@ -109,6 +109,25 @@ T["draft construction and reopen retain intent without activating authority"] = 
   end
 end
 
+T["operator prepares the broker's disabled scopes before dispatch without changing reviewed JSON"] = function()
+  for _, explicit in ipairs({ true, false }) do
+    local f = fixture()
+    if explicit then
+      f.selection.envelope.skill_requests = nvim.NIL
+      f.selection.envelope.commands = nvim.NIL
+    end
+    local restored = nvim.json.decode(nvim.json.encode(f.selection))
+    local controller = assert(require("louiselm.workflow.operator").new(restored, f.options))
+    local expected = nvim.deepcopy(f.selection.envelope)
+    expected.skill_requests = nil
+    expected.commands = nvim.NIL
+    MiniTest.expect.equality(controller.options.draft.envelope, expected)
+    MiniTest.expect.equality(restored, f.selection)
+    MiniTest.expect.equality(#f.calls, 0)
+    assert(controller:dispose())
+  end
+end
+
 T["opening a published revision constructs only a waiting controller"] = function()
   local f = fixture()
   local registration = string.rep("2", 32)

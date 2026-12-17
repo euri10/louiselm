@@ -1315,6 +1315,19 @@ function M.new(options)
     bead_ids = nvim.deepcopy(options.bead_ids),
     prepared = options.prepared and nvim.deepcopy(options.prepared),
   })
+  if owned.draft then
+    -- Match Rust RunEnvelope serialization before dispatch. Keep the reviewed
+    -- selection intact and compare the entire activated receipt exactly.
+    local draft = owned.draft.envelope
+    if draft.skill_requests == nvim.NIL then
+      draft.skill_requests = nil
+    end
+    for _, key in ipairs({ "commands", "provider_requests" }) do
+      if draft[key] == nil then
+        draft[key] = nvim.NIL
+      end
+    end
+  end
   local manifest = {}
   for index in ipairs(owned.bead_ids) do
     manifest["work_" .. index] = { workflow = "beads", outcomes = { { name = "verify", to = "verify_" .. index } } }
