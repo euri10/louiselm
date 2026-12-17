@@ -192,6 +192,11 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
       remaining_ms = 5000,
     })
   end
+  local function hex(bytes)
+    return (bytes:gsub(".", function(byte)
+      return string.format("%02x", byte:byte())
+    end))
+  end
   local send_operation = string.rep("20", 16)
   local send_text = "phone queued instruction"
   local send_bytes = string.char(1) .. send_text
@@ -213,9 +218,7 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
       action = 3,
       interaction = 1,
       expected_revision = controller.subjects[subject].projection.revision,
-      payload = send_bytes:gsub(".", function(byte)
-        return string.format("%02x", byte:byte())
-      end),
+      payload = hex(send_bytes),
       payload_hash = nvim.fn.sha256(send_bytes),
     },
   }
@@ -256,9 +259,11 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
   revision = session:queue_inspect().revision
   MiniTest.expect.equality(mutate(5, "01" .. entries[1], revision, string.rep("12", 16)).state, "completed")
   revision = session:queue_inspect().revision
-  MiniTest.expect.equality(mutate(7, "01" .. entries[2] .. "6e6577", revision, string.rep("13", 16)).state, "completed")
+  local replacement = "private phone queue replacement"
+  local replaced = mutate(7, "01" .. entries[2] .. hex(replacement), revision, string.rep("13", 16))
+  MiniTest.expect.equality(replaced.state, "completed")
   local queue = session:queue_inspect()
-  MiniTest.expect.equality(queue.entries[2].display_text, "new")
+  MiniTest.expect.equality(queue.entries[2].display_text, replacement)
   MiniTest.expect.equality(queue.entries[2].phone_origin.grant_id, string.rep("04", 16))
   send.request.operation_id = string.rep("22", 16)
   send.request.expected_revision = controller.subjects[subject].projection.revision
@@ -309,7 +314,8 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
     "completed queued Send has no durable owner outcome"
   )
   local reports = table.concat(nvim.fn.readfile(directory .. "/owner-reports.jsonl"), "\n")
-  MiniTest.expect.equality(reports:find("new", 1, true), nil)
+  MiniTest.expect.equality(reports:find(replacement, 1, true), nil)
+  MiniTest.expect.equality(reports:find(send_text, 1, true), nil)
 end
 
 return T
