@@ -201,6 +201,10 @@ Session creation/loading options when an operation needs no supplied servers.
   Review the context and fill in exactly one `- takeover task:` line in the
   opening `## Handoff` list. Task lines in the transcript or source metadata
   do not count. Preparing the Handoff requires no new source turn.
+  Press `<C-s>` to submit. The review stays locked until admission settles
+  and closes on dispatch. If the prompt was never sent, the edited review
+  unlocks for an explicit retry. If delivery is uncertain, check the target
+  Session first. LouiseLM keeps the text but blocks resubmission from that review.
 - **Send editor context.** Queue the current buffer, a file, a Visual selection,
   or diagnostics for the next prompt. In Visual mode, `<leader>ls` queues the
   selected text for Chat. `<leader>le` captures the selection before asking for

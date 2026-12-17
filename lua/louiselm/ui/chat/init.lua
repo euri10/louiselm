@@ -146,8 +146,8 @@ local nvim = vim
 ---@field latest_forensics_path fun(self: louiselm.ui.Chat): string?, string? Return the most recently collected Forensics record path for the current session.
 ---@field to_markdown fun(self: louiselm.ui.Chat, session_id: string?, path: string?, callback: fun(path: string?, error_message: string?), fetch?: fun(session_id: string, callback: fun(payload: string?)): fun()): fun()?, string? Export a full transcript after a current provenance read.
 ---@field open_handoff fun(self: louiselm.ui.Chat, target_session: louiselm.session.Session, source_session_id?: string): integer?, string? Open an editable Handoff brief and compacted context for a target Session.
----@field submit_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Require one filled takeover task in the opening Handoff list before sending.
----@field abandon_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Close a handoff buffer without sending it.
+---@field submit_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Start admission with one filled takeover task. The review closes on dispatch and stays editable after refusal.
+---@field abandon_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Close a review unless admission is pending.
 ---@field set_config_option fun(self: louiselm.ui.Chat, id: string, value: string|boolean, callback?: fun(options: louiselm.session.ConfigOption[]?, error?: string)): string|number?, string? Change an idle session option.
 ---@field set_auto fun(self: louiselm.ui.Chat, enabled: boolean, callback?: fun(error?: string)): boolean, string? Persist the current Session's routing choice.
 ---@field submit fun(self: louiselm.ui.Chat, text?: string): boolean?, string? Submit the current prompt to its Session queue.
@@ -848,7 +848,7 @@ end
 ---@param contexts louiselm.ui.ContextItem[]
 ---@param metadata? louiselm.routing.SubmissionMetadata
 ---@param source_session_id? string
----@return string|number? request_id
+---@return string? turn_id
 ---@return string? error_message
 local function dispatch_prompt(self, view, text, content, contexts, metadata, source_session_id)
   if view.pending_admission ~= nil then
@@ -1799,25 +1799,18 @@ function M.new(api, options)
   chat.handoffs = Handoffs.new({
     submit = function(handoff, text, content)
       local target_view = chat.views[handoff.target_session_id]
-      local contexts = {}
-      if target_view ~= nil then
-        local context_error = read_context_skills(target_view.draft)
-        if context_error ~= nil then
-          return false, context_error
-        end
-        content, contexts = target_view.draft:with_context(content, target_view.session:inspect().embedded_context)
+      if target_view == nil then
+        return handoff.target_session:prompt(content)
       end
-      local request_id, prompt_error
-      if target_view ~= nil then
-        request_id, prompt_error =
-          dispatch_prompt(chat, target_view, text, content, contexts, nil, handoff.source_session_id)
-      else
-        request_id, prompt_error = handoff.target_session:prompt(content)
+      if target_view.session ~= handoff.target_session then
+        return nil, "Handoff target Session changed"
       end
-      if request_id == nil then
-        return false, prompt_error or "handoff prompt could not be sent"
+      local context_error = read_context_skills(target_view.draft)
+      if context_error ~= nil then
+        return nil, context_error
       end
-      return true
+      local resolved, contexts = target_view.draft:with_context(content, target_view.session:inspect().embedded_context)
+      return dispatch_prompt(chat, target_view, text, resolved, contexts, nil, handoff.source_session_id)
     end,
     focus = function(id)
       if chat.views[id] ~= nil then
@@ -2181,20 +2174,20 @@ function Chat:open_handoff(target_session, source_session_id)
   return self.handoffs:open(target_session, source_view.session:inspect(), source_view.transcript:snapshot())
 end
 
----Submit the current contents of a Handoff review buffer.
+---Start admission of the reviewed Handoff. Only confirmed dispatch closes it.
 ---@param self louiselm.ui.Chat
 ---@param buffer integer
----@return boolean sent
+---@return boolean started
 ---@return string? error_message Validation or target Session error.
 function Chat:submit_handoff(buffer)
   return self.handoffs:submit(buffer)
 end
 
----Close a Handoff review without sending.
+---Discard a Handoff review outside pending admission.
 ---@param self louiselm.ui.Chat
 ---@param buffer integer
 ---@return boolean abandoned
----@return string? error_message Invalid review buffer.
+---@return string? error_message Invalid review buffer or pending admission.
 function Chat:abandon_handoff(buffer)
   return self.handoffs:abandon(buffer)
 end

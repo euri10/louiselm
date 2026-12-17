@@ -220,6 +220,12 @@ Sessions                                                   *louiselm-sessions*
   such line. A missing, blank, duplicate or unfilled task leaves the review
   open. Tasks in Context or Source do not count.
 
+  Press <C-s> to submit. The review stays locked during admission and closes
+  on dispatch. If the prompt was never sent, edit the same review and press
+  <C-s> to retry. LouiseLM never retries automatically. If delivery is
+  uncertain, the review remains available to copy but cannot be submitted
+  again. Check the target Session before sending another prompt.
+
   Review the context before sending. LouiseLM uses the latest usable completed
   ACP compaction summary plus recent conversation when available, including
   conservative overlap for the current instruction and open tools. Otherwise

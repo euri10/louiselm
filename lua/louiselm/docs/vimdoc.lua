@@ -422,6 +422,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Press <C-s> to submit. The review stays locked during admission and closes on dispatch. If the prompt was never sent, edit the same review and press <C-s> to retry. LouiseLM never retries automatically. If delivery is uncertain, the review remains available to copy but cannot be submitted again. Check the target Session before sending another prompt.",
+        context
+      )
+      append_prose(
+        lines,
         "Review the context before sending. LouiseLM uses the latest usable completed ACP compaction summary plus recent conversation when available, including conservative overlap for the current instruction and open tools. Otherwise it uses the filtered full transcript. This context can omit details. The source Session and full transcript remain intact without another source turn.",
         context
       )

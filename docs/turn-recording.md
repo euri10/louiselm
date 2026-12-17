@@ -62,6 +62,13 @@ turn ordinal even if admission fails; consumers must use the durable ID for
 identity. Chat retains an unsent instruction in the paused Session queue and
 shows the error. Replacing it creates a new instruction identity.
 
+A Handoff bypasses the queue. A successful `Chat:submit_handoff` starts
+admission and locks the review. Only a matching `admission_settled` result
+of `dispatched` closes it. Immediate refusal, `not_sent` and `cancelled`
+leave the edited brief available for an explicit retry with `<C-s>`.
+An `uncertain` result preserves the text but blocks resubmission from that
+review. Check the target Session before sending another prompt.
+
 An Agent configured with `auto = { model = "<advertised value>", effort = "<advertised value>" }`
 opts new Sessions into baseline Auto admission. Omit `effort` only when the Agent
 advertises no thought-level option. Set `auto.default = false` to start new

@@ -517,17 +517,17 @@ T["mock agent"]["advertises commands through session/update and delivers them on
   assert(api:dispose())
 end
 
-T["mock agent"]["an old task in the source turn cannot authorize a Handoff"] = function()
+local function echo_handoff(previous)
   local api = assert(Session.new({ source = mock_definition("echo"), target = mock_definition("echo") }))
   MiniTest.finally(function()
-    local disposed
-    assert(api:dispose(function(ok)
-      disposed = ok
+    local disposed, failure
+    assert(api:dispose(function(ok, err)
+      disposed, failure = ok, err
     end))
     wait_for(function()
       return disposed ~= nil
     end)
-    assert(disposed)
+    assert(disposed, failure)
   end)
   local chat = assert(Chat.new(api, { agents = { "source", "target" } }))
   MiniTest.finally(function()
@@ -537,13 +537,23 @@ T["mock agent"]["an old task in the source turn cannot authorize a Handoff"] = f
   wait_for(function()
     return source:inspect().status == "ready"
   end)
-  local previous = "old handoff\n- takeover task: previous task"
   assert(chat:submit(previous))
   wait_for(function()
     local state = source:inspect()
-    return state.status == "ready" and state.current_turn == 1
+    local queue = source:queue_inspect()
+    return state.status == "ready" and state.current_turn == 1 and not queue.pending and queue.active == nil
   end)
   local target = assert(chat:new_session("target", { cwd = project_root }))
+  wait_for(function()
+    return target:inspect().status == "ready"
+  end)
+  local buffer = assert(chat:open_handoff(target, source:inspect().id))
+  return chat, source, target, buffer, api
+end
+
+T["mock agent"]["an old task in the source turn cannot authorize a Handoff"] = function()
+  local previous = "old handoff\n- takeover task: previous task"
+  local chat, source, target, buffer = echo_handoff(previous)
   local dispatched, echo = 0, nil
   target:on(function(event)
     if event.type == "prompt_dispatched" then
@@ -552,10 +562,6 @@ T["mock agent"]["an old task in the source turn cannot authorize a Handoff"] = f
       echo = event.data.content.text
     end
   end)
-  wait_for(function()
-    return target:inspect().status == "ready"
-  end)
-  local buffer = assert(chat:open_handoff(target, source:inspect().id))
   local refusal = { false, "handoff takeover task must be filled in before submitting" }
   MiniTest.expect.equality({ chat:submit_handoff(buffer) }, refusal)
   nvim.api.nvim_buf_set_lines(buffer, 3, 4, false, {})
@@ -570,6 +576,75 @@ T["mock agent"]["an old task in the source turn cannot authorize a Handoff"] = f
   end)
   MiniTest.expect.equality(echo == reviewed, true)
   MiniTest.expect.equality(dispatched, 1)
+  MiniTest.expect.equality(source:inspect().current_turn, 1)
+end
+
+T["mock agent"]["recorder refusal preserves the edited Handoff until one explicit retry dispatches"] = function()
+  -- The default layout keeps the queue outside the recorder fault.
+  local original = nvim.env.XDG_STATE_HOME
+  local private = nvim.fn.tempname()
+  nvim.env.XDG_STATE_HOME = private
+  local directory = private .. "/louiselm/usage"
+  local saved = directory .. ".saved"
+  local function restore()
+    if nvim.fn.isdirectory(saved) == 1 then
+      assert(nvim.fn.delete(directory) == 0)
+      assert(nvim.fn.rename(saved, directory) == 0)
+    end
+  end
+  MiniTest.finally(function()
+    nvim.env.XDG_STATE_HOME = original
+    restore()
+  end)
+  local chat, source, target, buffer, api = echo_handoff("source turn")
+  nvim.api.nvim_buf_set_lines(buffer, 3, 5, false, { "- takeover task: check admission", "- constraints:  offline " })
+  nvim.api.nvim_buf_set_lines(buffer, 7, 7, false, { "reviewed context", "" })
+  local reviewed = nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+  local events, dispatched, echo = {}, 0, nil
+  target:on(function(event)
+    if event.type == "admission_settled" then
+      events[#events + 1] = event.data.result
+      events[#events + 1] = event.data.reason
+    elseif event.type == "prompt_rejected" then
+      events[#events + 1] = event.type
+    elseif event.type == "state_changed" and event.data.status == "ready" then
+      events[#events + 1] = "ready"
+    elseif event.type == "prompt_dispatched" then
+      dispatched = dispatched + 1
+    elseif event.type == "chunk" then
+      echo = event.data.content.text
+    end
+  end)
+  local flushed
+  api:flush_recording(function(err)
+    flushed = err == nil
+  end)
+  wait_for(function()
+    return flushed == true
+  end)
+  assert(nvim.fn.rename(directory, saved) == 0)
+  assert(nvim.fn.writefile({}, directory) == 0)
+  assert(chat:submit_handoff(buffer))
+  wait_for(function()
+    return target:inspect().status == "ready" and #events > 0
+  end)
+  restore()
+  MiniTest.expect.equality(events, { "not_sent", "recording_failed", "prompt_rejected", "ready" })
+  MiniTest.expect.equality(dispatched, 0)
+  MiniTest.expect.equality(#chat.views[target:inspect().id].transcript:snapshot(), 0)
+  MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(buffer), true)
+  wait_for(function()
+    return nvim.bo[buffer].modifiable
+  end)
+  assert(nvim.deep_equal(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false), reviewed))
+  assert(chat:submit_handoff(buffer))
+  wait_for(function()
+    return echo ~= nil and target:inspect().status == "ready"
+  end)
+  MiniTest.expect.equality(echo == table.concat(reviewed, "\n"), true)
+  MiniTest.expect.equality(dispatched, 1)
+  MiniTest.expect.equality(nvim.api.nvim_buf_is_valid(buffer), false)
+  MiniTest.expect.equality(source:inspect().status, "ready")
   MiniTest.expect.equality(source:inspect().current_turn, 1)
 end
 
