@@ -9,8 +9,8 @@
 use std::{collections::VecDeque, io::Cursor, sync::Mutex};
 
 use louiselm_capture::{
-    CaptureDraft, CaptureSource, Store, Transcriber, TranscriptRequest, TranscriptionError,
-    TranscriptionWorker,
+    CaptureDraft, CaptureSource, IngestOutcome, Store, StoreError, Transcriber, TranscriptRequest,
+    TranscriptionError, TranscriptionWorker,
 };
 
 struct FakeTranscriber {
@@ -150,6 +150,36 @@ impl Transcriber for CountingProvider {
 
 const FIRST: &str = "11111111-1111-4111-8111-111111111111";
 const SECOND: &str = "22222222-2222-4222-8222-222222222222";
+
+#[test]
+fn empty_local_audio_never_reaches_the_provider_or_reserves_the_id() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path()).unwrap();
+    let draft = CaptureDraft {
+        id: FIRST.into(),
+        source: CaptureSource::Neovim,
+        recorded_at_ms: 1000,
+        duration_ms: 120,
+        mime_type: "audio/wav".into(),
+    };
+    let result = store.ingest(&draft, std::io::empty());
+    let provider = CountingProvider::default();
+    let worker = TranscriptionWorker::new(&store, &provider);
+    let processed = worker.process_ready(2000).unwrap();
+    assert_eq!(provider.calls.lock().unwrap().len(), 0);
+    assert_eq!(processed, 0);
+    assert!(
+        matches!(result, Err(StoreError::InvalidCapture(message)) if message.contains("empty"))
+    );
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+
+    for expected in [IngestOutcome::Created, IngestOutcome::Existing] {
+        assert_eq!(store.ingest(&draft, &b"speech"[..]).unwrap(), expected);
+    }
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(worker.process_ready(3000).unwrap(), 1);
+    assert_eq!(*provider.calls.lock().unwrap(), [FIRST]);
+}
 
 #[test]
 fn damaged_results_never_submit_or_block_later_recordings() {

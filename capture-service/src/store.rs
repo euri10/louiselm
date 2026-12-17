@@ -40,7 +40,7 @@ pub struct Capture {
 /// Durable capture-store failure.
 #[derive(Debug, Error)]
 pub enum StoreError {
-    /// The submitted capture metadata is unsafe or unsupported.
+    /// The audio or capture metadata is invalid or unsupported.
     #[error("invalid capture: {0}")]
     InvalidCapture(String),
     /// The audio exceeds [`MAX_CAPTURE_BYTES`].
@@ -94,7 +94,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Rejects unsafe metadata, oversized audio, conflicting UUID reuse, read
+    /// Rejects unsafe metadata, empty or oversized audio, conflicting UUID reuse, read
     /// failures, and filesystem failures. Partial incoming directories are
     /// removed before returning.
     pub fn ingest(
@@ -147,6 +147,11 @@ impl Store {
             }
             writer.write_all(&buffer[..read])?;
             hasher.update(&buffer[..read]);
+        }
+        if bytes == 0 {
+            return Err(StoreError::InvalidCapture(
+                "audio is empty. Check the recorder and record again".into(),
+            ));
         }
         writer.flush()?;
         writer.get_ref().sync_all()?;

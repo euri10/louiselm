@@ -244,34 +244,44 @@ fn local_ingest_and_list_expose_the_durable_inbox() {
     let data = temporary.path().join("data");
     let state = temporary.path().join("state");
     let audio = temporary.path().join("idea.wav");
-    fs::write(&audio, b"speech").expect("audio");
     let id = "11111111-1111-4111-8111-111111111111";
 
-    let ingest = command(&data, &state)
-        .args([
-            "ingest-local",
-            "--file",
-            audio.to_str().expect("audio path"),
-            "--id",
-            id,
-            "--recorded-at-ms",
-            "1765000000000",
-            "--duration-ms",
-            "4200",
-            "--mime",
-            "audio/wav",
-        ])
-        .output()
-        .expect("ingest command");
+    let mut ingest = command(&data, &state);
+    ingest.args([
+        "ingest-local",
+        "--file",
+        audio.to_str().expect("audio path"),
+        "--id",
+        id,
+        "--recorded-at-ms",
+        "1765000000000",
+        "--duration-ms",
+        "4200",
+        "--mime",
+        "audio/wav",
+    ]);
+    let list = || {
+        let output = command(&data, &state).arg("list").output().unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).expect("list JSON")
+    };
+
+    fs::write(&audio, []).unwrap();
+    let rejected = ingest.output().unwrap();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert_eq!(rejected.stdout, [] as [u8; 0]);
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(error.contains("audio is empty") && error.contains("record again"));
+    assert_eq!(list().len(), 0);
+
+    fs::write(&audio, b"speech").expect("audio");
+    let ingest = ingest.output().expect("ingest command");
     assert!(ingest.status.success(), "{:?}", ingest.stderr);
 
-    let listed = command(&data, &state)
-        .arg("list")
-        .output()
-        .expect("list command");
-    assert!(listed.status.success(), "{:?}", listed.stderr);
-    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("list JSON");
+    let listed = list();
+    assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["record"]["id"], id);
+    assert_eq!(listed[0]["state"]["transcription"]["status"], "pending");
     assert_eq!(listed[0]["transcript"], serde_json::Value::Null);
     assert!(
         listed[0]["audio_path"]

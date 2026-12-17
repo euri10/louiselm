@@ -243,6 +243,11 @@ fn cancelled_queued_work_permanent_failure_and_invalid_data_fail_closed() {
         Err(StoreError::InvalidCapture(ref message)) if message == "voice association is invalid")
     );
     assert!(
+        matches!(voice.admit(&draft, &association(), std::io::empty()),
+        Err(StoreError::InvalidCapture(message)) if message.contains("empty"))
+    );
+    assert!(!root.path().join(&id).exists());
+    assert!(
         matches!(voice.admit(&draft, &association(), std::io::repeat(0).take(20 * 1024 * 1024 + 1)),
         Err(StoreError::TooLarge { limit, received }) if limit == 20 * 1024 * 1024 && received == limit + 1)
     );

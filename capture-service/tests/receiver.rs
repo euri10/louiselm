@@ -112,21 +112,32 @@ async fn pairing_then_authenticated_upload_is_retry_safe() {
     let id = uuid::Uuid::new_v4().to_string();
     let audio = b"garden idea";
     let digest = lower_hex(&Sha256::digest(audio));
-    let request = || {
+    let request = |body: &'static [u8]| {
         Request::put(format!("/v1/captures/{id}"))
             .header("authorization", format!("Bearer {credential}"))
             .header("content-type", "audio/mp4")
             .header("x-louiselm-source", "android")
             .header("x-louiselm-recorded-at-ms", "1765000000000")
             .header("x-louiselm-duration-ms", "4200")
-            .header("x-louiselm-sha256", &digest)
-            .body(Body::from(audio.as_slice()))
+            .header("x-louiselm-sha256", lower_hex(&Sha256::digest(body)))
+            .body(Body::from(body))
             .expect("upload request")
     };
 
+    let empty = app.clone().oneshot(request(b"")).await.unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    let error: Value =
+        serde_json::from_slice(&to_bytes(empty.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(error["error"], "audio body is empty");
+    assert_eq!(store.list().unwrap().len(), 0);
+    assert_eq!(
+        pairing.status().unwrap().devices[0].last_delivery_at_ms,
+        None
+    );
+
     assert_eq!(
         app.clone()
-            .oneshot(request())
+            .oneshot(request(audio))
             .await
             .expect("upload")
             .status(),
@@ -137,7 +148,7 @@ async fn pairing_then_authenticated_upload_is_retry_safe() {
         .expect("first delivery");
     assert_eq!(
         app.clone()
-            .oneshot(request())
+            .oneshot(request(audio))
             .await
             .expect("retry")
             .status(),

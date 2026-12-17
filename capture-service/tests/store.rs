@@ -182,6 +182,25 @@ fn repeated_identical_ingest_is_idempotent_but_conflicting_audio_is_rejected() {
 }
 
 #[test]
+fn read_failure_after_partial_audio_leaves_no_capture_or_staging_files() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::UnexpectedEof.into())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path()).unwrap();
+    let audio = Cursor::new(b"partial").chain(Broken);
+    assert!(matches!(
+        store.ingest(&draft("11111111-1111-4111-8111-111111111111"), audio),
+        Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
 fn oversized_capture_is_rejected_without_a_partial_capture() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let store = Store::new(temporary.path()).expect("store");

@@ -379,6 +379,12 @@ durable delivery timestamp only after canonical storage succeeds.
 
 ## Local data
 
+Local ingestion and phone uploads require 1 byte to 20 MiB of audio.
+If the recorder exits successfully but produces an empty file, Capture
+reports an error and leaves the UUID available for retry. No recording
+or transcription job is created. Check the recorder and record again.
+Capture checks the byte count and declared MIME type without decoding the audio.
+
 With default XDG paths:
 
 ```text

@@ -127,7 +127,7 @@ impl VoiceArchive {
     ///
     /// # Errors
     ///
-    /// Rejects invalid identities, oversized audio, conflicting UUIDs and I/O failures.
+    /// Rejects invalid identities, empty or oversized audio, conflicting UUIDs and I/O failures.
     pub fn admit(
         &self,
         draft: &CaptureDraft,
