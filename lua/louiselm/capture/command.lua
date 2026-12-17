@@ -51,7 +51,7 @@ local function report_error(error_message)
 end
 
 ---@param captures table[]
----@return string[]
+---@return string[] lines Physical buffer lines, including blank paragraphs.
 local function inbox_lines(captures)
   local lines = { "# LouiseLM capture inbox", "" }
   if #captures == 0 then
@@ -79,7 +79,7 @@ local function inbox_lines(captures)
     end
     lines[#lines + 1] = ""
   end
-  return lines
+  return nvim.split(table.concat(lines, "\n"), "\r?\n")
 end
 
 ---Publish validated capture configuration without starting processes.
@@ -148,7 +148,7 @@ function M.register()
     if not started then
       report_error(error_message)
     end
-  end, { desc = "Inspect durable captures and transcripts", force = true })
+  end, { desc = "View pending captures and multiline transcripts in a read-only inbox", force = true })
 
   local function show_status()
     local started, error_message = capture:status(function(status, status_error)

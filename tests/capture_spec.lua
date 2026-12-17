@@ -255,7 +255,7 @@ T["commands"]["register exposes capture workflow commands"] = function()
   MiniTest.expect.equality(commands.LouiselmCaptureRetry ~= nil, true)
 end
 
-T["commands"]["opens inbox for a pending capture with null transcript and last_error"] = function()
+T["commands"]["preserves multiline transcripts and errors alongside pending captures with null fields"] = function()
   local runtime = fake_runtime()
   local ok, error_message = pcall(function()
     assert(CaptureCommand.configure({ capture = { enabled = true, service = { "test-capture-service" } } }))
@@ -264,12 +264,23 @@ T["commands"]["opens inbox for a pending capture with null transcript and last_e
     local replaced, replace_error = CaptureCommand.configure({ capture = { enabled = false } })
     MiniTest.expect.equality(replaced, false)
     MiniTest.expect.equality(assert(replace_error):find("wait for ingestion", 1, true) ~= nil, true)
-    -- louiselm-capture list from the synthetic recording in louiselm-ylekf, with the data root shortened.
+    -- The pending row is from louiselm-ylekf's synthetic CLI listing, with the data root shortened.
     runtime.processes[1].callback({
       code = 0,
       signal = 0,
       stdout = [=[
       [
+        {
+          "record": { "id": "first", "source": "neovim", "duration_ms": 120 },
+          "state": { "transcription": { "status": "completed" } },
+          "transcript": { "text": "one\ntwo\r\n\r\nthree\n\nfour" }
+        },
+        {
+          "record": { "id": "second", "source": "neovim", "duration_ms": 130 },
+          "state": { "transcription": { "status": "failed", "last_error": "first line\r\nsecond line\nthird" } },
+          "audio_path": "/data/with\nnewline/audio.wav",
+          "transcript": null
+        },
         {
           "record": {
             "schema_version": 1,
@@ -300,8 +311,27 @@ T["commands"]["opens inbox for a pending capture with null transcript and last_e
     runtime.scheduled[1]()
     MiniTest.expect.equality(CaptureCommand.configure({ capture = { enabled = false } }), true)
 
+    MiniTest.expect.equality(nvim.bo.modifiable, false)
     MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(0, 0, -1, false), {
       "# LouiseLM capture inbox",
+      "",
+      "## first",
+      "- completed · neovim · 120 ms",
+      "",
+      "one",
+      "two",
+      "",
+      "three",
+      "",
+      "four",
+      "",
+      "## second",
+      "- failed · neovim · 130 ms",
+      "- audio: `/data/with",
+      "newline/audio.wav`",
+      "- transcription error: first line",
+      "second line",
+      "third",
       "",
       "## 6c4b717f-eaa4-462c-9743-09d95b7c34da",
       "- pending · neovim · 100 ms",

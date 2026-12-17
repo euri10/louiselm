@@ -458,7 +458,7 @@ Commands                                                   *louiselm-commands*
     Arguments: none
 
 :LouiselmCaptureInbox                                  *:LouiselmCaptureInbox*
-    Inspect durable captures and transcripts
+    View pending captures and multiline transcripts in a read-only inbox
     Arguments: none
 
 :LouiselmCapturePair                                    *:LouiselmCapturePair*

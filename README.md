@@ -258,7 +258,9 @@ Session creation/loading options when an operation needs no supplied servers.
   is not lossless. After a receiver restart, the next Park or ResumePark action
   reconnects and reads fresh Run state; Neovim need not be restarted.
 - **Capture speech.** Optional desktop commands record durable local audio and
-  manage transcription. The source-built Android companion records offline,
+  manage transcription. `:LouiselmCaptureInbox` shows pending captures alongside
+  completed transcripts in a read-only buffer. It preserves line breaks and
+  blank lines. The source-built Android companion records offline,
   uploads later to a paired private receiver, and shows Attention. With a
   two-key phone-control enrollment, an unlocked phone reads authorized Sessions
   without a LouiseLM prompt. The first acting operation opens a fingerprint-
