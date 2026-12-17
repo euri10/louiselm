@@ -141,6 +141,40 @@ The adapter maps `DEEPSEEK_API_KEY` to the `LLM_API_KEY` it consumes. See its
 [official installation and editor setup](https://github.com/euri10/acp-llm-adapter#editor-setup)
 for the current command, backend name, and requirements.
 
+### Kimi Code CLI
+
+Kimi Code CLI includes its own [ACP server](https://moonshotai.github.io/kimi-code/en/reference/kimi-acp.html).
+For the npm package below, use Node.js 24.15.0 or newer. Install it and
+sign in from a terminal before starting Neovim:
+
+```sh
+npm install --global --ignore-scripts @moonshot-ai/kimi-code@2.10.1
+kimi --version
+kimi login
+```
+
+You can also start `kimi` and enter `/login` as described in
+[Moonshot's setup guide](https://moonshotai.github.io/kimi-code/en/guides/getting-started.html).
+LouiseLM starts `kimi acp` over stdio. Kimi reuses its own login, so leave
+credentials out of `setup()`.
+
+```lua
+agents = {
+  kimi = { provider = "Moonshot AI", command = "kimi", args = { "acp" } },
+}
+```
+
+Run `:checkhealth louiselm` to check the executable, then select `kimi`
+with `:LouiselmSessionNew`. If you see `ACP session/new failed: Authentication required`
+(`-32000`), run `kimi login` as the same user in a terminal and create a
+fresh Session. LouiseLM does not advertise ACP terminal authentication.
+
+Checked on 2026-12-17 with Kimi Code CLI 2.10.1 through LouiseLM's headless
+Session API, both directly and through `acp-proxy`. Initialization succeeded
+and signed-out Session creation returned the error above. Kimi advertised
+Session loading, images and embedded context. Authenticated turns, Session
+options and history replay still need verification.
+
 ### Google Antigravity
 
 Use Google's **Antigravity ACP server**, distributed through the

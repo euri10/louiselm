@@ -32,6 +32,10 @@ assert(require("louiselm").setup({
     --   env = { LLM_API_KEY = assert(nvim.env.DEEPSEEK_API_KEY) },
     -- },
 
+    -- Optional Kimi Code CLI profile.
+    -- Follow docs/onboarding.md to install Kimi and run `kimi login` in a terminal.
+    -- kimi = { provider = "Moonshot AI", command = "kimi", args = { "acp" } },
+
     -- Optional Google Antigravity profile (Linux).
     -- Install Google's ACP archive and configure its Google login as described
     -- in docs/onboarding.md. Keep the companion localharness_external beside it.
@@ -44,5 +48,5 @@ assert(require("louiselm").setup({
 }))
 
 -- Optional provider commands and environment mappings were verified against
--- upstream sources on 2026-08-28 (Antigravity: 2026-09-16).
+-- upstream sources on 2026-08-28 (Antigravity: 2026-09-16, Kimi: 2026-12-17).
 -- See docs/onboarding.md for authentication alternatives and limits.
