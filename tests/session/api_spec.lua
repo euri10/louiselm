@@ -1728,6 +1728,34 @@ end
 
 T["identity"] = MiniTest.new_set()
 
+T["identity"]["a sandboxed caller can pair the configured Agent key with its own ACP id"] = function()
+  local processes = fake_processes()
+  local definition = { provider = "test", command = "codex-acp", env = { LOUISELM_AGENT_NAME = "configured" } }
+  local env = { LOUISELM_AGENT_NAME = "override" }
+  local api = assert(new_api({ ["work.one"] = definition, other = definition }))
+  assert(api:create_session("work.one", { env = env }))
+  local loaded = assert(api:load_session("other", "saved"))
+  for _, process in ipairs(processes) do
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  end
+  respond(processes[1], 2, { sessionId = "fresh" })
+  respond(processes[2], 2, {})
+  wait_ready(loaded)
+  for index, id in ipairs({ "fresh", "saved" }) do
+    local agent = processes[index].options.env.LOUISELM_AGENT_NAME
+    MiniTest.expect.equality(agent .. "/" .. id, assert(Session.identity(id)))
+  end
+  MiniTest.expect.equality(env.LOUISELM_AGENT_NAME, "override")
+  MiniTest.expect.equality(definition.env.LOUISELM_AGENT_NAME, "configured")
+end
+
+T["identity"]["does not export an unsafe offline actor prefix"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ ["other/name"] = { provider = "test", command = "agent" } }))
+  assert(api:create_session("other/name"))
+  MiniTest.expect.equality(processes[1].options.env.LOUISELM_AGENT_NAME, "")
+end
+
 T["identity"]["resolves dedicated new and loaded Sessions by their own launch handles"] = function()
   local processes = fake_processes()
   local definition = { provider = "test", command = "agent", env = { LOUISELM_SESSION_HANDLE = "configured", A = "1" } }
@@ -1770,13 +1798,14 @@ T["identity"]["never gives a shared process an individual Session handle"] = fun
       provider = "test",
       command = "agent",
       share_delegated_process = true,
-      env = { LOUISELM_SESSION_HANDLE = "configured" },
+      env = { LOUISELM_SESSION_HANDLE = "configured", LOUISELM_AGENT_NAME = "configured" },
     },
   }))
   assert(api:create_session("agent", { delegated = true }))
   assert(api:create_session("agent", { delegated = true }))
   MiniTest.expect.equality(#processes, 1)
   MiniTest.expect.equality(processes[1].options.env.LOUISELM_SESSION_HANDLE, "")
+  MiniTest.expect.equality(processes[1].options.env.LOUISELM_AGENT_NAME, "")
 end
 
 T["identity"]["answers each caller separately instead of naming one current Session"] = function()
@@ -3063,6 +3092,7 @@ T["new"]["discovers paginated sessions with adapter-scoped identities"] = functi
   local claude = by_command["claude-agent"]
   local codex = by_command["codex-agent"]
   MiniTest.expect.equality(claude.options.env.LOUISELM_SESSION_HANDLE, "")
+  MiniTest.expect.equality(claude.options.env.LOUISELM_AGENT_NAME, "")
   respond(claude, 1, {
     protocolVersion = 1,
     agentCapabilities = { sessionCapabilities = { list = {} } },

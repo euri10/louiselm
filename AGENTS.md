@@ -49,12 +49,12 @@ reference, never in private agent memory.
   reasoning, then stop. Claim, implement, or commit only when asked to proceed.
 - Run `br robot-docs guide` for installed syntax. Use only `bvr --robot-*`;
   bare `bvr` blocks in a TUI.
-- Finish your own claimed work first; another Agent's live claim is protected.
-  Claim with `br update <id> --claim --actor "<current session id>"`, never a
-  bare status change. Every mutating `br` command requires that attributable
-  actor. Follow the workflow reference to resolve your ACP ID with
-  `session.identity()` or, if absent, your `LOUISELM_SESSION_HANDLE`.
-  Never use focus, PIDs, old records or fallback actors. Ask if unresolved.
+- Finish your claims first. Protect live claims. Use `br update <id> --claim
+  --actor "<session id>"`, never bare status. Every write needs `--actor`.
+  Follow the workflow for `session.identity()` or, without an ACP ID,
+  `LOUISELM_SESSION_HANDLE`. Only if sandboxed RPC is denied, pair
+  `LOUISELM_AGENT_NAME` with your ACP ID and report unverified (no live or
+  uniqueness check). Never use focus, PIDs, history or guesses. Ask if unresolved.
 - File defects before fixing them, preserving failing evidence. Record unfinished
   or deferred work as issues before handoff. Use dependencies for actual blockers
   and `needs-capability:*` labels for standing capability requirements.

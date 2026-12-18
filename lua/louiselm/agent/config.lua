@@ -44,7 +44,7 @@ local MCP = require("louiselm.mcp")
 ---@field provider louiselm.agent.Provider Explicit access/quota service, exact option routes, or literal option prefixes; required before prompting.
 ---@field reader? louiselm.session.ReaderPolicy
 ---@field auto? { model: string, effort?: string, default?: boolean, classifier?: louiselm.routing.ClassifierPolicy, rules?: table<string, louiselm.routing.SelectionRule> } Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
----@field env? table<string, string> Environment variables for the process.
+---@field env? table<string, string> Environment variables for the process. ACP launches reserve LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE.
 ---@field options? table<string, unknown> Agent-specific options. `options._meta`, when present, is threaded
 ---verbatim into the ACP `session/new`/`session/load` request params (e.g. Claude's
 ---`{ claudeCode = { options = { thinking = { type = "adaptive" } } } }`).

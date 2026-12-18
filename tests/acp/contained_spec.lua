@@ -139,6 +139,7 @@ T["contained transport sends the launch first and leaves cleanup to its supervis
   local command, options
   local transport = assert(Transport.start({ provider = "openai", command = "must-not-run", args = {} }, {
     cwd = "/workspace",
+    env = { LOUISELM_AGENT_NAME = "configured" },
     launch_request = request(),
   }, function(argv, opts)
     command, options = argv, opts
@@ -160,6 +161,7 @@ T["contained transport sends the launch first and leaves cleanup to its supervis
   )
   MiniTest.expect.equality(options.cwd, "/")
   MiniTest.expect.equality(options.clear_env, true)
+  MiniTest.expect.equality(options.env, { PATH = "/usr/bin:/bin" })
   MiniTest.expect.equality(nvim.json.decode(writes[1]).session_id, "worker-1")
   assert(transport:send({ jsonrpc = "2.0", id = 1, method = "initialize" }))
   MiniTest.expect.equality(nvim.json.decode(writes[2]).method, "initialize")

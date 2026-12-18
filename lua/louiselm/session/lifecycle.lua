@@ -84,7 +84,7 @@ local nvim = vim
 ---@class louiselm.session.Options
 ---@field delegated? boolean Mark an ordinary worker eligible for the Agent's opt-in process sharing.
 ---@field cwd? string Working directory for the ACP session.
----@field env? table<string, string> Per-Session Agent process environment overrides.
+---@field env? table<string, string> Per-Session Agent process environment overrides. LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE are reserved.
 ---@field name? string Explicit persistent display name; loading without one restores the saved name.
 ---@field on_event? louiselm.session.EventCallback Initial event listener.
 ---@field broker_session_id? string Control broker Session ID supplied by the owning controller; absent for unmanaged Sessions.
@@ -1915,6 +1915,9 @@ function Session:start()
       end
       self.identity_handle = handle
       options.identity_handle = handle
+      -- A sandboxed tool may know its ACP id but have no editor socket.
+      -- Only export names that form one unambiguous actor component.
+      options.identity_agent = self.state.agent:match("^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
     end
     local client, connect_error = Acp.connect(self.definition, options)
     if client == nil then

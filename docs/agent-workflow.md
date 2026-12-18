@@ -36,8 +36,9 @@ Adapter lookup recipes:
   resolve your own ACP session id with `session.identity()`. If the adapter
   exposes no id, use your tool shell's `LOUISELM_SESSION_HANDLE` with
   `session.identity_from_handle()`. Both recipes are in
-  [Live-instance introspection](#live-instance-introspection). Never ask
-  which chat is focused: focus follows the maintainer's window, not the Agent
+  [Live-instance introspection](#live-instance-introspection), including
+  offline attribution for sandboxed callers. Never ask which chat is focused.
+  Focus follows the maintainer's window, not the Agent
   that is calling, so a focused-chat lookup names an arbitrary Session whenever
   more than one is live (louiselm-hmmc). Codex exposes its id as
   `CODEX_SESSION_ID` in the shell it spawns for a tool call, not in its own
@@ -507,17 +508,43 @@ maintainer before mutating. Even a unique launch handle cannot disambiguate
 an ACP id held by multiple live Sessions. Never substitute a focused Session,
 a historical actor or a child-agent id.
 
-A sandboxed Agent may not reach the socket at all — connecting to `$NVIM` needs
-write access to a path outside the workspace, and Codex's Linux sandbox refuses
-it (louiselm-lkoc). A handle alone cannot resolve an actor offline.
-Ask the maintainer if you lack your own ACP id or configured
-Agent name. Only if you independently know both may you use `<agent>/<your id>`
-and you must say it is unverified. Never guess the Agent name: it is a LouiseLM
-config key, not your adapter's name, and the two only happen to match today.
-
 `:LouiselmSessionId` and `Chat:session_id()` answer for the **focused** chat.
 That is what a bug report about the visible Session wants, and it is not caller
 identity. On 2026-09-07 four Sessions were live and the focused lookup named the
 one that was not even running a turn; two Sessions had already claimed the same
 Beads issue under one actor that way (louiselm-hmmc). Do not attribute work with
 it.
+
+#### Offline attribution
+
+Use this only for Beads attribution when the sandbox blocks the editor
+connection (e.g. Codex workspace-write returns E247 connection refused,
+louiselm-lkoc). Keep the sandbox unchanged. A timeout, an editor reply
+rejecting an id or handle, or a starting Session still requires the live
+procedure above.
+
+On a fresh dedicated launch LouiseLM reserves `LOUISELM_AGENT_NAME` for the
+configured Agent key, which may differ from the executable name. Pair it
+only with the ACP id exposed by **your own interaction**. Never reuse a
+parent's environment for a child task or use a launch handle as an id.
+Shared launches, discovery and Contained Sessions have no offline recipe.
+If either value is missing, stripped or uncertain, stop and ask.
+
+In the dedicated Codex tool shell, run this Bash check after confirming
+socket denial. Other adapters need their own independently established ACP id.
+
+```bash
+agent=${LOUISELM_AGENT_NAME-}
+acp_id=${CODEX_SESSION_ID-}
+[[ $agent =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ &&
+   $acp_id =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+  { echo 'Missing or invalid Agent name or ACP id' >&2; exit 1; }
+actor="$agent/$acp_id"
+printf '%s\n' "$actor"
+echo 'Unverified offline actor' >&2
+```
+
+Pass `--actor "$actor"` and report it as **unverified**. This cannot check
+live membership, Disposal or duplicate ACP ids. It grants no editor access
+for live state, proxy correlation or Forensics and cannot replace a required
+live ownership check such as launcher VM allocation.

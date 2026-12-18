@@ -85,7 +85,7 @@ M.schema = assert(Schema.define({
           type = "map-of",
           items = "string",
           default = {},
-          description = "Environment variables passed to the process.",
+          description = "Environment variables passed to the process. LouiseLM reserves LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE for ACP launches.",
         },
         capabilities = {
           type = "array-of",

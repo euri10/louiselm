@@ -296,7 +296,7 @@ string|table
 - `cwd: string?` -- Working directory for the ACP session.
 - `delegated: boolean?` -- Mark an ordinary worker eligible for the Agent's opt-in process sharing.
 - `disable_mcp: boolean?` -- Suppress LouiseLM-supplied MCP servers, for example during transcript replay. Does not control Agent-native configuration.
-- `env: table<string, string>?` -- Per-Session Agent process environment overrides.
+- `env: table<string, string>?` -- Per-Session Agent process environment overrides. LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE are reserved.
 - `launch_request: (louiselm.acp.LaunchRequest)?` -- Launch through the installed supervisor instead of the configured command.
 - `name: string?` -- Explicit persistent display name; loading without one restores the saved name.
 - `on_event: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))?` -- Initial event listener.
@@ -1637,7 +1637,7 @@ louiselm.permission.Lifetime:
 - `auto: { model: string, effort: string?, default: boolean?, classifier: (louiselm.routing.ClassifierPolicy)?, rules: table<string, louiselm.routing.SelectionRule>? }?` -- Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 - `capabilities: string[]?` -- Declared Agent traits, matched against `needs-capability:*` beads labels by the Agent selecting work and explicit Auto rule constraints by LouiseLM. Never Model-quality evidence; LouiseLM does not read Beads or choose work.
 - `command: string` -- Executable to start.
-- `env: table<string, string>?` -- Environment variables for the process.
+- `env: table<string, string>?` -- Environment variables for the process. ACP launches reserve LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE.
 - `latest: (louiselm.agent.CommandCheck)?` -- Optional command that resolves the latest available version.
 - `mcp_servers: string[]?` -- Ordered MCP catalog names; omission inherits global defaults and an empty list disables LouiseLM-supplied servers.
 - `options: table<string, unknown>?` -- Agent-specific options. `options._meta`, when present, is threaded

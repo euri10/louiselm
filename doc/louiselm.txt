@@ -844,7 +844,8 @@ agents.<name>.command                    *louiselm-config-agents-name-command*
 agents.<name>.env                            *louiselm-config-agents-name-env*
     Type: string-keyed map of string
     Default: {}
-    Description: Environment variables passed to the process.
+    Description: Environment variables passed to the process. LouiseLM
+    reserves LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE for ACP launches.
 
 ------------------------------------------------------------------------------
 agents.<name>.latest                      *louiselm-config-agents-name-latest*

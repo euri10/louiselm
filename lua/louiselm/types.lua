@@ -15,7 +15,7 @@
 ---@field auto? louiselm.ConfigAgentsValueAuto Opt in to submission-time Auto routing for this Agent with an explicit baseline pair. Omit to keep existing submission behavior.
 ---@field capabilities? string[] Capability tags this agent declares support for (e.g. "image-generation"), matched against `needs-capability:*` beads labels by the agent selecting work; louiselm does not read beads or route work itself.
 ---@field command string Executable to start.
----@field env? table<string, string> Environment variables passed to the process.
+---@field env? table<string, string> Environment variables passed to the process. LouiseLM reserves LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE for ACP launches.
 ---@field latest? louiselm.ConfigAgentsValueLatest Optional command that resolves the agent's latest available version, e.g. `npm view <pkg> version`; omission disables the staleness check.
 ---@field mcp_servers? string[] Ordered MCP server names replacing global defaults; omission inherits and an empty list disables LouiseLM-supplied MCP servers.
 ---@field provider string|louiselm.ConfigAgentsValueProviderOption2Item[]|louiselm.ConfigAgentsValueProviderOption3 Required access/quota service: a fixed name, exact typed option routes, or { option, prefixes } mapping literal prefixes of an advertised string option to services. Exactly one route or prefix must match before each prompt; display names never determine Provider.
