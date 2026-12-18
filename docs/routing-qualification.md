@@ -194,7 +194,9 @@ One fresh Session must acknowledge the maintained adapter's tool-less
 `selectedContent` version 1 contract and confirm the exact Provider and all
 options, including effort when advertised. The two seconds cover approval
 lookup, startup, configuration, durable preparation and response. At expiry
-LouiseLM disposes the helper and proceeds on baseline. This bounds local
+LouiseLM requests ACP cancellation for a dispatched, unfinished turn, disposes
+the helper and proceeds on baseline without waiting for a reply. A failed
+cancellation write or disposal reports `cleanup_failed`. This bounds local
 waiting subject to editor scheduling. It cannot retract data or cancel charges.
 
 The request includes the visible prompt, explicit phase and selected Skill name

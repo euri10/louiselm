@@ -99,10 +99,10 @@ local function decide(action, selected, economics)
   assert(error_message == nil, error_message)
 end
 
-local function start(qualified, classifier)
+local function start(qualified, classifier, reader)
   approval = assert(Qualification.new(directory .. "/qualifications.json"))
   if qualified then
-    decide("approve", nil, {
+    local economics = {
       { route = "baseline", kind = "estimated", metric = "api_cost", value = 1, unit = "USD", provenance = "operator" },
       {
         route = "candidate",
@@ -112,13 +112,22 @@ local function start(qualified, classifier)
         unit = "USD",
         provenance = "operator",
       },
-    })
+    }
+    decide("approve", nil, economics)
+    if reader then
+      local comparison = report()
+      comparison.id = "reader-comparison"
+      comparison.workload.kind = "reader"
+      comparison.candidate = reader.candidate
+      decide("approve", comparison, economics)
+    end
   end
   local registry, errors = Session.new({
     helper = { command = "routing-test-helper", provider = "Other" },
     agent = {
       command = "routing-test-agent",
       provider = "OpenAI",
+      reader = reader,
       auto = {
         model = "large",
         effort = "high",
@@ -152,7 +161,11 @@ local function start(qualified, classifier)
       observed_decision = event.data
     end
   end)
-  respond(1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  local capabilities = { loadSession = true }
+  if reader then
+    capabilities._meta = { [require("louiselm.session.bulk_read").key] = { version = 3 } }
+  end
+  respond(1, { protocolVersion = 1, agentCapabilities = capabilities })
   respond(2, { sessionId = "routing-session", configOptions = options() })
   wait_for(function()
     return session:inspect().status == "ready"
@@ -216,7 +229,11 @@ local T = MiniTest.new_set({
         return {
           write = function(_, data)
             if data ~= nil then
-              peer.writes[#peer.writes + 1] = assert(Protocol.decode(data:sub(1, -2)))
+              local frame = assert(Protocol.decode(data:sub(1, -2)))
+              if frame.method == "session/cancel" and peer.reject_cancel then
+                error("fixture cancellation write failed")
+              end
+              peer.writes[#peer.writes + 1] = frame
             end
           end,
           kill = function()
@@ -1047,9 +1064,10 @@ local function helper_request(method)
 end
 
 local function initialize_helper()
+  local init = helper_request("initialize")
   deliver(
     helper,
-    Protocol.response(helper_request("initialize").id, {
+    Protocol.response(init.id, {
       protocolVersion = 1,
       agentCapabilities = { _meta = { [contract] = { version = 1 } } },
     })
@@ -1082,6 +1100,16 @@ local function answer_helper(request, text)
   deliver(helper, Protocol.response(request.id, { stopReason = "end_turn", usage = { totalTokens = 17 } }))
 end
 
+local function helper_cost()
+  deliver(
+    helper,
+    Protocol.notification("session/update", {
+      sessionId = "classifier",
+      update = { sessionUpdate = "usage_update", used = 10, size = 100, cost = { amount = 0.01, currency = "USD" } },
+    })
+  )
+end
+
 T["bounded classification selects only an approved pair and records spend once"] = function()
   local session = start(true, policy())
   local classifying = false
@@ -1108,13 +1136,7 @@ T["bounded classification selects only an approved pair and records spend once"]
   local input = nvim.json.decode(request.params.prompt[1].text)
   MiniTest.expect.equality(input.prompt, question)
   MiniTest.expect.equality(input.workloads, { "implementation" })
-  deliver(
-    helper,
-    Protocol.notification("session/update", {
-      sessionId = "classifier",
-      update = { sessionUpdate = "usage_update", used = 10, size = 100, cost = { amount = 0.01, currency = "USD" } },
-    })
-  )
+  helper_cost()
   answer_helper(request, "1")
   local model = latest("session/set_config_option")
   MiniTest.expect.equality(model.params.value, "small")
@@ -1168,6 +1190,95 @@ local function baseline(outcome)
     MiniTest.expect.equality(observed_decision.selection.classifier.outcome, outcome)
   end
   respond(request.id, { stopReason = "end_turn" })
+end
+
+T["Reader approval alone never discloses an ambiguous submission"] = function()
+  local grant = policy()
+  local session = start(true, nil, {
+    enabled = true,
+    paths = { "/project/source.rs" },
+    min_bytes = 512,
+    requests = 1,
+    candidate = grant.route,
+    workload = "implementation",
+    policy_revision = "policy-1",
+    limits = grant.limits,
+  })
+  local reader = assert(session:inspect().reader)
+  assert(reader.enabled and reader.runtime == "verified")
+  assert(session:prompt(question))
+  baseline()
+  MiniTest.expect.equality(observed_decision.selection.fallback_reason, "workload_unknown")
+  assert(not helper and not session:inspect().classifier)
+  local _, request = candidate_prompt(session)
+  MiniTest.expect.equality(observed_decision.reason, "qualified")
+  respond(request.id, { stopReason = "end_turn" })
+  assert(not helper)
+end
+
+T["a new out-of-range answer restores baseline after an earlier classified selection"] = function()
+  local session = start(true, policy())
+  assert(session:prompt(question))
+  initialize_helper()
+  answer_helper(helper_request("session/prompt"), "1")
+  respond(latest("session/set_config_option").id, { configOptions = options("small") })
+  respond(latest("session/set_config_option").id, { configOptions = options("small", "low") })
+  respond(latest("session/prompt").id, { stopReason = "end_turn" })
+  wait_for(function()
+    return session:inspect().status == "ready"
+  end)
+  local previous = observed_decision.selection.classifier
+  assert(previous.outcome == "selected" and helper.closed)
+  helper = nil
+  assert(session:prompt(question))
+  initialize_helper()
+  local request = helper_request("session/prompt")
+  MiniTest.expect.equality(nvim.json.decode(request.params.prompt[1].text).workloads, { "implementation" })
+  answer_helper(request, "2")
+  local main = baseline_prompt()
+  local receipt = observed_decision.selection.classifier
+  MiniTest.expect.equality(receipt.outcome, "invalid_answer")
+  assert(receipt.turn_id ~= previous.turn_id)
+  MiniTest.expect.equality(api:list_sessions(), { session.state.id })
+  respond(main.id, { stopReason = "end_turn" })
+end
+
+T["short follow-up stays private when encoding drops its only exchange"] = function()
+  local session = start(true, policy())
+  assert(session:prompt("recent", nil, { workload = "other" }))
+  local request = latest("session/prompt")
+  update(process, "agent_message_chunk", string.rep("x", 2000))
+  respond(request.id, { stopReason = "end_turn" })
+  wait_for(function()
+    return session:inspect().status == "ready"
+  end)
+  assert(session:prompt("go on"))
+  baseline("missing_context")
+  assert(not helper and not observed_decision.selection.classifier.disclosure)
+end
+
+T["failed classifier retains observed tokens against its parent without selecting a pair"] = function()
+  local session = start(true, policy())
+  local parent = assert(session:prompt(question))
+  initialize_helper()
+  local request = helper_request("session/prompt")
+  update(helper, "agent_message_chunk", "1")
+  local failure = failed_result()
+  failure.usage = { totalTokens = 23 }
+  deliver(helper, Protocol.response(request.id, failure))
+  baseline("worker_failed")
+  local receipt = observed_decision.selection.classifier
+  local rows = query([[SELECT a.data AS decision, e.data AS outcome FROM admission_events a
+    JOIN turn_events e USING(turn_id) WHERE a.phase='decision' AND e.kind='outcome'
+    AND a.turn_id=']] .. receipt.turn_id .. "'")
+  MiniTest.expect.equality(#rows, 1)
+  MiniTest.expect.equality(nvim.json.decode(rows[1].decision).parent_turn_id, parent)
+  local outcome = nvim.json.decode(rows[1].outcome)
+  MiniTest.expect.equality({ outcome.outcome, outcome.usage.total_tokens }, { "failed", 23 })
+  wait_for(function()
+    return session:inspect().classifier.usage ~= nil
+  end)
+  MiniTest.expect.equality(session:inspect().classifier.usage.tokens.total_tokens.total, 23)
 end
 
 T["classifier disclosure is explicit and independently validated in both schemas"] = function()
@@ -1396,7 +1507,7 @@ local function clock(session)
   end
 end
 
-for _, case in ipairs({ "startup", "write", "reply", "timer", "cancel", "dispose", "options" }) do
+for _, case in ipairs({ "startup", "write", "reply", "timer", "cancel", "dispose", "options", "cancel failure" }) do
   T["classifier ownership at " .. case] = function()
     local session = start(true, policy())
     local expire, check = clock(session)
@@ -1431,20 +1542,28 @@ for _, case in ipairs({ "startup", "write", "reply", "timer", "cancel", "dispose
             },
           })
         )
-      else
-        expire(case == "timer")
-      end
-      if case == "timer" then
+      elseif case == "timer" or case == "cancel failure" then
+        helper_cost()
+        helper.reject_cancel = case == "cancel failure"
+        expire(true)
         wait_for(function()
           return helper.closed
         end)
+      else
+        expire(false)
       end
       answer_helper(request, "1")
       deliver(helper, Protocol.response(request.id, { stopReason = "end_turn" }))
     end
     local unsent = case == "cancel" or case == "dispose" or case == "options"
+    local expected = ({
+      options = "stale",
+      cancel = "cancelled",
+      dispose = "cancelled",
+      ["cancel failure"] = "cleanup_failed",
+    })[case] or "deadline"
     if not unsent then
-      baseline("deadline")
+      baseline(expected)
     end
     wait_for(function()
       return helper.closed
@@ -1465,7 +1584,7 @@ for _, case in ipairs({ "startup", "write", "reply", "timer", "cancel", "dispose
     end
     local decision = query("SELECT data FROM admission_events WHERE phase='decision' AND turn_id='" .. parent .. "'")
     local receipt = nvim.json.decode(decision[1].data).selection.classifier
-    MiniTest.expect.equality(receipt.outcome, unsent and (case == "options" and "stale" or "cancelled") or "deadline")
+    MiniTest.expect.equality(receipt.outcome, expected)
     MiniTest.expect.equality(session:inspect().routing_decision.selection.classifier, receipt)
     MiniTest.expect.equality(receipt.disclosure == nil, case == "startup" or case == "write")
     if case == "cancel" then
@@ -1474,9 +1593,24 @@ for _, case in ipairs({ "startup", "write", "reply", "timer", "cancel", "dispose
       assert(not session:inspect().routing_decision.selection.classifier)
       assert(not session:inspect().classifier.usage)
     end
+    local cancellations = {}
+    for _, write in ipairs(helper.writes) do
+      if write.method == "session/cancel" then
+        table.insert(cancellations, write.params.sessionId)
+      end
+    end
+    MiniTest.expect.equality(cancellations, (unsent or case == "timer") and { "classifier" } or {})
     if case == "timer" then
+      MiniTest.expect.equality(receipt.elapsed_ms, 2000)
+      local costs = query("SELECT data FROM turn_events WHERE kind='cost' AND turn_id='" .. receipt.turn_id .. "'")
+      MiniTest.expect.equality(nvim.json.decode(costs[1].data).cost, { amount = 0.01, currency = "USD" })
       local outcome = query("SELECT data FROM turn_events WHERE kind='outcome' AND turn_id='" .. receipt.turn_id .. "'")
       MiniTest.expect.equality(nvim.json.decode(outcome[1].data).usage, nil)
+      wait_for(function()
+        return session:inspect().classifier.usage ~= nil
+      end)
+      local usage = assert(session:inspect().classifier.usage)
+      assert(not usage.tokens.total_tokens and #usage.costs == 0)
     end
   end
 end

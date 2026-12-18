@@ -193,7 +193,7 @@ function M.start(parent, admission, options, prompt, metadata, callback)
     if turn and turn.dispatched and turn.id == receipt.turn_id then
       receipt.disclosure = disclosure
     end
-    -- Disposing the child can synchronously cancel its parent.
+    -- Cancelling or disposing the child can synchronously cancel its parent.
     if admission.decision.selection then
       receipt.outcome = "cancelled"
       receipt.elapsed_ms = math.max(0, math.floor((clock.hrtime() - started) / 1000000))
@@ -204,6 +204,14 @@ function M.start(parent, admission, options, prompt, metadata, callback)
       timer:close()
     end
     if job.session then
+      -- Dedicated Session disposal closes the transport. Request cancellation
+      -- first, without waiting for a reply or assuming remote billing stopped.
+      if receipt.disclosure and turn and not turn.finished then
+        local sent, cancel_error = job.session:cancel()
+        if not sent or cancel_error then
+          outcome, selection = "cleanup_failed", nil
+        end
+      end
       local ok, err = job.session:dispose()
       if not ok or err then
         outcome, selection = "cleanup_failed", nil
