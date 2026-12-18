@@ -18,6 +18,9 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 
+import release_ci as ci
+
+
 def load(name):
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
     module = importlib.util.module_from_spec(spec)
@@ -47,20 +50,20 @@ class ComponentChecks(unittest.TestCase):
             for component in ("plugin", "capture", "android", "trusted"):
                 with self.subTest(name=name, component=component):
                     jobs = [dict(name=job, status="completed", conclusion="failure" if job == name else "success")
-                            for job in release.CHECKS]
+                            for job in ci.CHECKS]
                     if component in affected:
                         with self.assertRaisesRegex(ValueError, "required check"):
-                            release.check_jobs(component, jobs)
+                            ci.check_jobs(component, ci.index_jobs(jobs))
                         with self.assertRaisesRegex(ValueError, "missing"):
-                            release.check_jobs(component, [j for j in jobs if j["name"] != name])
+                            ci.check_jobs(component, ci.index_jobs(j for j in jobs if j["name"] != name))
                     else:
-                        release.check_jobs(component, jobs)
+                        ci.check_jobs(component, ci.index_jobs(jobs))
 
     def test_reject_unknown_or_duplicate_checks(self):
-        jobs = [dict(name=name, status="completed", conclusion="success") for name in release.CHECKS]
+        jobs = [dict(name=name, status="completed", conclusion="success") for name in ci.CHECKS]
         for extra in [jobs[0], dict(jobs[0], name="New CI gate")]:
             with self.assertRaisesRegex(ValueError, "unclassified|duplicate"):
-                release.check_jobs("plugin", jobs + [extra])
+                ci.index_jobs(jobs + [extra])
 
 
 class ApiCredentials(unittest.TestCase):
@@ -105,7 +108,8 @@ class Publication(unittest.TestCase):
         self.writes = []
         self.draft = dict(id=7, tag_name=TAG, target_commitish=SHA, draft=True,
                           immutable=False, assets=[], body="## 0.1.0\n\nFeatures", html_url="https://fixture/release")
-        self.run = dict(id=10, run_attempt=2, workflow_id=3, head_sha=SHA, head_branch="main",
+        self.run = dict(id=10, run_attempt=2, run_number=20, triggering_actor={"type": "User"},
+                        created_at="2026-12-16T06:44:07Z", updated_at="2026-12-16T07:02:32Z", workflow_id=3, head_sha=SHA, head_branch="main",
                         event="push", status="completed", conclusion="success",
                         repository={"full_name": "euri10/louiselm"}, head_repository={"full_name": "euri10/louiselm"})
         self.pr = dict(number=4, merged=True, merge_commit_sha=SHA, merged_by={"type": "User"},
@@ -116,9 +120,13 @@ class Publication(unittest.TestCase):
         self.pr_run = dict(self.run, id=11, head_sha=HEAD, event="pull_request",
                            head_branch=self.pr["head"]["ref"], pull_requests=[{"number": 4}])
         self.pr_runs = [self.pr_run]
+        self.push_runs = [self.run]
+        self.newer = []
+        self.annotations = []
+        self.original = None
         self.jobs = {
-            run["id"]: [dict(name=name, run_id=run["id"], run_attempt=2, head_sha=run["head_sha"],
-                             status="completed", conclusion="success") for name in release.CHECKS]
+            run["id"]: [dict(id=i, name=name, run_id=run["id"], run_attempt=2, head_sha=run["head_sha"],
+                             status="completed", conclusion="success") for i, name in enumerate(ci.CHECKS, 1)]
             for run in (self.run, self.pr_run)
         }
         self.immutable = True
@@ -136,15 +144,24 @@ class Publication(unittest.TestCase):
             return copy.deepcopy(self.draft)
         if path == "actions/runs/10": return self.run
         if path == "actions/runs/11": return self.pr_run
+        if path.startswith("check-runs/"):
+            return self.annotations
+        if self.original and path == "actions/runs/10/attempts/1":
+            return self.original[0]
+        if self.original and path == "actions/runs/10/attempts/1/jobs?per_page=100":
+            return dict(total_count=len(self.original[1]), jobs=self.original[1])
         for run_id, jobs in self.jobs.items():
-            if path == f"actions/runs/{run_id}/attempts/2/jobs?per_page=100":
+            attempt = self.run["run_attempt"] if run_id == 10 else self.pr_run["run_attempt"]
+            if path == f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100":
                 return dict(total_count=len(jobs), jobs=jobs)
         if path == "actions/workflows/ci.yml": return {"id": 3}
         if path == "immutable-releases": return {"enabled": self.immutable}
         if path == "releases?per_page=100": return [copy.deepcopy(self.draft)]
         if path == f"commits/{SHA}/pulls?per_page=100": return [{"number": 4}]
         if path == "pulls/4": return self.pr
-        if path.startswith("actions/workflows/ci.yml/runs?"): return dict(total_count=len(self.pr_runs), workflow_runs=self.pr_runs)
+        if path.startswith("actions/workflows/ci.yml/runs?"):
+            runs = self.newer if "created=" in path else self.push_runs if "event=push" in path else self.pr_runs
+            return dict(total_count=len(runs), workflow_runs=runs)
         if path == "git/matching-refs/tags/" + TAG: return self.refs
         if path.startswith("contents/"):
             filename = path.removeprefix("contents/").split("?")[0]
@@ -163,6 +180,176 @@ class Publication(unittest.TestCase):
     def fail_job(self, run, name):
         run["conclusion"] = "failure"
         next(j for j in self.jobs[run["id"]] if j["name"] == name)["conclusion"] = "failure"
+
+    def cancel(self, run, name="cargo (skills-core)"):
+        run.update(conclusion="cancelled", run_attempt=1)
+        for job in self.jobs[run["id"]]:
+            job["run_attempt"] = 1
+            if job["name"] == name:
+                job["conclusion"] = "cancelled"
+        ref = "refs/heads/main" if run is self.run else "refs/pull/4/merge"
+        # GitHub check-runs/153217826390/annotations, CI 49737398693 attempt 1.
+        self.annotations = [dict(path=".github", start_line=1, end_line=1, title="", raw_details="",
+                                 annotation_level="failure",
+                                 message=f"Canceling since a higher priority waiting request for CI-{ref} exists")]
+        self.newer = [dict(run, id=12, run_number=21, head_sha="c" * 40, created_at="2026-12-16T07:02:30Z")]
+
+    def test_superseded_unrelated_cancellation_allows_only_complete_checks(self):
+        for which in ("run", "pr_run"):
+            self.setUp()
+            self.cancel(getattr(self, which))
+            self.assertEqual(self.publish()[0]["tag"], TAG)
+            self.setUp()
+            self.cancel(getattr(self, which), "Plugin version")
+            with self.assertRaisesRegex(ValueError, "required check"):
+                self.publish()
+            self.assertFalse(self.writes)
+
+    def test_no_inferred_supersession(self):
+        for change in [
+            lambda: self.annotations.clear(),
+            lambda: self.annotations[0].update(message="The operation was canceled."),
+            lambda: self.annotations[0].update(path="test.py"),
+            lambda: self.annotations.append(dict(self.annotations[0], message="The run was canceled by user.")),
+            lambda: self.newer.clear(),
+            lambda: self.newer[0].update(head_branch="other"),
+            lambda: self.newer[0].update(event="workflow_dispatch"),
+            lambda: self.newer[0].update(workflow_id=4),
+            lambda: self.newer[0].update(head_repository={"full_name": "fork/repo"}),
+            lambda: self.newer[0].update(run_number=19),
+            lambda: self.newer[0].update(head_sha=SHA),
+            lambda: self.newer[0].update(created_at="2026-12-16T08:00:00Z"),
+        ]:
+            self.setUp()
+            self.cancel(self.run)
+            change()
+            with self.assertRaisesRegex(ValueError, "supersession"):
+                self.publish()
+            self.assertFalse(self.writes)
+
+    def test_no_missing_attempt_or_ambiguous_push(self):
+        self.jobs[10][0].pop("run_attempt")
+        with self.assertRaisesRegex(ValueError, "job identity"):
+            self.publish()
+        self.setUp()
+        self.push_runs.append(dict(self.run, id=33, status="queued"))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.publish()
+        self.assertFalse(self.writes)
+
+    def test_peer_auto_rerun_cannot_erase_failure(self):
+        self.cancel(self.run, "cargo (capture-service)")
+        self.jobs[10][0]["conclusion"] = "failure"
+        self.original = copy.deepcopy((self.run, self.jobs[10]))
+        self.run.update(run_attempt=2, conclusion="success", triggering_actor={"type": "Bot", "login": "github-actions[bot]"})
+        for job in self.jobs[10]:
+            job.update(run_attempt=2, conclusion="success")
+        with self.assertRaisesRegex(ValueError, "operator"):
+            self.publish()
+        self.assertFalse(self.writes)
+        self.run.update(triggering_actor={"type": "User"})
+        self.assertEqual(self.publish()[0]["tag"], TAG)
+
+    def plan(self, sha=SHA):
+        return release.cancelled_plan(lambda path: self.api("repos/euri10/louiselm/" + path),
+                                      "euri10/louiselm", 10, sha)
+
+    def test_only_approved_interrupted_release_can_retry(self):
+        self.cancel(self.run, "Plugin version")
+        self.assertEqual(self.plan(), "retry")
+        self.pr["merged_by"]["type"] = "Bot"
+        with self.assertRaisesRegex(ValueError, "maintainer-merged"):
+            self.plan()
+        self.pr["head"]["ref"] = "ordinary"
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(self.plan(), "skip")
+        self.assertIn(SHA, log.getvalue())
+        self.assertIn("no release", log.getvalue())
+        self.assertFalse(self.writes)
+
+    def test_retry_not_needed_or_forbidden(self):
+        self.cancel(self.run)
+        self.assertEqual(self.plan(), "evaluate")
+        for reason in ("failure", "timed_out", "skipped", "neutral", None):
+            self.setUp()
+            self.cancel(self.run, "Plugin version")
+            self.jobs[10][0]["conclusion"] = reason
+            self.assertEqual(self.plan(), "evaluate")
+        self.setUp()
+        self.cancel(self.run, "Plugin version")
+        self.jobs[10].pop(0)
+        self.assertEqual(self.plan(), "evaluate")
+        self.assertFalse(self.writes)
+
+    def test_retry_shared_with_peer_but_never_clears_its_failure(self):
+        self.cancel(self.run, "Plugin version")
+        next(j for j in self.jobs[10] if j["name"] == "cargo (capture-service)")["conclusion"] = "failure"
+        self.assertEqual(self.plan(), "retry")
+        self.original = copy.deepcopy((self.run, self.jobs[10]))
+        self.run.update(run_attempt=2, conclusion="success", triggering_actor={"type": "Bot", "login": "github-actions[bot]"})
+        for job in self.jobs[10]:
+            job.update(run_attempt=2, conclusion="success")
+        self.assertEqual(self.publish()[0]["tag"], TAG)
+        with self.assertRaisesRegex(ValueError, "operator"):
+            ci.checked_push(lambda path: self.api("repos/euri10/louiselm/" + path), "euri10/louiselm", 10, "capture")
+        with self.assertRaisesRegex(ValueError, "first cancelled push"):
+            self.plan()
+
+    def test_retry_requires_current_first_cancellation(self):
+        self.cancel(self.run, "Plugin version")
+        with self.assertRaisesRegex(ValueError, "first cancelled push"):
+            self.plan(HEAD)
+        self.annotations.clear()
+        with self.assertRaisesRegex(ValueError, "supersession"):
+            self.plan()
+        self.run.update(run_attempt=2)
+        with self.assertRaisesRegex(ValueError, "first cancelled push"):
+            self.plan()
+        self.setUp()
+        self.cancel(self.run, "Plugin version")
+        self.push_runs.append(dict(self.run, id=22))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.plan()
+        self.push_runs.pop()
+        self.push_runs[0] = dict(self.run, run_attempt=2)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.plan()
+        self.assertFalse(self.writes)
+
+    def test_workflow_event_cannot_follow_a_newer_attempt(self):
+        for mode in ([], ["--check-push"]):
+            args = ["publish", "--repository", "euri10/louiselm", "--run-id", "10", *mode]
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_run", TRIGGER_ATTEMPT="1", TRIGGER_SHA=SHA), \
+                    patch.object(release, "github_api", self.api), patch.object(sys, "argv", args):
+                with self.assertRaisesRegex(ValueError, "triggering attempt"):
+                    release.main()
+            self.assertFalse(self.writes)
+
+    def test_unattributed_or_unrelated_bot_retry_is_not_operator_evidence(self):
+        for actor in (None, {}, {"type": "Bot", "login": "another[bot]"}):
+            self.run["triggering_actor"] = actor
+            with self.assertRaisesRegex(ValueError, "operator"):
+                self.publish()
+            self.assertFalse(self.writes)
+
+    def test_wrong_pr_supersession_is_refused(self):
+        self.cancel(self.pr_run)
+        self.newer[0]["pull_requests"] = [{"number": 8}]
+        with self.assertRaisesRegex(ValueError, "supersession"):
+            self.publish()
+        self.assertFalse(self.writes)
+
+    def test_merged_pr_head_is_independent_of_open_branch_links(self):
+        # GitHub now lists open #28 on #6's historical CI 35326177635.
+        # Never substitute a linked branch tip for the merged PR's head.
+        self.pr_run["pull_requests"] = []
+        self.assertEqual(self.publish()[0]["tag"], TAG)
+        for links, head in [([], SHA), ([4, 28], HEAD), ([28], HEAD)]:
+            self.setUp()
+            self.pr_run.update(pull_requests=[{"number": n} for n in links], head_sha=head)
+            with self.assertRaisesRegex(ValueError, "pull_request CI"):
+                self.publish()
+            self.assertFalse(self.writes)
 
     def test_plugin_accepts_unrelated_failures_on_either_revision(self):
         for run in (10, 11):
@@ -388,6 +575,16 @@ class CapturePublication(unittest.TestCase):
                 run["run_attempt"] += 1
             with self.assertRaisesRegex(ValueError, "changed"):
                 release.publish(self.api, "euri10/louiselm", 10, "capture", restart)
+            self.assertFalse(self.fixture.writes)
+
+    def test_second_run_appearing_during_build_prevents_publication(self):
+        for event in ("push", "pull_request"):
+            self.setUp()
+            def new_run(*args):
+                runs = self.fixture.push_runs if event == "push" else self.fixture.pr_runs
+                runs.append(dict(runs[0], id=101))
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                release.publish(self.api, "euri10/louiselm", 10, "capture", new_run)
             self.assertFalse(self.fixture.writes)
 
     def test_incomplete_assets_leave_draft_unpublished(self):

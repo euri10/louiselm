@@ -184,14 +184,16 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
   assert.deepEqual(plugin.steps, capture.steps);
   assert.deepEqual(plugin.outputs, capture.outputs);
   assert.equal(plugin.if, capture.if);
-  assert.equal(plugin.needs, undefined);
-  assert.equal(capture.needs, undefined);
+  assert.equal(plugin.needs, 'supersession');
+  assert.equal(capture.needs, 'supersession');
   assert.match(plugin.if, /github.ref == 'refs\/heads\/main'/);
   assert.match(plugin.if, /github.repository == 'euri10\/louiselm'/);
   assert.match(plugin.if, /workflow_run.event == 'push'/);
   assert.match(plugin.if, /workflow_run.head_repository.full_name == github.repository/);
   assert.doesNotMatch(plugin.if, /conclusion == 'success'/);
   assert.equal(workflow.env.CI_RUN_ID, '${{ github.event.workflow_run.id || inputs.ci_run_id }}');
+  assert.equal(workflow.env.TRIGGER_SHA, '${{ github.event.workflow_run.head_sha }}');
+  assert.equal(workflow.env.TRIGGER_ATTEMPT, '${{ github.event.workflow_run.run_attempt }}');
   const steps = plugin.steps;
   const token = steps.find(step => step.id === 'release-token');
   assert.equal(token?.uses, 'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1');
@@ -509,7 +511,8 @@ PY
       });
       const allowed = eligible.includes(component);
       for (const TRIGGER_SHA of [sha, '']) {
-        const run = execute(check, {TRIGGER_SHA});
+        const run = execute(check, {TRIGGER_SHA, TRIGGER_ATTEMPT: TRIGGER_SHA ? '2' : '',
+          GITHUB_EVENT_NAME: TRIGGER_SHA ? 'workflow_run' : 'workflow_dispatch'});
         assert.equal(run.status === 0, allowed, run.stderr);
         if (!allowed) assert.match(run.stderr, /required check/);
         else assert.equal(readFileSync(output, 'utf8').trim().split('\n').at(-1), 'sha=' + sha);
@@ -522,5 +525,71 @@ PY
     }
   } finally {
     rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('only a first automatic cancellation can request one full retry after peer decisions', () => {
+  const yaml = require('js-yaml');
+  const ci = yaml.load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  const {jobs} = yaml.load(readFileSync('.github/workflows/release-please.yml', 'utf8'));
+  assert.equal(ci.concurrency['cancel-in-progress'], true);
+  assert.equal(ci.concurrency.group,
+    "${{ github.workflow }}-${{ github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}");
+  const {supersession, retry} = jobs;
+  assert.match(supersession.if, /workflow_run.conclusion == 'cancelled'/);
+  assert.match(supersession.if, /PLUGIN_RELEASES_ENABLED/);
+  assert.match(supersession.if, /github.event.workflow_run.event == 'push'/);
+  assert.deepEqual(retry.needs, ['supersession', 'plugin', 'capture']);
+  assert.match(retry.if, /!cancelled\(\)/);
+  assert.match(retry.if, /github.event_name == 'workflow_run'/);
+  assert.match(retry.if, /github.run_attempt == '1'/);
+  assert.match(retry.if, /needs.supersession.outputs.plan == 'retry'/);
+  assert.deepEqual(Object.keys(jobs).filter(k => jobs[k].permissions.actions === 'write'), ['retry']);
+  assert.equal(retry.permissions.contents, 'read');
+  for (const job of [jobs.plugin, jobs.capture]) {
+    assert.equal(job.permissions.checks, 'read');
+    assert.match(job.if, /needs.supersession.outputs.plan != 'skip'/);
+  }
+  const step = retry.steps.at(-1);
+  assert.match(supersession.steps.at(-1).run, /--cancelled-plan "\$TRIGGER_SHA"/);
+  const stubs = `
+    python3() {
+      command python3 - "$@" <<'PY'
+import os, runpy, sys
+sys.path.insert(0, "scripts")
+fixture = runpy.run_path("scripts/test-plugin-release.py")
+case = fixture["Publication"]()
+case.setUp()
+scenario = os.environ["SCENARIO"]
+case.cancel(case.run, "cargo (skills-core)" if scenario == "unrelated" else "Plugin version")
+if scenario == "ordinary":
+    case.pr["head"]["ref"] = "ordinary"
+elif scenario == "duplicate":
+    case.run.update(run_attempt=2)
+elif scenario == "operator-stop":
+    case.annotations.clear()
+publisher = fixture["release"]
+publisher.github_api = case.api
+sys.argv = sys.argv[1:]
+publisher.main()
+assert not case.writes
+PY
+    }
+    gh() { echo "$*"; }
+  `;
+  for (const [SCENARIO, error] of [
+    ['ordinary'], ['unrelated'], ['interrupted'], ['duplicate', /first cancelled push/],
+    ['operator-stop', /supersession/], ['dispatch', /triggering attempt/],
+  ]) {
+    const run = spawnSync('bash', ['-e', '-c', stubs + step.run], {
+      encoding: 'utf8', env: {...process.env, SCENARIO, REPOSITORY: 'euri10/louiselm',
+        GITHUB_EVENT_NAME: SCENARIO === 'dispatch' ? 'workflow_dispatch' : 'workflow_run',
+        CI_RUN_ID: '10', TRIGGER_SHA: 'a'.repeat(40), TRIGGER_ATTEMPT: '1'},
+    });
+    assert.equal(run.status === 0, !error, run.stderr);
+    if (error) assert.match(run.stderr, error);
+    if (SCENARIO === 'ordinary') assert.match(run.stderr, /Skipped superseded push a{40}: no release/);
+    assert.equal(run.stdout.trim(), SCENARIO === 'interrupted'
+      ? 'api --method POST repos/euri10/louiselm/actions/runs/10/rerun' : '');
   }
 });

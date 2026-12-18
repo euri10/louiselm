@@ -22,12 +22,49 @@ permissions:
 env:
   CI_RUN_ID: ${{ github.event.workflow_run.id || inputs.ci_run_id }}
   REPOSITORY: ${{ github.repository }}
+  TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+  TRIGGER_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
 
 jobs:
+  supersession:
+    if: >-
+      vars.PLUGIN_RELEASES_ENABLED == 'true' &&
+      github.repository == 'euri10/louiselm' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      plan: ${{ steps.inspect.outputs.plan }}
+    steps:
+      - &checkout-main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Confirm supersession and identify release work
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          plan=$(python3 scripts/publish-plugin-release.py --cancelled-plan "$TRIGGER_SHA" --repository "$REPOSITORY" --run-id "$CI_RUN_ID")
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+
   plugin:
+    needs: supersession
     env:
       COMPONENT: plugin
     if: &enabled >-
+      !cancelled() &&
+      (needs.supersession.result == 'skipped' ||
+       (needs.supersession.result == 'success' && needs.supersession.outputs.plan != 'skip')) &&
       vars.PLUGIN_RELEASES_ENABLED == 'true' &&
       github.repository == 'euri10/louiselm' &&
       github.ref == 'refs/heads/main' &&
@@ -38,6 +75,7 @@ jobs:
     permissions: &release-permissions
       contents: write
       actions: read
+      checks: read
       pull-requests: read
     outputs: &release-outputs
       metadata: ${{ steps.published.outputs.metadata || steps.recovered.outputs.metadata }}
@@ -58,7 +96,6 @@ jobs:
         id: eligible
         env:
           GH_TOKEN: ${{ github.token }}
-          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           sha=$(python3 scripts/publish-plugin-release.py --check-push --repository "$REPOSITORY" --run-id "$CI_RUN_ID" --component "$COMPONENT")
@@ -166,6 +203,7 @@ jobs:
         run: *propose
 
   capture:
+    needs: supersession
     env:
       COMPONENT: capture
     if: *enabled
@@ -173,6 +211,31 @@ jobs:
     permissions: *release-permissions
     outputs: *release-outputs
     steps: *release-steps
+
+  # Wait for independently eligible peers before invalidating attempt 1.
+  retry:
+    needs: [supersession, plugin, capture]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_run' &&
+      github.run_attempt == '1' && github.event.workflow_run.run_attempt == 1 &&
+      needs.supersession.outputs.plan == 'retry'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: read
+    steps:
+      - *checkout-main
+      - name: Recheck and retry the original CI workflow once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          plan=$(python3 scripts/publish-plugin-release.py --cancelled-plan "$TRIGGER_SHA" --repository "$REPOSITORY" --run-id "$CI_RUN_ID")
+          if [[ "$plan" == retry ]]; then
+            gh api --method POST "repos/$REPOSITORY/actions/runs/$CI_RUN_ID/rerun"
+          fi
 
   gitlab-sync:
     name: GitLab release synchronization

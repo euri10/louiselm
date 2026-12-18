@@ -57,7 +57,8 @@ on:
 # minutes are metered, so a rapid push sequence should not pay for
 # every intermediate commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Reruns keep the original revision and must survive later pushes.
+  group: ${{ github.workflow }}-${{ github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:

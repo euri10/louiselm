@@ -138,7 +138,7 @@ The release workflow starts after completed **main-push** CI. Plugin and
 Capture have independent jobs. Each checks eligibility before requesting App
 tokens, recovering drafts or preparing proposals. A refusal fails that job and
 leaves the other job free to proceed. CI still runs every check. Keep branch
-protections and track red jobs separately in `louiselm-j42zy`.
+protections and track each red job in its own issue.
 
 `scripts/release-checks.json` maps every displayed CI job name to its consumers.
 The release contract fixture checks names including the Neovim matrix.
@@ -167,9 +167,33 @@ The publisher checks the CI workflow ID, event, repository, branch and exact
 revision independently on the main push and the maintainer-merged release PR
 head. Each requires one complete set of applicable successful jobs from the
 current attempt. Missing, skipped, cancelled, duplicate, unknown or stale
-evidence cannot authorize release. An aggregate failure must have an observed
-unrelated failure. If a partial rerun omits required checks, rerun the full CI
-workflow for that revision. Inspect ambiguous PR runs before proceeding.
+required checks cannot authorize release. An aggregate failure must have an
+observed unrelated failure. Each revision must identify a single CI run for
+its event. Automatic release events also pin the triggering push attempt.
+
+Ordinary pushes and PR updates supersede earlier CI on the same ref.
+For a cancelled run, the publisher requires GitHub's concurrency cancellation
+annotation on a cancelled job and a newer CI run for a different revision
+of the same repository, workflow, event and ref during that run. It logs the
+job and both runs. A newer tip alone proves nothing. Operator stops, unknown
+causes and conflicting annotations block publication and automatic retry.
+A proven superseded push with no release merge logs the skipped SHA and reason.
+
+If supersession interrupted required jobs on a human-approved main release
+merge, the automatic release workflow waits for both component decisions.
+Its separate retry job alone has Actions write access. It rechecks the
+original push and can request **one full CI rerun** for that SHA, shared by
+both components. Only the first release workflow attempt for the first CI
+attempt can request it. A required failure still blocks its component through
+a peer's automatic retry. A passed check from an earlier attempt never fills
+a gap. Ordinary pushes cannot cancel retry attempts.
+
+For failed or missing checks, another interruption, or a release workflow
+cancelled before evaluation, inspect the original runs. Use **Re-run all
+jobs** on the affected original CI run at the exact revision. If PR checks
+needed repair, also dispatch Component releases on main with the original
+push CI run ID after both revisions qualify. Dispatch alone supplies no
+missing checks and cannot request another automatic retry.
 
 Each job recovers an existing draft before preparing a draft for its checked
 commit. Release Please never forces a tag. Publication requires matching
@@ -199,8 +223,10 @@ skipped or cancelled proposals do not retry. Neither attempt publishes.
 Hosted acceptance remains open in `louiselm-component-releases-oa0d.7.4`.
 With separate authorization, record exact push and release PR revisions, run
 IDs, job conclusions and observed eligibility for both unrelated and relevant
-failures. Verify retries, visible refusals and the published identities sent
-to synchronization. Leave unobserved cases open. Never break main for a test.
+failures. Include attempts, cancellation annotations, superseding run IDs,
+operator stops, concurrent events, peer failures, retry limits and the
+published identities sent to synchronization. Leave unobserved cases open.
+Never break main for a test.
 
 Companion and GitLab-sync slices consume GitHub release metadata:
 `tag_name=plugin-v<version>`, `target_commitish=<full SHA>`, release `id`,

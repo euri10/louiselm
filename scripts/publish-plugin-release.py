@@ -8,78 +8,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tomllib
 
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
+from release_ci import (check_run, checked_push, evidence, interrupted_checks, push_run, read_attempt,
+                        require, require_current, unique_run)
 
 
-CHECKS = json.loads(Path(__file__).with_name("release-checks.json").read_text())
-
-
-def check_jobs(component, jobs):
-    required = {name for name, owners in CHECKS.items() if component in owners}
-    require(required, "unknown release component")
-    seen = set()
-    for job in jobs:
-        name = job["name"]
-        require(name in CHECKS, "unclassified CI check")
-        require(name not in seen, f"duplicate CI check: {name}")
-        seen.add(name)
-        if name in required:
-            require(job["status"] == "completed" and job["conclusion"] == "success",
-                    f"{component} required check did not pass: {name}")
-    require(required <= seen, f"missing required checks: {sorted(required - seen)}")
-
-
-def check_run(get, repository, workflow_id, component, run, sha, event, branch):
-    run_id = run["id"]
-    attempt = run["run_attempt"]
-    label = f"{component} {event} CI"
-    require(type(run_id) is int and run_id > 0 and type(attempt) is int and attempt > 0
-            and re.fullmatch(r"[0-9a-f]{40}", sha) and run["head_sha"] == sha
-            and run["workflow_id"] == workflow_id and run["event"] == event
-            and run["head_branch"] == branch and run["status"] == "completed"
-            and run["conclusion"] in ("success", "failure")
-            and run["repository"]["full_name"] == repository
-            and run["head_repository"]["full_name"] == repository,
-            f"{label} requires a completed run from the exact trusted revision")
-
-    # The entire classified workflow fits on one page. Never pool attempts.
-    listing = get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-    jobs = listing["jobs"]
-    require(len(jobs) == listing["total_count"], f"{label} incomplete job listing")
-    for job in jobs:
-        require(job["run_id"] == run_id and job["head_sha"] == sha
-                and job.get("run_attempt", attempt) == attempt, f"{label} job identity mismatch")
-    check_jobs(component, jobs)
-    if run["conclusion"] == "failure":
-        require(any(job["status"] == "completed" and job["conclusion"] in ("failure", "timed_out")
-                    for job in jobs), f"{label} failure was not explained by an unrelated job")
-    return run_id, attempt, run["conclusion"]
-
-
-def require_current(get, evidence):
-    run_id, attempt, conclusion = evidence
-    current = get(f"actions/runs/{run_id}")
-    require(current["id"] == run_id and current["run_attempt"] == attempt
-            and current["status"] == "completed" and current["conclusion"] == conclusion,
-            f"CI run {run_id} changed during inspection")
-
-
-def checked_push(get, repository, run_id, component):
-    workflow_id = get("actions/workflows/ci.yml")["id"]
-    run = get(f"actions/runs/{run_id}")
-    require(run["id"] == run_id, "wrong main push run")
-    sha = run["head_sha"]
-    evidence = check_run(get, repository, workflow_id, component, run, sha, "push", "main")
-    require_current(get, evidence)
-    return sha, workflow_id, evidence
-
-
-def checked_release_pr(get, repository, workflow_id, component, sha, linked):
+def approved_pr(get, repository, component, sha, linked):
     branch = "release-please--branches--main--components--" + component
     selected = []
     for link in linked:
@@ -95,37 +31,64 @@ def checked_release_pr(get, repository, workflow_id, component, sha, linked):
             and pr["head"]["repo"]["full_name"] == repository
             and any(label["name"] in ("autorelease: pending", "autorelease: tagged") for label in pr["labels"]),
             "expected a maintainer-merged component release PR")
+    return pr
+
+
+def checked_release_pr(get, repository, workflow_id, component, sha, linked):
+    pr = approved_pr(get, repository, component, sha, linked)
+    if not pr:
+        return None
     head = pr["head"]["sha"]
     require(re.fullmatch(r"[0-9a-f]{40}", head), "invalid release PR head")
-    listing = get(f"actions/workflows/ci.yml/runs?head_sha={head}&event=pull_request&per_page=100")
-    runs = listing["workflow_runs"]
-    require(listing["total_count"] == len(runs) == 1, "missing or ambiguous pull_request CI")
-    require(not runs[0]["pull_requests"] or any(link["number"] == pr["number"] for link in runs[0]["pull_requests"]),
-            "pull_request CI belongs to a different PR")
-    return check_run(get, repository, workflow_id, component, runs[0], head, "pull_request", pr["head"]["ref"])
+    run = unique_run(get, head, "pull_request")
+    return check_run(get, repository, workflow_id, component, run, head, "pull_request", pr["head"]["ref"], pr["number"])
 
 
-def publish(api, repository, run_id, component="plugin", prepare_assets=None):
+def pages(get, path):
+    page = 1
+    while True:
+        items = get(path + (f"&page={page}" if page > 1 else ""))
+        yield from items
+        if len(items) < 100:
+            break
+        page += 1
+
+
+def cancelled_plan(get, repository, run_id, sha):
+    run = push_run(get, run_id)
+    require(run["head_sha"] == sha and run["conclusion"] == "cancelled" and run["run_attempt"] == 1,
+            "automatic recovery requires the first cancelled push at the triggering SHA")
+    workflow_id = get("actions/workflows/ci.yml")["id"]
+    jobs = read_attempt(get, repository, workflow_id, run, sha, "push", "main")
+    linked = list(pages(get, f"commits/{sha}/pulls?per_page=100"))
+    plan = "skip"
+    for component in ("plugin", "capture"):
+        if not approved_pr(get, repository, component, sha, linked):
+            continue
+        if interrupted_checks(component, jobs):
+            plan = "retry"
+            break
+        plan = "evaluate"
+    # The release workflow serializes requests. Check the unique push and
+    # attempt again after PR lookup, immediately before returning to the caller.
+    require_current(get, evidence(run))
+    if plan == "skip":
+        print(f"Skipped superseded push {sha}: no release merge", file=sys.stderr)
+    return plan
+
+
+def publish(api, repository, run_id, component="plugin", prepare_assets=None, trigger=None):
     require(component in ("plugin", "capture"), "unsupported component")
     prefix = f"repos/{repository}/"
 
     def get(path):
         return api(prefix + path)
 
-    def pages(path):
-        page = 1
-        while True:
-            items = get(path + (f"&page={page}" if page > 1 else ""))
-            yield from items
-            if len(items) < 100:
-                break
-            page += 1
-
-    sha, workflow_id, push = checked_push(get, repository, run_id, component)
+    sha, workflow_id, push = checked_push(get, repository, run_id, component, trigger)
 
     # Recovery runs before draft creation. Refuse an ineligible release merge
     # here even if Release Please has not prepared its draft yet.
-    linked = pages(f"commits/{sha}/pulls?per_page=100")
+    linked = pages(get, f"commits/{sha}/pulls?per_page=100")
     pr_evidence = checked_release_pr(get, repository, workflow_id, component, sha, linked)
     if pr_evidence:
         require_current(get, pr_evidence)
@@ -136,7 +99,7 @@ def publish(api, repository, run_id, component="plugin", prepare_assets=None):
         return base64.b64decode(content["content"]).decode()
 
     published = []
-    for release in pages("releases?per_page=100"):
+    for release in pages(get, "releases?per_page=100"):
         tag = release["tag_name"]
         if not tag.startswith(component + "-v") or release["target_commitish"] != sha:
             continue
@@ -217,19 +180,27 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--metadata-file", type=Path)
     mode.add_argument("--check-push", action="store_true", help="print the eligible main SHA without publishing")
+    mode.add_argument("--cancelled-plan", metavar="TRIGGER_SHA", help="classify a cancelled main push")
     args = parser.parse_args()
     require(args.repository == "euri10/louiselm", "only the release authority may publish")
-    if args.check_push:
+    trigger = None
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+        trigger = (os.environ.get("TRIGGER_SHA"), os.environ.get("TRIGGER_ATTEMPT"))
+    if args.check_push or args.cancelled_plan:
         def get(path):
             return github_api(f"repos/{args.repository}/{path}")
-        sha, _, _ = checked_push(get, args.repository, args.run_id, args.component)
+        if args.cancelled_plan:
+            require(trigger == (args.cancelled_plan, "1"), "expected the first triggering attempt")
+            print(cancelled_plan(get, args.repository, args.run_id, args.cancelled_plan))
+            return
+        sha, _, _ = checked_push(get, args.repository, args.run_id, args.component, trigger)
         print(sha)
         return
     if args.component == "capture":
         from capture_release import prepare_assets
     else:
         prepare_assets = None
-    metadata = json.dumps(publish(github_api, args.repository, args.run_id, args.component, prepare_assets))
+    metadata = json.dumps(publish(github_api, args.repository, args.run_id, args.component, prepare_assets, trigger))
     if args.metadata_file:
         args.metadata_file.write_text(metadata + "\n")
     print(metadata)
