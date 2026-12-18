@@ -50,11 +50,8 @@ const BOOTSTRAP: &str = env!("CARGO_BIN_EXE_louiselm-launch");
 
 /// Reports whether `pid` is a real, scheduled process rather than a zombie.
 ///
-/// A zombie stays in `cgroup.procs` until its parent reaps it, so `processes()`
-/// alone cannot tell "the planned command is actually running" from "something
-/// died the instant it started and nobody has called `wait` yet." Distinguishing
-/// those is the whole point of this check: a broken launch that spawns nothing
-/// must not be able to satisfy a test by leaving a corpse behind.
+/// A process can exit between a membership snapshot and this check. A zombie
+/// remains visible in /proc even after it disappears from `cgroup.procs`.
 fn is_alive(pid: u32) -> bool {
     let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return false;
@@ -405,8 +402,8 @@ IFS= read -r command
         .process_tree()
         .expect("a lifecycle-backed Session exposes its process tree");
     let cloned_tree = process_tree.clone();
-    // prepare() can return before Bubblewrap forks its namespace leader
-    // (louiselm-06tfu). Only the admitted monitor is stable before start.
+    // Check membership here. Compare full snapshots only at the acknowledged,
+    // frozen stages below (louiselm-06tfu).
     for tree in [&process_tree, &cloned_tree] {
         assert!(tree.contains(member_pid).expect("monitor is enclosed"));
         assert!(
@@ -649,6 +646,26 @@ fn no_cgroup_disposal_after_natural_exit_still_proves_cleanup() {
 
 #[test]
 fn dropping_a_prepared_session_kills_it_without_releasing_the_gate() {
+    // Keep orphaned zombies observable until after Drop. Isolate the process-wide
+    // subreaper flag from every other sandbox test running in parallel.
+    const CHILD: &str = "LOUISELM_TEST_DROP_SUBREAPER";
+    if env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return;
+    }
+    nix::sys::prctl::set_child_subreaper(true).unwrap();
     let fixture = Fixture::new();
     let marker = fixture.path("sessions/drop-prepared/workspace/started");
     let mut confinement = plan(
@@ -661,32 +678,58 @@ fn dropping_a_prepared_session_kills_it_without_releasing_the_gate() {
         .insert("STARTED".to_owned(), marker.display().to_string());
     let backend = BubblewrapBackend::new().with_bootstrap(Path::new(BOOTSTRAP));
 
-    for backend in [backend.clone(), backend.without_cgroup()] {
+    for (backend, expect_cgroup) in [
+        (backend.clone(), cgroup_available()),
+        (backend.without_cgroup(), false),
+    ] {
         let prepared = backend
             .prepare(&confinement)
             .expect("bwrap prepares the session");
         let monitor_pid = prepared.monitor_pid();
-        let enclosed = match prepared.processes() {
-            Ok(processes) => processes,
-            Err(SandboxError::NoCgroup(_)) => {
-                vec![prepared.sandbox_leader_pid().expect("leader is observed")]
-            }
-            Err(error) => panic!("membership observation failed: {error}"),
+        let cgroup = prepared.process_tree();
+        assert_eq!(cgroup.is_some(), expect_cgroup);
+        let enclosed = if let Some(tree) = &cgroup {
+            // Force the order where the blocked child already exists at Drop.
+            let mut members = Vec::new();
+            assert!(wait_for(Duration::from_secs(2), || {
+                members = tree.processes().unwrap();
+                members.iter().any(|&pid| pid != monitor_pid)
+            }));
+            members
+        } else {
+            vec![prepared.sandbox_leader_pid().expect("leader is observed")]
         };
         drop(prepared);
 
         assert!(
-            !Path::new(&format!("/proc/{monitor_pid}")).exists(),
+            !Path::new(&format!("/proc/{monitor_pid}"))
+                .try_exists()
+                .unwrap(),
             "dropping a prepared Session reaps the Bubblewrap monitor",
         );
         for pid in enclosed {
+            if Path::new(&format!("/proc/{pid}")).try_exists().unwrap() {
+                // Reap an adopted zombie even on the failing implementation.
+                let reaped = nix::sys::wait::waitpid(
+                    nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap()),
+                    Some(nix::sys::wait::WaitPidFlag::WNOHANG),
+                );
+                panic!(
+                    "Drop left PID {pid}, cgroup={}, wait={reaped:?}",
+                    cgroup.is_some()
+                );
+            }
+        }
+        if let Some(tree) = cgroup {
             assert!(
-                !Path::new(&format!("/proc/{pid}")).exists(),
-                "dropping kills enclosed process {pid}",
+                matches!(tree.processes(), Err(SandboxError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound)
             );
         }
+        assert!(
+            !marker.try_exists().unwrap(),
+            "dropping must not release the workload"
+        );
     }
-    assert!(!marker.exists(), "dropping must not release the workload");
 }
 
 #[test]

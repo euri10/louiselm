@@ -862,40 +862,44 @@ impl SandboxedSession {
                 identity_released: true,
             });
         }
+        let deadline = Instant::now() + DISPOSAL_TIMEOUT;
         let report = if self.cgroup.is_none() {
-            self.dispose_namespace()
+            self.dispose_namespace(deadline)
         } else {
-            self.dispose_cgroup()
+            self.dispose_cgroup(deadline)
         }?;
         self.disposed = true;
         Ok(report)
     }
 
-    fn dispose_cgroup(&mut self) -> Result<DisposalReport, SandboxError> {
-        let deadline = Instant::now() + DISPOSAL_TIMEOUT;
-        let processes_before = self.processes().map(|processes| processes.len());
-        let cgroup_kill = if let Some(cgroup) = &self.cgroup {
-            // Thaw first: a frozen cgroup cannot process the kill.
-            let _ = cgroup.thaw();
-            cgroup.kill_all()
-        } else {
-            Ok(())
-        };
-        let _ = self.child.kill();
-
+    fn dispose_cgroup(&mut self, deadline: Instant) -> Result<DisposalReport, SandboxError> {
         let mut original_error = None;
-        let processes_before = match processes_before {
-            Ok(processes) => Some(processes),
+        let processes_before = match self.processes() {
+            Ok(processes) => Some(processes.len()),
             Err(error) => {
                 original_error = Some(error);
                 None
             }
         };
-        if let Err(error) = cgroup_kill
-            && original_error.is_none()
-        {
-            original_error = Some(error);
+        if let Some(cgroup) = &self.cgroup {
+            // Thaw first: a frozen cgroup cannot process the kill.
+            let _ = cgroup.thaw();
         }
+        // Killing the blocked leader and its monitor together orphans a
+        // zombie invisible to cgroup.procs. Let the monitor reap first, then
+        // enforce whole-cgroup cleanup even if namespace disposal failed.
+        if self.namespace_leader.is_some()
+            && let Err(error) = self.dispose_namespace(deadline)
+        {
+            original_error.get_or_insert(error);
+        }
+        if let Some(cgroup) = &self.cgroup
+            && let Err(error) = cgroup.kill_all()
+        {
+            original_error.get_or_insert(error);
+        }
+        // The monitor may already be reaped. Always prove that below.
+        let _ = self.child.kill();
 
         let mut child_reaped = false;
         let mut child_reap_failed = false;
@@ -971,7 +975,7 @@ impl SandboxedSession {
         })
     }
 
-    fn dispose_namespace(&mut self) -> Result<DisposalReport, SandboxError> {
+    fn dispose_namespace(&mut self, deadline: Instant) -> Result<DisposalReport, SandboxError> {
         let unproven = |reason: String| SandboxError::CleanupUnproven {
             session_id: self.session_id.clone(),
             reason,
@@ -995,7 +999,6 @@ impl SandboxedSession {
             Ok(()) | Err(rustix::io::Errno::SRCH) => {}
             Err(error) => return Err(unproven(format!("namespace kill failed: {error}"))),
         }
-        let deadline = Instant::now() + DISPOSAL_TIMEOUT;
         loop {
             let events = pidfd_events(leader).map_err(|error| unproven(error.to_string()))?;
             let monitor_reaped = self
@@ -1201,6 +1204,10 @@ impl PreparedSession {
             SandboxError::Refused("prepared Session is already disposed".to_owned())
         })?;
         session.status_guard = Some(gate.into_status());
+        if session.cgroup.is_some() {
+            // Running cgroup Sessions require an immediate whole-tree kill.
+            session.namespace_leader = None;
+        }
         Ok(session)
     }
 
@@ -1712,10 +1719,11 @@ impl BubblewrapBackend {
         arguments
     }
 
-    /// Materializes a confined Session while keeping its workload blocked.
+    /// Materializes a confined Session and verifies its namespace leader while
+    /// keeping its workload blocked.
     ///
     /// # Errors
-    /// Refuses invalid confinement/identity plans or unavailable prerequisites; returns directory/cgroup/gate setup, spawn, or host-identity proof errors.
+    /// Refuses invalid confinement/identity plans or unavailable prerequisites; returns directory/cgroup/gate setup, spawn, namespace or host-identity proof errors.
     ///
     /// # Panics
     /// Panics only if an internal change bypasses the pre-spawn `HostIdentity` cgroup requirement.
@@ -1958,7 +1966,7 @@ impl BubblewrapBackend {
                     Some(observation.sandbox_leader_pid),
                     None,
                 )
-            } else if cgroup.is_none() {
+            } else {
                 let (pid, fd) = startup_gate
                     .pin_namespace_leader(child.id())
                     .map_err(|error| {
@@ -1966,15 +1974,13 @@ impl BubblewrapBackend {
                             self.name(),
                             &plan.session_id,
                             &mut child,
-                            None,
+                            cgroup.as_ref(),
                             "namespace_identity",
                             error.kind(),
                             &format!("namespace leader observation failed: {error}"),
                         )
                     })?;
                 (None, Some(pid), Some(fd))
-            } else {
-                (None, None, None)
             };
 
         Ok(PreparedSession {
