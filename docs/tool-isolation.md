@@ -27,9 +27,11 @@ executable (Node) on `codex-acp.js`, which starts the stock `codex` binary; both
 files sit at those fixed names in the runtime root and must be registered
 adapters. The launcher sets `HOME` and `CODEX_HOME` to the private Session home.
 It creates a fresh `config.toml` there before the app-server checks authentication.
-That file and the ACP thread overrides in `CODEX_CONFIG` select the same
-credential-free broker listener (`http://127.0.0.1:40773/v1`) with both request
-and stream retries set to zero. The launcher omits `DEFAULT_AUTH_REQUEST`
+The startup Provider uses loopback port 0 so the adapter's automatic title
+thread cannot spend a Run request after a successful turn. The worker's
+`CODEX_CONFIG` overrides the URL with the Session's broker listener
+(`http://127.0.0.1:40773/v1`). Both configurations require no credentials
+and set request and stream retries to zero. The launcher omits `DEFAULT_AUTH_REQUEST`
 because the pinned adapter's gateway authentication replaces the selected
 Provider and drops those limits. The model is `gpt-5.6-luna` at `low` effort
 with no MCP servers. The launcher reads no operator Codex configuration.

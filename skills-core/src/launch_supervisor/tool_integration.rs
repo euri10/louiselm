@@ -614,7 +614,9 @@ mod tests {
             toml::from_str(&fs::read_to_string(private.path().join("config.toml")).unwrap())
                 .unwrap();
         assert_eq!(startup["model_provider"], environment["MODEL_PROVIDER"]);
-        assert_eq!(startup["model_providers"], config["model_providers"]);
+        let mut expected = config["model_providers"].clone();
+        expected[CODEX_PROVIDER]["base_url"] = "http://127.0.0.1:0/v1".into();
+        assert_eq!(startup["model_providers"], expected);
         let provider = &startup["model_providers"][CODEX_PROVIDER];
         assert_eq!(provider["request_max_retries"], 0);
         assert_eq!(provider["stream_max_retries"], 0);

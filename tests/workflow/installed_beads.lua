@@ -29,6 +29,23 @@ if index == 1 then
 end
 print("installed verification case " .. index)
 local completed, failure, observed = false, nil, false
+local exited, refused, unsubscribe
+if index == 3 then
+  -- The fixture exits on refusal. Only the Session sees the process error.
+  unsubscribe = require("louiselm.session.registry").observe_sessions(function(session, present)
+    if present then
+      session:on(function(event)
+        if event.type == "permission_requested" then
+          -- Let the worker terminate before failing the gate.
+          failure = "unapprovable request must not ask for a human decision"
+          assert(event.respond({ outcome = { outcome = "cancelled" } }))
+        elseif event.type == "error" and event.data.message:match("^agent process exited with code (%d+)") == "1" then
+          exited = session
+        end
+      end)
+    end
+  end)
+end
 local reviewed
 local function capture_review(phase, extra)
   local env = {
@@ -327,11 +344,7 @@ local controller = assert(Workflow.new_bead_executor({
       print("SAVED_REVIEW_PRODUCER_ATTACHED")
     end
     if index == 3 then
-      assert(
-        result.error and result.error:find("exited", 1, true),
-        "unapprovable request must fail without a human decision"
-      )
-      assert(result.verification == nil)
+      refused = result
       continue(false, result.error)
     else
       if result.error then
@@ -404,10 +417,20 @@ end))
 local finished = nvim.wait((saved_refresh or saved_review) and 240000 or 90000, function()
   return completed
 end, 10)
+if unsubscribe then
+  unsubscribe()
+end
 local disposed, dispose_error = controller:dispose()
 assert(disposed, dispose_error)
 assert(finished, "installed Lua controller timed out")
 assert(not failure, failure)
+if index == 3 then
+  assert(refused and exited and exited == refused.session, "unapprovable request must cause the fixture to exit")
+  assert(refused.error == "prompt_failed", "worker exit must report only the bounded fallback")
+  assert(refused.verification == nil, "failed worker must skip verification")
+  local failed = assert(controller.summary.failed[1])
+  assert(failed.outcome == "worker_failed" and failed.worker_cause == "prompt_failed")
+end
 if reviewed then
   local repeated = nvim
     .system({ "louiselm-control", "promotion", "commit", "--json" }, {

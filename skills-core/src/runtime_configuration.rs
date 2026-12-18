@@ -56,14 +56,14 @@ pub fn resolve(agent: &AgentRegistration) -> Result<Digest, ConfigurationError> 
 }
 
 /// The app-server checks authentication before ACP supplies its thread config.
-/// Select the same credential-free listener at startup. The adapter's gateway
-/// authentication would replace the thread Provider and lose both retry limits.
+/// Keep startup credential-free without giving the adapter's automatic title
+/// thread a broker endpoint. Only the worker gets the real port via `CODEX_CONFIG`.
 pub(crate) fn codex_startup() -> String {
     format!(
         r#"model_provider = "{CODEX_PROVIDER}"
 [model_providers.{CODEX_PROVIDER}]
 name = "{CODEX_PROVIDER}"
-base_url = "{CODEX_BASE_URL}"
+base_url = "http://127.0.0.1:0/v1"
 wire_api = "responses"
 requires_openai_auth = false
 request_max_retries = 0
