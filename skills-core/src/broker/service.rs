@@ -55,6 +55,26 @@ use crate::{
 /// connects and then says nothing would hold this worker forever.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Failure of one accepted connection, retained until the daemon joins its worker.
+/// Only broker-confirmed Session identifiers may appear in the diagnostic.
+#[derive(Debug, thiserror::Error)]
+#[error("stage={stage} session={} {source}", session_id.as_deref().unwrap_or("<unknown>"))]
+pub struct WorkerError {
+    stage: &'static str,
+    pub(super) session_id: Option<String>,
+    source: Box<BrokerError>,
+}
+
+impl WorkerError {
+    pub(super) fn handshake(session_id: Option<String>, source: BrokerError) -> Self {
+        Self {
+            stage: "handshake",
+            session_id,
+            source: Box::new(source),
+        }
+    }
+}
+
 /// Owns the authenticated supervisor connection after a durably completed launch.
 ///
 /// Keep this owner alive for the continuing broker worker. Closing or dropping
@@ -80,6 +100,16 @@ pub struct BrokerSession {
 }
 
 impl BrokerSession {
+    /// Retains the running worker's identity across Session disposal and delayed reporting.
+    #[must_use]
+    pub fn worker_error(&self, source: BrokerError) -> WorkerError {
+        WorkerError {
+            stage: "running",
+            session_id: Some(self.authorization.session_id.clone()),
+            source: Box::new(source),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn provider_address_for_test(&self) -> Option<std::net::SocketAddr> {
         self.provider_listener
@@ -591,7 +621,7 @@ impl BrokerService {
             };
             let now_ms = now_ms
                 .saturating_add(u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX));
-            self.launch_on(&channel, &request, now_ms, &mut verify_signature)
+            self.launch_on(&channel, &request, now_ms, &mut verify_signature, &mut None)
         })();
         if result.is_err() {
             channel.close();
@@ -618,6 +648,7 @@ impl BrokerService {
         let now_ms =
             now_ms.saturating_add(u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX));
         self.serve_accepted(channel, now_ms, verify)
+            .map_err(|error| *error.source)
     }
 
     /// Runs the launch or reconnect handshake on an already accepted channel.
@@ -637,11 +668,12 @@ impl BrokerService {
         channel: SeqpacketChannel,
         now_ms: u64,
         mut verify: F,
-    ) -> Result<BrokerSession, BrokerError>
+    ) -> Result<BrokerSession, WorkerError>
     where
         F: FnMut(&str, &[u8], &str) -> bool,
     {
         let clock = Instant::now();
+        let mut session_id = None;
         let result = (|| {
             if !self
                 .supervisor
@@ -655,13 +687,13 @@ impl BrokerService {
                 .saturating_add(u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX));
             match packet.packet {
                 LauncherPacket::Request(ProtocolMessage::LaunchAuthorization(request)) => {
-                    self.launch_on(&channel, &request, now_ms, &mut verify)
+                    self.launch_on(&channel, &request, now_ms, &mut verify, &mut session_id)
                 }
                 LauncherPacket::Request(ProtocolMessage::BrokerReconnect(request)) => {
-                    self.reconnect_on(&channel, &request, now_ms, &mut verify)
+                    self.reconnect_on(&channel, &request, now_ms, &mut verify, &mut session_id)
                 }
                 LauncherPacket::SignedReceipt(_) => {
-                    self.deliver_failed_on(&channel, packet, now_ms, &mut verify)?;
+                    self.deliver_failed_on(&channel, packet, now_ms, &mut verify, &mut session_id)?;
                     Err(BrokerError::LaunchFailed)
                 }
                 _ => Err(BrokerError::InvalidGrant),
@@ -670,7 +702,7 @@ impl BrokerService {
         if result.is_err() {
             channel.close();
         }
-        result
+        result.map_err(|source| WorkerError::handshake(session_id, source))
     }
 
     /// Waits for one authenticated connection without waiting for its first packet.
@@ -706,6 +738,7 @@ impl BrokerService {
         request: &crate::launch::LaunchRequest,
         now_ms: u64,
         verify_signature: &mut F,
+        session_id: &mut Option<String>,
     ) -> Result<BrokerSession, BrokerError>
     where
         F: FnMut(&str, &[u8], &str) -> bool,
@@ -755,6 +788,7 @@ impl BrokerService {
                     return Err(refusal);
                 }
             };
+        *session_id = Some(authorization.session_id.clone());
         self.record_for(&authorization, now_ms, AuditDecision::AuthorizationConsumed)?;
         let _replica_input =
             self.prepare_launch(channel, request, &authorization, now_ms, clock)?;

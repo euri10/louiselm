@@ -457,3 +457,111 @@ fn consumed_launch_retains_its_pre_receipt_failure_without_granting_replay() {
         })
     );
 }
+
+#[test]
+fn rendezvous_rejects_untrusted_handshake_without_echoing_input() {
+    use rustix::net::{
+        AddressFamily, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, send,
+        socket_with,
+    };
+
+    let root = TempDir::new().unwrap();
+    let socket = root.path().join("broker.sock");
+    let service = lifecycle::bound_service(root.path(), &socket, &request("worker"));
+    let peer = socket_with(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .unwrap();
+    connect(&peer, &SocketAddrUnix::new(socket).unwrap()).unwrap();
+    let accepted = service.accept_connection().unwrap();
+    let bytes = br#"{"schema":"bad","session_id":"forged","secret":"/private/path"}"#;
+    assert_eq!(
+        send(&peer, bytes, SendFlags::NOSIGNAL).unwrap(),
+        bytes.len()
+    );
+    let error = service
+        .serve_accepted(accepted, 2000, verify_fixture_signature)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "stage=handshake session=<unknown> broker rendezvous cause=protocol"
+    );
+}
+
+#[test]
+fn rendezvous_attributes_interrupted_launch_after_consumption() {
+    let root = TempDir::new().unwrap();
+    let socket = root.path().join("broker.sock");
+    let request = request("partial-launch");
+    let service = lifecycle::bound_service(root.path(), &socket, &request);
+    let peer = thread::spawn(move || {
+        let (_, channel) = supervisor_authorization(&socket, &request, 2000);
+        channel.close();
+    });
+    let accepted = service.accept_connection().unwrap();
+    let error = service
+        .serve_accepted(accepted, 2000, verify_fixture_signature)
+        .err()
+        .unwrap();
+    peer.join().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "stage=handshake session=partial-launch broker rendezvous cause=disconnected"
+    );
+}
+
+#[test]
+fn rendezvous_attributes_interrupted_reconnect_after_checkpoint() {
+    let root = TempDir::new().unwrap();
+    let (service, _, chain) = reconnect::fixture(root.path());
+    let mut offer = reconnect::checkpoint(&chain[1]);
+    offer.sequence += 1;
+    let peer = thread::spawn(move || {
+        let channel = reconnect::peer(root.path(), &offer);
+        let reply = settle(|done| channel.receive(done));
+        assert!(matches!(reply.packet, LauncherPacket::Response(response)
+            if matches!(response.result, ResponseResult::BrokerReconnect { .. })));
+        channel.close();
+    });
+    let accepted = service.accept_connection().unwrap();
+    let error = service
+        .serve_accepted(accepted, 90_000, verify_fixture_signature)
+        .err()
+        .unwrap();
+    peer.join().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "stage=handshake session=reconnect-session broker rendezvous cause=disconnected"
+    );
+}
+
+#[test]
+fn rendezvous_causes_omit_receipt_and_credential_details() {
+    use louiselm_skills::{launch_receipt::ReceiptError, launch_transport::KernelCredentials};
+    for (error, code) in [
+        (
+            TransportError::Receipt(ReceiptError::Malformed("/private/token".into())),
+            "receipt",
+        ),
+        (
+            TransportError::MessageCredentialsMismatch {
+                expected: local_pin(),
+                actual: KernelCredentials {
+                    pid: 1234,
+                    uid: 5678,
+                    gid: 9012,
+                },
+            },
+            "message_credentials_mismatch",
+        ),
+    ] {
+        assert_eq!(
+            BrokerError::Transport(error).to_string(),
+            format!("broker rendezvous cause={code}")
+        );
+    }
+}

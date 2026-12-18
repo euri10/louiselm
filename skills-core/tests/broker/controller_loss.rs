@@ -1,5 +1,7 @@
 //! Controller-loss settlement is durable local policy, not a projection ACK.
 use super::*;
+#[path = "../../src/bin/control/worker.rs"]
+mod worker;
 use louiselm_skills::launch_protocol::{
     CONTROLLER_LOSS_SETTLEMENT_SCHEMA, ControllerLossAcknowledgement, ControllerLossDisposition,
     ControllerLossSettlement,
@@ -202,6 +204,7 @@ fn posture_poll_can_lose_its_reply_after_acknowledging_terminal_cleanup() {
     let root = TempDir::new().unwrap();
     let socket = root.path().join("control.sock");
     let request = request("posture-disposal");
+    let next_socket = socket.clone();
     let service = lifecycle::bound_service(root.path(), &socket, &request);
     let peer = thread::spawn(move || {
         let (auth, channel) = fake_supervisor(&socket, &request, 2000);
@@ -250,19 +253,52 @@ fn posture_poll_can_lose_its_reply_after_acknowledging_terminal_cleanup() {
         );
         // The supervisor exits after the terminal ACK without answering the poll.
     });
-    let mut session = service
-        .serve_launch(2000, verify_fixture_signature)
-        .unwrap();
-    let result = service.project_posture_attention(&mut session, 3000, verify_fixture_signature);
+    let accepted = service.accept_connection().unwrap();
+    let service = Arc::new(service);
+    let owner = Arc::clone(&service);
+    let predecessor = thread::spawn(move || {
+        worker::run(
+            owner.serve_accepted(accepted, 2000, verify_fixture_signature),
+            |session| {
+                let result =
+                    owner.project_posture_attention(session, 3000, verify_fixture_signature);
+                assert!(
+                    matches!(
+                        result,
+                        Err(BrokerError::Transport(TransportError::Disconnected))
+                    ),
+                    "{result:?}"
+                );
+                result
+            },
+        )
+    });
     peer.join().unwrap();
-    assert!(
-        matches!(
-            result,
-            Err(BrokerError::Transport(
-                louiselm_skills::launch_transport::TransportError::Disconnected
-            ))
-        ),
-        "{result:?}"
+    // ac3zq, stock10-trace.log:61-68,94-96. A later accept triggers
+    // reporting of the already finished predecessor, before its own handshake.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !predecessor.is_finished() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let connector = SeqpacketConnector::new().unwrap();
+    let next = settle(|done| connector.connect(&next_socket, local_pin(), done));
+    let accepted = service.accept_connection().unwrap();
+    assert_eq!(
+        worker::join(predecessor).unwrap(),
+        "louiselm-control: Session worker: stage=running session=posture-disposal broker rendezvous cause=disconnected"
+    );
+    next.close();
+    let owner = Arc::clone(&service);
+    let successor = thread::spawn(move || {
+        worker::run(
+            owner.serve_accepted(accepted, 4000, verify_fixture_signature),
+            |_| panic!("unexpected Session"),
+        )
+    });
+    assert_eq!(
+        worker::join(successor).unwrap(),
+        "louiselm-control: Session worker: stage=handshake session=<unknown> broker rendezvous cause=disconnected"
     );
     let view = service.inspect("posture-disposal").unwrap().unwrap();
     assert_eq!(view.state, SessionState::Terminal);

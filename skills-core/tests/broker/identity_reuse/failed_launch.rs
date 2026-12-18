@@ -279,3 +279,40 @@ fn wrong_cleanup_bindings_or_signature_cannot_release_the_reserved_identity() {
         ));
     }
 }
+
+#[test]
+fn rendezvous_attributes_only_verified_saved_receipts() {
+    let root = TempDir::new().unwrap();
+    let service = broker(root.path(), "broker.sock");
+    let authorization = consume(&service, "saved");
+    for trusted in [false, true] {
+        let mut launch = launch_receipt(&authorization);
+        if !trusted {
+            launch.signature = "forged".into();
+        }
+        let connector = SeqpacketConnector::new().unwrap();
+        let peer =
+            settle(|done| connector.connect(&root.path().join("broker.sock"), local_pin(), done));
+        let accepted = service.accept_connection().unwrap();
+        settle(|done| peer.send(launch.canonical_bytes(), done));
+        let error = thread::scope(|scope| {
+            let worker =
+                scope.spawn(|| service.serve_accepted(accepted, 3000, verify_fixture_signature));
+            if trusted {
+                assert_eq!(expect_acknowledgement(&peer).sequence, 0);
+                peer.close();
+            } else {
+                expect_disconnect(&peer);
+            }
+            worker.join().unwrap().err().unwrap()
+        });
+        assert_eq!(
+            error.to_string(),
+            if trusted {
+                "stage=handshake session=saved broker rendezvous cause=disconnected"
+            } else {
+                "stage=handshake session=<unknown> receipt is not acceptable for this chain"
+            }
+        );
+    }
+}

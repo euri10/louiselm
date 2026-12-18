@@ -36,7 +36,7 @@ impl BrokerService {
             else {
                 return Err(BrokerError::InvalidGrant);
             };
-            self.reconnect_on(&channel, &request, now_ms, &mut verify)
+            self.reconnect_on(&channel, &request, now_ms, &mut verify, &mut None)
         })();
         if result.is_err() {
             channel.close();
@@ -57,11 +57,12 @@ impl BrokerService {
         request: &BrokerReconnect,
         now_ms: u64,
         verify: &mut F,
+        session_id: &mut Option<String>,
     ) -> Result<BrokerSession, BrokerError>
     where
         F: FnMut(&str, &[u8], &str) -> bool,
     {
-        let result = self.reconnect_transaction(channel, request, verify);
+        let result = self.reconnect_transaction(channel, request, verify, session_id);
         // A timed-out/cancelled peer can leave an authenticated offer queued.
         // Failure to deliver its checkpoint is not conflicting receipt evidence.
         // Decoder, credential and receipt failures remain trust refusals, even
@@ -91,6 +92,7 @@ impl BrokerService {
         channel: &SeqpacketChannel,
         request: &BrokerReconnect,
         verify: &mut F,
+        session_id: &mut Option<String>,
     ) -> Result<BrokerSession, BrokerError>
     where
         F: FnMut(&str, &[u8], &str) -> bool,
@@ -117,6 +119,7 @@ impl BrokerService {
         {
             return Err(BrokerError::RequestMismatch);
         }
+        *session_id = Some(authorization.session_id.clone());
         let reply = BrokerReconnect {
             sequence: head.payload.sequence,
             receipt_digest: head.digest().to_string(),

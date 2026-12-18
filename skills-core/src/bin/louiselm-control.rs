@@ -7,7 +7,7 @@ use std::{
     path::Path,
     process::ExitCode,
     sync::Arc,
-    thread::{self, JoinHandle},
+    thread,
 };
 
 use louiselm_skills::{
@@ -43,6 +43,8 @@ mod run_authorization;
 mod verification;
 #[path = "control/waiver.rs"]
 mod waiver;
+#[path = "control/worker.rs"]
+mod worker;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
@@ -198,7 +200,7 @@ pub(crate) fn serve(
     let broker = Arc::new(broker);
     let queries = inspection::Queries::start(Arc::clone(&broker))?;
     let _attention_worker = attention::start(Arc::clone(&broker))?;
-    let mut workers: Vec<JoinHandle<Result<(), BrokerError>>> = Vec::new();
+    let mut workers: Vec<worker::Worker> = Vec::new();
     // SIGTERM deliberately keeps its native terminating action. Kernel process
     // teardown closes listener and Session descriptors, even during blocked I/O.
     // No drain, cleanup claim or synthetic receipt precedes exit; supervisors
@@ -212,10 +214,8 @@ pub(crate) fn serve(
         let mut index = 0;
         while index < workers.len() {
             if workers[index].is_finished() {
-                match workers.swap_remove(index).join() {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => eprintln!("louiselm-control: Session worker: {error}"),
-                    Err(_) => eprintln!("louiselm-control: Session worker failed"),
+                if let Some(message) = worker::join(workers.swap_remove(index)) {
+                    eprintln!("{message}");
                 }
             } else {
                 index += 1;
@@ -229,12 +229,13 @@ pub(crate) fn serve(
             thread::Builder::new()
                 .name("louiselm-broker-session".into())
                 .spawn(move || {
-                    let mut session = owner.serve_accepted(channel)?;
-                    #[cfg(test)]
-                    if let Some((root, set_root)) = provider_root {
-                        set_root(&mut session, root);
-                    }
-                    queries.run_session(&owner, &mut session)
+                    worker::run(owner.serve_accepted(channel), |session| {
+                        #[cfg(test)]
+                        if let Some((root, set_root)) = provider_root {
+                            set_root(session, root);
+                        }
+                        queries.run_session(&owner, session)
+                    })
                 })
                 .map_err(|_| BrokerError::Transport(TransportError::WorkerUnavailable))?,
         );

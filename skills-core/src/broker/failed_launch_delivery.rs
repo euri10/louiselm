@@ -15,6 +15,7 @@ impl BrokerService {
         mut packet: AuthenticatedPacket,
         now_ms: u64,
         verify: &mut F,
+        session_id: &mut Option<String>,
     ) -> Result<(), BrokerError>
     where
         F: FnMut(&str, &[u8], &str) -> bool,
@@ -54,6 +55,9 @@ impl BrokerService {
                 report.as_deref(),
                 verify,
             )?;
+            if sequence == 0 {
+                *session_id = Some(authorization.session_id.clone());
+            }
             self.record_for(
                 &authorization,
                 now_ms,

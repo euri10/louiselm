@@ -220,7 +220,7 @@ pub enum BrokerError {
     #[error("broker state is unavailable")]
     Storage(#[source] io::Error),
     /// The authenticated rendezvous could not carry the transaction.
-    #[error("broker rendezvous is unavailable")]
+    #[error("broker rendezvous cause={}", transport_code(.0))]
     Transport(#[source] TransportError),
     /// The pinned `br` binary could not be run, or did not exit within its deadline.
     #[error("canonical Beads tracker invocation is unavailable")]
@@ -238,6 +238,40 @@ pub enum BrokerError {
     /// The attempt's outcome is unknown and its unit stays spent.
     #[error("Provider upstream is unavailable")]
     ProviderUnavailable,
+}
+
+// Nested receipt and protocol errors can carry peer text. Keep the original
+// error as the source, but expose only this closed vocabulary in diagnostics.
+const fn transport_code(error: &TransportError) -> &'static str {
+    match error {
+        TransportError::Closed => "closed",
+        TransportError::QueueFull => "queue_full",
+        TransportError::InvalidAddress => "invalid_address",
+        TransportError::SocketFailed => "socket_failed",
+        TransportError::SocketConfigurationFailed => "socket_configuration_failed",
+        TransportError::BindFailed => "bind_failed",
+        TransportError::ListenFailed => "listen_failed",
+        TransportError::AcceptFailed => "accept_failed",
+        TransportError::ConnectFailed => "connect_failed",
+        TransportError::ConnectBusy => "connect_busy",
+        TransportError::InheritedDescriptor => "inherited_descriptor",
+        TransportError::WorkerUnavailable => "worker_unavailable",
+        TransportError::ProcessIdentityUnavailable => "process_identity_unavailable",
+        TransportError::PeerCredentialsMismatch { .. } => "peer_credentials_mismatch",
+        TransportError::MessageCredentialsMismatch { .. } => "message_credentials_mismatch",
+        TransportError::MissingCredentials => "missing_credentials",
+        TransportError::UnexpectedAncillary => "unexpected_ancillary",
+        TransportError::TruncatedAncillary => "truncated_ancillary",
+        TransportError::PacketTooLarge => "packet_too_large",
+        TransportError::TruncatedPacket => "truncated_packet",
+        TransportError::EmptyPacket => "empty_packet",
+        TransportError::Disconnected => "disconnected",
+        TransportError::PartialSend => "partial_send",
+        TransportError::SendFailed => "send_failed",
+        TransportError::ReceiveFailed => "receive_failed",
+        TransportError::Protocol(_) => "protocol",
+        TransportError::Receipt(_) => "receipt",
+    }
 }
 
 /// Reads one bounded durable record, or `None` when it is absent.

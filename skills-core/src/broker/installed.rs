@@ -11,7 +11,7 @@ mod beads;
 
 use super::{
     AuditLog, AuthorizationStore, BrokerError, BrokerService, BrokerSession, GrantRequest,
-    PendingAuthorization, ReceiptStore, SessionInspection, now_ms,
+    PendingAuthorization, ReceiptStore, SessionInspection, now_ms, service::WorkerError,
 };
 use crate::{
     broker::lifecycle::LifecycleCaller,
@@ -978,21 +978,24 @@ impl InstalledBroker {
     /// Blocks only this connection's worker; failures close its channel.
     /// # Errors
     /// Returns authentication, policy, signature, durability or transport failure.
-    pub fn serve_accepted(&self, channel: SeqpacketChannel) -> Result<BrokerSession, BrokerError> {
+    pub fn serve_accepted(&self, channel: SeqpacketChannel) -> Result<BrokerSession, WorkerError> {
         let mut verification_failure = None;
-        let result = self
-            .service
-            .serve_accepted(channel, now_ms()?, |key, payload, signature| {
-                match self.verifier.verify(key, payload, signature) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        verification_failure = Some(error);
-                        false
-                    }
+        let result = self.service.serve_accepted(
+            channel,
+            now_ms().map_err(|e| WorkerError::handshake(None, e))?,
+            |key, payload, signature| match self.verifier.verify(key, payload, signature) {
+                Ok(()) => true,
+                Err(error) => {
+                    verification_failure = Some(error);
+                    false
                 }
-            });
+            },
+        );
         match verification_failure {
-            Some(error) => Err(BrokerError::Verification(error)),
+            Some(error) => Err(WorkerError::handshake(
+                result.err().and_then(|failure| failure.session_id),
+                BrokerError::Verification(error),
+            )),
             None => result,
         }
     }
