@@ -930,6 +930,15 @@ refused. Correlated supervisor refusals are durable outcomes too, so a failed
 mechanic does not strand the pending intent across restart. Transport failure
 is uncertain and must not be recorded as a completed refusal.
 
+The Launch supervisor retains 64 lifecycle failures per Session and reserves
+one additional failure each for Park and Disposal. A Disposal that fails
+cleanup before reaching Terminal uses the same history as a Disposal that
+fails receipt delivery. An exact retry returns the original error without
+repeating cleanup. Reusing the ID with different content returns
+`RequestIdConflict`. Once the Disposal slot is full, a fresh Disposal returns
+`DurabilityUnavailable` without evicting any request. The supervisor still
+retries cleanup during shutdown if it retains the process.
+
 Signed authorized outcomes must match a persisted intent before the broker
 acknowledges them. The supervisor still owns process mechanics, signing, actual
 Agent identity and grant-lifetime revocation. The broker never reconstructs

@@ -11367,11 +11367,95 @@ fn failed_terminal_response_send_finishes_only_after_exact_reconnect_retry() {
     relay_worker.join().expect("terminal relay worker finishes");
 }
 
+fn fill_park_failure_history(setup: &Setup) {
+    // All 64 ordinary failures plus the reserved Park.
+    for index in 0..65 {
+        let id = format!("failure-history-park-{index}");
+        let park = lifecycle_request(setup, &id, &format!("{id}-auth"), 1);
+        setup.broker.wait_for_session_request();
+        setup
+            .broker
+            .deliver_session_request(ProtocolMessage::Lifecycle(park.clone()));
+        let response = setup.broker.wait_for_session_response(&park.request_id, 0);
+        let ResponseResult::Error { error } = response.result else {
+            panic!("failed Park fills the bounded failure history");
+        };
+        assert_eq!(error.code, ErrorCode::LifecycleMechanicUnavailable);
+    }
+}
+
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "The saturated failure cache, terminal receipt repair and retries are one ordering scenario."
-)]
+fn saturated_history_replays_failed_disposal_without_repeating_cleanup() {
+    let setup = setup(
+        true,
+        |_| {},
+        AppendBehavior::Hold,
+        PlatformBehavior {
+            park_fails: true,
+            dispose_fails: true,
+            ..PlatformBehavior::default()
+        },
+        SUPERVISOR_TIMEOUT,
+    );
+    setup.platform.hold_relay_quiescence();
+    let session = complete_launch(&setup);
+    let (input, receiver, worker) = begin_session_relay(session);
+    fill_park_failure_history(&setup);
+
+    let send = |request: &LifecycleRequest, occurrence| {
+        setup.broker.wait_for_session_request();
+        setup
+            .broker
+            .deliver_session_request(ProtocolMessage::Lifecycle(request.clone()));
+        setup
+            .broker
+            .wait_for_session_response(&request.request_id, occurrence)
+    };
+    let disposal = disposal_request(&setup, "cleanup-failed");
+    let failed = send(&disposal, 0);
+    setup.platform.wait_for_relay_quiescence();
+    let replay = send(&disposal, 1);
+    let attempts_after_replay = lock(&setup.platform.agent).dispose_attempts;
+    let mut changed = disposal.clone();
+    changed.authorization_id.push_str("-changed");
+    let conflict = send(&changed, 2);
+    let overflow = send(&disposal_request(&setup, "extra-disposal"), 0);
+    let after_overflow = send(&disposal, 3);
+    let oldest = send(&disposal_request(&setup, "failure-history-park-0"), 1);
+    let reserved = send(&disposal_request(&setup, "failure-history-park-64"), 1);
+    let attempts_before_shutdown = lock(&setup.platform.agent).dispose_attempts;
+
+    setup.platform.complete_relay_quiescence();
+    assert_eq!(
+        receiver.recv_timeout(CALLBACK_TIMEOUT).unwrap(),
+        Err(SupervisorError::CleanupUnproven)
+    );
+    drop(input);
+    worker.join().unwrap();
+
+    assert_eq!(attempts_after_replay, 1, "an exact retry repeated Disposal");
+    assert_eq!(replay.canonical_bytes(), failed.canonical_bytes());
+    assert_eq!(after_overflow.canonical_bytes(), failed.canonical_bytes());
+    for (response, expected) in [
+        (failed, ErrorCode::LifecycleMechanicUnavailable),
+        (conflict, ErrorCode::RequestIdConflict),
+        (overflow, ErrorCode::DurabilityUnavailable),
+        (oldest, ErrorCode::RequestIdConflict),
+        (reserved, ErrorCode::RequestIdConflict),
+    ] {
+        let ResponseResult::Error { error } = response.result else {
+            panic!("expected a lifecycle refusal for {}", response.request_id);
+        };
+        assert_eq!(error.code, expected, "{}", response.request_id);
+    }
+    assert_eq!(attempts_before_shutdown, 1);
+    assert!(lock(&setup.platform.agent).dispose_attempts > attempts_before_shutdown);
+    assert_eq!(event_count(&setup.events, "identity.poison"), 1);
+    assert_eq!(event_count(&setup.events, "identity.release"), 0);
+    assert_eq!(setup.broker.session_receipt_count(), 0);
+}
+
+#[test]
 fn failed_disposal_replays_its_error_when_failure_history_is_full() {
     let setup = setup(
         true,
@@ -11390,19 +11474,7 @@ fn failed_disposal_replays_its_error_when_failure_history_is_full() {
         digest: Digest::of(&session.receipt().canonical_bytes()).to_string(),
     };
     let (controller_input, relay_receiver, relay_worker) = begin_session_relay(session);
-    for index in 0..65 {
-        let id = format!("failure-history-park-{index}");
-        let park = lifecycle_request(&setup, &id, &format!("{id}-auth"), 1);
-        setup.broker.wait_for_session_request();
-        setup
-            .broker
-            .deliver_session_request(ProtocolMessage::Lifecycle(park.clone()));
-        let response = setup.broker.wait_for_session_response(&park.request_id, 0);
-        let ResponseResult::Error { error } = response.result else {
-            panic!("failed Park fills the bounded failure history");
-        };
-        assert_eq!(error.code, ErrorCode::LifecycleMechanicUnavailable);
-    }
+    fill_park_failure_history(&setup);
 
     setup
         .broker

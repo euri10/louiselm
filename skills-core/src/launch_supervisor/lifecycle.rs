@@ -1183,8 +1183,11 @@ impl SessionOwner {
             self.reject_at_failure_cache_bound(request.request_id);
             return;
         }
-        if self.failed.len() >= FAILED_REQUEST_CAPACITY
-            && request.action != LifecycleAction::Disposal
+        // Reserve one failure each for Park and Disposal. Cleanup can fail
+        // before Terminal, leaving time for retries while the relay drains.
+        let failure_limit =
+            FAILED_REQUEST_CAPACITY + usize::from(request.action == LifecycleAction::Disposal);
+        if self.failed.len() >= failure_limit
             && !(request.action == LifecycleAction::Park && self.saturated_failed_park.is_none())
         {
             self.reject_at_failure_cache_bound(request.request_id);
@@ -2727,16 +2730,10 @@ impl SessionOwner {
             response: response.clone(),
             finish: finish.clone(),
         };
-        // Disposal can still narrow at saturation. Once it reaches Terminal,
-        // no later Disposal can be admitted, so one extra failure is bounded.
-        if self.failed.len() < FAILED_REQUEST_CAPACITY
-            || (self.failed.len() == FAILED_REQUEST_CAPACITY
-                && request.action == LifecycleAction::Disposal
-                && self.state == SessionState::Terminal)
-        {
-            self.failed.push_back(failed);
-        } else if request.action == LifecycleAction::Park && self.saturated_failed_park.is_none() {
+        if request.action == LifecycleAction::Park && self.failed.len() >= FAILED_REQUEST_CAPACITY {
             self.saturated_failed_park = Some(failed);
+        } else {
+            self.failed.push_back(failed);
         }
         self.send_response_with_finish(response, finish);
     }
