@@ -198,7 +198,7 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
   const token = steps.find(step => step.id === 'release-token');
   assert.equal(token?.uses, 'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1');
   assert.deepEqual(token.with, {
-    'app-id': '${{ secrets.RELEASE_PLEASE_APP_ID }}',
+    'client-id': '${{ secrets.RELEASE_PLEASE_APP_ID }}',
     'private-key': '${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}',
     'permission-contents': 'write',
     'permission-issues': 'write',
@@ -207,7 +207,7 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
   const settingsToken = steps.find(step => step.id === 'immutability-token');
   assert.equal(settingsToken?.uses, token.uses);
   assert.deepEqual(settingsToken.with, {
-    'app-id': '${{ secrets.RELEASE_PLEASE_APP_ID }}',
+    'client-id': '${{ secrets.RELEASE_PLEASE_APP_ID }}',
     'private-key': '${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}',
     'permission-administration': 'read',
   });
