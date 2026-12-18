@@ -5335,13 +5335,79 @@ class PhoneControlActivityTest {
     private fun openBusyFixture(fromSessionList: Boolean = false): PendingPhoneActionStore {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
+        makeSessionBusy()
+        return if (fromSessionList) openRotationSession() else openTextDraftSession(textDraftIntent())
+    }
+
+    private fun makeSessionBusy() {
         PhoneScreenFixture.sessionStatus = "running"
         PhoneScreenFixture.stopTurnId = "ac".repeat(16)
         PhoneScreenFixture.sessionQueue = PhoneSessionQueue(1, false, false, listOf(
             PhoneQueueEntry("01".repeat(16), "first waiting", false),
             PhoneQueueEntry("02".repeat(16), "second waiting", false),
         ), PhoneQueueActive(PhoneQueueEntry("03".repeat(16), "current work", false), "dispatched"), null)
-        return if (fromSessionList) openRotationSession() else openTextDraftSession(textDraftIntent())
+    }
+
+    // cp30n #8790–97: opened idle, desktop became busy before the first edit.
+    // Recreation was not observed on Pixel. Exercise that path separately.
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun busySendNamesInitialSelectionAfterPassiveRefresh() {
+        PhoneScreenFixture.sendSupported = true
+        val store = openRotationSession()
+        makeSessionBusy()
+        PhoneScreenFixture.revision++
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(6) { drainBackground() }
+        assertFalse(PhoneScreenFixture.sessionReadTargets.last().third)
+        checkBusyDestination(store, "Selected Session")
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun busySendNamesRestoredSelectionBeforeFirstEdit() {
+        PhoneScreenFixture.sendSupported = true
+        val store = openRotationSession()
+        val copy = recentCopy()
+        makeSessionBusy()
+        PhoneScreenFixture.revision++
+        val state = rotateSession(Configuration.ORIENTATION_LANDSCAPE, store)
+        assertNoSavedContent(state, "Selected Session")
+        repeat(10) { drainBackground() }
+        assertEquals(copy, recentCopy())
+        assertTrue(durableDraftListing().drafts.isEmpty())
+        checkBusyDestination(store, "Selected Session")
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun busySendShowsOnlyExactIdsWhenTheDestinationHasNoName() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        checkBusyDestination(openBusyFixture(), null)
+    }
+
+    private fun checkBusyDestination(store: PendingPhoneActionStore, name: String?) {
+        val queue = requireNotNull(PhoneScreenFixture.sessionQueue)
+        draftInput(R.string.phone_send_hint).setText("fresh instruction")
+        repeat(5) { drainBackground() }
+        val draft = durableDraftListing()
+        assertEquals("fresh instruction", draft.drafts.single().text)
+        val dialog = openBusySendReview()
+        val root = requireNotNull(dialog.window).decorView
+        openSendDetails(root)
+        val ids = "Controller: ${"aa".repeat(16)}\nSession: ${"bb".repeat(16)}"
+        val heading = views(root).filterIsInstance<TextView>().single { it.isShown && it.text.endsWith(ids) }
+        assertEquals(if (name == null) ids else "Review what will be sent to $name\n$ids",
+            heading.createAccessibilityNodeInfo().text.toString())
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        repeat(4) { drainBackground() }
+        assertFalse(dialog.isShowing)
+        assertEquals("fresh instruction", draftInput(R.string.phone_send_hint).text.toString())
+        assertEquals(draft, durableDraftListing())
+        assertEquals(queue, PhoneScreenFixture.sessionQueue)
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.prompts + PhoneScreenFixture.sendCalls + PhoneScreenFixture.queueCalls +
+            PhoneScreenFixture.stopCalls + PhoneScreenFixture.replacementCalls + PhoneScreenFixture.replacementDispatches)
     }
 
     @Test

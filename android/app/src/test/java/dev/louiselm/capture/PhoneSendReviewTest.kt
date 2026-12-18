@@ -17,9 +17,10 @@ class PhoneSendReviewTest {
 
     @Test
     fun currentSelectionTakesPrecedenceOverTheRestoredDraftName() {
-        assertEquals("Current Session", review.copy(destination = saved.copy(name = "Current Session")).destinationName)
-        assertEquals("Saved Session", review.copy(destination = saved.copy(name = " ")).destinationName)
-        assertEquals("Saved Session", review.destinationName)
+        assertEquals("Current Session", review.copy(destination = saved.copy(name = "Current Session")).destinationName("Open Session"))
+        assertEquals("Saved Session", review.copy(destination = saved.copy(name = " ")).destinationName("Open Session"))
+        assertEquals("Saved Session", review.copy(destination = saved.copy(name = "Open Session")).destinationName("Open Session"))
+        assertEquals("Saved Session", review.destinationName("Open Session"))
     }
 
     @Test
@@ -28,8 +29,8 @@ class PhoneSendReviewTest {
         for (source in listOf(saved.copy(receiver = "dd".repeat(32)),
             saved.copy(target = target.copy(controllerId = other)), saved.copy(target = target.copy(subjectId = other)))) {
             val detached = review.copy(draft = review.draft.copy(source = source), detached = source)
-            assertNull(detached.destinationName)
-            assertEquals("Saved Session", detached.copy(destination = saved).destinationName)
+            assertNull(detached.destinationName("Open Session"))
+            assertEquals("Saved Session", detached.copy(destination = saved).destinationName("Open Session"))
         }
     }
 }

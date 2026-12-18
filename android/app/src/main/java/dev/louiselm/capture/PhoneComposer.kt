@@ -38,10 +38,9 @@ internal data class PhoneSendReview(
     val detached: PhoneOfflineSource?, val choices: PhoneSendChoices,
 ) {
     // Recreation restores the target without the row. A detached draft can belong elsewhere.
-    val destinationName: String?
-        get() = listOfNotNull(destination, draft.source).firstOrNull {
-            it.receiver == period.grant.receiverIdentity && it.target == target && it.name.isNotBlank()
-        }?.name
+    fun destinationName(placeholder: String): String? = listOfNotNull(destination, draft.source).firstOrNull {
+        it.receiver == period.grant.receiverIdentity && it.target == target && it.name.isNotBlank() && it.name != placeholder
+    }?.name
 }
 
 /**
@@ -1297,7 +1296,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
 
     private fun reviewTitle(review: PhoneSendReview): String {
         val target = review.target
-        val name = review.destinationName
+        val name = review.destinationName(activity.getString(R.string.phone_open_session))
             ?: return activity.getString(R.string.phone_session_identity, target.controllerId, target.subjectId)
         return activity.getString(R.string.phone_send_review_title, name, target.controllerId, target.subjectId)
     }

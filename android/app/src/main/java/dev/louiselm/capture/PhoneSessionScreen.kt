@@ -5,7 +5,10 @@ import android.view.View
 import android.widget.Button
 import android.widget.TextView
 
-private data class PhoneTargetRead(val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?)
+private data class PhoneTargetRead(
+    val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?,
+    val source: PhoneOfflineSource?,
+)
 /** Navigation only: never retain a page or its decrypted source across an Activity recreation. */
 internal data class PhoneHistoryPosition(
     val target: PhoneControlTarget, val oldest: Long?, val linked: PhoneRunSessionTarget?,
@@ -278,8 +281,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             return
         }
         val local = if (linked == null) offline.offlineKey else null
-        val storedSource = selectedSource?.takeIf { it.target == requested && it.receiver == current.grant.receiverIdentity }
-            ?: PhoneOfflineSource(current.grant.receiverIdentity, requested, activity.getString(R.string.phone_open_session), "", "")
+        val receiver = current.grant.receiverIdentity
+        val selected = selectedSource?.takeIf { it.target == requested && it.receiver == receiver }
+        val fallback = PhoneOfflineSource(receiver, requested, activity.getString(R.string.phone_open_session), "", "")
         if (interaction && !older) sessionOpenedAtMs = System.currentTimeMillis()
         val openedAt = sessionOpenedAtMs
         val priorPages = openedPages
@@ -297,7 +301,19 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             return
         }
         authority.task({ maySend ->
-            val fence = if (interaction && local != null) offlineResult {
+            // Recreation keeps only navigation. Recover the exact row from encrypted
+            // metadata without marking the copy opened or retaining a decrypted page.
+            val saved = if (selected == null && previous == null && local != null) offlineResult {
+                val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+                PhoneControlResult.Value(activity.offlineStore.savedSource(fallback, key))
+            } else null
+            val source = when (saved) {
+                is PhoneControlResult.Value -> saved.value
+                is PhoneControlResult.Failure -> null // Keep the live read usable, but do not overwrite unreadable metadata.
+                null -> selected
+            }
+            val storedSource = source ?: fallback
+            val fence = if (interaction && local != null && saved !is PhoneControlResult.Failure) offlineResult {
                 PhoneControlResult.Value(activity.offlineStore.sourceFence(storedSource))
             } else null
             fun read(cursor: Long, revision: Long, limit: Int, userInteraction: Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
@@ -347,7 +363,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                                     }
                                 }
                             }
-                            PhoneControlResult.Value(PhoneTargetRead(refresh.value, pages, message))
+                            PhoneControlResult.Value(PhoneTargetRead(refresh.value, pages, message, source))
                         }
                     }
                 }
@@ -412,6 +428,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 sessionPage = page
                 newerOmitted = false
             }
+            selectedSource = result.source
             if (interaction) openedPages = result.pages
             if (interaction) {
                 for (action in composer.relatedPendingActions() + answers.relatedAnswers() + settingControls.relatedSettings() + queueControls.relatedQueueActions()) {

@@ -93,6 +93,23 @@ T["lists only scoped live Sessions with exact incarnation identities"] = functio
   MiniTest.expect.equality(read(controller, request).code, "out_of_scope")
 end
 
+T["the selected subject keeps its name when desktop work starts"] = function()
+  local controller, _, add, request, root = fixture()
+  local session, id = add("session-1", "mock", root, "QA History Trial")
+  local function check(status)
+    local page = read(controller, request)
+    local row = page.sessions[1]
+    MiniTest.expect.equality(
+      { page.controller_id, row.subject_id, row.name, row.status },
+      { controller_id, id, "QA History Trial", status }
+    )
+  end
+  check("ready")
+  session.state.status = "running"
+  request.request.operation_id = string.rep("3", 32)
+  check("running")
+end
+
 T["pages by subject identity and refuses a replaced controller"] = function()
   local controller, _, add, request, root = fixture()
   local _, first_id = add("session-1", "mock", root, string.rep("x", 1000))
