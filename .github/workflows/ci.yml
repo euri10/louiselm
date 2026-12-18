@@ -259,7 +259,8 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/qualified-br" rev-parse HEAD)" = "$revision"
           cd "$RUNNER_TEMP/qualified-br"
           rustup toolchain install nightly-2026-08-31 --profile minimal
-          CARGO_BUILD_JOBS=1 cargo build --release --locked --bin br
+          # The upstream size profile can exhaust the broker's 20s private import budget.
+          CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release --locked --bin br
           ./target/release/br version --json | jq -e --arg revision "$revision" '.commit == $revision'
           install -m 755 target/release/br "$RUNNER_TEMP/louiselm-native-br"
       - name: Prepare the pinned guest with build and verifier tools
@@ -417,6 +418,10 @@ jobs:
               jq -r '\''select(.reason == "compiler-artifact" and .target.name == "louiselm_skills" and .profile.test) | .executable // empty'\''
           ')
           "${controller_guest[@]}" test -x "$library_test"
+          replica_test=broker::beads_replica::tests::real_br_replica_preserves_native_reads_after_refresh
+          "${controller_guest[@]}" "$library_test" "$replica_test" --ignored --exact --list | grep -Fx "$replica_test: test"
+          "${controller_guest[@]}" env LOUISELM_TEST_BR=/var/tmp/louiselm-native-br \
+            "$library_test" "$replica_test" --ignored --exact
           "${controller_guest[@]}" sudo -n env TMPDIR=/var/lib timeout 60 /bin/bash -c 'umask 077; exec "$1" sandbox::operator_profile::tests::privileged_profile_source_is_readable_only_by_its_assigned_identity --exact --ignored --nocapture' bash "$library_test"
 
           preparation_test=$(exec "${controller_guest[@]}" bash -ceu '

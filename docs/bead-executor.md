@@ -687,8 +687,20 @@ inputs fail rather than substitute a double. Provision the four artifacts and
 discovery inventory with `scripts/fetch-stock-codex-chain`, then verify them
 offline with `scripts/fetch-stock-codex-chain --check DIRECTORY`. Their hashes
 and immutable modes must match Node 24.16.0, Codex/Code Mode 0.156.1 and
-codex-acp 1.10.0. CI builds native `br` at
-`1dce41f71a1605140cab31d8e34190d7e02911e4` and imports the tracked full export
+codex-acp 1.10.0. Build the broker's native `br` as CI does, from a clean
+`1dce41f71a1605140cab31d8e34190d7e02911e4` checkout with nightly-2026-08-31.
+The upstream size optimization can exhaust the 20-second private import
+deadline on a full tracker (louiselm-ws0gt).
+
+```sh
+CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release --locked --bin br
+target/release/br version --json | jq -e '.commit == "1dce41f71a1605140cab31d8e34190d7e02911e4"'
+sha256sum target/release/br
+```
+
+Qualify and review the exact binary before provisioning. Changing the build
+changes the measured tracker identity and requires a fresh rehearsal.
+CI checks native reads after refresh and imports the tracked full export
 into private broker custody. These cases require a full source snapshot, Skills
 off, Brokered networking and an Enforced installation with a passing real
 certificate, never a waiver or PreCutover evidence.
