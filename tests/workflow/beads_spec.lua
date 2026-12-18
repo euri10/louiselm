@@ -278,7 +278,13 @@ local function fixture(clock)
         end
         local worker = { status = "starting", options = options, agent = name, cancelled = 0, disposed = 0 }
         function worker:inspect()
-          return { status = self.status, agent = name, acp_session_id = "acp-" .. #f.workers, working_dir = options.cwd }
+          return {
+            status = self.status,
+            agent = name,
+            acp_session_id = "acp-" .. #f.workers,
+            working_dir = options.cwd,
+            session_failure = self.session_failure,
+          }
         end
         function worker:cancel()
           self.cancelled = self.cancelled + 1
@@ -1333,11 +1339,14 @@ T["worker failure gets one broker comment and the Run continues"] = function()
   wait(function()
     return #f.workers == 1 and f.workers[1].complete ~= nil
   end)
-  f.workers[1].complete("worker failed")
+  -- Stock loopback 502 in stock_failed_prompt_spends_one_attempt. The paid
+  -- observation proves a failed peer response, not the category or status.
+  f.workers[1].session_failure = { severity = "error", category = "service", title = "private worker output" }
+  f.workers[1].complete("private worker output")
   wait(function()
     return #f.handoffs == 1
   end)
-  MiniTest.expect.equality(f.handoffs[1].error, "worker failed")
+  MiniTest.expect.equality(f.handoffs[1].error, "service")
   later(f.verify_done, false, "verification refused")
   wait(function()
     return f.workers[2] and f.workers[2].complete
@@ -1346,7 +1355,8 @@ T["worker failure gets one broker comment and the Run continues"] = function()
   MiniTest.expect.equality(#f.failure_requests, 1)
   MiniTest.expect.equality(f.failure_requests[1].bead_id, "b-1")
   MiniTest.expect.equality(f.failure_requests[1].observation_ids, { "turn-1" })
-  MiniTest.expect.equality(nvim.inspect(f.failure_requests):find("worker failed", 1, true), nil)
+  MiniTest.expect.equality(f.failure_requests[1].worker_cause, "service")
+  MiniTest.expect.equality(nvim.inspect(f.failure_requests):find("private", 1, true), nil)
   f.workers[2].complete()
   wait(function()
     return #f.handoffs == 2
@@ -1360,7 +1370,40 @@ T["worker failure gets one broker comment and the Run continues"] = function()
   MiniTest.expect.equality(f.summary.failed[1].bead_id, "b-1")
   MiniTest.expect.equality(f.summary.failed[1].comment_operation_id, "11111111-2222-4333-8444-555555555555")
   MiniTest.expect.equality(f.summary.text:find("b-1", 1, true) ~= nil, true)
-  MiniTest.expect.equality(f.summary.text:find("worker failed", 1, true), nil)
+  MiniTest.expect.equality(nvim.inspect(f.summary):find("private", 1, true), nil)
+  assert(f.summary.text:find("worker_failed; observations: turn-1; ACP cause: service", 1, true))
+end
+
+T["untyped errors and retry warnings cannot supply a worker cause"] = function()
+  local f = fixture()
+  f.options.on_worker = function(result, continue)
+    MiniTest.expect.equality(result.error, "prompt_failed")
+    continue(false)
+  end
+  f:start()
+  for index, failure in ipairs({
+    { severity = "warning", category = "limit" },
+    { severity = "error", category = "private response body" },
+  }) do
+    wait(function()
+      return f.workers[index] and f.workers[index].complete
+    end)
+    failure.id = "error"
+    failure.revision = 1
+    failure.title = "private response"
+    f.workers[index].session_failure = assert(require("louiselm.session.validation").session_failure({
+      jetbrains = { air = { version = 1, sessionFailure = failure } },
+    }))
+    f.workers[index].complete("private prompt and credentials")
+  end
+  wait(function()
+    return f.finished == 1
+  end)
+  MiniTest.expect.equality(#f.failure_requests, 2)
+  MiniTest.expect.equality(nvim.inspect(f.summary):find("private", 1, true), nil)
+  for _, report in ipairs(f.failure_requests) do
+    MiniTest.expect.equality(report.worker_cause, "prompt_failed")
+  end
 end
 
 T["a durable Provider hold stops the Run before another child"] = function()
@@ -1391,6 +1434,8 @@ T["a durable Provider hold stops the Run before another child"] = function()
     MiniTest.expect.equality(f.runner.status, "held")
     MiniTest.expect.equality(f.runner.run.status, "parked")
     MiniTest.expect.equality(f.summary.provider_hold, f.provider_hold)
+    MiniTest.expect.equality(f.summary.failed, {})
+    MiniTest.expect.equality(f.failure_requests, nil)
     MiniTest.expect.equality(f.prepared, { "b-1" })
     MiniTest.expect.equality(#f.workers, 1)
     MiniTest.expect.equality(#f.verifiers, 0)

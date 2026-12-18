@@ -798,6 +798,7 @@ louiselm.session.LimitsStatus:
 
 ### louiselm.session.SessionFailure
 
+- `category: string?` -- Recognized Agent-reported terminal failure category.
 - `id: string` -- Stable Agent-provided failure identifier.
 - `revision: integer` -- Monotonic revision for this identifier.
 - `severity: "error"|"warning"` -- Agent-provided urgency.

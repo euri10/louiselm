@@ -19,7 +19,7 @@ use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, path::Path};
 use crate::runtime_configuration::CODEX_BASE_URL;
 pub(super) use crate::runtime_configuration::{CODEX_CONTRACT, CONTRACT};
 use crate::runtime_configuration::{
-    CODEX_PROVIDER, codex_configuration, codex_configuration_digest,
+    CODEX_PROVIDER, codex_configuration, codex_configuration_digest, codex_startup,
 };
 const COMPONENT: &str = "louiselm-tool-test-agent";
 /// Runtime-root-relative ACP adapter script run by the measured Node executable.
@@ -308,6 +308,19 @@ pub(super) fn validate_registration(
     Ok(integration)
 }
 
+/// Seed the fresh Session home before the adapter starts. Refuse existing files.
+pub(super) fn prepare_home(integration: Integration, home: &Path) -> Result<(), SupervisorError> {
+    if integration == Integration::CodexAcp {
+        crate::workspace::filesystem::write_file(
+            &home.join("config.toml"),
+            codex_startup().as_bytes(),
+            0o444,
+        )
+        .map_err(|_| SupervisorError::ToolIsolationUnproven)?;
+    }
+    Ok(())
+}
+
 /// Launcher-derived arguments and environment for one integration.
 ///
 /// Called only after `measure`, which requires the registration's own values
@@ -324,15 +337,13 @@ pub(super) fn launch_values(
         Integration::CodexAcp => {
             let root = runtime_root.display().to_string();
             let home = home.display().to_string();
-            let (config, authentication) = codex_configuration();
             let environment = BTreeMap::from([
                 ("CODEX_HOME".to_owned(), home.clone()),
-                ("CODEX_CONFIG".to_owned(), config),
+                ("CODEX_CONFIG".to_owned(), codex_configuration()),
                 (
                     "CODEX_PATH".to_owned(),
                     runtime_root.join(CODEX_RUNTIME).display().to_string(),
                 ),
-                ("DEFAULT_AUTH_REQUEST".to_owned(), authentication),
                 ("HOME".to_owned(), home.clone()),
                 ("INITIAL_AGENT_MODE".to_owned(), "agent".to_owned()),
                 ("MODEL_PROVIDER".to_owned(), CODEX_PROVIDER.to_owned()),
@@ -596,12 +607,22 @@ mod tests {
             config["model_providers"][CODEX_PROVIDER]["base_url"],
             CODEX_BASE_URL
         );
-        let authentication: serde_json::Value =
-            serde_json::from_str(&environment["DEFAULT_AUTH_REQUEST"]).unwrap();
-        assert_eq!(
-            authentication["_meta"]["gateway"]["headers"],
-            serde_json::json!({})
-        );
+        assert!(!environment.contains_key("DEFAULT_AUTH_REQUEST"));
+        let private = tempfile::tempdir().unwrap();
+        prepare_home(Integration::CodexAcp, private.path()).unwrap();
+        let startup: serde_json::Value =
+            toml::from_str(&fs::read_to_string(private.path().join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(startup["model_provider"], environment["MODEL_PROVIDER"]);
+        assert_eq!(startup["model_providers"], config["model_providers"]);
+        let provider = &startup["model_providers"][CODEX_PROVIDER];
+        assert_eq!(provider["request_max_retries"], 0);
+        assert_eq!(provider["stream_max_retries"], 0);
+        assert_eq!(provider["requires_openai_auth"], false);
+        assert!(matches!(
+            prepare_home(Integration::CodexAcp, private.path()),
+            Err(SupervisorError::ToolIsolationUnproven)
+        ));
         assert!(
             environment
                 .keys()

@@ -1497,6 +1497,7 @@ impl SystemLaunchPlatform {
             .map_err(|_| SupervisorError::ToolIsolationUnproven)?;
         // Measurement requires empty registered values; the contract then
         // supplies its exact launcher-owned arguments and environment.
+        super::tool_integration::prepare_home(integration, &plan.home)?;
         (plan.arguments, plan.environment) =
             super::tool_integration::launch_values(integration, &plan.runtime_root, &plan.home);
         Ok((evidence, runtime))

@@ -4096,7 +4096,7 @@ for _, with_status in ipairs({ true, false }) do
       completions[#completions + 1] = { result = result, error = err }
     end))
     local title = "Selected model is at capacity. Please try a different model."
-    local failure = { id = "turn:error", revision = 1, severity = "error", title = title }
+    local failure = { id = "turn:error", revision = 1, severity = "error", title = title, category = "service" }
     local result = {
       stopReason = "end_turn",
       usage = { totalTokens = 17 },

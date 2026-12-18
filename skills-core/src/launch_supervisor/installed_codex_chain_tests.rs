@@ -229,3 +229,64 @@ fn stock_tools_keep_neovim_logs_outside_source() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// Exercise the pinned adapter's effective Provider, including startup authentication.
+#[test]
+#[ignore = "requires the hash-checked stock chain and private bwrap network"]
+fn stock_failed_prompt_spends_one_attempt() {
+    use crate::launch_supervisor::tool_integration::{Integration, launch_values, prepare_home};
+
+    let stock = std::env::var_os("LOUISELM_STOCK_CODEX_DIR").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    prepare_home(Integration::CodexAcp, home.path()).unwrap();
+    let (_, environment) = launch_values(
+        Integration::CodexAcp,
+        Path::new("/runtime"),
+        Path::new("/home/test"),
+    );
+    let status = Command::new("/usr/bin/timeout")
+        .args([
+            "65",
+            "/usr/bin/bwrap",
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib64",
+            "/lib64",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--dir",
+            "/work",
+            "--chdir",
+            "/work",
+            "--ro-bind",
+        ])
+        .arg(stock)
+        .args(["/runtime", "--bind"])
+        .arg(home.path())
+        .args([
+            "/home/test",
+            "/usr/bin/python3",
+            "-c",
+            include_str!("stock_failed_prompt.py"),
+        ])
+        .env_clear()
+        .envs(environment)
+        .status()
+        .unwrap();
+    assert!(status.success(), "offline ACP failure probe: {status}");
+}

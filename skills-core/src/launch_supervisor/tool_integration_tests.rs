@@ -101,7 +101,8 @@ fn codex_configuration_explicitly_disables_added_extensions() {
         Digest::of(
             format!(
                 "{}\n{}\nCODEX_HOME=private-home",
-                environment["CODEX_CONFIG"], environment["DEFAULT_AUTH_REQUEST"]
+                environment["CODEX_CONFIG"],
+                crate::runtime_configuration::codex_startup()
             )
             .as_bytes()
         ),

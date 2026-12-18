@@ -31,6 +31,9 @@ pub struct BeadFailureRequest {
     pub bead_id: String,
     /// Sanitized outcome category.
     pub outcome: BeadFailureKind,
+    /// Required only for a failed worker. Never accepts Agent prose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_cause: Option<WorkerCause>,
     /// Worker and optional verifier broker Session identities.
     pub observation_ids: Vec<String>,
 }
@@ -47,11 +50,43 @@ pub enum BeadFailureKind {
     Rejected,
 }
 
+/// Terminal ACP categories safe to include in a canonical tracker comment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerCause {
+    /// Agent reported an access failure.
+    Access,
+    /// Agent reported a connection failure.
+    Connection,
+    /// Agent reported a limit, independent of the broker's Run budget.
+    Limit,
+    /// Agent reported a request failure.
+    Request,
+    /// Agent reported a service failure.
+    Service,
+    /// No recognized terminal category was available.
+    PromptFailed,
+}
+
+impl WorkerCause {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Access => "access",
+            Self::Connection => "connection",
+            Self::Limit => "limit",
+            Self::Request => "request",
+            Self::Service => "service",
+            Self::PromptFailed => "prompt_failed",
+        }
+    }
+}
+
 impl BeadFailureRequest {
     /// Checks bounded identifiers without effects.
     #[must_use]
     pub fn valid(&self) -> bool {
-        identifier(&self.run_id)
+        (self.worker_cause.is_some() == (self.outcome == BeadFailureKind::WorkerFailed))
+            && identifier(&self.run_id)
             && identifier(&self.request_id)
             && issue_identifier(&self.bead_id)
             && Digest::parse(&self.expected_envelope_digest)
@@ -70,8 +105,12 @@ impl BeadFailureRequest {
             BeadFailureKind::VerificationFailed => "verification_failed",
             BeadFailureKind::Rejected => "rejected",
         };
+        let cause = self
+            .worker_cause
+            .map(|cause| format!("; ACP cause: {}", cause.label()))
+            .unwrap_or_default();
         format!(
-            "Run {}: {outcome}; observations: {}",
+            "Run {}: {outcome}; observations: {}{cause}",
             self.run_id,
             self.observation_ids.join(", ")
         )
@@ -416,6 +455,7 @@ mod tests {
             request_id: "failure-one".into(),
             bead_id: "louiselm-a".into(),
             outcome: BeadFailureKind::VerificationFailed,
+            worker_cause: None,
             observation_ids: vec!["worker-1".into(), "verifier-1".into()],
         };
         assert!(report.valid());
@@ -427,6 +467,32 @@ mod tests {
         assert!(!report.valid());
         report.observation_ids[1] = "worker-1".into();
         assert!(!report.valid());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "The fixture is a valid worker report.")]
+    fn worker_report_accepts_only_closed_acp_causes() {
+        let mut wire = serde_json::json!({
+            "run_id": "run-1", "expected_envelope_digest": crate::Digest::of(b"envelope").to_string(),
+            "request_id": "failure-one", "bead_id": "louiselm-a", "outcome": "worker_failed",
+            "observation_ids": ["turn-1"], "worker_cause": "service"
+        });
+        let report: BeadFailureRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(report.valid());
+        assert_eq!(
+            report.comment_text(),
+            "Run run-1: worker_failed; observations: turn-1; ACP cause: service"
+        );
+        assert_eq!(serde_json::to_value(report).unwrap(), wire);
+        wire["worker_cause"] = "private response".into();
+        assert!(serde_json::from_value::<BeadFailureRequest>(wire.clone()).is_err());
+        wire["worker_cause"] = "prompt_failed".into();
+        wire["outcome"] = "rejected".into();
+        assert!(
+            !serde_json::from_value::<BeadFailureRequest>(wire)
+                .unwrap()
+                .valid()
+        );
     }
 
     #[test]

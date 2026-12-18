@@ -36,6 +36,7 @@
 ---@field revision integer Monotonic revision for this identifier.
 ---@field severity "warning"|"error" Agent-provided urgency.
 ---@field title string Human-readable status title.
+---@field category? string Recognized Agent-reported terminal failure category.
 
 ---@class louiselm.session.DiscoveredSession
 ---@field agent string Configured agent definition name.
@@ -408,6 +409,7 @@ function M.codex_system_error(value)
 end
 
 local FAILURE_TITLE_LIMIT = 256
+local FAILURE_CATEGORIES = { "access", "connection", "limit", "request", "service" }
 
 ---Validate the supported JetBrains AIR session-failure metadata fields.
 ---Unknown extension fields are deliberately ignored.
@@ -443,6 +445,10 @@ function M.session_failure(value)
     id = failure.id,
     revision = failure.revision,
     severity = failure.severity,
+    category = failure.severity == "error"
+        and nvim.tbl_contains(FAILURE_CATEGORIES, failure.category)
+        and failure.category
+      or nil,
     title = title,
   }
 end

@@ -55,8 +55,25 @@ pub fn resolve(agent: &AgentRegistration) -> Result<Digest, ConfigurationError> 
     }
 }
 
-/// Exact configuration and credential-free gateway request used at launch.
-pub(crate) fn codex_configuration() -> (String, String) {
+/// The app-server checks authentication before ACP supplies its thread config.
+/// Select the same credential-free listener at startup. The adapter's gateway
+/// authentication would replace the thread Provider and lose both retry limits.
+pub(crate) fn codex_startup() -> String {
+    format!(
+        r#"model_provider = "{CODEX_PROVIDER}"
+[model_providers.{CODEX_PROVIDER}]
+name = "{CODEX_PROVIDER}"
+base_url = "{CODEX_BASE_URL}"
+wire_api = "responses"
+requires_openai_auth = false
+request_max_retries = 0
+stream_max_retries = 0
+"#
+    )
+}
+
+/// Thread overrides keep the fixed listener and retry policy above project config.
+pub(crate) fn codex_configuration() -> String {
     let config = serde_json::json!({
         "features": {
             "code_mode_host": true,
@@ -84,20 +101,11 @@ pub(crate) fn codex_configuration() -> (String, String) {
             },
         },
     });
-    let authentication = serde_json::json!({
-        "_meta": {
-            "gateway": {
-                "baseUrl": CODEX_BASE_URL,
-                "headers": {},
-                "providerName": CODEX_PROVIDER,
-            },
-        },
-        "methodId": "gateway",
-    });
-    (config.to_string(), authentication.to_string())
+    config.to_string()
 }
 
 pub(crate) fn codex_configuration_digest() -> Digest {
-    let (config, authentication) = codex_configuration();
-    Digest::of(format!("{config}\n{authentication}\nCODEX_HOME=private-home").as_bytes())
+    let config = codex_configuration();
+    let startup = codex_startup();
+    Digest::of(format!("{config}\n{startup}\nCODEX_HOME=private-home").as_bytes())
 }

@@ -27,7 +27,7 @@ local advance, next_bead
 ---@field launch_request louiselm.acp.LaunchRequest
 ---@field envelope_digest string Run approval digest, never a launch digest.
 ---@field request_digest string Exact child launch digest.
----@field error? string Worker failure; no retry is made.
+---@field error? string Bounded ACP cause for a failed worker, or a verification error. No retry is made.
 ---@field verification? table Broker-owned durable status, including ordered command results.
 ---@field verification_passed? boolean True only for complete passing broker evidence.
 ---@field verifier_session_id? string Distinct verifier's broker Session identity.
@@ -39,6 +39,7 @@ local advance, next_bead
 ---@class louiselm.workflow.BeadFailure
 ---@field bead_id string
 ---@field outcome "worker_failed"|"verification_failed"|"rejected"
+---@field worker_cause? string Allowlisted ACP failure category or prompt_failed.
 ---@field observation_ids string[] Durable turn or broker identities that locate worker and verifier evidence.
 ---@field comment_operation_id? string Durable broker mutation identity, when returned.
 ---@field comment_status "unconfirmed"|"confirmed"
@@ -616,6 +617,7 @@ end
 ---@param self louiselm.workflow.BeadExecutor
 ---@param result louiselm.workflow.BeadResult
 local function handoff(self, result)
+  local worker_cause = not result.verification and result.error or nil
   self.options.on_worker(
     result,
     response(self, function(accepted, decision_error)
@@ -636,7 +638,7 @@ local function handoff(self, result)
         end)
       end
       local function report_rejection()
-        local outcome = result.error and "worker_failed"
+        local outcome = worker_cause and "worker_failed"
           or result.verification_passed ~= true and "verification_failed"
           or "rejected"
         local ids = { result.worker_turn_id or result.launch_request.session_id }
@@ -649,10 +651,12 @@ local function handoff(self, result)
           .. outcome
           .. "; observations: "
           .. table.concat(ids, ", ")
+          .. (worker_cause and "; ACP cause: " .. worker_cause or "")
         local request_id = "failure-" .. nvim.fn.sha256(self.summary.run_id .. ":" .. result.bead_id):sub(1, 32)
         local failure = {
           bead_id = result.bead_id,
           outcome = outcome,
+          worker_cause = worker_cause,
           observation_ids = ids,
           comment_status = "unconfirmed",
           comment_text = comment_text,
@@ -666,6 +670,7 @@ local function handoff(self, result)
             request_id = request_id,
             bead_id = result.bead_id,
             outcome = outcome,
+            worker_cause = worker_cause,
             observation_ids = ids,
           },
         }, function(receipt)
@@ -1124,7 +1129,12 @@ next_bead = function(self)
               self.cancel_hold_poll()
               self.cancel_hold_poll = nil
             end
-            result.error = worker_error
+            if worker_error then
+              -- The callback error may contain a response body. Only validated
+              -- terminal categories may leave the Session.
+              local failure = result.session:inspect().session_failure
+              result.error = failure and failure.category or "prompt_failed"
+            end
             provider_status(self, function()
               advance(self, "verify", function()
                 verify_worker(self, result, prepared, input_id, staged.input_digest)

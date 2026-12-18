@@ -178,8 +178,15 @@ until its effects have been inspected. Saved records retain historical evidence.
 
 The completion callback receives `{ run_id, accepted, commits, branch, failed, text }` even when
 the Run stops early. `failed` is ordered and includes each Bead ID, safe outcome,
-  observation IDs, comment status, any returned broker operation ID and exact
-  comment text.
+observation IDs, comment status, any returned broker operation ID and exact
+comment text. For `worker_failed`, the worker callback's `error`, the summary's
+`worker_cause` and the broker comment carry the terminal ACP category
+(`access`, `connection`, `limit`, `request` or `service`). An absent or unknown
+category yields `prompt_failed`. The Agent's title and response text stay out of
+the handoff. These categories describe the Agent's report. Only the broker can
+establish a Run hold. A reservation spends one shared unit before the upstream
+attempt and gives no proof of delivery or billing.
+
 `summary.text` is a host handoff: after a VM Run, fetch the named branch and use
 the accepted Bead to commit mapping and failed comment text to update the host's
 Beads copy by hand. It contains no worker output.
