@@ -399,7 +399,9 @@ fn fresh_resume_check_timeout_rejects_late_success() {
 
 #[test]
 fn cancelled_guarded_conformance_wait_does_not_block_a_new_networking_revision() {
-    use louiselm_skills::launch_protocol::{GUARD_RESUME_SCHEMA, GuardResumeRequest, GuardScope};
+    use louiselm_skills::launch_protocol::{
+        GUARD_RESUME_SCHEMA, GuardResumeRequest, GuardScope, ResumeAuthorization, ResumeRequest,
+    };
     let setup = setup(
         true,
         |_| {},
@@ -430,9 +432,9 @@ fn cancelled_guarded_conformance_wait_does_not_block_a_new_networking_revision()
     setup.broker.wait_for_session_request();
     setup
         .broker
-        .deliver_session_request(ProtocolMessage::GuardResume(Box::new(authority(
-            first.clone(),
-            2,
+        .deliver_session_request(ProtocolMessage::Resume(Box::new(ResumeRequest::new(
+            ResumeAuthorization::Guarded(Box::new(authority(first.clone(), 2))),
+            None,
         ))));
     wait_for_check(&setup, 1);
     complete_check(&setup, 1, Err(SupervisorError::ConformanceUnavailable));
@@ -441,9 +443,9 @@ fn cancelled_guarded_conformance_wait_does_not_block_a_new_networking_revision()
     setup.broker.wait_for_session_request();
     setup
         .broker
-        .deliver_session_request(ProtocolMessage::GuardResume(Box::new(authority(
-            fresh.clone(),
-            3,
+        .deliver_session_request(ProtocolMessage::Resume(Box::new(ResumeRequest::new(
+            ResumeAuthorization::Guarded(Box::new(authority(fresh.clone(), 3))),
+            None,
         ))));
     // Status is a barrier: either the new check is pending or the stale
     // retained wrapper incorrectly refused the fresh operator request.

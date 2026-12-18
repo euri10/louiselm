@@ -5,9 +5,10 @@ use crate::{
     broker::lifecycle::LifecycleCaller,
     launch::PROTOCOL_VERSION,
     launch_protocol::{
-        CommandMessage, CommandOperation, CompletedRequest, ErrorCode, LifecycleRequest,
-        ProtocolError, ProtocolMessage, ResponseResult, STATUS_REQUEST_SCHEMA, SessionStatus,
-        StatusRequest, SupervisorStatus, evaluate_request,
+        CommandMessage, CommandOperation, CompletedRequest, ErrorCode, GuardResumeRequest,
+        LifecycleRequest, ProtocolError, ProtocolMessage, ResponseResult, ResumeAuthorization,
+        ResumeRequest, STATUS_REQUEST_SCHEMA, SessionStatus, StatusRequest, SupervisorStatus,
+        evaluate_request,
     },
     launch_receipt::{SessionState, SignedReceipt},
     launch_transport::{AuthenticatedPacket, LauncherPacket},
@@ -207,14 +208,12 @@ impl BrokerService {
                     &receipt.payload.outcome, crate::launch_receipt::ReceiptOutcome::Start { evidence, .. }
                         if evidence.sender_guard_required
                 )));
-            let bytes = if guarded && replaying_resume {
+            let guard = if guarded && replaying_resume {
                 // Replay the immutable wrapper, never reserve another revision.
-                self.lifecycle
-                    .recorded_guard_resume(request)?
-                    .canonical_bytes()
+                Some(self.lifecycle.recorded_guard_resume(request)?)
             } else if guarded {
                 match self.prepare_guard_resume(session, caller, request, &status) {
-                    Ok(authority) => authority.canonical_bytes(),
+                    Ok(authority) => Some(authority),
                     Err(BrokerError::Policy(error)) => {
                         self.lifecycle.record_failure(request, &error)?;
                         return Err(error.into());
@@ -222,13 +221,13 @@ impl BrokerService {
                     Err(error) => return Err(error),
                 }
             } else {
-                request.canonical_bytes()
+                None
             };
             self.send_lifecycle(
                 session,
                 request,
                 &status,
-                bytes,
+                guard,
                 replaying_resume,
                 &current_time,
                 &mut verify,
@@ -257,7 +256,7 @@ impl BrokerService {
         session: &mut BrokerSession,
         request: &LifecycleRequest,
         status: &SupervisorStatus,
-        bytes: Vec<u8>,
+        guard: Option<GuardResumeRequest>,
         replaying_resume: bool,
         now: &dyn Fn() -> u64,
         verify: &mut F,
@@ -281,6 +280,19 @@ impl BrokerService {
                 Err(error) => return Err(error),
             }
         }
+        let bytes = if request.action == crate::launch_protocol::LifecycleAction::Resume {
+            let authorization = match guard {
+                Some(guard) => ResumeAuthorization::Guarded(Box::new(guard)),
+                None => ResumeAuthorization::Plain(request.clone()),
+            };
+            let sequence = session
+                .commands
+                .as_ref()
+                .map(crate::broker::commands::CommandAuthority::principal_sequence);
+            ResumeRequest::new(authorization, sequence).canonical_bytes()
+        } else {
+            request.canonical_bytes()
+        };
         let sent = send(&session.channel, bytes)
             .and_then(|()| self.await_lifecycle_result(session, request, status, now(), verify));
         if restore_commands && sent.is_err() {

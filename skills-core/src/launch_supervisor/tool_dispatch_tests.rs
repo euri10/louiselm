@@ -286,11 +286,15 @@ struct Harness {
 }
 
 impl Harness {
+    fn new(command: &str, delay_delivery: bool) -> Self {
+        Self::with_uses(command, delay_delivery, 1)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "One fixture owns the real sockets, pinned Agent, cache worker and test lifecycle resources."
     )]
-    fn new(command: &str, delay_delivery: bool) -> Self {
+    fn with_uses(command: &str, delay_delivery: bool, uses: u32) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
         let parts = fixture(root.path());
@@ -329,7 +333,7 @@ impl Harness {
                 scope: CommandScope {
                     command_digest: Digest::of(command.as_bytes()),
                     timeout_ms: 5000,
-                    uses: Some(1),
+                    uses: Some(uses),
                 },
                 allow_delegation: false,
                 expires_at: Instant::now() + Duration::from_secs(30),
@@ -439,14 +443,17 @@ impl Harness {
         self.owner.collect_relay_quiescence();
     }
     fn request(&mut self, command: &str) -> CommandMessage {
+        self.numbered_request(command, 1)
+    }
+    fn numbered_request(&mut self, command: &str, sequence: u64) -> CommandMessage {
         let request = ToolExecutionRequest {
             schema: TOOL_EXECUTION_SCHEMA.to_owned(),
             protocol_version: 1,
-            request_id: "command-1".to_owned(),
+            request_id: format!("command-{sequence}"),
             session_id: "session-1".to_owned(),
             run_id: "run-1".to_owned(),
             envelope_revision: 1,
-            sequence: 1,
+            sequence,
             command: command.to_owned(),
             timeout_ms: 5000,
         };
@@ -919,6 +926,81 @@ fn beads_relay_correlates_results_and_refuses_after_deadline() {
         harness.audit.entries().unwrap(),
         [] as [crate::broker::audit::AuditEntry; 0]
     );
+}
+
+#[test]
+fn resume_after_lost_authorize_continues_after_the_spent_intent() {
+    let mut harness = Harness::with_uses("printf ok", false, 2);
+    let first = harness.request("printf ok");
+    // Crash window: the broker durably spent the first use but its Authorize
+    // never reached the supervisor. There is no outcome to replay.
+    let lost = harness.authority.handle(&first).unwrap();
+    let CommandOperation::Authorize {
+        principal_sequence, ..
+    } = lost.operation
+    else {
+        panic!("expected a spent authorization")
+    };
+    assert!(matches!(harness.audit.entries().unwrap().as_slice(),
+        [entry] if matches!(entry.decision, AuditDecision::EffectCommitIntent { grant: None, sequence: 1 })));
+    assert_eq!(harness.owner.commands.sequence, 0);
+    harness.owner.commands.closed = true;
+    assert!(
+        harness
+            .owner
+            .commands
+            .prepare_resume(Some(principal_sequence))
+    );
+    harness.owner.resume_command_reception();
+    assert_eq!(
+        harness.owner.commands.sequence, 1,
+        "Resume must adopt the audited sequence"
+    );
+    let second = harness.numbered_request("printf ok", 2);
+    harness.authorize(&second);
+    assert!(matches!(
+        harness.finish().operation,
+        CommandOperation::Outcome {
+            dispatch_sequence: 2,
+            outcome: CommandOutcome::Completed { .. }
+        }
+    ));
+    let third = harness.numbered_request("printf ok", 3);
+    assert!(matches!(
+        harness.authority.handle(&third),
+        Err(crate::broker::delegation::DelegationError::BudgetExhausted)
+    ));
+}
+
+#[test]
+fn resume_sequence_refuses_backwards_gaps_and_unspent_advances() {
+    let mut harness = Harness::with_uses("printf ok", false, 3);
+    let first = harness.request("printf ok");
+    let authorization = harness.authority.handle(&first).unwrap();
+    let CommandOperation::Authorize {
+        principal_sequence, ..
+    } = authorization.operation
+    else {
+        panic!("expected a spent authorization")
+    };
+
+    assert!(!harness.owner.commands.prepare_resume(Some(2)));
+    assert!(
+        harness
+            .owner
+            .commands
+            .prepare_resume(Some(principal_sequence))
+    );
+    harness.owner.commands.closed = true;
+    harness.owner.resume_command_reception();
+    assert_eq!(harness.owner.commands.sequence, 1);
+
+    assert!(!harness.owner.commands.prepare_resume(Some(0)));
+    assert!(!harness.owner.commands.prepare_resume(Some(2)));
+    assert!(!harness.owner.commands.prepare_resume(Some(u64::MAX)));
+    assert!(harness.owner.commands.prepare_resume(None));
+    harness.owner.resume_command_reception();
+    assert_eq!(harness.owner.commands.sequence, 1);
 }
 
 #[test]

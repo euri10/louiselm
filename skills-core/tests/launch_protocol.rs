@@ -20,8 +20,8 @@ use louiselm_skills::{
         PendingAction, PendingOperation, PendingPhase, PostureSummary, ProtocolError,
         ProtocolMessage, ProtocolResponse, RECEIPT_ACK_SCHEMA, RESPONSE_SCHEMA,
         ReceiptAcknowledgement, ReceiptDisposition, RequestDisposition, ResponseResult,
-        SESSION_STATUS_SCHEMA, STATUS_REQUEST_SCHEMA, SUPERVISOR_STATUS_SCHEMA, SessionStatus,
-        StatusRequest, SupervisorStatus,
+        ResumeAuthorization, ResumeRequest, SESSION_STATUS_SCHEMA, STATUS_REQUEST_SCHEMA,
+        SUPERVISOR_STATUS_SCHEMA, SessionStatus, StatusRequest, SupervisorStatus,
     },
     launch_receipt::{
         Authorization, ConformanceEvidence, LaunchEvidence, ProcessExitClassification,
@@ -393,6 +393,64 @@ fn messages_are_closed_versioned_and_bounded() {
             expected,
         );
     }
+}
+
+#[test]
+fn resume_requires_an_explicit_broker_sequence_field_and_resume_authorization() {
+    let request = lifecycle(LifecycleAction::Resume, SessionState::Parked);
+    let resume = ResumeRequest::new(ResumeAuthorization::Plain(request.clone()), Some(7));
+    assert_eq!(
+        launch_protocol::decode_message(&resume.canonical_bytes()).unwrap(),
+        ProtocolMessage::Resume(Box::new(resume.clone())),
+    );
+
+    let mut missing = serde_json::to_value(&resume).unwrap();
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("principal_sequence");
+    assert_eq!(
+        launch_protocol::decode_message(&serde_json::to_vec(&missing).unwrap())
+            .unwrap_err()
+            .code,
+        ErrorCode::MalformedMessage,
+    );
+
+    for invalid in [
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!("7"),
+    ] {
+        let mut malformed = serde_json::to_value(&resume).unwrap();
+        malformed["principal_sequence"] = invalid;
+        assert_eq!(
+            launch_protocol::decode_message(&serde_json::to_vec(&malformed).unwrap())
+                .unwrap_err()
+                .code,
+            ErrorCode::MalformedMessage,
+        );
+    }
+
+    let mut unknown = serde_json::to_value(&resume).unwrap();
+    unknown["unknown"] = serde_json::json!(true);
+    assert_eq!(
+        launch_protocol::decode_message(&serde_json::to_vec(&unknown).unwrap())
+            .unwrap_err()
+            .code,
+        ErrorCode::MalformedMessage,
+    );
+
+    let raw_resume = launch_protocol::decode_message(&request.canonical_bytes()).unwrap_err();
+    assert_eq!(raw_resume.code, ErrorCode::InvalidRequest);
+
+    let park = lifecycle(LifecycleAction::Park, SessionState::Running);
+    let contradictory = ResumeRequest::new(ResumeAuthorization::Plain(park), Some(7));
+    assert_eq!(
+        launch_protocol::decode_message(&contradictory.canonical_bytes())
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidRequest,
+    );
 }
 
 #[test]

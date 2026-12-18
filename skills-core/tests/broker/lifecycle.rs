@@ -9,8 +9,8 @@ use louiselm_skills::{
     launch_protocol::{
         BrokerConnection, COMMAND_SCHEMA, ChannelState, CommandMessage, CommandOperation,
         LIFECYCLE_REQUEST_SCHEMA, LifecycleAction, LifecycleRequest, PendingAction,
-        PendingOperation, PendingPhase, PostureSummary, SUPERVISOR_STATUS_SCHEMA, SessionStatus,
-        SupervisorStatus,
+        PendingOperation, PendingPhase, PostureSummary, ResumeAuthorization,
+        SUPERVISOR_STATUS_SCHEMA, SessionStatus, SupervisorStatus,
     },
     launch_receipt::ReceiptHead,
 };
@@ -649,8 +649,13 @@ fn drive_lifecycle_peer_before_reply(
 ) -> SignedReceipt {
     answer_one_status_query(channel, current);
     let packet = settle(|complete| channel.receive(complete));
-    let LauncherPacket::Request(ProtocolMessage::Lifecycle(mutation)) = packet.packet else {
-        panic!("lifecycle request")
+    let mutation = match packet.packet {
+        LauncherPacket::Request(ProtocolMessage::Lifecycle(mutation)) => mutation,
+        LauncherPacket::Request(ProtocolMessage::Resume(resume)) => match resume.authorization {
+            ResumeAuthorization::Plain(request) => request,
+            ResumeAuthorization::Guarded(_) => panic!("unguarded lifecycle fixture"),
+        },
+        _ => panic!("lifecycle request"),
     };
     let disposition =
         louiselm_skills::launch_protocol::evaluate_request(current, None, &mutation).unwrap();

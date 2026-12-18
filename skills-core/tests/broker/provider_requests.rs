@@ -13,7 +13,9 @@ use louiselm_skills::{
         provider_transport::{ProviderTransport, UpstreamResponse},
     },
     conformance::admission::Attendance,
-    launch_protocol::{ChannelState, LifecycleAction, NextAction, SupervisorStatus},
+    launch_protocol::{
+        ChannelState, LifecycleAction, NextAction, ResumeAuthorization, SupervisorStatus,
+    },
     launch_receipt::{SessionState, SignedReceipt},
     provider_request::{ApprovedProviderRequests, Frames, ProviderRequest, ReasoningEffort},
 };
@@ -970,7 +972,14 @@ fn a_completed_resume_replays_without_lifting_a_later_budget_hold() {
         let driver = scope.spawn(move || {
             lifecycle::answer_one_status_query(peer, current);
             let packet = settle(|done| peer.receive(done));
-            assert_eq!(packet.bytes, request.canonical_bytes());
+            let LauncherPacket::Request(ProtocolMessage::Resume(resume)) = packet.packet else {
+                panic!("Resume wrapper")
+            };
+            assert_eq!(resume.principal_sequence, Some(0));
+            let ResumeAuthorization::Plain(forwarded) = resume.authorization else {
+                panic!("unguarded Resume")
+            };
+            assert_eq!(forwarded, *request);
             let response = ProtocolResponse {
                 schema: RESPONSE_SCHEMA.into(),
                 protocol_version: PROTOCOL_VERSION,
@@ -1143,7 +1152,14 @@ fn a_running_receipt_cannot_replay_success_without_the_resume_owner_outcome() {
         let driver = scope.spawn(move || {
             lifecycle::answer_one_status_query(peer, current);
             let packet = settle(|done| peer.receive(done));
-            assert_eq!(packet.bytes, request.canonical_bytes());
+            let LauncherPacket::Request(ProtocolMessage::Resume(resume)) = packet.packet else {
+                panic!("Resume wrapper")
+            };
+            assert_eq!(resume.principal_sequence, Some(0));
+            let ResumeAuthorization::Plain(forwarded) = resume.authorization else {
+                panic!("unguarded Resume")
+            };
+            assert_eq!(forwarded, *request);
             let response = ProtocolResponse {
                 schema: RESPONSE_SCHEMA.into(),
                 protocol_version: PROTOCOL_VERSION,

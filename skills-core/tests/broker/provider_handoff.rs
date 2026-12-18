@@ -1,6 +1,8 @@
 //! Real authenticated transfer, Session admission, relay and closure.
 use super::*;
-use louiselm_skills::launch_protocol::{BROKER_RECONNECT_SCHEMA, BrokerReconnect};
+use louiselm_skills::launch_protocol::{
+    BROKER_RECONNECT_SCHEMA, BrokerReconnect, ResumeAuthorization,
+};
 use louiselm_skills::launch_protocol::{GuardEnrollment, GuardScope};
 use std::{
     fs::File,
@@ -403,8 +405,12 @@ fn operator_resume_dispatches_fresh_authority_bound_to_the_durable_park() {
             lifecycle::answer_one_status_query(peer, current);
             let packet = settle(|complete| peer.receive(complete));
             let authority = match packet.packet {
-                LauncherPacket::Request(ProtocolMessage::GuardResume(authority)) => {
-                    Some(*authority)
+                LauncherPacket::Request(ProtocolMessage::Resume(resume)) => {
+                    assert_eq!(resume.principal_sequence, Some(0));
+                    match resume.authorization {
+                        ResumeAuthorization::Guarded(authority) => Some(*authority),
+                        ResumeAuthorization::Plain(_) => None,
+                    }
                 }
                 _ => None,
             };

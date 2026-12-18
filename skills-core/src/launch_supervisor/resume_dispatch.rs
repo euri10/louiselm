@@ -4,7 +4,7 @@ use super::{
     ActiveOperation, ErrorCode, LifecycleRequest, MechanicFailure, OwnerEvent, PendingPhase,
     ProtocolError, ReceiptIntent, SessionOwner, SessionState, SupervisorError,
 };
-use crate::launch_protocol::GuardResumeRequest;
+use crate::launch_protocol::{ResumeAuthorization, ResumeRequest};
 
 impl SessionOwner {
     pub(super) fn begin_resume_activation(&mut self) {
@@ -69,7 +69,32 @@ impl SessionOwner {
         self.complete_pending_receipt(false);
     }
 
-    pub(super) fn handle_guard_resume(&mut self, authority: GuardResumeRequest) {
+    pub(super) fn handle_resume(&mut self, resume: ResumeRequest) {
+        if !self
+            .commands
+            .resume_sequence_valid(resume.principal_sequence)
+        {
+            let request = match &resume.authorization {
+                ResumeAuthorization::Plain(request) => request,
+                ResumeAuthorization::Guarded(guard) => &guard.request,
+            };
+            self.send_error(
+                request.request_id.clone(),
+                ProtocolError::new(
+                    ErrorCode::InvalidRequest,
+                    Some(self.state),
+                    Some(self.broker_head.sequence),
+                ),
+            );
+            return;
+        }
+        let authority = match resume.authorization {
+            ResumeAuthorization::Plain(request) => {
+                self.handle_lifecycle(request, resume.principal_sequence);
+                return;
+            }
+            ResumeAuthorization::Guarded(guard) => *guard,
+        };
         let valid = authority.validate().is_ok();
         // Replays and busy refusals never install preparation authority. In
         // particular, an old wrapper must not replace a newer operation's scope.
@@ -84,7 +109,7 @@ impl SessionOwner {
                 .completed_request(&authority.request.request_id)
                 .is_some();
         if valid && recorded_or_busy {
-            self.handle_lifecycle(authority.request);
+            self.handle_lifecycle(authority.request, resume.principal_sequence);
             return;
         }
         if !valid || authority.parked_head != self.broker_head || self.guard_resume.is_some() {
@@ -100,7 +125,7 @@ impl SessionOwner {
         }
         let request = authority.request.clone();
         self.guard_resume = Some(authority);
-        self.handle_lifecycle(request);
+        self.handle_lifecycle(request, resume.principal_sequence);
         if self.pending.is_none() && self.resources.conformance.resume.is_none() {
             self.guard_resume = None;
         }

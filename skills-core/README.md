@@ -50,7 +50,12 @@ Original scope, Provider policy, Run spending and exclusive expiry remain in for
 
 After proven Park and descriptor closure, the broker durably records
 `louiselm.launch.guard-resume/1`: the exact lifecycle request, durable Park
-receipt head and fresh networking scope. Failed attempts retire their revision.
+receipt head and fresh networking scope. It sends that authority inside
+`louiselm.launch.resume/1`, together with the last audited direct command
+sequence. Unguarded Resume uses the same outer record. The supervisor adopts a
+one-step advance only for the matching command still awaiting authorization,
+and rejects backward, skipped or otherwise contradictory cursors. Failed
+attempts retire their networking revision. Uncertain command uses remain spent.
 The frozen supervisor hands off the same pinned listener and namespaces through
 the live channel's single reader; no runtime re-enrollment or replacement broker
 is permitted. It then thaws and signs the actual Running outcome. Neither the

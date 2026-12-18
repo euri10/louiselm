@@ -77,6 +77,9 @@ pub const MAX_IDENTITY_OCCUPANTS: usize = 32;
 /// Schema for an authorized lifecycle mutation.
 pub const LIFECYCLE_REQUEST_SCHEMA: &str = "louiselm.launch.lifecycle-request/1";
 
+/// Schema for an exact operator Resume carrying the broker's command cursor.
+pub const RESUME_REQUEST_SCHEMA: &str = "louiselm.launch.resume/1";
+
 /// Schema for a read-only status request.
 pub const STATUS_REQUEST_SCHEMA: &str = "louiselm.launch.status-request/1";
 
@@ -423,6 +426,113 @@ impl LifecycleRequest {
             return Err(ProtocolError::new(ErrorCode::InvalidRequest, None, None));
         }
         Ok(())
+    }
+}
+
+/// Durable authorization inside a broker-to-supervisor Resume.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeAuthorization {
+    /// Operator request without a networking handoff.
+    Plain(LifecycleRequest),
+    /// Operator request with its recorded networking handoff.
+    Guarded(Box<GuardResumeRequest>),
+}
+
+/// Broker state accompanying an exact operator request. It is outside the
+/// request digest so a retry still identifies the original signed receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeRequest {
+    /// Closed wire schema.
+    pub schema: String,
+    /// Protocol version.
+    pub protocol_version: u32,
+    /// Last audited direct command, zero before the first. Explicit null
+    /// means no command owner and leaves the supervisor's sequence intact.
+    pub principal_sequence: Option<u64>,
+    /// Unchanged lifecycle authorization.
+    pub authorization: ResumeAuthorization,
+}
+
+impl<'de> Deserialize<'de> for ResumeRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            schema: String,
+            protocol_version: u32,
+            principal_sequence: serde_json::Value,
+            authorization: ResumeAuthorization,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let principal_sequence = match wire.principal_sequence {
+            serde_json::Value::Null => None,
+            serde_json::Value::Number(number) => Some(number.as_u64().ok_or_else(|| {
+                serde::de::Error::custom("principal_sequence must be null or an unsigned integer")
+            })?),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "principal_sequence must be null or an unsigned integer",
+                ));
+            }
+        };
+        Ok(Self {
+            schema: wire.schema,
+            protocol_version: wire.protocol_version,
+            principal_sequence,
+            authorization: wire.authorization,
+        })
+    }
+}
+
+impl ResumeRequest {
+    /// Couples the authorization with the broker's current direct command sequence.
+    #[must_use]
+    pub fn new(authorization: ResumeAuthorization, principal_sequence: Option<u64>) -> Self {
+        Self {
+            schema: RESUME_REQUEST_SCHEMA.into(),
+            protocol_version: PROTOCOL_VERSION,
+            principal_sequence,
+            authorization,
+        }
+    }
+
+    /// Serializes the closed request without whitespace.
+    /// # Panics
+    /// Panics only if a future schema adds a fallible serializer.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "The derived wire schema contains only JSON-native values."
+    )]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("a Resume request is always serializable")
+    }
+
+    /// Validates the wrapper and its unchanged operator authorization.
+    ///
+    /// # Errors
+    /// Refuses unsupported wire metadata or a non-Resume authorization.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_schema(&self.schema, RESUME_REQUEST_SCHEMA)?;
+        validate_version(self.protocol_version)?;
+        match &self.authorization {
+            ResumeAuthorization::Guarded(guard) => guard.validate(),
+            ResumeAuthorization::Plain(request) => {
+                request.validate()?;
+                if request.action != LifecycleAction::Resume
+                    || request.expected_state != SessionState::Parked
+                {
+                    return Err(ProtocolError::new(ErrorCode::InvalidRequest, None, None));
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -1057,8 +1167,8 @@ impl LaunchAuthorization {
 /// One decoded inbound supervisor message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProtocolMessage {
-    /// Fresh broker-authorized guard handoff before an exact operator Resume.
-    GuardResume(Box<GuardResumeRequest>),
+    /// Exact operator Resume with broker command state and optional guard handoff.
+    Resume(Box<ResumeRequest>),
     /// Broker-approved destination for one guarded upstream socket.
     GuardSocketRequest(GuardSocketRequest),
     /// Broker closed one exact upstream descriptor.
@@ -1101,10 +1211,10 @@ pub fn decode_message(bytes: &[u8]) -> Result<ProtocolMessage, ProtocolError> {
         .map_err(|_| ProtocolError::new(ErrorCode::MalformedMessage, None, None))?;
     validate_version(header.protocol_version)?;
     match header.schema.as_str() {
-        GUARD_RESUME_SCHEMA => {
-            let request: GuardResumeRequest = decode_closed(bytes)?;
+        RESUME_REQUEST_SCHEMA => {
+            let request: ResumeRequest = decode_closed(bytes)?;
             request.validate()?;
-            Ok(ProtocolMessage::GuardResume(Box::new(request)))
+            Ok(ProtocolMessage::Resume(Box::new(request)))
         }
         GUARD_SOCKET_REQUEST_SCHEMA => {
             let request: GuardSocketRequest = decode_closed(bytes)?;
@@ -1154,6 +1264,9 @@ pub fn decode_message(bytes: &[u8]) -> Result<ProtocolMessage, ProtocolError> {
         LIFECYCLE_REQUEST_SCHEMA => {
             let request: LifecycleRequest = decode_closed(bytes)?;
             request.validate()?;
+            if request.action == LifecycleAction::Resume {
+                return Err(ProtocolError::new(ErrorCode::InvalidRequest, None, None));
+            }
             Ok(ProtocolMessage::Lifecycle(request))
         }
         STATUS_REQUEST_SCHEMA => {

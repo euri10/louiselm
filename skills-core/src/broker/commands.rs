@@ -138,6 +138,11 @@ impl CommandAuthority {
         })
     }
 
+    /// Returns the last direct command sequence durably spent by this owner.
+    pub(super) fn principal_sequence(&self) -> u64 {
+        self.principal_sequence
+    }
+
     /// Exact immutable context; it conveys no kernel authority.
     #[must_use]
     pub const fn binding(&self) -> &CapabilityBinding {

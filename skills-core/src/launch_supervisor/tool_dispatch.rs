@@ -38,6 +38,7 @@ struct PendingCommand {
 pub(super) struct CommandDispatch {
     pub(super) closed: bool,
     sequence: u64,
+    resume_sequence: Option<u64>,
     pending: Option<PendingCommand>,
     status: Option<status::PendingStatus>,
     status_sequence: u64,
@@ -48,8 +49,40 @@ pub(super) struct CommandDispatch {
     grants: grants::GrantDispatch,
 }
 
+impl CommandDispatch {
+    // At most one direct command can be awaiting Authorize. Only its durable
+    // intent can put the broker ahead. Delegates have independent sequences.
+    pub(super) fn resume_sequence_valid(&self, sequence: Option<u64>) -> bool {
+        if let Some(sequence) = sequence
+            && sequence != self.sequence
+            && !(self.sequence.checked_add(1) == Some(sequence)
+                && self.pending.as_ref().is_some_and(|pending| {
+                    pending.grant.is_none()
+                        && pending.dispatch.is_none()
+                        && pending.request.sequence == sequence
+                }))
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn prepare_resume(&mut self, sequence: Option<u64>) -> bool {
+        if !self.resume_sequence_valid(sequence) {
+            return false;
+        }
+        // Every newly admitted Resume replaces any failed preparation. Replays
+        // never prepare, and only successful paired activation consumes it.
+        self.resume_sequence = sequence;
+        true
+    }
+}
+
 impl SessionOwner {
     pub(super) fn resume_command_reception(&mut self) {
+        if let Some(sequence) = self.commands.resume_sequence.take() {
+            self.commands.sequence = sequence;
+        }
         // Callbacks from the revoked channel retain the old mailbox and cannot
         // close or inject a command into this new receive generation.
         self.commands.request = Arc::default();

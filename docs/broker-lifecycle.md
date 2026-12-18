@@ -539,6 +539,13 @@ authorized Resume then rebuilds command authority for the same Session from its
 durable audit: only the remaining uses (uncertain outcomes stay spent), the
 original expiry and continuing sequences, no revived delegated grants, and a
 refusal if revocation was ever recorded (louiselm-d6fv.12.5.5.2).
+The Resume wire record also carries the broker's last audited direct-principal
+sequence. This covers a broker crash after `EffectCommitIntent` but before its
+`Authorize` reaches the Launch supervisor. The supervisor may advance by one
+only when that exact command is still awaiting authorization. It rejects a
+lower sequence, a gap, or an advance without the matching pending command.
+Adopting the cursor never refunds the uncertain use
+(`louiselm-d6fv.12.5.6`).
 After a pre-finalization restart, the controller must revalidate restore and
 retention at the original Parked target head before loading and finalizing it;
 a changed head refuses that retry instead of recreating admission.

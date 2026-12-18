@@ -2,8 +2,10 @@
 use super::*;
 
 fn guarded(request: LifecycleRequest, head: ReceiptHead, revision: u64) -> ProtocolMessage {
-    use louiselm_skills::launch_protocol::{GUARD_RESUME_SCHEMA, GuardResumeRequest, GuardScope};
-    ProtocolMessage::GuardResume(Box::new(GuardResumeRequest {
+    use louiselm_skills::launch_protocol::{
+        GUARD_RESUME_SCHEMA, GuardResumeRequest, GuardScope, ResumeAuthorization, ResumeRequest,
+    };
+    let guard = GuardResumeRequest {
         schema: GUARD_RESUME_SCHEMA.into(),
         protocol_version: PROTOCOL_VERSION,
         scope: GuardScope {
@@ -15,7 +17,11 @@ fn guarded(request: LifecycleRequest, head: ReceiptHead, revision: u64) -> Proto
         },
         request,
         parked_head: head,
-    }))
+    };
+    ProtocolMessage::Resume(Box::new(ResumeRequest::new(
+        ResumeAuthorization::Guarded(Box::new(guard)),
+        None,
+    )))
 }
 
 #[test]

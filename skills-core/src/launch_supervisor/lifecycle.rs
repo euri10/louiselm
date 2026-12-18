@@ -1024,8 +1024,8 @@ impl SessionOwner {
             ProtocolMessage::Verification(request) => self.handle_verification(request),
             ProtocolMessage::Command(request) => self.handle_command(request),
             ProtocolMessage::ToolExecution(request) => self.handle_tool(request),
-            ProtocolMessage::Lifecycle(request) => self.handle_lifecycle(request),
-            ProtocolMessage::GuardResume(authority) => self.handle_guard_resume(*authority),
+            ProtocolMessage::Lifecycle(request) => self.handle_lifecycle(request, None),
+            ProtocolMessage::Resume(resume) => self.handle_resume(*resume),
             ProtocolMessage::Status(request) => self.handle_status(request),
             ProtocolMessage::BrokerReconnect(reconnect) => {
                 self.send_error(
@@ -1112,7 +1112,7 @@ impl SessionOwner {
         clippy::too_many_lines,
         reason = "Request validation and compare-and-swap admission are one ordered state-machine boundary."
     )]
-    fn handle_lifecycle(&mut self, request: LifecycleRequest) {
+    fn handle_lifecycle(&mut self, request: LifecycleRequest, principal_sequence: Option<u64>) {
         if let Some(failed) = self
             .failed
             .iter()
@@ -1232,6 +1232,17 @@ impl SessionOwner {
             Ok(RequestDisposition::Execute(intent))
                 if request.action == LifecycleAction::Resume =>
             {
+                if !self.commands.prepare_resume(principal_sequence) {
+                    self.send_error(
+                        request.request_id,
+                        ProtocolError::new(
+                            ErrorCode::InvalidRequest,
+                            Some(self.state),
+                            Some(self.broker_head.sequence),
+                        ),
+                    );
+                    return;
+                }
                 if self.resources.conformance.enabled {
                     self.request_conformance_resume(request, intent);
                 } else {
