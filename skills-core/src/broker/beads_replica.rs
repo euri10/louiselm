@@ -252,6 +252,10 @@ fn export_checked(
     let directory = staging.path().join(".beads");
     fs::create_dir(&directory).map_err(BrokerError::Storage)?;
     let root = directory.as_path();
+    // br records the destination hash in the source database. Flushing to
+    // an empty path can normalize away dangling edges or clear pending edits
+    // without updating the source JSONL. Keep the receipt with its export.
+    let canonical_root = tracker.workspace_root.join(".beads");
     // Mutation (30s), export (10s), and import (20s) fit the Beads relay budget.
     let runner = SystemTrackerRunner::new(Duration::from_secs(10));
     let mut environment = tracker.canonical_environment();
@@ -259,7 +263,7 @@ fn export_checked(
         ("TMPDIR".into(), staging.path().as_os_str().to_owned()),
         (
             "BEADS_JSONL".into(),
-            root.join("issues.jsonl").into_os_string(),
+            canonical_root.join("issues.jsonl").into_os_string(),
         ),
     ]);
     let invocation = TrackerInvocation {
@@ -268,14 +272,10 @@ fn export_checked(
         arguments: vec![
             "sync".into(),
             "--flush-only".into(),
-            "--allow-external-jsonl".into(),
             "--no-auto-import".into(),
             "--no-auto-flush".into(),
             "--db".into(),
-            tracker
-                .workspace_root
-                .join(".beads/beads.db")
-                .into_os_string(),
+            canonical_root.join("beads.db").into_os_string(),
             "--actor".into(),
             actor.into(),
             "--json".into(),
@@ -283,12 +283,33 @@ fn export_checked(
         environment,
         current_dir: tracker.workspace_root.clone(),
     };
-    if runner.run(&invocation)?.exit_code != Some(0) || !root.join("issues.jsonl").is_file() {
+    if runner.run(&invocation)?.exit_code != Some(0) {
         return Err(BrokerError::TrackerConfiguration(
             "cannot export canonical tracker",
         ));
     }
-    let canonical = filesystem::open_directory(&tracker.workspace_root.join(".beads"))?;
+    let canonical = filesystem::open_directory(&canonical_root)?;
+    // br publishes by rename. Reject a rotation between the two file reads.
+    let modified = || {
+        canonical
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(BrokerError::Storage)
+    };
+    let generation = modified()?;
+    let mut remaining = beads_replica::MAX_BYTES;
+    for name in ["issues.jsonl", "issues.history.jsonl"] {
+        let file = filesystem::read_source(&canonical, name, remaining)?.ok_or(
+            BrokerError::TrackerConfiguration("incomplete tracker export"),
+        )?;
+        remaining -= file.bytes.len();
+        filesystem::write_file(&root.join(name), &file.bytes, 0o600)?;
+    }
+    if modified()? != generation {
+        return Err(BrokerError::TrackerConfiguration(
+            "tracker changed during export",
+        ));
+    }
     if let Some(policy) = filesystem::read_source(&canonical, "policy.yaml", 1024 * 1024)? {
         filesystem::write_file(&root.join("policy.yaml"), &policy.bytes, 0o600)?;
     }

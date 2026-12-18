@@ -33,7 +33,7 @@ pub(crate) struct InputBinding {
     pub(crate) assigned_uid: u32,
     pub(crate) assigned_gid: u32,
 }
-const MAX_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FILES: usize = 256;
 
 /// Reads only a private, completed upstream export, never a published replica.

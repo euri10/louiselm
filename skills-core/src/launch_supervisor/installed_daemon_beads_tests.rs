@@ -111,6 +111,7 @@ else:
     assert os.environ.get('FSQLITE_TRUSTED_UNIX_GID') == str(os.getegid())
     if 'BEADS_JSONL' in os.environ:
         Path(os.environ['BEADS_JSONL']).write_bytes(b'{}\n')
+        Path(os.environ['BEADS_JSONL']).with_name('issues.history.jsonl').write_bytes(b'{}\n')
 ",
         )
         .unwrap();

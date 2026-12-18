@@ -22,7 +22,7 @@ fn native(
     let output = command.output().unwrap();
     assert!(
         output.status.success(),
-        "upstream fixture failed: {output:?}"
+        "upstream fixture failed (BEADS_DIR={beads:?}, cwd={workspace:?}): {output:?}"
     );
     serde_json::from_slice(&output.stdout).unwrap()
 }
@@ -42,8 +42,11 @@ case "$2" in
   --flush-only)
     test "$FSQLITE_TRUSTED_UNIX_GID" = 1500
     test "$FSQLITE_TRUSTED_UNIX_DATABASE" = "$PWD/.beads/beads.db"
+    test "$BEADS_JSONL" = "$PWD/.beads/issues.jsonl"
     printf issues > "$BEADS_JSONL"
-    printf history > "${BEADS_JSONL%/*}/issues.history.jsonl"
+    if [ ! -f omit-history ]; then
+      printf history > "${BEADS_JSONL%/*}/issues.history.jsonl"
+    fi
     ;;
   --import-only)
     test -z "${FSQLITE_TRUSTED_UNIX_DATABASE+x}"
@@ -67,6 +70,14 @@ esac
     let files = export(&tracker, "fixture/replica").unwrap();
     assert_eq!(files[".beads/issues.history.jsonl"], b"history");
     assert_eq!(files[".beads/beads.db"], b"database");
+    fs::remove_file(tracker.workspace_root.join(".beads/issues.history.jsonl")).unwrap();
+    fs::write(tracker.workspace_root.join("omit-history"), []).unwrap();
+    assert!(matches!(
+        export(&tracker, "fixture/replica"),
+        Err(BrokerError::TrackerConfiguration(
+            "incomplete tracker export"
+        ))
+    ));
 }
 
 #[test]
@@ -119,6 +130,17 @@ fn real_br_replica_preserves_representative_tracker_history() {
         view[0].as_object_mut().unwrap().remove("source_repo_path");
     }
     assert!(before == after, "native issue views differ");
+    for name in ["issues.jsonl", "issues.history.jsonl"] {
+        let original = fs::read(beads.join(name)).unwrap();
+        assert!(
+            original == fs::read(source.join(".beads").join(name)).unwrap(),
+            "source {name} changed"
+        );
+        assert!(
+            original == fs::read(current.join(name)).unwrap(),
+            "replica {name} changed"
+        );
+    }
     let events = |database: &Path| {
         let output = Command::new("/usr/bin/sqlite3")
             .arg(format!("file:{}?mode=ro", database.display()))
@@ -266,6 +288,60 @@ fn real_br_replica_preserves_native_reads_after_refresh() {
         native(&program, &source, None, &["show", id, "--json"])[0]["title"],
         "Replica target"
     );
+    assert_divergent_edits_refused(&tracker, &current, id);
+}
+
+fn assert_divergent_edits_refused(tracker: &TrackerConfig, peer: &Path, id: &str) {
+    let source = &tracker.workspace_root;
+    let canonical = source.join(".beads");
+    native(
+        &tracker.program,
+        source,
+        None,
+        &[
+            "update",
+            id,
+            "--title",
+            "canonical edit",
+            "--no-auto-flush",
+            "--actor",
+            "fixture/replica",
+            "--json",
+        ],
+    );
+    // A flush must leave the canonical receipt usable on the next refresh.
+    export(tracker, "fixture/replica").unwrap();
+    assert_eq!(
+        native(&tracker.program, source, None, &["show", id, "--json"])[0]["title"],
+        "canonical edit"
+    );
+    export(tracker, "fixture/replica").unwrap();
+    // Simulate receiving the other writer's earlier edit without resolving it.
+    let pair = ["issues.jsonl", "issues.history.jsonl"];
+    for name in pair {
+        fs::copy(peer.join(name), canonical.join(name)).unwrap();
+    }
+    assert!(matches!(
+        export(tracker, "fixture/replica"),
+        Err(BrokerError::TrackerConfiguration(
+            "cannot export canonical tracker"
+        ))
+    ));
+    let refused = Command::new(&tracker.program)
+        .env_clear()
+        .current_dir(source)
+        .args(["show", id, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(6));
+    let error: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "SYNC_CONFLICT");
+    for name in pair {
+        assert!(
+            fs::read(peer.join(name)).unwrap() == fs::read(canonical.join(name)).unwrap(),
+            "conflict refusal changed {name}"
+        );
+    }
 }
 
 #[test]
@@ -287,6 +363,7 @@ fn rehearsal_separates_native_export_and_import_refusals() {
 echo 'private tracker diagnostic' >&2
 if [ "$2" = "{flag}" ]; then exit 1; fi
 printf issues > "$BEADS_JSONL"
+printf history > "${{BEADS_JSONL%/*}}/issues.history.jsonl"
 "#
             ),
         )
