@@ -22,7 +22,7 @@ import sys
 
 JSONL = ".beads/issues.jsonl"
 HISTORY = ".beads/issues.history.jsonl"
-# beads_rust main@5830c1e, storage/portable_history.rs: v1 table order/schema.
+# beads_rust main@5830c1e4, storage/portable_history.rs: v1 table order/schema.
 COLUMNS = {
     "events": "id issue_id event_type actor old_value new_value comment created_at agent_name harness model",
     "gate_result_history": "id issue_id from_status to_status status_revision gate provider passed note recorded_by recorded_at",
@@ -32,6 +32,8 @@ COLUMNS = {
     "capacity_occupancy": "issue_id actor agent_name harness session recorded_at",
     "capacity_exemptions": "issue_id capacity_kind capacity_name provider reason granted_by granted_at expires_at ended_at ended_action ended_by",
 }
+# main@7f193a26 adds two optional fields without changing the wire version.
+EXTENDED_GATE_COLUMNS = COLUMNS["gate_result_history"].split() + ["assignee_at_report", "override_reason"]
 MISSING_HISTORY = ("Missing committed workflow history for unselected legacy issues. "
                    "Only their committed anchors were enrolled; evidence was not fabricated.")
 
@@ -117,7 +119,8 @@ def checkpoints(text, source):
             canonical_tables = []
             for (name, columns), table in zip(COLUMNS.items(), tables):
                 fields(table, ("table", "columns", "rows"))
-                if table["table"] != name or table["columns"] != columns.split():
+                extended = name == "gate_result_history" and table["columns"] == EXTENDED_GATE_COLUMNS
+                if table["table"] != name or (table["columns"] != columns.split() and not extended):
                     raise ValueError(f"unsupported history table schema: {name}")
                 owner = table["columns"].index("issue_id")
                 if not isinstance(table["rows"], list):
@@ -127,6 +130,8 @@ def checkpoints(text, source):
                         raise ValueError("wrong history column count")
                     if any(type(value) not in (str, int, type(None)) for value in row):
                         raise ValueError("unsupported history value")
+                    if extended and any(value is not None and not isinstance(value, str) for value in row[-2:]):
+                        raise ValueError("gate metadata must be text or null")
                     if row[owner] not in issues:
                         raise ValueError("history references unknown issue")
                 canonical_tables.append({key: table[key] for key in ("table", "columns", "rows")})
@@ -145,6 +150,23 @@ def checkpoints(text, source):
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise SystemExit(f"{source}: {error}") from error
     return result
+
+
+def append_rows(target, table, ids=None):
+    rows = table["rows"]
+    if ids is not None:
+        owner = table["columns"].index("issue_id")
+        rows = (row for row in rows if row[owner] in ids)
+    # Only the two validated gate layouts can differ. Match br's canonical_snapshot
+    # when combining them, keeping the original layout for 11-column-only exports.
+    if target["columns"] == table["columns"]:
+        target["rows"].extend(rows)
+    elif table["columns"] == EXTENDED_GATE_COLUMNS:
+        target["columns"] = EXTENDED_GATE_COLUMNS
+        target["rows"] = [[*row, None, None] for row in target["rows"]]
+        target["rows"].extend(rows)
+    else:
+        target["rows"].extend([*row, None, None] for row in rows)
 
 
 def select_history(sources, rows, label):
@@ -170,8 +192,7 @@ def select_history(sources, rows, label):
             continue
         warnings.update(cp["warnings"])
         for target, table in zip(history["tables"], cp["history"]["tables"]):
-            owner = table["columns"].index("issue_id")
-            target["rows"].extend(row for row in table["rows"] if row[owner] in ids)
+            append_rows(target, table, ids)
     if rows and not sources:
         warnings.add(MISSING_HISTORY)
     return history, warnings
@@ -227,7 +248,7 @@ def stage(ids):
     new, new_warnings = select_history(working_history, {key: working[key] for key in selected_ids}, HISTORY)
     old["issues"] = dict(sorted((old["issues"] | new["issues"]).items()))
     for target, table in zip(old["tables"], new["tables"]):
-        target["rows"].extend(table["rows"])
+        append_rows(target, table)
         owner = target["columns"].index("issue_id")
         # Stable owner sort preserves each source's per-issue sequences/keys.
         target["rows"].sort(key=lambda row: row[owner])

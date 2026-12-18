@@ -375,13 +375,19 @@ gate without network access from the test command.
 
 Beads staging changes run `python3 scripts/test-stage-beads-records.py` and
 `scripts/stage-beads-records --check` after staging. CI runs the suite and checks
-the committed issue/history pair. The v1 companion contract is qualified against
-br main `5830c1e4`; changes to that contract additionally run the native
-fresh-clone replay fixture with `LOUISELM_TEST_BR` naming the qualified executable
-and `LOUISELM_TEST_BR_ACTOR` set to the verified Session actor. That fixture uses
-only disposable trackers, checks audit/gate/closure replay and excludes the
-unselected Session's edits. Without those variables it is explicitly skipped,
-not native acceptance. No production tracker is initialized or rebuilt.
+the committed issue/history pair. Two br main builds report 0.7.6 and export
+v1 history. `5830c1e4` uses 11 columns for `gate_result_history`. `7f193a26`
+appends `assignee_at_report` and `override_reason` in that order. Staging keeps
+the 11-column layout when all contributing checkpoints use it. Mixed inputs
+use 13 columns with nulls for the two absent values on older rows. Reject
+other layouts before changing the index.
+
+For companion contract changes, run the suite once per build with
+`LOUISELM_TEST_BR` naming that executable and `LOUISELM_TEST_BR_ACTOR` set to
+the verified Session actor. The native fresh-clone fixture checks audit, gate
+history and closure replay and excludes the unselected Session's edits.
+A skip gives no native evidence. Use only disposable trackers for replay.
+This check does not upgrade the shared tracker.
 
 The curated qualification preview uses the Python standard-library gate
 `python3 scripts/test-qualification-preview.py`. It checks manifest refusal,

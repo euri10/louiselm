@@ -102,6 +102,14 @@ class StageBeadsRecords(unittest.TestCase):
     def staged_history(self):
         return json.loads(self.git("show", f":{HISTORY}").strip())
 
+    def assert_history_refused(self, cp, diagnostic):
+        self.history(cp)
+        before = self.git("ls-files", "--stage")
+        result = self.run_script("a")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(diagnostic, result.stderr)
+        self.assertEqual(self.git("ls-files", "--stage"), before)
+
     def test_selects_history_without_other_sessions_even_at_the_same_anchor(self):
         self.commit(line("a", "committed a"), line("b", "committed b"))
         self.work(line("a", "other Session"), line("b", "our Session — é 🦀"), line("c", "unselected"))
@@ -136,6 +144,52 @@ class StageBeadsRecords(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.staged_history()["history"]["tables"][0]["rows"][0][6], "selected")
 
+    def test_mixed_gate_history_preserves_evidence_in_both_staging_directions(self):
+        a, b = line("a"), line("b")
+        self.commit(a, b)
+        legacy = checkpoint(a, b)
+        gate = legacy["history"]["tables"][1]
+        original = [1, "a", "open", "closed", 0, "qa", "fixture", 1, None, "reviewer", STAMP]
+        gate["rows"] = [original]
+        self.history(seal(legacy))
+        self.git("add", HISTORY)
+
+        extended = checkpoint(a, b)
+        gate = extended["history"]["tables"][1]
+        gate["columns"] += ["assignee_at_report", "override_reason"]
+        selected = [1, "b", *original[2:], "worker", "reviewed failure"]
+        gate["rows"] = [[*original, "other", "unselected"], selected]
+        expected = {**gate, "rows": [[*original, None, None], selected]}
+        for issue, source in [("b", seal(extended)), ("a", legacy)]:
+            with self.subTest(issue=issue):
+                self.history(source)
+                result = self.run_script(issue)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.staged_history()["history"]["tables"][1], expected)
+
+    def test_rejects_unknown_gate_layouts_before_updating_the_index(self):
+        self.commit(line("a"))
+        self.work(line("a", "selected"))
+        for suffix in [["assignee_at_report"], ["override_reason", "assignee_at_report"],
+                       ["assignee_at_report", "override_reason", "future"]]:
+            with self.subTest(suffix=suffix):
+                cp = checkpoint(line("a", "selected"))
+                cp["history"]["tables"][1]["columns"] += suffix
+                self.assert_history_refused(seal(cp), "unsupported history table schema: gate_result_history")
+
+    def test_refuses_malformed_extended_gate_rows(self):
+        self.commit(line("a"))
+        self.work(line("a", "selected"))
+        cp = checkpoint(line("a", "selected"))
+        gate = cp["history"]["tables"][1]
+        gate["columns"] += ["assignee_at_report", "override_reason"]
+        row = [1, "a", "open", "closed", 0, "qa", "fixture", 1, None, "reviewer", STAMP]
+        for values, diagnostic in [([], "column count"), ([1, None], "gate metadata"),
+                                   ([None, 1], "gate metadata")]:
+            with self.subTest(values=values):
+                gate["rows"] = [row + values]
+                self.assert_history_refused(seal(cp), diagnostic)
+
     def test_history_refusals_leave_both_index_files_unchanged(self):
         self.commit(line("a"))
         self.work(line("a", "selected"))
@@ -151,12 +205,7 @@ class StageBeadsRecords(unittest.TestCase):
         for cp, diagnostic in [(damaged, "checksum"), (seal(stale), "anchor"),
                                (seal(newer_format), "version"), (seal(foreign), "unknown issue")]:
             with self.subTest(diagnostic=diagnostic):
-                self.history(cp)
-                before = self.git("ls-files", "--stage")
-                result = self.run_script("a")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(diagnostic, result.stderr)
-                self.assertEqual(self.git("ls-files", "--stage"), before)
+                self.assert_history_refused(cp, diagnostic)
 
     def test_check_rejects_missing_history_and_anchor_mismatch(self):
         self.commit(line("a"), history=False)
@@ -276,7 +325,7 @@ class StageBeadsRecords(unittest.TestCase):
         (self.root / ".beads/policy.yaml").write_text(
             "workflow:\n  strict: true\n  gates:\n    'open -> closed':\n      require_all: [qa]\n")
         first = br(self.root, "create", "baseline-a")["id"]
-        second = br(self.root, "create", "baseline-b")["id"]
+        second = br(self.root, "create", "baseline-b", "--assignee", "worker")["id"]
         br(self.root, "sync", "--flush-only")
         self.git("add", JSONL, HISTORY, ".beads/policy.yaml")
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -285,7 +334,11 @@ class StageBeadsRecords(unittest.TestCase):
         br(self.root, "update", second, "--title", "selected-native-session é 🦀")
         br(self.root, "gate", "report", second, "--gate", "qa", "--provider", "fixture",
            "--status", "pass", "--to", "closed")
+        br(self.root, "gate", "report", first, "--gate", "qa", "--provider", "fixture",
+           "--status", "fail", "--to", "closed")
         br(self.root, "close", second, "--reason", "native replay fixture")
+        expected = br(self.root, "gate", "list", second)["history"]
+        self.assertEqual([row["gate"] for row in expected], ["qa"])
         before = [(self.root / name).read_bytes() for name in (JSONL, HISTORY)]
         result = self.run_script(second)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -301,7 +354,8 @@ class StageBeadsRecords(unittest.TestCase):
         self.assertEqual(br(clone, "show", second)[0]["closed_by"], actor)
         self.assertNotIn("other-native-session", encoded(br(clone, "audit", "log", first)))
         self.assertIn("selected-native-session", encoded(br(clone, "audit", "log", second)))
-        self.assertIn('"qa"', encoded(br(clone, "gate", "list", second)))
+        self.assertEqual(br(clone, "gate", "list", first)["history"], [])
+        self.assertEqual(br(clone, "gate", "list", second)["history"], expected)
 
     def test_without_ids_sorts_the_base_without_changing_records(self):
         self.commit(line("b"), line("a", "committed"))
