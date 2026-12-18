@@ -502,7 +502,7 @@ fn privileged_installed_brokered_guard_warm_resume_provider() {
 
 #[test]
 fn privileged_installed_brokered_codex_chain_enrolls_descendant() {
-    installed_guard_case_for(false, true, false, true, false, CodexCase::Fixture, false);
+    installed_guard_case_for(false, false, false, true, false, CodexCase::Fixture, false);
 }
 
 #[test]
@@ -1124,7 +1124,9 @@ fn installed_guard_case_for(
             tls_server.unwrap().1.join().unwrap();
         }
     }
-    if !park {
+    // Provider completion makes the broker own Park and Disposal. Terminating
+    // the Agent here would race that lifecycle transaction with natural exit.
+    if !park && !provider {
         rustix::process::kill_process(
             rustix::process::Pid::from_raw(i32::try_from(agent_pid).unwrap()).unwrap(),
             rustix::process::Signal::TERM,
