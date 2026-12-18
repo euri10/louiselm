@@ -29,7 +29,7 @@ missing/truncated sections, and re-read when the file changes.
 
 | Before doing this | Read |
 | --- | --- |
-| Tracker mutations, claims, liveness, QA transfers or live diagnosis | [Agent workflow](docs/agent-workflow.md) |
+| Tracker mutations, acceptance checklists, claims, liveness, QA transfers or live diagnosis | [Agent workflow](docs/agent-workflow.md) |
 | Lua/Neovim implementation, design, review, dependencies, types, or public API docs | [Lua policy](docs/agent-lua.md) |
 | Rust code, manifests, API docs, design, or review in any crate | [Rust policy](docs/agent-rust.md) |
 | Executable changes, test/reliability design or review, QA, acceptance, gates or CI monitoring | [Testing and acceptance](docs/agent-testing.md) |
@@ -41,10 +41,9 @@ relevant required reference; preserve the rule and its routing trigger.
 
 ## Work tracking and triage
 
-Beads (`br`) is the shared record. Read the graph through `br`/`bvr`, never
-by parsing `.beads/*.jsonl`; never initialize Beads implicitly. Durable context
-belongs in the repository: issue-local evidence in Beads, standing rules here
-or in a required reference, never private agent memory.
+Read Beads only through `br`/`bvr`. Never parse `.beads/*.jsonl` or initialize
+implicitly. Keep evidence in Beads and standing rules here or in a required
+reference, never in private agent memory.
 
 - Recommendation requests are read-only: report issue IDs, priority, and one-line
   reasoning, then stop. Claim, implement, or commit only when asked to proceed.
@@ -61,17 +60,19 @@ or in a required reference, never private agent memory.
   and `needs-capability:*` labels for standing capability requirements.
 - Search prior lessons with `br search -a`; closed issues are otherwise omitted.
   `br list` does not return comments: use `br show`/`br comments list`.
-- Before closing a bug/task/feature, route the lesson to its issue, a required
-  instruction, or a `needs-design` question, or explicitly say none is warranted.
-  Every close requires exactly one checkable verdict: `consumer:`, `gate:`,
-  `live:`, `inert:` (with follow-up), or `none:`. Follow the detailed workflow.
+- For bugs, tasks and features, state the rule as soon as known. Seek other
+  ways to break it. Immediately list each case in the acceptance checklist
+  (only `none:mechanical` may omit it). Record proof before ticking each box.
+  Keep open until all pass. Route lessons per workflow or explicitly say none.
+- Name each case, outcome and check in the close reason. Use exactly one
+  [Close verdict](docs/agent-workflow.md#close-verdict) for the original
+  failure or main promise (`consumer:`, `gate:`, `live:`, `inert:` with
+  follow-up, or `none:`).
 
 ### Bounded query recipes
 
-Filter at the CLI and project fields before output reaches the tool response.
-Do not stream complete scheduler/ready payloads or parse tool-truncated JSON.
-Limit the combined output of parallel calls too: individual tool budgets do
-not prevent the outer response being truncated.
+Filter and project at the CLI. Bound combined parallel output too. Never
+stream complete scheduler/ready payloads or parse truncated JSON.
 
 For ordinary development, get a ranked shortlist:
 

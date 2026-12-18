@@ -9,10 +9,9 @@ This skill records a defect in beads while the proof is still in front of you. A
 bug bead is forensic: it must let someone else — or you in a month — reproduce
 the finding without this conversation.
 
-Use the `br` CLI, not legacy `bd`. Always pass `--json` for agent-readable
-output, resolve the actor at runtime with `ACTOR="${BR_ACTOR:-assistant}"`, and
-sync explicitly with `br sync --flush-only` after creating or updating beads.
-Git is your job; `br` never commits.
+Use `br` with `--json`. Set `ACTOR` to your Session identity following the
+project instructions. Pass it to every mutation and flush after updates
+with `br sync --flush-only --actor "$ACTOR"`. Git is your job.
 
 ## Process
 
@@ -33,26 +32,25 @@ Git is your job; `br` never commits.
 5. **Create it** with the template below:
 
    ```bash
-   ACTOR="${BR_ACTOR:-assistant}"
    br create --actor "$ACTOR" "Symptom-first title" --type bug --priority 1 \
-     --labels <area> --description "$DESCRIPTION" --json
-   br sync --flush-only
+     --labels "$AREA" --description "$DESCRIPTION" \
+     --acceptance-criteria="$ACCEPTANCE" --json
+   br sync --flush-only --actor "$ACTOR"
    ```
 
    Title the symptom, not the patch: "Parallel permission requests hang the
    session", not "Add a request queue".
 
-6. **If fixing now:** claim it (`br update --actor "$ACTOR" <id> --status
-   in_progress`), write the failing test first, run the project's gates, then
-   close with evidence:
+6. **If fixing now**, claim with `br update "$id" --actor "$ACTOR" --claim`.
+   Write the failing test first and run the project's gates. Keep the issue
+   open until every case passes, even if a separate ticket tracks a repair.
+   Name each case, outcome and check in the close reason. Use one Close
+   verdict for the original failure.
 
    ```bash
-   br close --actor "$ACTOR" <id> --reason "Fixed in <commit>. <root cause in one line>. Tests: <names>. Gates: <suite/lint/typecheck results>. <deviations from the filed acceptance criteria>"
-   br sync --flush-only
+   br close --actor "$ACTOR" "$id" --reason "$REASON" --json
+   br sync --flush-only --actor "$ACTOR"
    ```
-
-   Never close on "should be fixed". If you diverged from the acceptance
-   criteria you filed, say so in the close reason.
 
 7. **If not fixing now:** leave it open and say plainly in the bead why it is
    deferred and what is unverified. Tell the user the id. A deferred bug that
@@ -94,16 +92,27 @@ rather than captured. This is the part that prevents the next one.>
 
 <Where the narrowest correct fix goes, and options rejected with the reason.>
 
-## Acceptance
+## Rule
 
-- A regression test that fails before the fix and passes after
-- <observable behavior that proves it, at the boundary the user sees>
+<What must hold across all paths?>
 
 ## Not covered
 
 <Related breakage found but deliberately out of scope, unverified assumptions,
 environments not tested.>
 ```
+
+## Acceptance checklist
+
+Write the rule as soon as known. Seek other ways to break it. Set `ACCEPTANCE`
+separately from `DESCRIPTION`, one line per case:
+
+```md
+- [ ] Given <state>, when <action>, then <observable result>.
+```
+
+Append discoveries immediately with `--add-acceptance`. Record proof in Beads
+before `--check-acceptance` for each case. Follow the project’s close rules.
 
 ## Beads Notes
 
@@ -114,8 +123,9 @@ environments not tested.>
   two causes is two.
 - A finding that turns out to be a bad reproduction or a wrong expectation is not
   a bug — fix the recipe or the doc and say so, rather than filing noise.
-- Bugs found while fixing another bug get their own bead immediately, including
-  regressions you just introduced. Own those in the record.
+- Add other violations of the same rule to the original checklist. If one
+  was missed at closure, reopen the original, preserve evidence and link the
+  report. File separate bugs for later regressions and unrelated defects.
 - Link with `br dep add <child> <parent>` when one bug blocks another; keep
   `br dep cycles` empty.
 - Never run bare interactive TUI tools while using this skill.

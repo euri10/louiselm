@@ -7,18 +7,16 @@ description: Break a plan, spec, or PRD into independently-grabbable beads tasks
 
 Convert product/implementation plans into small, independently executable beads tasks.
 
-Use `br` (not legacy `bd`) and always include `--json` for machine-readable output. Resolve actor at runtime:
-
-```bash
-ACTOR="${BR_ACTOR:-assistant}"
-```
+Use `br` with `--json`. Set `ACTOR` to your Session identity following the
+project instructions. Pass it to every mutation and flush after updates
+with `br sync --flush-only --actor "$ACTOR"`. Git is your job.
 
 ## Quick Start
 
 1. Read the source plan/PRD and identify vertical slices that can ship value independently.
 2. Create one beads task per slice with clear acceptance criteria and explicit boundaries.
 3. Add dependencies only where truly required.
-4. Run `br sync --flush-only` after batch creation/updates.
+4. Run `br sync --flush-only --actor "$ACTOR"` after batch creation/updates.
 
 ## Workflow
 
@@ -32,7 +30,7 @@ ACTOR="${BR_ACTOR:-assistant}"
    Every task should include:
    - Problem/goal in one sentence
    - Scope (in and out)
-   - Acceptance criteria
+   - Rule and acceptance checklist
    - Test expectations
    - Key constraints/risks
 
@@ -40,12 +38,12 @@ ACTOR="${BR_ACTOR:-assistant}"
    For each task:
 
    ```bash
-   ACTOR="${BR_ACTOR:-assistant}"
    br create --actor "$ACTOR" "Task title" \
      --type task \
      --priority 2 \
      --labels ready-for-agent \
      --description "$DESCRIPTION" \
+     --acceptance-criteria="$ACCEPTANCE" \
      --json
    ```
 
@@ -58,7 +56,7 @@ ACTOR="${BR_ACTOR:-assistant}"
 
 6. **Sync and report**  
    ```bash
-   br sync --flush-only
+   br sync --flush-only --actor "$ACTOR"
    ```
    Return created task IDs, titles, and dependency graph summary.
 
@@ -72,9 +70,9 @@ One-sentence user-visible outcome.
 - In scope: ...
 - Out of scope: ...
 
-## Acceptance Criteria
-1. ...
-2. ...
+## Rule
+
+<What must hold across all paths?>
 
 ## Testing
 - Unit/integration expectations
@@ -83,6 +81,18 @@ One-sentence user-visible outcome.
 ## Notes
 - Constraints, risks, or assumptions
 ```
+
+## Acceptance checklist
+
+Write the rule as soon as known. Seek other ways to break it. Set `ACCEPTANCE`
+separately from `DESCRIPTION`, one line per case:
+
+```md
+- [ ] Given <state>, when <action>, then <observable result>.
+```
+
+Append discoveries immediately with `--add-acceptance`. Record proof in Beads
+before `--check-acceptance` for each case. Follow the project’s close rules.
 
 ## Rules
 

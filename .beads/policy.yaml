@@ -1,4 +1,6 @@
 close_policy:
+  require_acceptance_criteria_satisfied:
+    enabled: true
   require_typed_references:
     enabled: true
     required_kinds: [consumer, gate, live, inert, none]

@@ -7,7 +7,9 @@ description: Turn the current conversation context (especially a louiselm-grill-
 
 This skill takes the current conversation context — typically the output of a louiselm-grill-me session — and creates a beads feature bead. Do not restart discovery from scratch; synthesize what is already known. Ask only targeted confirmation questions when scope, acceptance criteria, or parent epic linkage are genuinely ambiguous.
 
-Use the `br` CLI, not legacy `bd`. Always pass `--json` for agent-readable output, resolve the actor at runtime with `ACTOR="${BR_ACTOR:-assistant}"`, and sync explicitly with `br sync --flush-only` after creating or updating beads.
+Use `br` with `--json`. Set `ACTOR` to your Session identity following the
+project instructions. Pass it to every mutation and flush after updates
+with `br sync --flush-only --actor "$ACTOR"`. Git is your job.
 
 ## Process
 
@@ -26,9 +28,10 @@ Use the `br` CLI, not legacy `bd`. Always pass `--json` for agent-readable outpu
 5. Create the bead as a feature:
 
    ```bash
-   ACTOR="${BR_ACTOR:-assistant}"
-   br create --actor "$ACTOR" "Feature title" --priority 2 --type feature --labels ready-for-agent --description "$DESCRIPTION" --json
-   br sync --flush-only
+   br create --actor "$ACTOR" "Feature title" --priority 2 --type feature \
+     --labels ready-for-agent --description "$DESCRIPTION" \
+     --acceptance-criteria="$ACCEPTANCE" --json
+   br sync --flush-only --actor "$ACTOR"
    ```
 
    Priority guidance: `1` urgent/critical path, `2` normal planned work, `3` opportunistic, `4` backlog/future.
@@ -61,11 +64,9 @@ A numbered list of user stories scoped to this feature:
 
 Cover the core flow and the most important edge cases. Keep it tighter than an epic — if the list grows past ~6 stories, consider splitting the feature.
 
-## Acceptance Criteria
+## Rule
 
-Concrete, testable conditions that must be true for this feature to be considered done:
-
-1. Given <context>, when <action>, then <outcome>
+<What must hold across all paths?>
 
 ## Implementation Notes
 
@@ -84,6 +85,18 @@ Concrete, testable conditions that must be true for this feature to be considere
 
 Things explicitly excluded from this feature.
 ```
+
+## Acceptance checklist
+
+Write the rule as soon as known. Seek other ways to break it. Set `ACCEPTANCE`
+separately from `DESCRIPTION`, one line per case:
+
+```md
+- [ ] Given <state>, when <action>, then <observable result>.
+```
+
+Append discoveries immediately with `--add-acceptance`. Record proof in Beads
+before `--check-acceptance` for each case. Follow the project’s close rules.
 
 ## Beads Notes
 

@@ -164,23 +164,6 @@ maintainer rather than falling back to one.
   lesson-routing and prior-lesson search, but still need a close verdict —
   `none:mechanical` makes that exemption a checkable claim instead of a silent
   assumption; see the Close verdict gate below.
-- Every `br close` on this project must carry exactly one typed verdict naming
-  what makes the close checkable by someone other than its author, enforced by
-  `.beads/policy.yaml`'s `close_policy.require_typed_references` gate. The five
-  kinds are a partition, not a menu — pick the one that actually applies:
-  `consumer:` (production code reaches this, e.g.
-  `consumer:lua/louiselm/ui/chat/init.lua:11`), `gate:` (a check fails if it
-  stops being true, e.g. `gate:scripts/generate-luacats`), `live:` (the
-  maintainer confirmed it running, e.g.
-  `live:codex/01a050f8-93e9-7f00-847f-be08e6920e77`), `inert:` (not reachable
-  yet — requires a filed follow-up issue), and `none:` (nothing to verify, e.g.
-  `none:mechanical`). A reason whose only typed reference is a built-in kind
-  such as `commit:` does not satisfy the gate — built-ins are not in
-  `required_kinds`, deliberately, so a stray commit citation cannot stand in
-  for naming a verdict. A parent's verdict may be no stronger than its weakest
-  child's: if any child closed `inert:`, the parent closes `inert:` too. This
-  is a convention the gate cannot see, not a rule `br` enforces — a violation
-  is a visible contradiction in the shared record, not a rejected command.
 - Write close reasons, comments, and commit bodies in the fewest words that
   stay greppable: name the decision, state the outcome, cite `file:line`
   where one applies. Do not restate the work as prose or re-explain what the
@@ -228,6 +211,83 @@ maintainer rather than falling back to one.
   never fabricated events or other Sessions' uncommitted evidence
   (`louiselm-t7new`). Neither working export is rewritten. CI runs `--check`
   on both staged/committed files.
+
+### Acceptance checklist
+
+For a bug, feature or task, write the rule in the issue as soon as you
+understand it. Actively look for other ways to break that rule, even without
+a report. Follow the rule through alternate paths such as retries and resume.
+Add each concrete case immediately to **one checklist** in the Beads
+`acceptance_criteria` field. Only explicitly mechanical work closed with
+`none:mechanical` may omit it.
+
+For example, Park must reuse the admitted Run ID (louiselm-psz9,
+louiselm-oaib.2). Pass the following cases together to
+`br create` with `--acceptance-criteria`.
+
+```text
+- [ ] Normal Park after a prompt keeps the admitted Run ID.
+- [ ] Retry after rejection keeps the admitted Run ID.
+- [ ] Park after resume keeps the admitted Run ID.
+```
+
+When you next work on an existing issue, convert its criteria in place.
+Preserve previous evidence, requests and outstanding decisions. Carry over
+only proven cases as checked. Use `br update` with `--acceptance-criteria`
+for conversion and `--add-acceptance` for new cases.
+
+Record evidence in Beads **before** checking each box. Follow
+[Live acceptance](agent-testing.md#live-acceptance) for live failures.
+Reproduce the original failure live and verify the observable fix live under
+equivalent conditions. Keep outstanding human judgments open. For a case
+found only by reading code, a behavioral regression test that fails before
+the fix and passes afterwards can suffice.
+
+```sh
+br update "$id" --add-acceptance "$case" --actor "$actor"
+# Only after this case passes
+br comments add "$id" --message "$case — $check — $outcome" --actor "$actor" &&
+  br update "$id" --check-acceptance "$case" --actor "$actor"
+```
+
+A failed or unverified case keeps the issue open even if a separate ticket
+tracks the repair. If a later report shows the same rule was already broken
+at closure, reopen the original, preserve the evidence, add the missed case
+and link the report. File a new bug for a regression introduced later.
+
+In `.beads/policy.yaml`, `close_policy.require_acceptance_criteria_satisfied`
+blocks unchecked boxes, even with a valid verdict or `none:mechanical`.
+Avoid duplicating boxes in the description, where br also checks them.
+Missing or prose-only criteria can still pass when there are no boxes.
+Agents must supply the checklist and verify the evidence behind every tick.
+
+### Close verdict
+
+The close reason alone must name each case, its outcome and the check that
+proved it. Group cases sharing the same proof if each remains identifiable.
+Every `br close` requires exactly one Close verdict for the original failure
+or main promise. Choose the kind that makes it checkable by another reader.
+
+- `consumer:` names reachable production code, e.g.
+  `consumer:lua/louiselm/ui/chat/init.lua:11`.
+- `gate:` names a check that fails if the behavior breaks, e.g.
+  `gate:scripts/generate-luacats`.
+- Reserve `live:` for maintainer confirmation in the named Session.
+- `inert:` requires a filed follow-up for behavior that is still unreachable.
+- `none:` means there is nothing to verify, e.g. `none:mechanical`.
+
+This example assumes the maintainer verified normal Park and the other two
+cases surfaced only in code.
+
+> `live:codex/<session-id>` Maintainer reproduced ID loss and confirmed normal
+> Park after a prompt now keeps the admitted Run ID. Retry after rejection
+> and Park after resume also keep it. The respective regression tests
+> `retry_keeps_id` and `resume_park_keeps_id` failed before and passed after.
+
+`close_policy.require_typed_references` requires at least one of the five
+kinds. A built-in reference such as `commit:` alone fails. Agents enforce
+exactly one verdict and keep a parent's verdict no stronger than its weakest
+child's. If any child closed `inert:`, the parent closes `inert:` too.
 
 ### QA transfers
 
