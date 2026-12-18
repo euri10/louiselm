@@ -137,6 +137,8 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         composer.closeDraftList()
         showingActionHistory = true
         sessionScreen.cancelRefresh()
+        // History owns its operation identities. Unlock must not reopen a hidden Session.
+        sessionScreen.clearBrowseForReview()
         val focusedActions = previousSend?.actions
         val expanded = previousSendDetails?.visibility == View.VISIBLE
         if (focusedActions != null) {

@@ -4356,6 +4356,112 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.stopCalls)
     }
 
+    private fun renewWhileInspectingHistory() {
+        val previous = requireNotNull(activity.authority.period)
+        val remaining = previous.remainingMs(SystemClock.elapsedRealtime())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(remaining + 1))
+        repeat(10) { drainBackground() }
+        assertFalse(previous.isActive(SystemClock.elapsedRealtime()))
+        assertTrue(requireNotNull(activity.authority.period).isActive(SystemClock.elapsedRealtime()))
+    }
+
+    private fun recentCopy(): PhoneOfflineCopy {
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        return activity.offlineStore.list(PhoneScreenFixture.grant.receiverIdentity, key).copies.single()
+    }
+
+    // cp30n #8810–17 observed a new offline version without a reopen.
+    // The exact expiry timing was unknown, so exercise both disclosure states.
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun previousSendStaysCollapsedAcrossRenewal() = checkPreviousSendRenewal(expanded = false)
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun previousSendKeepsDetailsAcrossTwoRenewals() = checkPreviousSendRenewal(expanded = true)
+
+    private fun checkPreviousSendRenewal(expanded: Boolean) {
+        val store = openBusyFixture(fromSessionList = true)
+        PhoneScreenFixture.loseReplacementReply = true
+        draftInput(R.string.phone_send_hint).setText("reviewed while live")
+        repeat(5) { drainBackground() }
+        submitTextAction { chooseReplacement() }
+        val original = store.pending().single()
+        val cipher = pendingCiphertext()
+        val drafts = durableDraftListing()
+        val copy = recentCopy()
+        assertFalse(copy.pinned)
+        val queue = PhoneScreenFixture.sessionQueue
+        val prompts = PhoneScreenFixture.prompts
+        val reads = PhoneScreenFixture.sessionReadTargets.size
+        shownButtonText("Check previous send").performClick()
+        repeat(6) { drainBackground() }
+        val root = activity.window.decorView
+        if (expanded) openSendDetails(root)
+        val labels = visibleLabels(root)
+        assertTrue("reviewed while live" in labels)
+        assertEquals(expanded, labels.any { it.contains(original.operationId) })
+        repeat(if (expanded) 2 else 1) {
+            val before = PhoneScreenFixture.evidenceRequests.size
+            renewWhileInspectingHistory()
+            assertEquals(copy, recentCopy())
+            assertFalse(PhoneScreenFixture.sessionReadTargets.drop(reads).any { it.third })
+            assertEquals(setOf(original to true), PhoneScreenFixture.evidenceRequests.drop(before).toSet())
+            assertEquals(0, PhoneScreenFixture.actionHistoryReads)
+            assertEquals(labels, visibleLabels(root))
+            assertEquals(if (expanded) "Expanded" else "Collapsed", shownButtonText("Details").stateDescription)
+            assertTrue(cipher.contentEquals(pendingCiphertext()))
+            assertEquals(drafts, durableDraftListing())
+            assertEquals(queue, PhoneScreenFixture.sessionQueue)
+            assertEquals(prompts, PhoneScreenFixture.prompts)
+            assertEquals(1, PhoneScreenFixture.replacementCalls)
+            assertEquals(0, PhoneScreenFixture.replacementDispatches)
+            assertEquals(0, PhoneScreenFixture.sendCalls)
+            assertEquals(0, PhoneScreenFixture.queueCalls)
+            assertEquals(0, PhoneScreenFixture.stopCalls)
+        }
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun unlockingAfterHistoryDoesNotReopenTheUnderlyingSession() {
+        openRotationSession()
+        val copy = recentCopy()
+        openWorkspaceTool(activity.getString(R.string.phone_action_history))
+        repeat(5) { drainBackground() }
+        val root = activity.window.decorView
+        assertTrue(visibleLabels(root).any { it.contains("12".repeat(16)) })
+        screenOff()
+        assertFalse(visibleLabels(root).any { it.contains("12".repeat(16)) })
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        repeat(10) { drainBackground() }
+        assertTrue(requireNotNull(activity.authority.period).isActive(SystemClock.elapsedRealtime()))
+        assertEquals(copy, recentCopy())
+        assertTrue(visibleLabels(root).any { it.startsWith("Selected Session\n") })
+    }
+
+    @Test
+    @Config(sdk = [30, 34, 37])
+    fun generalHistoryRenewsWithoutVisitingUntilSessionIsSelectedAgain() {
+        openRotationSession()
+        val copy = recentCopy()
+        val reads = PhoneScreenFixture.sessionReadTargets.size
+        openWorkspaceTool(activity.getString(R.string.phone_action_history))
+        repeat(5) { drainBackground() }
+        renewWhileInspectingHistory()
+        assertEquals(copy, recentCopy())
+        assertEquals(reads, PhoneScreenFixture.sessionReadTargets.size)
+        assertEquals(2, PhoneScreenFixture.actionHistoryReads)
+        assertTrue(visibleLabels(activity.window.decorView).any { it.contains("12".repeat(16)) })
+        shownButtonText("Sessions").performClick()
+        repeat(5) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString().startsWith("Selected Session\n") }.performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(Triple(copy.source.target, 50, true), PhoneScreenFixture.sessionReadTargets.last())
+        assertTrue(copy.version != recentCopy().version)
+    }
+
     @Test
     fun previousSendCheckStaysBySendWithLongDraftAndMultipleMissingActions() {
         val store = openBusyFixture()

@@ -269,7 +269,8 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 activity.render()
                 if (!attention.openRecordedOrDismiss()) {
                     reconciliation.scheduleReconciliation(0)
-                    if (runReview.showingRuns && runReview.selectedRunId != null) activity.withNetwork { runReview.readSelectedRun() }
+                    if (activity.actionHistory.showingActionHistory) activity.actionHistory.readActionHistory()
+                    else if (runReview.showingRuns && runReview.selectedRunId != null) activity.withNetwork { runReview.readSelectedRun() }
                     else if (sessionScreen.target != null && sessionScreen.restoringHistory) {
                         if (hasReceiverNetworkAccess(activity)) sessionScreen.readTarget(interaction = false)
                         else activity.render(R.string.phone_unavailable)
