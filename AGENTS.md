@@ -29,7 +29,7 @@ missing/truncated sections, and re-read when the file changes.
 
 | Before doing this | Read |
 | --- | --- |
-| Tracker mutations, acceptance checklists, claims, liveness, QA transfers or live diagnosis | [Agent workflow](docs/agent-workflow.md) |
+| “What can I try?”, tracker writes, acceptance, claims, liveness, QA transfers or live diagnosis | [Agent workflow](docs/agent-workflow.md) |
 | Lua/Neovim implementation, design, review, dependencies, types, or public API docs | [Lua policy](docs/agent-lua.md) |
 | Rust code, manifests, API docs, design, or review in any crate | [Rust policy](docs/agent-rust.md) |
 | Executable changes, test/reliability design or review, QA, acceptance, gates or CI monitoring | [Testing and acceptance](docs/agent-testing.md) |
