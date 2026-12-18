@@ -297,8 +297,12 @@ fn receive(root: &File, name: &str, operation: &str, state: &PersistedAttention)
 }
 
 impl AttentionStore {
+    pub(super) fn open_root(&self) -> io::Result<File> {
+        Ok(File::from(open(&self.root, DIRECTORY, Mode::empty())?))
+    }
+
     fn stop_root(&self) -> Option<File> {
-        let root = File::from(open(&self.root, DIRECTORY, Mode::empty()).ok()?);
+        let root = self.open_root().ok()?;
         if root.metadata().ok()?.mode() & 0o077 != 0 {
             return None;
         }

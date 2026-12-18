@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Write},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -319,18 +320,26 @@ pub struct AttentionStore {
 
 impl AttentionStore {
     /// Open or initialize Attention, optionally reconciling local Run conditions.
+    /// Create missing directories privately and restore mode 0700 on the store
+    /// directory. A symlink at the store root is refused.
     /// Without Run support, retain Run alerts rather than inferring resolution.
     ///
     /// # Errors
     ///
     /// Returns filesystem or malformed-state errors.
     pub fn new(root: impl AsRef<Path>, runs: Option<RunStore>) -> Result<Self, AttentionError> {
-        fs::create_dir_all(root.as_ref())?;
-        set_private_permissions(root.as_ref(), true)?;
         let store = Self {
             root: root.as_ref().to_path_buf(),
             runs,
         };
+        // An exiting editor can observe the directory before permission repair.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&store.root)?;
+        store
+            .open_root()?
+            .set_permissions(fs::Permissions::from_mode(0o700))?;
         store.with_lock(|store| {
             reject_symlink(&store.state_path(), "Attention state")?;
             if store.state_path().exists() {

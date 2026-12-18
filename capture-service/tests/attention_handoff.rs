@@ -4,12 +4,14 @@
     reason = "Fixture setup and behavioral assertions"
 )]
 
-use louiselm_capture::{AttentionDraft, AttentionKey, AttentionStore};
+use louiselm_capture::{AttentionDraft, AttentionError, AttentionKey, AttentionStore};
 use serde_json::json;
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
+    sync::Barrier,
+    thread,
 };
 
 const OP: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -40,6 +42,48 @@ fn deliver(path: &Path, record: &serde_json::Value) {
         .unwrap()
         .sync_all()
         .unwrap();
+}
+
+#[test]
+fn concurrent_creators_make_the_handoff_tree_private() {
+    let state = tempfile::tempdir().unwrap();
+    let workflow = state.path().join("louiselm/workflow");
+    let root = workflow.join("attention");
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                AttentionStore::new(&root, None).unwrap();
+            });
+        }
+    });
+    // Missing parents expose the mkdir mode even after the store repairs its root.
+    for path in [workflow.parent().unwrap(), &workflow, &root] {
+        assert_eq!(
+            fs::metadata(path).unwrap().mode() & 0o777,
+            0o700,
+            "{path:?}"
+        );
+    }
+}
+
+#[test]
+fn opening_repairs_a_wide_directory_without_following_a_symlink() {
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().join("attention");
+    let alias = state.path().join("alias");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    assert!(matches!(
+        AttentionStore::new(&alias, None),
+        Err(AttentionError::Io(error)) if error.kind() == std::io::ErrorKind::NotADirectory
+    ));
+    assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o775);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    AttentionStore::new(&root, None).unwrap();
+    assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o700);
 }
 
 #[test]
