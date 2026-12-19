@@ -8,6 +8,7 @@
 *-fsqlite-ns-use
 *fsqlite-migration-state
 *.db-wal-cert*
+*.db-wal-fec
 
 # Lock files
 .write.lock
