@@ -163,7 +163,7 @@ local function start(qualified, classifier, reader)
   end)
   local capabilities = { loadSession = true }
   if reader then
-    capabilities._meta = { [require("louiselm.session.bulk_read").key] = { version = 3 } }
+    capabilities._meta = { [require("louiselm.session.bulk_read").key] = { version = 4 } }
   end
   respond(1, { protocolVersion = 1, agentCapabilities = capabilities })
   respond(2, { sessionId = "routing-session", configOptions = options() })

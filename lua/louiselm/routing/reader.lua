@@ -187,7 +187,8 @@ end
 ---@param self louiselm.routing.Reader
 ---@return louiselm.routing.ReaderResult? result
 local function answer(self)
-  local ok, value = pcall(nvim.json.decode, self.output, { luanil = { object = true, array = true } })
+  -- Preserve JSON null so it cannot erase missing context or unknown fields.
+  local ok, value = pcall(nvim.json.decode, self.output)
   if
     not ok
     or not closed(value, { answer = true, references = true, missing_context = true })

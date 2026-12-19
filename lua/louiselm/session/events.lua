@@ -40,6 +40,7 @@
 
 ---@class louiselm.session.ReaderOutcome
 ---@field parent_turn_id string
+---@field job_id? string Adapter job identity, absent for direct decisions before the bridge.
 ---@field helper_turn_id? string
 ---@field attempts integer Jobs started, including interrupted jobs.
 ---@field status "direct"|"running"|"completed"|"fallback"|"cancelled"

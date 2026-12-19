@@ -2,7 +2,7 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
 local nvim = vim
 local Reader = require("louiselm.agent.reader")
-local VERSION = 3
+local VERSION = 4
 local M = { key = "io.github.euri10.louiselm.bulkRead" }
 
 ---@class louiselm.session.ReadTurn
@@ -11,6 +11,9 @@ local M = { key = "io.github.euri10.louiselm.bulkRead" }
 ---@field disabled? boolean Retired for the remainder of this prompt.
 ---@field worker? louiselm.routing.Reader
 ---@field attempts integer
+---@field sequence integer Parent-local recording order.
+---@field started table<string,boolean> Spent job IDs, bounded by the turn cap.
+---@field job_id? string Current bridge request.
 ---@field failed table<string,boolean> Turn-local digests only.
 ---@field answered? string Digest awaiting the adapter's source recheck.
 
@@ -125,6 +128,36 @@ function M.match(policy, metadata)
   return policy.workload
 end
 
+-- Usage and cost belong only to the helper's turn. A later source rejection
+-- changes the disposition of that job without creating another charge.
+local function record(session, turn, decision)
+  turn.sequence = turn.sequence + 1
+  local policy, worker = turn.policy, turn.worker
+  session.state.recording_pending = true
+  session.owner.recording:append({
+    kind = "reader",
+    turn_id = turn.id,
+    sequence = turn.sequence,
+    observed_at = tostring(os.date("!%Y-%m-%dT%H:%M:%SZ")),
+    data = {
+      job_id = decision.job_id,
+      helper_turn_id = decision.helper_turn_id,
+      status = decision.status,
+      reason = decision.reason,
+      duration_ms = decision.duration_ms,
+      attempts = decision.attempts,
+      workload = policy.workload,
+      policy_revision = policy.policy_revision,
+      report_id = worker and worker.report_id,
+      revision = worker and worker.revision,
+      candidate = policy.candidate,
+      limits = policy.limits,
+      requests = policy.requests,
+      min_bytes = policy.min_bytes,
+    },
+  })
+end
+
 ---Bind this adapter prompt to a fresh parent admission. No route is accepted over ACP.
 ---@param session louiselm.session.Session
 ---@return table? meta Absent for ordinary prompts.
@@ -142,6 +175,7 @@ function M.begin(session)
     return nil
   end
   local id = admission.id
+  local turn = { id = id, policy = nvim.deepcopy(policy), attempts = 0, sequence = 0, failed = {}, started = {} }
   if admission.reader_workload ~= policy.workload or session.state.turn_options_changed then
     session.state.reader_outcome = {
       parent_turn_id = id,
@@ -149,9 +183,10 @@ function M.begin(session)
       status = "direct",
       reason = session.state.turn_options_changed and "options_changed" or "workload_unmatched",
     }
+    record(session, turn, session.state.reader_outcome)
     return nil
   end
-  session.read_turn = { id = id, policy = nvim.deepcopy(policy), attempts = 0, failed = {} }
+  session.read_turn = turn
   return {
     [M.key] = {
       version = VERSION,
@@ -169,6 +204,7 @@ local function outcome(session, turn, status, reason, result)
   local helper = worker and worker.session and worker.session.state
   session.state.reader_outcome = {
     parent_turn_id = turn.id,
+    job_id = status ~= "direct" and turn.job_id or nil,
     helper_turn_id = helper and helper.turn_id,
     attempts = turn.attempts,
     status = status,
@@ -176,6 +212,7 @@ local function outcome(session, turn, status, reason, result)
     usage = result and result.usage or (helper and helper.usage),
     duration_ms = worker and math.floor((nvim.uv.hrtime() - worker.started_ns) / 1000000) or nil,
   }
+  record(session, turn, session.state.reader_outcome)
 end
 
 ---Invalidate the comparison even during helper startup. Keep the parent
@@ -210,13 +247,17 @@ local function valid(value, limit)
   return type(value) == "string" and #value <= limit and value:find("%S") and not value:find("%z")
 end
 
-local fields = { sessionId = true, turnId = true, path = true, question = true, content = true, wholeFile = true }
+local fields =
+  { sessionId = true, turnId = true, jobId = true, path = true, question = true, content = true, wholeFile = true }
 
 local function selected(session, turn, p)
   if
     type(p) ~= "table"
     or p.sessionId ~= session.acp_session_id
     or p.turnId ~= turn.id
+    or type(p.jobId) ~= "string"
+    or #p.jobId ~= 32
+    or not p.jobId:match("^[0-9a-f]+$")
     or session.state.turn_id ~= turn.id
     or not valid(p.path, 512)
     or not valid(p.question, 4096)
@@ -251,12 +292,16 @@ function M.request(session, p, reply)
   if turn.worker then
     return reply({ reason = "busy" })
   end
+  if turn.started[p.jobId] then
+    return reply({ reason = "duplicate_job" })
+  end
   local lines = nvim.split(p.content, "\n", { plain = true })
   if not p.wholeFile and (#lines >= 200 or nvim.fn.strchars(p.content) > 65536) then
     return reply({ reason = "ineligible" })
   end
   -- Length-delimited to keep distinct source/question boundaries unambiguous.
   local extent = p.wholeFile and "whole:" or "window:"
+  turn.job_id = p.jobId
   local key = nvim.fn.sha256(extent .. #p.path .. ":" .. p.path .. #p.question .. ":" .. p.question .. p.content)
   local function fallback(reason)
     outcome(session, turn, "fallback", reason)
@@ -337,6 +382,7 @@ function M.request(session, p, reply)
     return fallback(err and err.code or "invalid_job")
   end
   turn.worker = worker
+  turn.started[p.jobId] = true
   turn.attempts = turn.attempts + 1
   outcome(session, turn, "running")
   publish(session)
@@ -362,12 +408,18 @@ function M.report(session, output)
     return
   end
   local reason = output.reader
-  if direct[reason] then
+  if direct[reason] and output.readerJobId == nil then
     outcome(session, turn, "direct", reason)
     publish(session)
     return
   end
-  if not turn.answered or not last or last.status ~= "completed" or last.parent_turn_id ~= turn.id then
+  if
+    not turn.answered
+    or not last
+    or last.status ~= "completed"
+    or last.parent_turn_id ~= turn.id
+    or last.job_id ~= output.readerJobId
+  then
     return
   end
   if reason == "answered" then
@@ -382,6 +434,12 @@ function M.report(session, output)
     turn.failed[turn.answered] = true
     turn.answered = nil
     last.status, last.reason = "fallback", reason
+  else
+    return
+  end
+  -- The adapter disposition refers back to the job, never another helper.
+  record(session, turn, { job_id = last.job_id, status = last.status, reason = reason, attempts = turn.attempts })
+  if reason ~= "answered" then
     publish(session)
   end
 end

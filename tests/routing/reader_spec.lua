@@ -71,7 +71,7 @@ local function fixture(settings)
               _meta = settings.unsupported and {}
                 or {
                   [key] = { version = 1 },
-                  ["io.github.euri10.louiselm.bulkRead"] = settings.bulk and { version = settings.version or 3 } or nil,
+                  ["io.github.euri10.louiselm.bulkRead"] = settings.bulk and { version = settings.version or 4 } or nil,
                 },
             },
           }))
@@ -109,7 +109,22 @@ local function fixture(settings)
               content = { type = "text", text = nvim.json.encode(response) },
             },
           }))
-          send(Protocol.response(request.id, { stopReason = "end_turn" }))
+          -- Synthetic accounting in the same order as the adapter's completion.
+          if settings.measured then
+            send(Protocol.notification("session/update", {
+              sessionId = request.params.sessionId,
+              update = {
+                sessionUpdate = "usage_update",
+                used = 50,
+                size = 100,
+                cost = { amount = 0.125, currency = "USD" },
+              },
+            }))
+          end
+          send(Protocol.response(request.id, {
+            stopReason = "end_turn",
+            usage = settings.measured and { totalTokens = 50 } or nil,
+          }))
         end
       end,
       kill = function()
@@ -558,8 +573,11 @@ local function bulk_fixture(settings)
     return id, writes[#writes]
   end
   local id, prompt = submit({ workload = "status" })
+  local serial = 0
   local function request(changes)
+    serial = serial + 1
     local params = {
+      jobId = string.format("%032x", serial),
       sessionId = parent.acp_session_id,
       turnId = parent.state.turn_id,
       path = "/project/source.rs",
@@ -586,7 +604,7 @@ end
 T["the turn owner alone delegates complete approved reads with bounded intent"] = function()
   local parent, ask, writes, processes, prompt, _, _, id = bulk_fixture({})
   MiniTest.expect.equality(prompt.params._meta and prompt.params._meta[bulk_key], {
-    version = 3,
+    version = 4,
     turnId = id,
     paths = { "/project/source.rs" },
     directories = {},
@@ -596,6 +614,7 @@ T["the turn owner alone delegates complete approved reads with bounded intent"] 
   for _, change in ipairs({
     { sessionId = "other" },
     { turnId = "earlier" },
+    { jobId = "untrusted text" },
     { provider = "other" },
     { question = "   " },
     { question = string.rep("?", 4097) },
@@ -908,7 +927,13 @@ T["a change during helper admission prevents disclosure under the previous main 
 end
 
 T["unapproved and unsupported readers cannot launch a worker"] = function()
-  for _, case in ipairs({ { unqualified = true }, { unsupported = true }, { version = 1 }, { version = 2 } }) do
+  for _, case in ipairs({
+    { unqualified = true },
+    { unsupported = true },
+    { version = 1 },
+    { version = 2 },
+    { version = 3 },
+  }) do
     local _, ask, _, processes, prompt = bulk_fixture(case)
     if case.unsupported or case.version then
       MiniTest.expect.equality(prompt.params._meta, nil)
@@ -937,6 +962,14 @@ end
 
 T["exact fallback on input, output, evidence, budget and deadline refusals"] = function()
   for _, case in ipairs({
+    {
+      output = {
+        answer = "looks valid",
+        references = { { source_id = "read", first_line = 1, last_line = 1 } },
+        missing_context = { nvim.NIL },
+      },
+      expected = "invalid_answer",
+    },
     { input_bytes = 600, expected = "input_limit" },
     { output = { answer = string.rep("x", 1300), references = {}, missing_context = {} }, expected = "output_limit" },
     {
@@ -1139,6 +1172,78 @@ T["reader toggles and decisions are independent of pinned and Auto routing"] = f
   assert(ask().answer)
 end
 
+T["reader jobs survive later reads without replay or duplicate usage"] = function()
+  local parent, ask, _, processes, prompt = bulk_fixture({ measured = true, effort = "high" })
+  local first = string.rep("a", 32)
+  assert(ask({ jobId = first }).answer)
+  processes[1].send(Protocol.notification("session/update", {
+    sessionId = parent.acp_session_id,
+    update = {
+      sessionUpdate = "tool_call_update",
+      toolCallId = "old",
+      status = "completed",
+      rawOutput = { reader = "answered", readerJobId = first },
+    },
+  }))
+  MiniTest.expect.equality(ask({ jobId = first }).reason, "duplicate_job")
+  assert(ask({ question = "Which other state?" }).answer)
+  local second = assert(parent:inspect().reader_outcome)
+  assert(second.job_id ~= first and second.helper_turn_id)
+  processes[1].send(Protocol.notification("session/update", {
+    sessionId = parent.acp_session_id,
+    update = {
+      sessionUpdate = "tool_call_update",
+      toolCallId = "old",
+      status = "completed",
+      rawOutput = { reader = "source_changed", readerJobId = first },
+    },
+  }))
+  finish_parent(parent, processes, prompt)
+  MiniTest.expect.equality(parent:inspect().reader_outcome, second)
+  local flushed
+  parent.owner:flush_recording(function(err)
+    assert(not err, err and err.message)
+    flushed = true
+  end)
+  wait_for(function()
+    return flushed
+  end)
+  local function query(sql)
+    local records = nvim.system({ "sqlite3", "-json", parent.owner.recording.path, sql }, { text = true }):wait()
+    assert(records.code == 0, records.stderr)
+    return records.stdout
+  end
+  local records = query([[
+    SELECT r.turn_id, r.data, t.model, t.provider, t.options,
+      (SELECT sum(json_extract(data,'$.usage.total_tokens')) FROM turn_events WHERE turn_id=t.id) AS tokens,
+      (SELECT sum(json_extract(data,'$.cost.amount')) FROM turn_events WHERE turn_id=t.id) AS cost
+    FROM reader_events r JOIN turns t ON t.id=json_extract(r.data,'$.helper_turn_id')
+    ORDER BY r.sequence
+  ]])
+  local rows = nvim.json.decode(records)
+  MiniTest.expect.equality(#rows, 2)
+  for i, row in ipairs(rows) do
+    local data = nvim.json.decode(row.data)
+    MiniTest.expect.equality(row.turn_id, second.parent_turn_id)
+    MiniTest.expect.equality(data.job_id, i == 1 and first or second.job_id)
+    MiniTest.expect.equality({ data.status, data.attempts, data.limits.timeout_ms }, { "completed", i, 30000 })
+    assert(data.duration_ms >= 0 and data.report_id == "reader-report")
+    MiniTest.expect.equality(
+      { row.provider, row.model, nvim.json.decode(row.options).effort },
+      { "OpenAI", '"small"', "high" }
+    )
+    MiniTest.expect.equality({ row.tokens, row.cost }, { 50, 0.125 })
+    assert(not data.usage and not data.cost)
+  end
+  for _, secret in ipairs({ "hostile", "source.rs", "state?", "Idle", "private parent" }) do
+    assert(not records:find(secret, 1, true))
+  end
+  local accepted = query([[
+    SELECT json_extract(data,'$.job_id') AS job FROM reader_events WHERE json_extract(data,'$.reason')='answered'
+  ]])
+  MiniTest.expect.equality(nvim.json.decode(accepted), { { job = first } })
+end
+
 T["adapter snapshot rejection supersedes an answer without accepting arbitrary status text"] = function()
   local parent, ask, _, processes = bulk_fixture({})
   assert(ask().answer)
@@ -1150,7 +1255,7 @@ T["adapter snapshot rejection supersedes an answer without accepting arbitrary s
         sessionUpdate = "tool_call_update",
         toolCallId = "read-one",
         status = "completed",
-        rawOutput = { reader = reason },
+        rawOutput = { reader = reason, readerJobId = string.format("%032x", 1) },
       },
     }))
   end

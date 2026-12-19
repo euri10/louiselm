@@ -1217,6 +1217,7 @@ louiselm.session.EventType:
 - `attempts: integer` -- Jobs started, including interrupted jobs.
 - `duration_ms: integer?`
 - `helper_turn_id: string?`
+- `job_id: string?` -- Adapter job identity, absent for direct decisions before the bridge.
 - `parent_turn_id: string`
 - `reason: string?` -- A disabled fallback means Reader off cancelled this job and requested a direct read.
 - `status: "cancelled"|"completed"|"direct"|"fallback"|"running"`

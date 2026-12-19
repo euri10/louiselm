@@ -98,7 +98,7 @@ paid Model quality nor authorize a live paid call or Provider disclosure.
 ## Adapter interception
 
 Only the maintained Linux ACP v1 adapter's advertised
-`io.github.euri10.louiselm.bulkRead` version 3 contract can intercept a
+`io.github.euri10.louiselm.bulkRead` version 4 contract can intercept a
 local `read_file` before Model consumption. Older adapters stay direct.
 The tool-less worker still uses `selectedContent` version 1. The parent admission owns the
 extension request and checks the exact Session and turn IDs, selected path
@@ -122,8 +122,21 @@ read extent, normalized snapshot and question. It grants no filesystem authority
 turn starts fresh. A busy worker, exhausted request cap, deadline, lost
 allowance, missing context, empty evidence or invalid response falls back
 without replaying the parent. See `session:inspect().reader_outcome` for the
-parent and available helper admission IDs, job count, duration and reason.
+parent and available helper admission IDs, adapter `job_id`, job count,
+duration and reason. Each adapter request carries a fresh job ID. A repeated
+ID cannot start a second worker. The adapter reports its final source check
+with that ID so a delayed rejection cannot invalidate a later answer.
 A cancelled job can still incur charges. Unobserved usage stays unknown.
+
+The private turn database retains ordered `reader_events` for each parent
+`turn_id`. Each row records a decision, the configured route, workload,
+policy revision and limits. Worker completion includes elapsed time and
+the approval revision when known. A subsequent `answered` or source refusal
+records the adapter disposition for the same job. Only the worker outcome
+links to the helper admission. Use that `helper_turn_id` to look up the
+confirmed tuple in `turns` and observed usage and cost in `turn_events`.
+Count each helper turn once. The Reader rows omit paths, question, content,
+answers and billing amounts.
 
 ### Complete file analysis
 

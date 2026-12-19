@@ -17,7 +17,7 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@class louiselm.session.TurnObservation
 ---@field turn_id string Prepared turn identifier.
 ---@field sequence integer Monotonic within this turn; starts at 1.
----@field kind "dispatch"|"cost"|"cancel_requested"|"outcome"
+---@field kind "dispatch"|"cost"|"cancel_requested"|"outcome"|"reader"
 ---@field observed_at string UTC timestamp.
 ---@field data table Normalized metadata only; see docs/turn-recording.md.
 
@@ -123,6 +123,11 @@ CREATE TABLE IF NOT EXISTS turn_events (
   PRIMARY KEY(turn_id, sequence)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS turn_terminal ON turn_events(turn_id) WHERE kind = 'outcome';
+CREATE TABLE IF NOT EXISTS reader_events (
+  turn_id TEXT NOT NULL REFERENCES turns(id), sequence INTEGER NOT NULL CHECK(sequence > 0),
+  observed_at TEXT NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY(turn_id, sequence)
+) STRICT;
 CREATE TABLE IF NOT EXISTS option_events (
   id TEXT PRIMARY KEY NOT NULL,
   observer_id TEXT NOT NULL, sequence INTEGER NOT NULL CHECK(sequence > 0),
@@ -258,6 +263,58 @@ local function cost_valid(value)
       and value.currency:match("^[A-Z][A-Z][A-Z]$") ~= nil
       and nvim.tbl_count(value) == 2
     )
+end
+
+-- Keep the operator's disclosure lists and the helper's metering out of
+-- parent records. Project only the fields needed to audit the decision.
+local function reader_data(data)
+  local route = data.candidate
+  if
+    not ({ running = true, direct = true, completed = true, fallback = true, cancelled = true })[data.status]
+    or (data.job_id ~= nil and (not nonempty(data.job_id) or #data.job_id ~= 32 or not data.job_id:match("^[0-9a-f]+$")))
+    or (data.helper_turn_id ~= nil and not nonempty(data.helper_turn_id))
+    or (data.reason ~= nil and (not nonempty(data.reason) or not data.reason:match("^[a-z_]+$")))
+    or (data.duration_ms ~= nil and not finite(data.duration_ms))
+    or not finite(data.attempts)
+    or not finite(data.requests)
+    or data.attempts > data.requests
+    or not finite(data.min_bytes)
+    or not nonempty(data.workload)
+    or not nonempty(data.policy_revision)
+    or (data.report_id ~= nil and not nonempty(data.report_id))
+    or (data.revision ~= nil and not finite(data.revision))
+    or not require("louiselm.session.selected_content").valid(data.limits)
+    or type(route) ~= "table"
+    or not nonempty(route.agent)
+    or not nonempty(route.provider)
+    or not nonempty(route.model)
+    or not nonempty(route.model_option_id)
+    or not tuple_valid(route.options)
+  then
+    return nil
+  end
+  return {
+    job_id = data.job_id,
+    helper_turn_id = data.helper_turn_id,
+    status = data.status,
+    reason = data.reason,
+    duration_ms = data.duration_ms,
+    attempts = data.attempts,
+    workload = data.workload,
+    policy_revision = data.policy_revision,
+    report_id = data.report_id,
+    revision = data.revision,
+    candidate = {
+      agent = route.agent,
+      provider = route.provider,
+      model = route.model,
+      model_option_id = route.model_option_id,
+      options = route.options,
+    },
+    limits = data.limits,
+    requests = data.requests,
+    min_bytes = data.min_bytes,
+  }
 end
 
 local TOKEN_FIELDS = {
@@ -463,7 +520,13 @@ local function record_sql(record, condition, ids)
       return nil
     end
     local data = record.data
-    if record.kind == "dispatch" then
+    if record.kind == "reader" then
+      local decision = reader_data(data)
+      if not decision then
+        return nil
+      end
+      data = decision
+    elseif record.kind == "dispatch" then
       if type(data.request_id) ~= "string" and type(data.request_id) ~= "number" then
         return nil
       end
@@ -503,15 +566,19 @@ local function record_sql(record, condition, ids)
     else
       return nil
     end
-    columns = { "turn_id", "sequence", "kind", "observed_at", "data" }
+    columns = { "turn_id", "sequence", "observed_at", "data" }
     values = {
       sql_text(record.turn_id),
       tostring(record.sequence),
-      sql_text(record.kind),
       sql_text(record.observed_at),
       sql_text(json(data)),
     }
-    table_name, key = "turn_events", "turn_id,sequence"
+    table_name, key = "reader_events", "turn_id,sequence"
+    if record.kind ~= "reader" then
+      table_name = "turn_events"
+      table.insert(columns, 3, "kind")
+      table.insert(values, 3, sql_text(record.kind))
+    end
   end
   equal = {}
   for index, column in ipairs(columns) do
