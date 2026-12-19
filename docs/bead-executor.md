@@ -148,10 +148,12 @@ loop: Run ID, Bead ID, one-based index, total and phase (`authorizing`,
 `preparing`, `working`, `verifying`, `awaiting_promotion`, `promoting`). Queued
 updates are suppressed after completion or disposal. The private-TTY operator
 view displays the current Bead and phase, then accepted/rejected/failed counts.
-Traversal ending with failed or rejected tasks is labelled accordingly;
-`Run complete` means every traversed task was accepted. Closing the Run buffer
-or editor disposes its controller. A Provider hold retains Sessions until the
-operator explicitly stops it.
+`Run complete` means every traversed task was accepted and local disposal
+succeeded. If the Run controller or its phone owner reports a disposal failure,
+the view leads with `Run disposal failed` and keeps the task counts, outcome,
+error details and host handoff. Closing the Run buffer or editor disposes its
+controller. A Provider hold retains Sessions until the operator explicitly
+stops it.
 
 Promotion CLI failures return a `louiselm.run-promotion-error/1` JSON diagnostic
 on stderr, containing a payload-free `message`. The controller displays that

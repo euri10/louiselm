@@ -3,7 +3,7 @@ local MiniTest = require("mini.test")
 local nvim = vim
 local T = MiniTest.new_set()
 
-local function fixture()
+local function fixture(disposal_error, phone_owner)
   local f = { disposed = 0 }
   local controller = {
     status = "new",
@@ -18,12 +18,12 @@ local function fixture()
   function controller:dispose()
     f.disposed = f.disposed + 1
     self.status = "disposed"
-    return true
+    return disposal_error == nil, disposal_error
   end
   -- Only the public controller operations used by the UI are doubled.
   ---@cast controller louiselm.workflow.BeadExecutor
   f.controller = controller
-  f.buffer = assert(require("louiselm.ui.bead_run").open(controller))
+  f.buffer = assert(require("louiselm.ui.bead_run").open(controller, phone_owner))
   MiniTest.finally(function()
     if nvim.api.nvim_buf_is_valid(f.buffer) then
       nvim.api.nvim_buf_delete(f.buffer, { force = true })
@@ -81,6 +81,66 @@ T["completion distinguishes task acceptance from traversal"]["summary"] = functi
   local final = f:text()
   f.controller.options.on_progress({ run_id = "run-1", bead_id = "b-1", phase = "working", index = 1, total = 3 })
   MiniTest.expect.equality(f:text(), final)
+end
+
+T["disposal after acceptance"] = MiniTest.new_set({
+  parametrize = { { true, false }, { false, true }, { true, true } },
+})
+T["disposal after acceptance"]["reports each failure and releases both owners once"] = function(run_fails, phone_fails)
+  local untracked, disconnected = 0, 0
+  local f = fixture(run_fails and "fixture disposal failed" or nil, {
+    track_run = function()
+      return true
+    end,
+    untrack_run = function()
+      untracked = untracked + 1
+    end,
+    dispose = function()
+      disconnected = disconnected + 1
+      return not phone_fails, phone_fails and "phone cleanup failed" or nil
+    end,
+  })
+  f.controller.status = "completed"
+  f.done(true, nil, { accepted = { "a", "b", "c" }, failed = {}, text = "Run run-1\nFixture handoff" })
+  local text = f:text()
+  MiniTest.expect.equality(text:match("^[^\n]+"), "Run disposal failed")
+  assert(text:find("Accepted: 3 | Rejected: 0 | Failed: 0", 1, true), text)
+  assert(text:find("Run run-1\nFixture handoff\nCopy this host handoff", 1, true), text)
+  MiniTest.expect.equality(text:find("fixture disposal failed", 1, true) ~= nil, run_fails)
+  MiniTest.expect.equality(text:find("phone cleanup failed", 1, true) ~= nil, phone_fails)
+  MiniTest.expect.equality({ untracked, disconnected, f.disposed }, { 1, 1, 1 })
+  nvim.api.nvim_buf_delete(f.buffer, { force = true })
+  MiniTest.expect.equality({ untracked, disconnected, f.disposed }, { 1, 1, 1 })
+end
+
+T["other Run outcomes"] = MiniTest.new_set({
+  parametrize = {
+    { "stopped", "Run stopped: readiness failed" },
+    { "continuation", "Saved decision complete; remaining work needs fresh approval" },
+    { "rejected", "Run ended with rejections" },
+    { "verification_failed", "Run ended with failures" },
+  },
+})
+T["other Run outcomes"]["remain visible alongside disposal failures"] = function(outcome, headline)
+  for _, fails in ipairs({ false, true }) do
+    local f = fixture(fails and "fixture disposal failed" or nil)
+    local failed = {}
+    if outcome == "rejected" or outcome == "verification_failed" then
+      failed[1] = { outcome = outcome }
+    end
+    local stopped = outcome == "stopped"
+    f.controller.status = stopped and "failed" or "completed"
+    f.done(not stopped, stopped and "readiness failed" or nil, {
+      accepted = {},
+      failed = failed,
+      continuation_required = outcome == "continuation",
+      text = "Fixture handoff",
+    })
+    local text = f:text()
+    assert(text:find(headline, 1, true), text)
+    MiniTest.expect.equality(text:match("^[^\n]+"), fails and "Run disposal failed" or headline)
+    MiniTest.expect.equality(text:find("fixture disposal failed", 1, true) ~= nil, fails)
+  end
 end
 
 T["closing active Run view disposes its controller once"] = function()

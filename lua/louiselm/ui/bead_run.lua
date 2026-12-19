@@ -152,6 +152,9 @@ function M.open(controller, phone_owner)
     end
     local stopped, stop_error = release_phone(controller, phone_owner)
     local released, release_error = controller:dispose()
+    if stop_error and release_error then
+      return false, stop_error .. "\n" .. release_error
+    end
     return stopped and released, stop_error or release_error
   end
   local function stop()
@@ -198,24 +201,25 @@ function M.open(controller, phone_owner)
       released, release_error = release()
     end
     local count, rejected, failed = counts(summary)
-    local headline
+    local outcome
     if not ok then
-      headline = (held and "Run held: " or "Run stopped: ") .. (message or "unknown outcome")
+      outcome = (held and "Run held: " or "Run stopped: ") .. (message or "unknown outcome")
     elseif summary.continuation_required then
-      headline = "Saved decision complete; remaining work needs fresh approval"
+      outcome = "Saved decision complete; remaining work needs fresh approval"
     elseif failed > 0 then
-      headline = "Run ended with failures"
+      outcome = "Run ended with failures"
     elseif rejected > 0 then
-      headline = "Run ended with rejections"
-    else
-      headline = "Run complete"
+      outcome = "Run ended with rejections"
     end
-    local output = { headline, count }
+    local output = { released and (outcome or "Run complete") or "Run disposal failed", count }
     if held then
       output[#output + 1] = "No successor will start. Press q to dispose retained Sessions."
     end
     if not released then
-      output[#output + 1] = release_error or "Run disposal failed"
+      if outcome then
+        output[#output + 1] = outcome
+      end
+      output[#output + 1] = release_error
     end
     output[#output + 1] = summary.text
     output[#output + 1] = "Copy this host handoff before closing. No automatic merge or Beads update."
