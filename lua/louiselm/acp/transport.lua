@@ -22,6 +22,7 @@ local Launch = require("louiselm.acp.launch")
 ---@field closed boolean
 ---@field exited boolean Whether the owned process has exited.
 ---@field contained boolean Whether supervisor-owned cleanup is required.
+---@field disposed_session? string Broker Session with a confirmed durable Disposal for this launch.
 ---@field options louiselm.acp.TransportOptions
 ---@field send fun(self: louiselm.acp.Transport, message: louiselm.acp.JsonRpcMessage): boolean, string?
 ---@field close fun(self: louiselm.acp.Transport): boolean, string?
@@ -160,12 +161,30 @@ function M.start(definition, options, system)
   for _, argument in ipairs(normalized.args) do
     command[#command + 1] = argument
   end
+  -- Only the fixed installed launcher owns this pipe. The relay discards
+  -- Agent stderr. Accept exactly one complete frame, never a diagnostic
+  -- substring, ACP message or caller-supplied launch table after startup.
+  local subject = options and options.launch_request and options.launch_request.session_id
+  ---@diagnostic disable-next-line: undefined-global -- Neovim supplies SHA-256.
+  local prefix = launch_bytes and ("LOUISELM_DISPOSAL/1 " .. vim.fn.sha256(launch_bytes) .. " ")
+  ---@type string?
+  local frame = prefix and ""
+  local complete = false
   local process_options = {
     stdin = true,
     stdout = function(err, data)
       on_stdout(transport, err, data)
     end,
     stderr = function(err, data)
+      if frame and prefix then
+        if err or complete or (data and #frame + #data > #prefix + 65) then
+          frame = nil
+        elseif data then
+          frame = frame .. data
+        else
+          complete = true
+        end
+      end
       on_stderr(transport, err, data)
     end,
     text = true,
@@ -193,6 +212,18 @@ function M.start(definition, options, system)
 
   ---@diagnostic disable-next-line: undefined-global -- vim.system is Neovim's stable process API.
   local call_ok, handle_or_error = pcall(system or vim.system, command, process_options, function(result)
+    if
+      complete
+      and frame
+      and prefix
+      and result.code == 0
+      and result.signal == 0
+      and #frame == #prefix + 65
+      and frame:sub(1, #prefix) == prefix
+      and frame:sub(#prefix + 1):match("^[0-9a-f]+\n$")
+    then
+      transport.disposed_session = subject
+    end
     on_exit(transport, result)
   end)
   if not call_ok then

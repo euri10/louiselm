@@ -32,8 +32,25 @@ local controller = assert(require("louiselm.routing.trial").new(selection, {
     end)
   end,
 }))
-local completed, failure, result
+local paste = require("louiselm.ui.attention_paste").new()
+local attention = assert(require("louiselm.ui.attention").new({
+  paste_dispatcher = paste,
+  on_error = function() end, -- Capture is offline in this fixture.
+}))
+local completed, failure, result, workers
 assert(controller:start(function(value, err)
+  workers = {}
+  for _, session in ipairs(controller.sessions) do
+    local subject = session:inspect().broker_session_id
+    if subject and subject:match("%-worker$") then
+      workers[#workers + 1] = session
+      assert(not session:attention_stop_verified())
+      if not start_only and not err then
+        attention:turn_done(session:inspect(), false)
+      end
+    end
+  end
+  attention:begin_exit()
   local disposed, disposal_error = controller:dispose()
   local api_disposed, api_error = api:dispose()
   failure = err or (not disposed and disposal_error or nil) or (not api_disposed and api_error or nil)
@@ -102,6 +119,32 @@ if expect_unknown then
   nvim.cmd("cquit 6")
 end
 assert(not failure, failure)
+assert(#workers == 2)
+-- Rust separately verifies both signed chains. Require the exact launcher's
+-- acknowledgement to reach each real Lua Session through sudo as well.
+assert(
+  nvim.wait(15000, function()
+    return workers[1]:attention_stop_verified() and workers[2]:attention_stop_verified()
+  end, 10),
+  "installed workers lack supervised Disposal evidence"
+)
+if not start_only then
+  assert(attention:end_exit({ { session = workers[1] }, { session = workers[2] } }, true))
+  -- Both fixture processes return the same ACP ID. Only the second
+  -- turn is still unread after prompt_started supersedes the first.
+  local first, state = workers[1]:inspect(), workers[2]:inspect()
+  assert(first.acp_session_id == state.acp_session_id and first.turn_id ~= state.turn_id)
+  local op = require("louiselm.workflow.attention_key").uuid_from_seed("turn:" .. state.turn_id)
+  local directory = nvim.fs.joinpath(attention.state_root, "louiselm", "workflow", "attention")
+  assert(nvim.deep_equal(nvim.fn.readdir(directory), { op .. ".pending" }))
+  local path = nvim.fs.joinpath(directory, op .. ".pending")
+  local proof = nvim.json.decode(table.concat(nvim.fn.readfile(path), "\n"))
+  assert(proof.key.subject_id == state.acp_session_id and proof.key.source_operation_id == op)
+  assert(proof.working_dir == state.working_dir and proof.agent == state.agent)
+end
+attention:dispose()
+paste:dispose()
+print("SUPERVISED_WORKER_DISPOSALS_CONFIRMED")
 for _, arm in ipairs({ "baseline", "candidate" }) do
   local observation = assert(result.observations.arms[arm])
   if start_only then

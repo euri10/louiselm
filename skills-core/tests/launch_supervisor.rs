@@ -2681,7 +2681,7 @@ fn begin_session_relay(
                 fs::File::from(OwnedFd::from(supervisor_input)),
                 controller_output,
             );
-            let result = session.relay_stdio(stdio);
+            let result = session.relay_stdio(stdio).map(|exit| exit.code);
             output_worker.join().expect("output observer finishes");
             sender.send(result).expect("test receives relay completion");
         })
@@ -3717,12 +3717,14 @@ fn launch_acks_starting_then_starts_and_acks_linked_running_before_success() {
         .deliver_session_request(ProtocolMessage::ReceiptAcknowledgement(
             setup.broker.session_receipt_acknowledgement(1),
         ));
+    let exit = relay_receiver
+        .recv_timeout(CALLBACK_TIMEOUT)
+        .expect("relay completes after durable controller-loss settlement")
+        .expect("opaque relay and cleanup succeed");
+    assert_eq!(exit.code, 0);
     assert_eq!(
-        relay_receiver
-            .recv_timeout(CALLBACK_TIMEOUT)
-            .expect("relay completes after durable controller-loss settlement")
-            .expect("opaque relay and cleanup succeed"),
-        0,
+        exit.disposal,
+        Some(Digest::of(&setup.broker.session_receipt_bytes(1)))
     );
     relay_worker.join().expect("observed relay worker finishes");
     assert_eq!(lock(&setup.platform.agent).relayed_input, agent_input);
@@ -10584,7 +10586,10 @@ fn privileged_supervisor_case(ending: PrivilegedEnding) {
         );
     }
     assert_eq!(
-        relay_result,
+        relay_result.map(|exit| {
+            assert_eq!(exit.disposal, Some(terminal.digest()));
+            exit.code
+        }),
         if ending == PrivilegedEnding::RelayFailure {
             Err(SupervisorError::RelayFailed)
         } else {

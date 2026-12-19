@@ -311,6 +311,7 @@ fn run() -> Result<i32, &'static str> {
         .try_into()
         .map_err(|_| "system clock unavailable")?;
     let (sender, receiver) = mpsc::sync_channel(1);
+    let launch = request.digest();
     let run_id = request.run_id.clone();
     let session_id = request.session_id.clone();
     supervisor
@@ -336,12 +337,25 @@ fn run() -> Result<i32, &'static str> {
             eprintln!("louiselm-launch: {error}");
             "authorized launch failed"
         })?;
-    session
+    let exit = session
         .relay_stdio(
             RelayStdio::new(input, File::from(output))
                 .map_err(|_| "controller stdio unavailable")?,
         )
-        .map_err(|_| "Agent relay failed")
+        .map_err(|_| "Agent relay failed")?;
+    // The relay discards Agent stderr. Only this installed launcher reports
+    // settlement on its private diagnostic pipe, never on the ACP stream.
+    if let Some(disposal) = exit.disposal {
+        use std::io::Write;
+        writeln!(
+            io::stderr().lock(),
+            "LOUISELM_DISPOSAL/1 {} {}",
+            launch.hex(),
+            disposal.hex()
+        )
+        .map_err(|_| "Disposal acknowledgement output unavailable")?;
+    }
+    Ok(exit.code)
 }
 
 fn failure_diagnostic(

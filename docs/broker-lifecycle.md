@@ -1381,9 +1381,18 @@ card and `D` dismisses all confirmed stopped turns. Unknown Sessions and other
 Attention kinds are left alone. `R` displays matching older recorded results
 without starting a Session, then marks those exact displayed results seen if
 the records and inbox generation are still unchanged. `i` returns to the inbox.
-On editor exit, stopped evidence requires Disposal and an observed exit of the
-owned unmanaged process. The editor waits at most one second for that evidence;
-supervised Sessions and unconfirmed exits remain unknown.
+On editor exit, the editor retains unread turns and waits up to one second
+across all Sessions. Each needs local Disposal and observed process exit.
+For a Contained Session the installed launcher must also confirm the exact
+single-use launch on its private stderr pipe. The relay discards Agent stderr.
+After the Control broker durably acknowledges the signed Disposal and cleanup
+finishes, the launcher writes one line with `LOUISELM_DISPOSAL/1`, the canonical
+launch request SHA-256 and the signed receipt SHA-256, separated by spaces.
+Both digests use 64 lowercase hex digits. The editor accepts only a complete
+matching frame and successful launcher exit. Capture receives the ordinary
+private handoff for that broker Session's exact unread ACP turn. Phone actions
+still require the approved project and Agent. Missing, stale, failed or late
+proof leaves that turn unknown without blocking confirmed peers.
 
 `scripts/test-skill-requests` exercises trusted request and verified Admission
 handlers, dimension failures, waiver expiry/revocation and the Neovim view across

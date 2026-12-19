@@ -70,7 +70,7 @@ mod stdio;
 mod system;
 pub mod verification_inputs;
 
-pub use lifecycle::LaunchedSession;
+pub use lifecycle::{LaunchedSession, RelayExit};
 pub use stdio::RelayStdio;
 pub use system::{
     InstalledLaunchSigner, SYSTEM_CAPABILITY_GUEST_PATH, SYSTEM_CAPABILITY_ROOT,

@@ -385,6 +385,8 @@ function Attention:turn_done(state, seen, phone_control)
   self:prompt_started(state.acp_session_id)
   local entry = {
     session_id = state.acp_session_id,
+    broker_session_id = state.broker_session_id,
+    turn_id = state.turn_id,
     key = key_for(state),
     kind = "turn_ready",
     draft = {
@@ -651,18 +653,25 @@ function Attention:end_exit(sessions, stopped)
     then
       local key = key_for(state)
       local entry = self.entries[entry_id(key)]
-      if entry ~= nil and entry.kind == "turn_ready" then
+      if
+        entry ~= nil
+        and entry.kind == "turn_ready"
+        and entry.turn_id == state.turn_id
+        and entry.broker_session_id == state.broker_session_id
+      then
         if state.status ~= "disposed" then
           return false, "Session stop has not completed"
         end
-        pending[#pending + 1] = { session = verdict.session, state = state, key = key }
+        pending[#pending + 1] = { session = verdict.session, state = state, key = key, entry = entry }
       end
     end
   end
   if #pending == 0 then
     return true
   end
-  local verified = nvim.wait(1000, function()
+  -- Share one deadline, but a delayed supervisor cannot suppress a peer's
+  -- confirmed exit. Recheck ownership after processing callbacks in wait.
+  nvim.wait(1000, function()
     for _, item in ipairs(pending) do
       if not item.session:attention_stop_verified() then
         return false
@@ -670,7 +679,15 @@ function Attention:end_exit(sessions, stopped)
     end
     return true
   end, 10)
-  if not verified then
+  local verified = {}
+  for _, item in ipairs(pending) do
+    local confirmed, subject = item.session:attention_stop_verified()
+    if confirmed and self.entries[entry_id(item.key)] == item.entry then
+      item.supervised = subject
+      verified[#verified + 1] = item
+    end
+  end
+  if #verified == 0 then
     return false, "Session process exit was not confirmed"
   end
   local plugin = nvim.fs.joinpath(self.state_root, "louiselm")
@@ -696,9 +713,16 @@ function Attention:end_exit(sessions, stopped)
       return false, sync_error
     end
   end
-  for _, item in ipairs(pending) do
+  for _, item in ipairs(verified) do
     local state, key = item.state, item.key
-    local cwd = type(state.working_dir) == "string" and nvim.uv.fs_realpath(state.working_dir) or nil
+    -- Disposal seals the installed workspace against operator traversal.
+    -- Keep only that exact fixed path. Never substitute the editor's cwd.
+    local cwd
+    if item.supervised and state.working_dir == "/var/lib/louiselm/sessions/" .. item.supervised .. "/workspace" then
+      cwd = state.working_dir
+    elseif type(state.working_dir) == "string" then
+      cwd = nvim.uv.fs_realpath(state.working_dir)
+    end
     if cwd == nil or type(state.agent) ~= "string" or state.agent == "" or #state.agent > 256 then
       return false, "Session stop has no valid project or Agent identity"
     end
@@ -712,6 +736,9 @@ function Attention:end_exit(sessions, stopped)
     if not synced then
       return false, sync_error
     end
+  end
+  if #verified ~= #pending then
+    return false, "Session process exit was not confirmed"
   end
   return true
 end

@@ -233,4 +233,64 @@ T["editor exit retains unread turns and records only successful stops"] = functi
   MiniTest.expect.equality(nvim.json.decode(table.concat(nvim.fn.readfile(proof_path), "\n")), proof)
 end
 
+T["supervised exit binds the exact unread turn independently of delayed cleanup"] = function()
+  local root = assert(nvim.uv.fs_mkdtemp("/tmp/louiselm-stop-XXXXXX"))
+  local paste = AttentionPaste.new()
+  local attention = assert(Attention.new({
+    state_root = root,
+    paste_dispatcher = paste,
+    on_error = function() end, -- Capture offline
+    schedule = function() end,
+  }))
+  MiniTest.finally(function()
+    attention:dispose()
+    paste:dispose()
+    assert(nvim.fn.delete(root, "rf") == 0)
+  end)
+  local function unread(id, turn, verified)
+    local state = {
+      status = "ready",
+      agent = "codex",
+      working_dir = root,
+      acp_session_id = id,
+      broker_session_id = "broker-" .. id,
+      turn_id = turn,
+    }
+    attention:turn_done(state, false)
+    state.status = "disposed"
+    local operation = require("louiselm.workflow.attention_key").uuid_from_seed("turn:" .. turn)
+    local path = nvim.fs.joinpath(root, "louiselm", "workflow", "attention", operation .. ".pending")
+    return {
+      session = {
+        inspect = function()
+          return nvim.deepcopy(state)
+        end,
+        attention_stop_verified = verified,
+      },
+    },
+      state,
+      path
+  end
+  local function confirmed()
+    return true
+  end
+  local done, _, proof = unread("done", string.rep("a", 32), confirmed)
+  local late = false
+  local delayed, _, no_proof = unread("pending", string.rep("b", 32), function()
+    return late
+  end)
+  local wrong, other, stale = unread("reused", string.rep("c", 32), confirmed)
+  other.broker_session_id = "previous-incarnation"
+  local retry, changed, previous = unread("another", string.rep("d", 32), confirmed)
+  changed.turn_id = string.rep("e", 32)
+  attention:begin_exit()
+  local ok, err = attention:end_exit({ wrong, retry, delayed, done }, true)
+  late = true
+  MiniTest.expect.equality({ ok, err }, { false, "Session process exit was not confirmed" })
+  MiniTest.expect.equality(nvim.fn.getftype(stale), "")
+  MiniTest.expect.equality(nvim.fn.getftype(previous), "")
+  MiniTest.expect.equality(nvim.fn.getftype(no_proof), "")
+  MiniTest.expect.equality(nvim.fn.getftype(proof), "file")
+end
+
 return T

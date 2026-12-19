@@ -209,4 +209,45 @@ T["invalid launch never starts a process; failed prefix closes its input"] = fun
   MiniTest.expect.equality(closes, 1)
 end
 
+T["only this supervisor's complete successful Disposal attestation proves exit"] = function()
+  local launch = request()
+  local function line(value)
+    local bytes = assert(require("louiselm.acp.launch").encode(value))
+    return "LOUISELM_DISPOSAL/1 " .. nvim.fn.sha256(bytes) .. " " .. string.rep("a", 64) .. "\n"
+  end
+  local proof = line(launch)
+  local function verify(message, code, signal, stream_error)
+    local stderr, finish
+    local transport = assert(
+      Transport.start(
+        { provider = "openai", command = "unused", args = {} },
+        { launch_request = launch },
+        function(_, opts, callback)
+          stderr, finish = opts.stderr, callback
+          return { write = function() end }
+        end
+      )
+    )
+    assert(transport:close())
+    stderr(nil, message:sub(1, 23))
+    stderr(nil, message:sub(24))
+    stderr(stream_error, nil)
+    MiniTest.expect.equality(transport.disposed_session, nil)
+    finish({ code = code or 0, signal = signal or 0 })
+    return transport.disposed_session == launch.session_id
+  end
+  for _, invalid in ipairs({ "", proof:sub(1, -2), proof .. proof, "extra" .. proof, proof:sub(1, -3) .. "G\n" }) do
+    MiniTest.expect.equality(verify(invalid), false)
+  end
+  for _, field in ipairs({ "run_id", "session_id", "authorization_id", "request_id" }) do
+    local stale = nvim.deepcopy(launch)
+    stale[field] = "previous"
+    MiniTest.expect.equality(verify(line(stale)), false)
+  end
+  MiniTest.expect.equality(verify(proof, 1), false)
+  MiniTest.expect.equality(verify(proof, 0, 15), false)
+  MiniTest.expect.equality(verify(proof, 0, 0, "EIO"), false)
+  MiniTest.expect.equality(verify(proof), true)
+end
+
 return T

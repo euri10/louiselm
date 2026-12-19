@@ -125,7 +125,7 @@ local nvim = vim
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
 ---@field shared_member? louiselm.session.SharedMember Internal registration for a delegated worker sharing its ACP connection.
----@field attention_stop_verified fun(self: louiselm.session.Session): boolean Whether an unmanaged Session process has exited after Disposal.
+---@field attention_stop_verified fun(self: louiselm.session.Session): boolean, string? Confirmed exit and, for supervised Disposal, the exact broker Session ID.
 ---@field acp_session_id string? Agent-side session identifier.
 ---@field load_session_id string? Agent-side session identifier to load.
 ---@field routing_read? fun() Cancel a pending routing preference read.
@@ -1982,12 +1982,22 @@ function Session:inspect()
   return state
 end
 
----Confirm an unmanaged Session's owned process has exited after Disposal.
+---Confirm owned process exit or acknowledged supervisor cleanup after local Disposal.
 ---@param self louiselm.session.Session
 ---@return boolean verified
+---@return string? broker_session_id Only after verified supervised Disposal.
 function Session:attention_stop_verified()
   local transport = self.client and self.client.transport or nil
-  return self.state.status == "disposed" and transport ~= nil and not transport.contained and transport.exited
+  if self.state.status ~= "disposed" or self.disposal_local_failure or not transport or not transport.exited then
+    return false
+  end
+  if transport.contained then
+    if transport.disposed_session == nil or transport.disposed_session ~= self.state.broker_session_id then
+      return false
+    end
+    return true, transport.disposed_session
+  end
+  return true
 end
 
 ---Inspect the submitted instructions owned by this exact Session.

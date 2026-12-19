@@ -136,9 +136,18 @@ impl Drop for SessionResources {
     }
 }
 
+/// Joined supervisor result. An exit code alone says nothing about cleanup.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RelayExit {
+    /// Process status returned to the controller.
+    pub code: i32,
+    /// Exact broker-acknowledged signed Disposal after all cleanup succeeded.
+    pub disposal: Option<Digest>,
+}
+
 /// Successfully launched Session plus every authority retained until cleanup.
 pub struct LaunchedSession {
-    owner: Option<JoinHandle<Result<i32, SupervisorError>>>,
+    owner: Option<JoinHandle<Result<RelayExit, SupervisorError>>>,
     sender: mpsc::SyncSender<OwnerEvent>,
     controller: Option<mpsc::SyncSender<RelayStdio>>,
     receipt: SignedReceipt,
@@ -198,13 +207,9 @@ impl LaunchedSession {
                 // A terminal receipt alone cannot prove process cleanup or that
                 // the owner has finished its signing obligations. Uncertain
                 // exits keep the durable reference for operator inspection.
-                if cleanup.is_ok() {
-                    owner.complete_signing_lifetime()?;
-                }
-                match (result, cleanup) {
-                    (_, Err(error)) => Err(error),
-                    (result, Ok(())) => result,
-                }
+                cleanup?;
+                let disposal = owner.complete_signing_lifetime()?;
+                result.map(|code| RelayExit { code, disposal })
             })
             .map_err(|_| SupervisorError::WorkerUnavailable)?;
         match ready_receiver.recv() {
@@ -260,7 +265,7 @@ impl LaunchedSession {
     ///
     /// # Errors
     /// Returns terminal/descriptor-cleanup failure, or `WorkerUnavailable` if the owner cannot be joined.
-    pub fn relay_stdio(mut self, controller: RelayStdio) -> Result<i32, SupervisorError> {
+    pub fn relay_stdio(mut self, controller: RelayStdio) -> Result<RelayExit, SupervisorError> {
         // A receiver closed by an already-terminal owner is not resurrected.
         // Close rejected descriptors explicitly so restoration errors cannot
         // turn an already-terminal owner into false successful relay cleanup.
@@ -289,7 +294,7 @@ impl LaunchedSession {
         self.controller = None;
     }
 
-    fn join_owner(&mut self) -> Result<i32, SupervisorError> {
+    fn join_owner(&mut self) -> Result<RelayExit, SupervisorError> {
         self.owner
             .take()
             .ok_or(SupervisorError::WorkerUnavailable)?
@@ -325,7 +330,7 @@ impl SessionOwner {
         }
     }
 
-    fn complete_signing_lifetime(&self) -> Result<(), SupervisorError> {
+    fn complete_signing_lifetime(&self) -> Result<Option<Digest>, SupervisorError> {
         if self.state != SessionState::Terminal
             || self.cleanup_unproven
             || self.quarantined
@@ -335,7 +340,7 @@ impl SessionOwner {
             || self.receipt().payload.resulting_state != SessionState::Terminal
             || self.relay_quiescence_result != Some(Ok(()))
         {
-            return Ok(());
+            return Ok(None);
         }
         let (sender, receiver) = mpsc::channel();
         self.signer
@@ -349,7 +354,12 @@ impl SessionOwner {
         receiver
             .recv_timeout(self.timeout)
             .map_err(|_| SupervisorError::KeyCleanupUnavailable)?
-            .map_err(|_| SupervisorError::KeyCleanupUnavailable)
+            .map_err(|_| SupervisorError::KeyCleanupUnavailable)?;
+        Ok(matches!(
+            self.receipt().payload.outcome,
+            ReceiptOutcome::Disposal { .. }
+        )
+        .then(|| self.receipt().digest()))
     }
 }
 

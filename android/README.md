@@ -593,8 +593,11 @@ that card. **Dismiss all stopped** clears eligible stopped turns in the phone's
 approved project and Agent scope. Unknown Sessions and other Attention kinds
 are left alone. Both actions require signed Read content authority and do not
 require an Act period. A stale snapshot is refused; refresh first.
-Stopped evidence requires the editor to observe its unmanaged Session process
-exit. Supervised Sessions and exits without that evidence remain unknown.
+The editor must observe process exit after local Disposal. For a Contained
+Session it must also receive confirmation that the supervisor finished cleanup
+and the Control broker stored the signed Disposal for that exact launch.
+Missing or late confirmation leaves the turn unknown. A private workspace
+outside the phone's approved projects stays out of scope.
 
 **View recorded results** reads matching older completed turns in approved
 projects without starting a Session. After the results are drawn, the phone

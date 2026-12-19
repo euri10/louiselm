@@ -1026,10 +1026,23 @@ fn installed_effects(
     if controller_loss {
         recovery::assert_loss_settled(root.path());
     }
-    relay_rx
+    let exit = relay_rx
         .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap();
+    if controller_loss {
+        let terminal = fs::read_dir(root.path().join("state/receipts/sessions/session"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().ends_with(".receipt.json"))
+            .max()
+            .unwrap();
+        assert_eq!(exit.code, 0);
+        assert_eq!(
+            exit.disposal,
+            Some(crate::Digest::of(&fs::read(terminal).unwrap()))
+        );
+    }
     if let Some(case) = cold {
         cold_resume::controller_reconstruct(
             &paths,

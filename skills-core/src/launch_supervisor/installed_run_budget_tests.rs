@@ -142,7 +142,9 @@ fn installed_budget_worker() {
 struct Controller {
     input: UnixStream,
     output: UnixStream,
-    relay: thread::JoinHandle<Result<i32, crate::launch_supervisor::SupervisorError>>,
+    relay: thread::JoinHandle<
+        Result<crate::launch_supervisor::RelayExit, crate::launch_supervisor::SupervisorError>,
+    >,
 }
 
 impl Controller {
