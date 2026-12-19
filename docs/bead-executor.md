@@ -17,10 +17,13 @@ selection. Calling `start` authorizes those exact bytes through the authenticate
 operator CLI. Construct a new Run ID for each execution; restarting this Lua
 object does not replay or renew approval.
 
-The operator caller below persists an inactive draft instead. Its zero-expiry
-envelope cannot authorize a Session. Opening or reconstructing that draft starts
-no process and reserves no authority, budget or Session. Keep the private JSON
-file until explicit Start or cancellation; no human-wait timer expires it.
+The private selection file stores an inactive draft. Its zero-expiry envelope
+cannot authorize a Session. Saving or inspecting the JSON reserves no authority,
+budget or Session. Keep the file until dispatch or cancellation. There is no
+timer for human review. To view a phone-published registration without starting
+it, use `scripts/bead-run-waiting.lua`. Running `scripts/bead-run.lua` requests
+Start automatically after readiness checks.
+
 The caller defaults to thirty minutes of execution from dispatch. An explicit
 `execution = {kind = "stop_by", expires_at_ms = ...}` retains an absolute cutoff.
 An elapsed cutoff refuses Start without creating authority.
@@ -393,14 +396,17 @@ if terminal receipts exist on disk. The daemon logs finished Session errors
 when it accepts the next connection, so a rendezvous warning can belong to
 the preceding worker.
 
-Before opening the paid draft and again on Start, the shipped first-Run script
-remeasures the inputs and asks the broker to require the latest passing result,
-including re-verification of every terminal chain and the zero-attempt ledger.
+The interactive script runs `rehearsal-check` twice, before opening the Run view
+and again on automatic Start. Each check remeasures the inputs and requires the
+latest passing result on this boot, including broker re-verification of every
+terminal chain and the zero-attempt ledger.
 A changed boot, release, source, selection, plugin or tracker refuses dispatch.
 A fixture result or handwritten JSON cannot supply that prerequisite. An older
-release that lacks the command also refuses. Item 7 of `louiselm-a4r1d` remains
-open until the maintainer runs this command in the actual guest; disposable
-gates do not certify that guest or authorize a paid request.
+release that lacks the command also refuses.
+
+The maintainer confirmed the installed rehearsal and check for item 7 of
+`louiselm-a4r1d` in comment #8657. That result applies only to the tested boot
+and exact inputs. Every paid Run still requires separate operator approval.
 
 To reopen one explicitly phone-published selection in a local waiting view,
 choose its registration ID and current revision from the computer's
@@ -424,9 +430,14 @@ caller later starts it, owner-bound Run accounting is admitted after broker
 authorization and before the first Session attachment. Admission refuses a
 changed or unpublished registration and never replaces those native checks.
 
-`scripts/bead-run.lua` is the concrete caller for a reviewed first Run of three
-to five Beads. In an interactive VM Neovim using the approved LouiseLM checkout,
-invoke it with a private selection file:
+**Warning — this command starts dispatch.** Once readiness checks pass,
+`scripts/bead-run.lua` starts the Run without another confirmation. This also
+applies when you supply a registration ID and revision. Workers can make paid
+Provider requests.
+
+Before running the command in the VM, review the private selection file
+(three to five Beads, operator-owned, mode 0600, at most 64 KiB) and obtain
+explicit approval for paid dispatch. Use the approved LouiseLM checkout.
 
 ```sh
 nvim --noplugin -u NONE --cmd 'set runtimepath^=/approved/louiselm' \
@@ -434,9 +445,8 @@ nvim --noplugin -u NONE --cmd 'set runtimepath^=/approved/louiselm' \
   -c 'luafile /approved/louiselm/scripts/bead-run.lua'
 ```
 
-The file must be operator-owned mode 0600 and at most 64KiB. Review it before
-Start: it rechecks the exact rehearsal and current readiness, then activates the
-reviewed limits at dispatch. A missing pass leaves the saved draft inactive.
+Dispatch activates the reviewed limits. A missing rehearsal pass leaves the
+saved draft inactive.
 
 To start that same published selection from the desktop, add both options before
 the final `-c` above:
@@ -455,8 +465,9 @@ authorization already returned. Inspect the original outcome rather than retryin
 The existing rehearsal and broker checks still apply. The active view tracks the
 exact phone owner and releases it with the Run controller. Omit both options for
 the unchanged local-only Run path.
-No API key belongs in it. The closed `louiselm.operator.bead-run/2` object
-contains:
+
+Keep API keys out of the selection file. The closed `louiselm.operator.bead-run/2`
+object contains:
 
 - `envelope`: complete `RunEnvelope`, with a fresh UUID Run ID, exact sorted
   Bead scope, two Sessions per Bead, one failure comment per Bead, fixed plan
@@ -469,7 +480,8 @@ contains:
   `1800000` milliseconds after checks at dispatch, or an explicitly reviewed
   `{kind: "stop_by", expires_at_ms: ...}` absolute Unix millisecond cutoff.
   Only one form is allowed. Changed reviewed terms require fresh review;
-  inspecting, reopening or rehearsing a draft never activates or refreshes them.
+  inspecting the file, opening the waiting view or rehearsing a draft never
+  activates or refreshes them.
 - `beads`: exactly the same IDs in reviewed execution order, as `{id, prompt}`
   records containing individually reviewed worker instructions. This order need
   not be alphabetical; the envelope's permission set must remain sorted.
