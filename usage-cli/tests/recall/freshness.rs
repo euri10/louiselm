@@ -1,0 +1,320 @@
+//! Synthetic order. Frame shapes and provenance in transcript/tests/proxy.rs.
+use super::{Fixture, Value, fs, json};
+use rusqlite::Connection;
+use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+fn append(f: &Fixture, bytes: &str) {
+    fs::OpenOptions::new()
+        .append(true)
+        .open(f.0.join("proxy/sessions/demo/log.jsonl"))
+        .unwrap()
+        .write_all(bytes.as_bytes())
+        .unwrap();
+}
+
+fn chunk(text: &str) -> String {
+    format!(
+        "{}\n",
+        json!({"kind":"frame","session_id":"demo","payload":{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}}})
+    )
+}
+
+fn events(f: &Fixture) -> Value {
+    f.recall(&["show", "session", "acp:demo"], 0)["rows"].clone()
+}
+
+#[test]
+fn append_tail_and_hash_failure() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let index = ["index", "--source", &src];
+    let first = f.recall(&index, 0);
+    assert_eq!(f.recall(&index, 0)["generation"], first["generation"]);
+    let path = f.0.join("proxy/sessions/demo/log.jsonl");
+    let db = Connection::open(f.0.join("private/recall.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER protect_prefix BEFORE DELETE ON events WHEN old.ordinal<=6 BEGIN SELECT RAISE(ABORT,'rewrote prefix'); END;").unwrap();
+    let next = chunk("world");
+    append(&f, &(chunk("hello ") + &next[..32]));
+    let partial = f.recall(&index, 4);
+    assert_eq!(partial["changes"]["appended"], 1);
+    assert_eq!(events(&f)[6]["text"], "hello ");
+    assert_eq!(f.recall(&index, 4)["generation"], partial["generation"]);
+    append(&f, &next[32..]);
+    f.recall(&index, 0);
+    assert_eq!(events(&f)[6]["text"], "hello world");
+    db.execute_batch("DROP TRIGGER protect_prefix").unwrap();
+    append(
+        &f,
+        "{\"kind\":\"frame\",\"session_id\":\"demo\",\"payload\":{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"rawOutput\":\" again\"}}}}\n",
+    );
+    f.recall(&index, 0);
+    let joined = events(&f);
+    assert_eq!(joined[3]["text"], "violet again");
+    f.recall(&["index", "--rebuild", "--source", &src], 0);
+    assert_eq!(events(&f), joined);
+    let edit = fs::read_to_string(&path)
+        .unwrap()
+        .replace("report", "newest");
+    fs::write(&path, edit + &chunk("more")).unwrap();
+    assert_eq!(f.recall(&index, 0)["changes"]["prefix_mismatch"], 1);
+    assert_eq!(events(&f)[4]["text"], "newest");
+    fs::write(&path, chunk("short")).unwrap();
+    assert_eq!(f.recall(&index, 0)["changes"]["truncated"], 1);
+    assert_eq!(events(&f).as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn secrets_never_enter_sqlite() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let samples = [
+        ("sk-fixtureOpenAI123", "fixtureOpenAI123"),
+        ("sk-svcacct-serviceFake456", "serviceFake456"),
+        ("ghp_fixtureGitHub123", "fixtureGitHub123"),
+        ("AKIAEXAMPLEXYZ123456", "EXAMPLEXYZ123456"),
+        ("ASIAFAKESTSTOKEN1234", "FAKESTSTOKEN1234"),
+        (
+            "Authorization: bEaReR abc.bearerFake789+/==",
+            "bearerFake789",
+        ),
+        (
+            "-----BEGIN RSA PRIVATE KEY-----\nprivateFake321\n-----END RSA PRIVATE KEY-----",
+            "privateFake321",
+        ),
+        ("export KEY='example envFake111 value'", "envFake111"),
+        ("AWS_SECRET_ACCESS_KEY=awsFake567/abc+", "awsFake567"),
+        ("MY_PASSWORD=passFake888", "passFake888"),
+        ("DEPLOY_VALUE=envFake222", "envFake222"),
+        (
+            "PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----\nkeyFake555\n-----END OPENSSH PRIVATE KEY-----",
+            "keyFake555",
+        ),
+        ("TOKEN=Bearer nestedFake333", "nestedFake333"),
+        ("KEY=secret", "secret"),
+    ];
+    // Fail on the first attempt to bind a secret, even if later deleted.
+    f.recall(&["index", "--source", &src], 0);
+    let path = f.0.join("private/recall.db");
+    let db = Connection::open(&path).unwrap();
+    let forbidden = samples
+        .iter()
+        .map(|(_, needle)| {
+            // Keep the marker itself out of the trigger definition on disk.
+            let (prefix, suffix) = needle.split_at(3);
+            format!("instr(new.body,'{prefix}'||'{suffix}')")
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    db.execute_batch(&format!("CREATE TRIGGER reject_raw BEFORE INSERT ON events WHEN {forbidden} OR instr(new.body,'streamFake'||'999') BEGIN SELECT RAISE(ABORT,'raw body'); END;")).unwrap();
+    let body = samples
+        .iter()
+        .map(|(s, _)| *s)
+        .collect::<Vec<_>>()
+        .join("\n");
+    append(&f, &chunk(&format!("visible {body}\nsk-svcacct-split")));
+    let native = f.log("claude","native.jsonl",&[json!({
+        "sessionId":"n","type":"user","message":{"content":[
+            {"type":"tool_result","content":body},
+            {"type":"tool_use","id":"abc","name":"shell","input":{"command":format!("show\n{body}")}}
+        ]}
+    })]);
+    let index = ["index", "--source", &src, "--source", &native];
+    f.recall(&index, 0);
+    append(&f, &chunk("streamFake999 end"));
+    f.recall(&index, 0);
+    db.execute_batch("DROP TRIGGER reject_raw").unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(
+        f.recall(&["search", "visible"], 0)["rows"][0]["event_id"],
+        "acp:demo:7"
+    );
+    for (_, needle) in samples.into_iter().chain([("", "streamFake999")]) {
+        assert!(
+            !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+            "leaked {needle}"
+        );
+        for table in ["words", "grams"] {
+            let hits: i64 = db
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE {table} MATCH ?"),
+                    [needle],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(hits, 0);
+        }
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM events WHERE body LIKE '%[REDACTED]%'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn preview_version_and_retention() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let db = f.0.join("private/recall.db");
+    let preview = ["index", "--source", &src, "--rebuild", "--dry-run"];
+    assert_eq!(f.recall(&preview, 0)["changes"]["events_after"], 6);
+    assert!(!db.exists());
+    let index = ["index", "--source", &src];
+    f.recall(&index, 0);
+    append(&f, &chunk("extra"));
+    let before = fs::read(&db).unwrap();
+    let plan = f.recall(&["index", "--rebuild", "--dry-run"], 0);
+    assert_eq!(plan["changes"]["events_before"], 6);
+    assert_eq!(plan["changes"]["events_after"], 7);
+    assert_eq!(fs::read(&db).unwrap(), before);
+    f.recall(&["index", "--rebuild"], 0);
+    assert_eq!(events(&f)[6]["text"], "extra");
+    Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE meta SET value=0 WHERE key='redaction_version'", [])
+        .unwrap();
+    f.recall(&["search", "extra"], 3);
+    assert_eq!(f.recall(&index, 0)["changes"]["redaction_changed"], 2);
+    fs::remove_file(f.0.join("proxy/sessions/demo/log.jsonl")).unwrap();
+    assert_eq!(f.recall(&index, 0)["coverage"]["retained"], 1);
+    f.recall(&["index", "--rebuild"], 0);
+    assert_eq!(events(&f)[6]["text"], "extra");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "UPDATE meta SET value=0 WHERE key='redaction_version';
+        UPDATE events SET body='sk-oldFixtureSecret' WHERE ordinal=7;",
+        )
+        .unwrap();
+    f.recall(&index, 0);
+    assert_eq!(events(&f)[6]["text"], "[REDACTED]");
+    assert_eq!(f.recall(&["search", "extra"], 0)["rows"], json!([]));
+    assert!(
+        f.recall(&["sources"], 0)["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["state"] == "retained")
+    );
+}
+
+#[test]
+fn forget_mirrors_until_explicit_allow() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let native = f.log(
+        "claude",
+        "native.jsonl",
+        &[
+            json!({"sessionId":"demo","type":"assistant","message":{"content":"violet found"}}),
+            json!({"sessionId":"other","type":"user","message":{"content":"keep"}}),
+        ],
+    );
+    let index = ["index", "--source", &src, "--source", &native];
+    f.recall(&index, 0);
+    let path = f.0.join("private/recall.db");
+    let vectors = path.with_added_extension(
+        "2a97516c354b68848cdbd8f54a226a0a55b21ed138e207ad6c5cbb9c00aa5aea.f32",
+    );
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&vectors)
+        .unwrap()
+        .write_all(&[0; 1536])
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    let preview = f.recall(&["forget", "--session", "demo", "--dry-run"], 0);
+    assert_eq!(preview["forget"]["vector_bytes"], 1536);
+    assert!(vectors.exists());
+    assert_eq!(
+        f.recall(&["forget", "--session", "acp:demo", "--dry-run"], 0)["forget"]["events"],
+        7
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let removed = f.recall(&["forget", "--session", "acp:demo"], 0);
+    assert_eq!(f.recall(&index, 0)["generation"], removed["generation"]);
+    assert!(!vectors.exists());
+    assert!(!fs::read(&path).unwrap().windows(6).any(|s| s == b"violet"));
+    append(&f, &chunk("violet"));
+    f.recall(&index, 0);
+    f.recall(&["index", "--rebuild"], 0);
+    assert_eq!(events(&f), json!([]));
+    assert_eq!(f.recall(&["search", "violet"], 0)["rows"], json!([]));
+    assert_eq!(
+        f.recall(&["search", "keep"], 0)["rows"][0]["session_id"],
+        "claude:other"
+    );
+    f.recall(&["forget", "--session", "demo", "--allow"], 0);
+    f.recall(&index, 0);
+    assert_eq!(events(&f).as_array().unwrap().len(), 7);
+}
+
+#[test]
+fn native_append_restores_owner_and_output_exclusion() {
+    let f = Fixture::new();
+    let src=f.log("codex","native.jsonl",&[
+        json!({"type":"session_meta","payload":{"id":"prior","cwd":"/demo"}}),
+        json!({"type":"response_item","payload":{"type":"function_call","call_id":"c","name":"shell","arguments":"louiselm-recall search test"}}),
+    ]);
+    let index = ["index", "--source", &src];
+    f.recall(&index, 0);
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(f.0.join("native.jsonl"))
+        .unwrap();
+    writeln!(file,"{}",json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":"blocked"}})).unwrap();
+    assert_eq!(f.recall(&index, 0)["changes"]["appended"], 1);
+    assert_eq!(f.recall(&["search", "blocked"], 0)["rows"], json!([]));
+    assert_eq!(
+        f.recall(
+            &[
+                "search",
+                "blocked",
+                "--include-recall",
+                "--project",
+                "/demo"
+            ],
+            0
+        )["rows"][0]["event_id"],
+        "codex:prior:2"
+    );
+}
+
+#[test]
+fn late_connection_and_session_only_refresh() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let path = f.0.join("proxy/connections/example.jsonl");
+    let bytes = fs::read_to_string(&path).unwrap();
+    let (begin, end) = bytes.split_at(bytes.trim_end().rfind('\n').unwrap() + 1);
+    fs::write(&path, begin).unwrap();
+    let index = ["index", "--source", &src];
+    f.recall(&index, 4);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(end.as_bytes())
+        .unwrap();
+    f.recall(&index, 0);
+    assert_eq!(
+        f.recall(&["search", "found", "--project", "/demo"], 0)["rows"][0]["event_id"],
+        "acp:demo:6"
+    );
+    append(&f, &chunk("binding"));
+    let file = format!(
+        "acp={}",
+        f.0.join("proxy/sessions/demo/log.jsonl").display()
+    );
+    f.recall(&["index", "--source", &file], 0);
+    assert_eq!(
+        f.recall(&["search", "binding", "--project", "/demo"], 0)["rows"][0]["event_id"],
+        "acp:demo:7"
+    );
+}

@@ -223,11 +223,31 @@ pub struct Connection {
 #[derive(Default)]
 pub struct Connections(BTreeMap<String, Connection>);
 impl Connections {
+    /// Session bindings observed in the supplied logs.
+    pub fn bindings(&self) -> impl Iterator<Item = (&str, &Connection)> {
+        self.0.iter().map(|(id, info)| (id.as_str(), info))
+    }
+
     /// Ingest one connection log, returning physical line gaps.
     /// # Errors
     /// Propagates read failures.
     pub fn add(&mut self, reader: impl BufRead) -> io::Result<Report> {
-        let mut info = Connection::default();
+        self.add_continuation(reader, &mut Value::Null)
+    }
+
+    /// As [`Self::add`], carrying pending `session/new` parameters across reads.
+    /// Launch and initialize evidence is local to this segment.
+    /// # Errors
+    /// Propagates read failures.
+    pub fn add_continuation(
+        &mut self,
+        reader: impl BufRead,
+        pending: &mut Value,
+    ) -> io::Result<Report> {
+        let mut info = Connection {
+            new: pending.take(),
+            ..Connection::default()
+        };
         let mut init = None;
         let mut gaps = Vec::new();
         let newest = records(reader, |line, row| {
@@ -265,6 +285,7 @@ impl Connections {
                 _ => (),
             }
         })?;
+        *pending = info.new;
         Ok(Report { newest, gaps })
     }
 }
@@ -321,8 +342,11 @@ pub struct Report {
     /// One-based gaps. Zero denotes the missing binding.
     pub gaps: Vec<(u64, Gap)>,
 }
+/// Incremental reconstruction for one Session. Feed only complete records.
+/// A caller resuming from a checkpoint may replay unfinished message pieces
+/// and earlier frames of the tools being updated before feeding new records.
 #[derive(Default)]
-struct Builder {
+pub struct Builder {
     wire: Wire,
     result: Transcript,
     calls: BTreeMap<String, usize>,
@@ -330,6 +354,46 @@ struct Builder {
     piece: Option<Kind>,
 }
 impl Builder {
+    /// Restore prompt ownership using the previous recorded JSON request id.
+    #[must_use]
+    pub fn resume(session: &str, request: Option<String>) -> Self {
+        let mut builder = Self::default();
+        if let Some(id) = request {
+            builder.wire.0.insert(session.into(), id);
+        }
+        builder
+    }
+
+    /// Request still active after the latest complete record.
+    #[must_use]
+    pub fn request(&self, session: &str) -> Option<&str> {
+        self.wire.request(session)
+    }
+
+    /// First line of a message that another piece may extend.
+    #[must_use]
+    pub fn open_message(&self) -> Option<u64> {
+        self.piece
+            .and_then(|_| self.result.events.last().map(|e| e.line))
+    }
+
+    /// Consume a physical line, preserving gaps as message boundaries.
+    pub fn record(&mut self, session: &str, line: u64, row: Result<&Value, Gap>) {
+        if row.is_ok() {
+            self.result.report.newest = line;
+        }
+        if let Err(gap) = row.and_then(|v| self.consume(session, line, v)) {
+            self.piece = None;
+            self.result.report.gaps.push((line, gap));
+        }
+    }
+
+    /// Yield events and gaps in physical order.
+    #[must_use]
+    pub fn finish(self) -> Transcript {
+        self.result
+    }
+
     fn push(&mut self, s: &str, line: u64, row: &Value, kind: Kind, text: String) -> usize {
         let index = self.result.events.len();
         self.result.events.push(Event {
@@ -468,11 +532,8 @@ pub fn read_session(
     if b.result.connection.is_none() {
         b.result.report.gaps.push((0, Gap::MissingConnection));
     }
-    b.result.report.newest = records(reader, |line, row| {
-        if let Err(gap) = row.and_then(|v| b.consume(session, line, &v)) {
-            b.piece = None;
-            b.result.report.gaps.push((line, gap));
-        }
+    records(reader, |line, row| {
+        b.record(session, line, row.as_ref().map_err(|g| *g));
     })?;
     Ok(b.result)
 }

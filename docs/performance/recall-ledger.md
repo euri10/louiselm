@@ -72,3 +72,19 @@ measure_demo bench --db "$demo/bench.db" --source "$source_arg" --queries "$quer
   operator query sets and raw reports in private state outside Git.
   Record aggregate results, build, machine, corpus digest, generation,
   model fingerprint, workload and coverage here.
+
+## 2026-12-21 · Incremental indexing from the CLI
+
+The release build for `louiselm-recall-qtzlp.3` over `26c4eca9` took a
+median **10.87 ms** from append to first hit across ten trials. The slowest
+trial took 13.08 ms. Each trial used a fresh disposable home with a copy of
+`usage-cli/transcript/tests/proxy` and an initial six-event index. No usage
+index or model was attached.
+
+For each trial, copy the second Session frame, change the prompt text to
+`freshmarker` and append it as one newline-terminated record. Time from
+opening the log for append through decoding the result of two separate
+release CLI invocations, `index --source acp=PATH` and `search freshmarker`.
+All ten reported one appended source and returned `acp:demo:7` in
+generation 2. This includes process startup and prefix verification on the
+small fixture. Larger histories require separate measurements.

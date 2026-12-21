@@ -13,6 +13,7 @@ description = "Local cross-project agent tool and command usage analysis"
 [dependencies]
 louiselm-transcript = { path = "transcript" }
 clap = { version = "4.6", features = ["derive"] }
+regex = "1"
 rusqlite = "0.40"
 rustix = { version = "1", features = ["process"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,22 +1,29 @@
 //! Native transcript content. Never infer Provider or Agent from a model.
-use super::index::{Item, Snapshot, reader};
+use super::index::{Item, Snapshot};
 use crate::{
     error::Result,
-    model::{text, timestamp},
+    model::{digest, text, timestamp},
     sources::Source,
 };
 use louiselm_transcript::{Kind, MAX_RECORD, records};
 use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, io::Read};
+use std::{
+    collections::BTreeSet,
+    io::{BufRead, Read},
+};
 
-#[derive(Default)]
-struct History {
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct History {
+    #[serde(skip)]
     data: Snapshot,
     session: String,
     native: String,
     parent: Option<String>,
     project: Option<String>,
+    #[serde(skip)]
     time: Option<i64>,
     recall: BTreeSet<String>,
     seen: BTreeSet<String>,
@@ -44,10 +51,12 @@ impl History {
             && body.contains("louiselm-recall")
             && let Some(id) = &tool
         {
-            self.recall.insert(id.clone());
+            self.recall.insert(digest(id.as_bytes()));
         }
-        let own_output =
-            kind == Kind::Output && tool.as_ref().is_some_and(|t| self.recall.contains(t));
+        let own_output = kind == Kind::Output
+            && tool
+                .as_ref()
+                .is_some_and(|t| self.recall.contains(&digest(t.as_bytes())));
         self.data.events.push(Item {
             session: self.session.clone(),
             native: self.native.clone(),
@@ -134,6 +143,7 @@ impl History {
         let v = row.get("$set").unwrap_or(row);
         self.bind("gemini", &v["sessionId"], &v["directories"][0]);
         if let Some(messages) = v["messages"].as_array() {
+            self.data.replace = true;
             self.data.events.clear();
             self.seen.clear();
             for msg in messages {
@@ -145,7 +155,7 @@ impl History {
     }
     fn gemini_message(&mut self, msg: &Value) {
         if let Some(id) = text(&msg["id"])
-            && !self.seen.insert(id)
+            && !self.seen.insert(digest(id.as_bytes()))
         {
             return;
         }
@@ -170,7 +180,7 @@ impl History {
                     self.session = format!("{}:agent:{child}", self.session);
                 }
                 if let Some(id) = text(&v["uuid"])
-                    && !self.seen.insert(id)
+                    && !self.seen.insert(digest(id.as_bytes()))
                 {
                     return;
                 }
@@ -193,12 +203,12 @@ fn content(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
-pub(super) fn read(s: &Source) -> Result<Snapshot> {
-    if s.format == "opencode" {
-        return opencode(s);
-    }
-    let mut h = History::default();
-    let input = reader(s)?;
+pub(super) fn read(
+    s: &Source,
+    input: impl BufRead,
+    lines: u64,
+    h: &mut History,
+) -> Result<Snapshot> {
     if s.format == "gemini" && s.path.extension().is_some_and(|e| e == "json") {
         let mut bytes = Vec::new();
         input.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
@@ -209,16 +219,16 @@ pub(super) fn read(s: &Source) -> Result<Snapshot> {
         }
     } else {
         records(input, |line, row| match row {
-            Ok(v) => h.consume(&s.format, line, &v),
+            Ok(v) => h.consume(&s.format, lines + line, &v),
             Err(g) => h.data.gap(g.code()),
         })?;
     }
     if h.native.is_empty() {
         h.data.gap("missing_session_id");
     }
-    Ok(h.data)
+    Ok(std::mem::take(&mut h.data))
 }
-fn opencode(s: &Source) -> Result<Snapshot> {
+pub(super) fn opencode(s: &Source) -> Result<Snapshot> {
     let db = Connection::open_with_flags(&s.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stmt = db.prepare(
         "SELECT s.id,s.directory,s.parent_id,m.data,p.data,p.time_created FROM part p

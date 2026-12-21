@@ -194,8 +194,11 @@ as a no-change benchmark.
 
 The same package builds a separate keyword search CLI. Recall copies transcript
 text, including tool inputs and results, to a private 0600 SQLite database in a
-0700 directory. **This version has no secret redaction.** Treat the database and
-results as sensitive. The default file is
+0700 directory. Before writing, Recall masks common API keys (`sk-`,
+`sk-svcacct-`, `ghp_`, AWS access keys), bearer tokens, private key blocks
+and environment assignments. Other secrets may remain. Treat the database
+and results as sensitive. Schema 2 requires a fresh `--db` if you have an
+older index. The default file is
 `$XDG_STATE_HOME/louiselm/recall/index.sqlite3`, with the usual
 `~/.local/state` fallback. The usage index remains text-free.
 
@@ -233,10 +236,33 @@ Use global `--db PATH` to choose another Recall store and `--usage-db PATH`
 to select a usage index. Both `index` and `bench` import histories. Repeat
 `--source FORMAT=PATH` for `acp` (the proxy root containing `connections` and
 `sessions`), `codex`, `claude`, `copilot`, `gemini` or `opencode`.
-`index --all` imports from the corresponding configured roots. Each refresh
-replaces supplied source snapshots and advances the generation. Native copies
+`index --all` imports from the corresponding configured roots. Native copies
 take precedence over matching proxy events by Session, kind and tool ID or
 repeated text occurrence. Physical citations remain available through `show`.
+
+An incremental refresh verifies the SHA-256 of each indexed JSONL prefix
+and resumes at the next complete line. Look in `changes` for counts by
+reason, including `appended`, `prefix_mismatch` and `truncated`. The latter
+two cause full replacement. An unchanged refresh preserves generation and
+cursors. Pruned logs stay searchable and appear as `retained` in `sources`.
+A redaction version change forces a refresh of known sources and reapplies
+the rules to retained text.
+
+Use the same disposable fixture to preview maintenance.
+
+```sh
+recall_demo index --rebuild --dry-run
+recall_demo forget --session acp:demo --dry-run
+```
+
+Rebuild previews count events before and after processing the selected
+sources. With no source arguments, rebuild uses previously indexed paths.
+Omit `--dry-run` to apply either operation. Forget removes both native and
+proxy copies by shared ID, clears search and parser caches, and removes
+the private vector file if present (`<db>.<SHA-256 of native ID>.f32`).
+It leaves original logs untouched. The exclusion survives rebuilds in that
+store. Run `forget --session acp:demo --allow` and index the sources again
+to readmit a Session whose logs still exist.
 
 Read `coverage.state` before interpreting empty rows. It is `not_indexed`,
 `partial` or `indexed`. Exit 4 reports partial indexing. Inspect `sources` for

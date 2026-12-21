@@ -1,10 +1,14 @@
 //! Private Recall commands. Bench creates a separate disposable index.
+mod forget;
 mod identity;
 mod index;
 mod keyword;
+mod log;
 mod measure;
 mod native;
+mod proxy;
 mod query;
+mod redact;
 
 use crate::{
     error::{Failure, Result},
@@ -17,7 +21,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const COMMANDS: &[&str] = &[
-    "index", "sources", "search", "show", "schema", "bench", "eval",
+    "index", "forget", "sources", "search", "show", "schema", "bench", "eval",
 ];
 const SCHEMA: &str = include_str!("schema.sql");
 const SEARCH: &[&str] = &[
@@ -53,11 +57,27 @@ enum Command {
     Sources(Page),
     /// Import local transcripts explicitly.
     Index {
-        #[arg(long, required_unless_present = "source")]
+        #[arg(long, required_unless_present_any = ["source","rebuild"])]
         all: bool,
         /// FORMAT=PATH, repeatable.
-        #[arg(long, required_unless_present = "all")]
+        #[arg(long, required_unless_present_any = ["all","rebuild"])]
         source: Vec<String>,
+        /// Reprocess selected sources, or all known paths when none are specified.
+        #[arg(long)]
+        rebuild: bool,
+        /// Preview the rebuild without writing a store.
+        #[arg(long, requires = "rebuild")]
+        dry_run: bool,
+    },
+    /// Remove a Session and exclude it from later imports.
+    Forget {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        dry_run: bool,
+        /// Permit reimport on the next index.
+        #[arg(long)]
+        allow: bool,
     },
     /// Time a fresh index, searches and a synthetic append in a new --db.
     Bench(measure::Bench),
@@ -178,12 +198,17 @@ fn metadata(db: &Connection, attached: bool) -> Result<Value> {
         None
     };
     let (total, partial, newest): (i64, i64, String) = db.query_row(
-        "SELECT count(*), count(*) FILTER(WHERE state!='indexed'),
+        "SELECT count(*), count(*) FILTER(WHERE state NOT IN ('indexed','retained')),
                 json_group_object(id,newest) FROM sources",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let mirrors: i64 = db.query_row("SELECT count(*) FROM mirrors", [], |row| row.get(0))?;
+    let retained: i64 = db.query_row(
+        "SELECT count(*) FROM sources WHERE state='retained'",
+        [],
+        |r| r.get(0),
+    )?;
     let state = if total == 0 {
         "not_indexed"
     } else if partial > 0 {
@@ -209,7 +234,7 @@ fn metadata(db: &Connection, attached: bool) -> Result<Value> {
     Ok(json!({
         "schema_version":1,"generation":generation,"newest":newest,"mode":"keyword",
         "coverage":{
-            "state":state,"sources":total,"mirrors":mirrors,"gaps":partial,
+            "state":state,"sources":total,"mirrors":mirrors,"gaps":partial,"retained":retained,
             "usage":if attached{"attached"}else{"missing"},"usage_generation":usage
         }
     }))
@@ -234,19 +259,24 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
     if std::path::absolute(&path)? == std::path::absolute(&usage_path)? {
         return Err(Failure::storage("Choose a separate Recall database"));
     }
-    let write = matches!(cli.command, Command::Index { .. });
+    let write = matches!(
+        cli.command,
+        Command::Index { dry_run: false, .. } | Command::Forget { dry_run: false, .. }
+    );
     let db = if !write && !path.try_exists()? {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
         db
     } else {
-        store::open_index(&path, write, SCHEMA, 1, 1_280_136_530)?
+        store::open_index(&path, write, SCHEMA, 2, 1_280_136_530)?
     };
     let usage = attach(&db, &usage_path)?;
-    db.execute_batch(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })?;
-    if let Command::Index { all, source } = &cli.command {
-        index::import(&db, *all, source)?;
-    }
+    db.execute_batch(if write {
+        "PRAGMA secure_delete=ON; BEGIN IMMEDIATE"
+    } else {
+        "BEGIN"
+    })?;
+    let report = maintenance(&db, &path, &cli.command)?;
     let mut output = metadata(&db, usage)?;
     match &cli.command {
         Command::Schema { command } => {
@@ -267,15 +297,47 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
                 "exit":{"0":"success","2":"invalid_query","3":"storage_error","4":"partial index"}
             });
         }
-        Command::Index { .. } => (),
+        Command::Index { .. } | Command::Forget { .. } => (),
         Command::Eval { queries, k } => measure::evaluate(&db, &mut output, queries, *k)?,
         _ => query::run(&db, &cli.command, &mut output, usage)?,
     }
+    if let Some((key, value)) = report {
+        output[key] = value;
+    }
     db.execute_batch("COMMIT")?;
-    let exit = if write && output["coverage"]["state"] != "indexed" {
+    let exit = if matches!(cli.command, Command::Index { dry_run: false, .. })
+        && output["coverage"]["state"] != "indexed"
+    {
         4
     } else {
         0
     };
     Ok((output, exit))
+}
+
+fn maintenance(
+    db: &Connection,
+    path: &Path,
+    command: &Command,
+) -> Result<Option<(&'static str, Value)>> {
+    Ok(match command {
+        Command::Index {
+            all,
+            source,
+            rebuild: true,
+            dry_run,
+        } => Some(("changes", index::refresh(db, *all, source, true, *dry_run)?)),
+        Command::Index { all, source, .. } => Some(("changes", index::import(db, *all, source)?)),
+        Command::Forget {
+            session,
+            allow,
+            dry_run,
+        } => Some(("forget", forget::run(db, path, session, *allow, *dry_run)?)),
+        _ if index::outdated(db)? => {
+            return Err(Failure::storage(
+                "Redaction rules changed. Run index --rebuild",
+            ));
+        }
+        _ => None,
+    })
 }

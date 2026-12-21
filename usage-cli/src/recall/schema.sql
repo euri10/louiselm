@@ -9,7 +9,7 @@ CREATE TABLE events(
 );
 CREATE VIRTUAL TABLE words USING fts5(message,summary,invocation,output,tokenize='unicode61');
 CREATE VIRTUAL TABLE grams USING fts5(message,summary,invocation,output,tokenize='trigram');
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 PRAGMA application_id=1280136530;
 CREATE TRIGGER remove_text AFTER DELETE ON events BEGIN
  DELETE FROM words WHERE rowid=old.rowid;
@@ -29,3 +29,24 @@ END;
 -- Keep every physical citation addressable even when a proxy copy is hidden.
 CREATE TABLE mirrors(proxy TEXT PRIMARY KEY,canonical TEXT UNIQUE);
 CREATE INDEX by_identity ON events(native,kind,identity);
+
+CREATE INDEX by_source ON events(source);
+CREATE TABLE checkpoints(
+ source TEXT PRIMARY KEY REFERENCES sources(id), digest TEXT NOT NULL,
+ bytes INTEGER NOT NULL, lines INTEGER NOT NULL, context TEXT NOT NULL
+);
+CREATE TABLE forgotten(id TEXT PRIMARY KEY);
+INSERT INTO meta VALUES('redaction_version',1);
+
+-- Rules can change after the original log has been pruned.
+CREATE TRIGGER refresh_text AFTER UPDATE OF body ON events BEGIN
+ UPDATE words SET
+ message=CASE WHEN new.kind IN ('user','agent','thought') THEN new.body END,
+ summary=CASE WHEN new.kind='plan' THEN new.body END,
+ invocation=CASE WHEN new.kind='tool_call' THEN new.body END,
+ output=CASE WHEN new.kind='tool_output' THEN new.body END
+ WHERE rowid=new.rowid;
+ UPDATE grams SET (message,summary,invocation,output)=
+ (SELECT message,summary,invocation,output FROM words WHERE rowid=new.rowid)
+ WHERE rowid=new.rowid;
+END;

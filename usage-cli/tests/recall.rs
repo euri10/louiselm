@@ -1,6 +1,8 @@
 //! Disposable Recall contracts. No inherited discovery, editor, or history paths.
 #![allow(clippy::unwrap_used, reason = "Controlled disposable fixtures")]
 mod common;
+#[path = "recall/freshness.rs"]
+mod freshness;
 use common::Fixture;
 use serde_json::{Value, json};
 use std::{
@@ -331,6 +333,9 @@ fn long_event_pages_are_lossless_and_generation_bound() {
     }
     assert_eq!(text, reconstructed);
     f.recall(&index, 0);
+    f.recall(&["show", "claude:a:1", "--cursor", &cursor], 0);
+    fs::write(f.0.join("chat.jsonl"), b"").unwrap();
+    f.recall(&index, 4);
     f.recall(&["show", "claude:a:1", "--cursor", &cursor], 2);
 }
 
