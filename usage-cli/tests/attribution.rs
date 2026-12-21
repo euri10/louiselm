@@ -174,3 +174,24 @@ fn repeated_rpc_ids_on_resume_remain_unassociated() {
     assert!(calls["rows"][0]["provider"].is_null());
     assert!(calls["rows"][0]["turn_id"].is_null());
 }
+
+#[test]
+fn proxy_text_and_command_operands_never_reach_usage() {
+    let f = Fixture::new();
+    let log = f.0.join("log.jsonl");
+    std::fs::write(
+        &log,
+        include_str!("../transcript/tests/proxy/sessions/demo/log.jsonl"),
+    )
+    .unwrap();
+    f.ok(&["index", "--source", &format!("acp={}", log.display())]);
+    let bytes = std::fs::read(f.0.join("state/index.sqlite3")).unwrap();
+    for private in ["violet", "/synthetic", "look", "let found"] {
+        assert!(
+            !bytes
+                .windows(private.len())
+                .any(|w| w == private.as_bytes()),
+            "{private}"
+        );
+    }
+}

@@ -13,10 +13,10 @@ use crate::error::Result;
 use crate::model::Parsed;
 use serde_json::Value;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::path::Path;
 
-const MAX_RECORD: u64 = 32 * 1024 * 1024;
+use louiselm_transcript::{MAX_RECORD, records};
 
 pub(crate) fn read(path: &Path, format: &str, source: &str) -> Result<Parsed> {
     if format == "louiselm" {
@@ -37,7 +37,7 @@ pub(crate) fn read(path: &Path, format: &str, source: &str) -> Result<Parsed> {
     };
     let file = File::open(path)?;
     let length = file.metadata()?.len();
-    let mut reader = BufReader::new(file.take(length));
+    let reader = BufReader::new(file.take(length));
     if format == "gemini" && path.extension().is_some_and(|e| e == "json") {
         let mut bytes = Vec::new();
         reader.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
@@ -50,32 +50,13 @@ pub(crate) fn read(path: &Path, format: &str, source: &str) -> Result<Parsed> {
         }
         return Ok(parsed);
     }
-    let mut line = Vec::new();
-    let mut number = 0;
-    loop {
-        line.clear();
-        let read = reader
-            .by_ref()
-            .take(MAX_RECORD + 1)
-            .read_until(b'\n', &mut line)?;
-        if read == 0 {
-            break;
-        }
-        number += 1;
-        if read as u64 > MAX_RECORD {
-            parsed.note("oversize_record");
-            if line.last() != Some(&b'\n') {
-                reader.skip_until(b'\n')?;
+    records(reader, |number, result| {
+        let value = match result {
+            Ok(v) => v,
+            Err(gap) => {
+                parsed.note(gap.code());
+                return;
             }
-            continue;
-        }
-        if line.last() != Some(&b'\n') {
-            parsed.note("incomplete_tail");
-            break;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-            parsed.note("malformed_record");
-            continue;
         };
         match format {
             "codex" => codex.consume(&value, source, number, &mut parsed),
@@ -90,6 +71,6 @@ pub(crate) fn read(path: &Path, format: &str, source: &str) -> Result<Parsed> {
             }
             _ => parsed.note("unsupported_format"),
         }
-    }
+    })?;
     Ok(parsed)
 }

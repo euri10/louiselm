@@ -4,62 +4,23 @@ use crate::{
     command,
     model::{Call, Evidence, Parsed, Session, output, timestamp},
 };
+use louiselm_transcript::{Frame, Gap, Wire};
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct State {
-    prompts: BTreeMap<String, String>,
+    wire: Wire,
 }
 
 impl State {
     pub fn consume(&mut self, event: &Value, source: &str, line: u64, parsed: &mut Parsed) {
-        if event["kind"] != "frame" {
-            return;
-        }
-        let p = &event["payload"];
-        let session = p["params"]["sessionId"]
-            .as_str()
-            .or_else(|| event["session_id"].as_str());
-        match p["method"].as_str() {
-            Some("session/prompt") => {
-                if let Some(session) = session.filter(|_| !p["id"].is_null()) {
-                    self.prompts.insert(session.to_owned(), p["id"].to_string());
-                }
+        let (session, native_call, update) = match self.wire.consume(event) {
+            Ok(Frame::Tool(session, id, update)) => (session, id, update),
+            Err(gap @ (Gap::Unassociated | Gap::MissingCall)) => {
+                parsed.note(gap.code());
+                return;
             }
-            Some("session/update") => {
-                let Some(session) = session else {
-                    parsed.note("unassociated_acp_update");
-                    return;
-                };
-                self.update(session, &p["params"]["update"], event, source, line, parsed);
-            }
-            None if !p["id"].is_null() => {
-                let request = p["id"].to_string();
-                self.prompts.retain(|_, value| *value != request);
-            }
-            _ => (),
-        }
-    }
-
-    fn update(
-        &self,
-        session: &str,
-        update: &Value,
-        event: &Value,
-        source: &str,
-        line: u64,
-        parsed: &mut Parsed,
-    ) {
-        if !matches!(
-            update["sessionUpdate"].as_str(),
-            Some("tool_call" | "tool_call_update")
-        ) {
-            return;
-        }
-        let Some(native_call) = update["toolCallId"].as_str() else {
-            parsed.note("missing_acp_call_id");
-            return;
+            _ => return,
         };
         // Claude ACP explicitly identifies its native tool in this metadata. Its
         // session and tool-use IDs match the native history (verified local source).
@@ -91,7 +52,7 @@ impl State {
             session_id,
             native_session_id: session.to_owned(),
             adapter: adapter.to_owned(),
-            rpc_request_id: self.prompts.get(session).cloned(),
+            rpc_request_id: self.wire.request(session).map(str::to_owned),
             level: "leaf".into(),
             status: "unobserved".into(),
             time: timestamp(&event["timestamp"]),

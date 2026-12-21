@@ -1,0 +1,5 @@
+{"timestamp":"2026-01-02T03:04:05.000Z","direction":"internal","kind":"launch","payload":{"program":"example","args":[]}}
+{"timestamp":"2026-01-02T03:04:05.000Z","direction":"client_to_agent","kind":"frame","payload":{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":1},"id":1}}
+{"timestamp":"2026-01-02T03:04:05.000Z","direction":"agent_to_client","kind":"frame","payload":{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"name":"demo-agent","version":"1"}}}}
+{"timestamp":"2026-01-02T03:04:05.000Z","direction":"client_to_agent","kind":"frame","payload":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/demo","_meta":{"mode":"test"}}}}
+{"timestamp":"2026-01-02T03:04:05.000Z","direction":"internal","kind":"session-bound","payload":{"sessionId":"demo"},"session_id":"demo"}

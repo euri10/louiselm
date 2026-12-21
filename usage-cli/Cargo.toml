@@ -1,3 +1,7 @@
+[workspace]
+members = ["transcript"]
+default-members = [".", "transcript"]
+
 [package]
 name = "louiselm-usage"
 version = "0.1.0"
@@ -6,6 +10,7 @@ license = "MIT"
 description = "Local cross-project agent tool and command usage analysis"
 
 [dependencies]
+louiselm-transcript = { path = "transcript" }
 clap = { version = "4.6", features = ["derive"] }
 rusqlite = "0.40"
 rustix = { version = "1", features = ["process"] }
