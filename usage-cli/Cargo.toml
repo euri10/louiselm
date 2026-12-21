@@ -4,6 +4,7 @@ default-members = [".", "transcript"]
 
 [package]
 name = "louiselm-usage"
+default-run = "louiselm-usage"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"

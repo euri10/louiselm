@@ -9,9 +9,9 @@ const LOG: &[u8] = include_bytes!("proxy/sessions/demo/log.jsonl");
 fn joins_by_binding_and_keeps_citations() {
     let mut connections = Connections::default();
     let data = &include_bytes!("proxy/connections/example.jsonl")[..];
-    assert_eq!(connections.add(data).unwrap(), []);
+    assert_eq!(connections.add(data).unwrap().gaps, []);
     let t = read_session("demo", LOG, &connections).unwrap();
-    assert_eq!(t.gaps, []);
+    assert_eq!(t.report.gaps, []);
     let info = t.connection.unwrap();
     assert_eq!(info.launch["program"], "example");
     assert_eq!(info.agent["name"], "demo-agent");
@@ -42,7 +42,7 @@ fn joins_by_binding_and_keeps_citations() {
     assert_eq!(t.events[5].id, "acp:demo:6");
     let missing = read_session("demo", LOG, &Connections::default()).unwrap();
     assert_eq!(missing.events, t.events);
-    assert_eq!(missing.gaps, [(0, Gap::MissingConnection)]);
+    assert_eq!(missing.report.gaps, [(0, Gap::MissingConnection)]);
 }
 fn chunk(kind: &str, text: &str) -> String {
     format!(
@@ -89,7 +89,7 @@ fn gaps_do_not_fabricate_or_bridge_messages() {
     let input = format!("{msg}bad\n{msg}{}{{", chunk("new_kind", "ignored"));
     let t = read_session("demo", input.as_bytes(), &Connections::default()).unwrap();
     assert_eq!(
-        t.gaps,
+        t.report.gaps,
         [
             (0, Gap::MissingConnection),
             (2, Gap::Malformed),

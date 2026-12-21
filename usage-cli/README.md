@@ -189,3 +189,63 @@ about 126,200. Full refreshes during this live session changed two active source
 and took 6.50–6.59 seconds; a genuinely unchanged 246-source Claude refresh took
 0.38 seconds (7 MB), with no generation change. Do not present the live refresh
 as a no-change benchmark.
+
+## Transcript search with louiselm-recall
+
+The same package builds a separate keyword search CLI. Recall copies transcript
+text, including tool inputs and results, to a private 0600 SQLite database in a
+0700 directory. **This version has no secret redaction.** Treat the database and
+results as sensitive. The default file is
+`$XDG_STATE_HOME/louiselm/recall/index.sqlite3`, with the usual
+`~/.local/state` fallback. The usage index remains text-free.
+
+Try the synthetic fixture from the repository root with a disposable home.
+
+```sh
+cargo build --locked --manifest-path usage-cli/Cargo.toml --bin louiselm-recall
+demo=$(mktemp -d)
+recall_demo() {
+  env -i HOME="$demo" usage-cli/target/debug/louiselm-recall "$@"
+}
+recall_demo index --source acp=usage-cli/transcript/tests/proxy
+recall_demo sources
+recall_demo search "violet found" --explain --limit 1
+recall_demo show acp:demo:6 --around 1
+recall_demo show session acp:demo --fields event_id,text --max-tokens 500
+recall_demo schema
+```
+
+The first hit cites the agent reply beginning on line 7. Its event ID uses
+logical message order, so splitting the reply into more chunks preserves the ID.
+Remove the disposable directory when finished.
+
+Use global `--db PATH` to choose another Recall store and `--usage-db PATH`
+to select a usage index. Only `index` imports histories. Repeat
+`--source FORMAT=PATH` for `acp` (the proxy root containing `connections` and
+`sessions`), `codex`, `claude`, `copilot`, `gemini` or `opencode`.
+`index --all` imports from the corresponding configured roots. Each refresh
+replaces supplied source snapshots and advances the generation. Native copies
+take precedence over matching proxy events by Session, kind and tool ID or
+repeated text occurrence. Physical citations remain available through `show`.
+
+Read `coverage.state` before interpreting empty rows. It is `not_indexed`,
+`partial` or `indexed`. Exit 4 reports partial indexing. Inspect `sources` for
+diagnostics. `newest` gives the last complete record number per source ID.
+Large inventories use an array in source order, or refer to the same generation
+of paged `sources` when even the array exceeds the response budget.
+OpenCode citations count parts ordered by creation time and ID. Search and
+show never refresh histories. Follow `next_cursor` with identical arguments.
+Pages respect 32 KiB including JSON encoding and use a conservative one UTF-8
+byte per token for `--max-tokens` on returned text. A long event can continue
+on the next page under the same ID.
+
+Search treats up to 32 whitespace-separated words as literals. FTS5 uses
+`unicode61` for words and `trigram` for substrings of at least three characters.
+Distinct word count ranks first, then weighted BM25. `--explain` includes the
+matched words, weight, rank and score. Use `--include-self` and
+`--include-recall` to include the caller and recorded Recall tool outputs.
+Search filters include `--session`, `--project`, `--parent-session`,
+`--children root|child|all`, `--since` (inclusive), `--until` (exclusive),
+`--agent`, `--provider`, `--model` and typed `--option 'effort="high"'`.
+Usage is attached read-only. Missing usage is disclosed in `coverage.usage`.
+Filters that need unavailable facts return no matches.

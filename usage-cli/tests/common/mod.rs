@@ -23,6 +23,8 @@ impl Fixture {
 
     pub fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_louiselm-usage"))
+            .env_clear()
+            .env("HOME", &self.0)
             .arg("--db")
             .arg(self.0.join("state/index.sqlite3"))
             .args(args)

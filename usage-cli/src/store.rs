@@ -22,7 +22,17 @@ pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
             cause: None,
         });
     }
-    let new = !path.exists();
+    open_index(path, write, SCHEMA, 3, 1_280_136_533)
+}
+
+pub(crate) fn open_index(
+    path: &Path,
+    write: bool,
+    schema: &str,
+    version_id: i64,
+    app_id: i64,
+) -> Result<Connection> {
+    let new = !path.try_exists()?;
     if write && new {
         let parent = path
             .parent()
@@ -47,16 +57,20 @@ pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    let connection = Connection::open_with_flags(path, flags)?;
+    // Absolute, checked filenames prevent URI interpretation of user paths.
+    let connection = Connection::open_with_flags(
+        std::path::absolute(path)?,
+        flags | OpenFlags::SQLITE_OPEN_URI,
+    )?;
     connection.busy_timeout(Duration::from_secs(1))?;
     connection.execute_batch("PRAGMA foreign_keys=ON;")?;
     if new {
         connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;")?;
-        connection.execute_batch(SCHEMA)?;
+        connection.execute_batch(schema)?;
     }
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let application: i64 = connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-    if version != 3 || application != 1_280_136_533 {
+    if version != version_id || application != app_id {
         return Err(Failure::storage(
             "Unsupported index schema; use a new --db path to rebuild",
         ));
@@ -64,7 +78,7 @@ pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
     Ok(connection)
 }
 
-fn check_private(path: &Path, directory: bool) -> Result<()> {
+pub(crate) fn check_private(path: &Path, directory: bool) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.uid() != rustix::process::getuid().as_raw()
         || metadata.mode() & 0o077 != 0

@@ -44,13 +44,14 @@ impl Gap {
 /// Maximum size of one JSON record, including the newline.
 pub const MAX_RECORD: u64 = 32 * 1024 * 1024;
 
-/// Visit bounded records, preserving one-based physical line numbers.
+/// Visit bounded records and return the last complete JSON line number.
 /// # Errors
 /// Returns underlying read failures. Data gaps go to the visitor.
 pub fn records(
     mut reader: impl BufRead,
     mut visit: impl FnMut(u64, Result<Value, Gap>),
-) -> io::Result<()> {
+) -> io::Result<u64> {
+    let mut newest = 0;
     let mut bytes = Vec::new();
     for line in 1.. {
         bytes.clear();
@@ -72,9 +73,12 @@ pub fn records(
         } else {
             serde_json::from_slice(&bytes).map_err(|_| Gap::Malformed)
         };
+        if result.is_ok() {
+            newest = line;
+        }
         visit(line, result);
     }
-    Ok(())
+    Ok(newest)
 }
 
 /// Transcript text classes.
@@ -222,11 +226,11 @@ impl Connections {
     /// Ingest one connection log, returning physical line gaps.
     /// # Errors
     /// Propagates read failures.
-    pub fn add(&mut self, reader: impl BufRead) -> io::Result<Vec<(u64, Gap)>> {
+    pub fn add(&mut self, reader: impl BufRead) -> io::Result<Report> {
         let mut info = Connection::default();
         let mut init = None;
         let mut gaps = Vec::new();
-        records(reader, |line, row| {
+        let newest = records(reader, |line, row| {
             let row = match row {
                 Ok(r) => r,
                 Err(g) => {
@@ -261,7 +265,7 @@ impl Connections {
                 _ => (),
             }
         })?;
-        Ok(gaps)
+        Ok(Report { newest, gaps })
     }
 }
 
@@ -294,6 +298,8 @@ pub struct Event {
     pub text: String,
     /// Invocation metadata.
     pub tool: Option<Tool>,
+    /// Originating tool id for a result.
+    pub output_of: Option<String>,
     /// Output produced by Recall itself.
     pub recall_output: bool,
 }
@@ -304,6 +310,14 @@ pub struct Transcript {
     pub connection: Option<Connection>,
     /// Ordered transcript.
     pub events: Vec<Event>,
+    /// Source freshness and diagnostics.
+    pub report: Report,
+}
+/// Physical coverage of a single input stream.
+#[derive(Default)]
+pub struct Report {
+    /// Last newline-terminated JSON record, zero for none.
+    pub newest: u64,
     /// One-based gaps. Zero denotes the missing binding.
     pub gaps: Vec<(u64, Gap)>,
 }
@@ -326,6 +340,7 @@ impl Builder {
             kind,
             text,
             tool: None,
+            output_of: None,
             recall_output: false,
         });
         index
@@ -424,6 +439,7 @@ impl Builder {
                 self.result.events[out].text.push_str(&text);
             } else {
                 let out = self.push(s, line, row, Kind::Output, text);
+                self.result.events[out].output_of = Some(id.into());
                 self.outputs.insert(id.into(), out);
             }
         }
@@ -450,12 +466,12 @@ pub fn read_session(
     let mut b = Builder::default();
     b.result.connection = connections.0.get(session).cloned();
     if b.result.connection.is_none() {
-        b.result.gaps.push((0, Gap::MissingConnection));
+        b.result.report.gaps.push((0, Gap::MissingConnection));
     }
-    records(reader, |line, row| {
+    b.result.report.newest = records(reader, |line, row| {
         if let Err(gap) = row.and_then(|v| b.consume(session, line, &v)) {
             b.piece = None;
-            b.result.gaps.push((line, gap));
+            b.result.report.gaps.push((line, gap));
         }
     })?;
     Ok(b.result)
