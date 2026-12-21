@@ -1,5 +1,7 @@
 //! Read a single generation with bounded, query-specific continuations.
-use super::{Command, Filters, Page, SEARCH, SHOW, SOURCES, identity, keyword};
+use super::{
+    Command, Filters, Mode, Page, SEARCH, SHOW, SOURCES, identity, keyword, vectors::Search,
+};
 use crate::{
     error::{Failure, Result},
     model::{digest, timestamp},
@@ -131,12 +133,32 @@ fn predicates(
     Ok(conditions.join(" AND "))
 }
 
+fn usage_sql(filters: &Filters, page: &Page, usage: bool) -> (&'static str, &'static str) {
+    let needs_facts = filters.project.is_some()
+        || filters.parent_session.is_some()
+        || filters.children != "all"
+        || filters.agent.is_some()
+        || filters.provider.is_some()
+        || filters.model.is_some()
+        || !filters.option.is_empty()
+        || page.fields.iter().any(|f| f == "agent" || f == "project");
+    if usage && needs_facts {
+        (
+            FACTS,
+            "json_extract(coalesce(facts,c.data),'$.agent'),coalesce(cwd,e.project,wire.project)",
+        )
+    } else {
+        ("", "NULL,e.project")
+    }
+}
+
 pub(super) fn selection(
     db: &Connection,
     cmd: &Command,
     usage: bool,
     caller: Option<&str>,
     args: &mut Vec<Param>,
+    search: &mut Search,
 ) -> Result<String> {
     match cmd {
         Command::Sources(_) => {
@@ -144,28 +166,47 @@ pub(super) fn selection(
         }
         Command::Search {
             query,
+            mode,
+            weight,
             filters,
             page,
             ..
         } => {
-            let rank = keyword::ranked(query, args)?;
-            let conditions = predicates(filters, usage, caller, args)?;
-            let needs_facts = filters.project.is_some()
-                || filters.parent_session.is_some()
-                || filters.children != "all"
-                || filters.agent.is_some()
-                || filters.provider.is_some()
-                || filters.model.is_some()
-                || !filters.option.is_empty()
-                || page.fields.iter().any(|f| f == "agent" || f == "project");
-            let (joins, metadata) = if usage && needs_facts {
-                (
-                    FACTS,
-                    "json_extract(coalesce(facts,c.data),'$.agent'),coalesce(cwd,e.project,wire.project)",
-                )
+            let meaning = *mode != Mode::Keyword && search.reason().is_none();
+            let rank = if *mode == Mode::Semantic {
+                keyword::ranked(query, &mut Vec::new())?;
+                "WITH ranked(event,score,matched,snippet) AS (SELECT NULL,NULL,NULL,NULL WHERE 0)"
+                    .to_owned()
             } else {
-                ("", "NULL,e.project")
+                keyword::ranked(query, args)?
             };
+            let conditions = predicates(filters, usage, caller, args)?;
+            let (joins, metadata) = usage_sql(filters, page, usage);
+            if meaning {
+                args.push(search.scores(query)?.into());
+                let scores = args.len();
+                let score = if *mode == Mode::Semantic {
+                    "similarity".into()
+                } else {
+                    args.push((*weight).into());
+                    format!(
+                        "coalesce((1.0-?{0})/(60+kr),0)+coalesce(?{0}/(60+sr),0)",
+                        args.len()
+                    )
+                };
+
+                return Ok(format!("{rank},
+ semantic AS (SELECT e.rowid AS event,j.value AS similarity FROM json_each(?{scores}) j JOIN events e ON e.id=j.key),
+ pool AS (SELECT event FROM ranked UNION SELECT event FROM semantic),
+ filtered(id,session,kind,path,line,score,snippet,matched,similarity,agent,project,time) AS (SELECT {COLUMNS},r.score,coalesce(r.snippet,substr(e.body,1,240)) AS snippet,
+ coalesce(r.matched,'[]') AS matched,v.similarity,{metadata},e.time
+ FROM pool p JOIN events e ON e.rowid=p.event JOIN sources s ON s.id=e.source LEFT JOIN ranked r ON r.event=p.event
+ LEFT JOIN semantic v ON v.event=p.event {joins} WHERE {conditions}),
+ legs AS (SELECT *, CASE WHEN score IS NOT NULL THEN row_number() OVER (ORDER BY score DESC,id) END AS kr,
+ CASE WHEN similarity IS NOT NULL THEN row_number() OVER (ORDER BY similarity DESC,id) END AS sr FROM filtered)
+ SELECT id,session,kind,path,line,snippet,{score} AS final_score,matched,agent,project,time,kr,sr
+ FROM legs ORDER BY final_score DESC,id"));
+            }
             Ok(format!(
                 "{rank} SELECT {COLUMNS},r.snippet,r.score,r.matched,{metadata},e.time FROM ranked r
  JOIN events e ON e.rowid=r.event JOIN sources s ON s.id=e.source {joins}
@@ -240,8 +281,16 @@ fn render(row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
                 "tool_output" => 0.6,
                 _ => 1.0,
             };
+            let (keyword_rank, semantic_rank) = if row.as_ref().column_count() > 11 {
+                (
+                    row.get::<_, Option<i64>>(11)?,
+                    row.get::<_, Option<i64>>(12)?,
+                )
+            } else {
+                (Some(rank), None)
+            };
             v["explain"] = json!({
-                "weight":weight,"score":score,"keyword_rank":rank,
+                "weight":weight,"score":score,"keyword_rank":keyword_rank,"semantic_rank":semantic_rank,
                 "matched_words":serde_json::from_str::<Value>(&string(7)?)?
             });
         }
@@ -275,7 +324,16 @@ fn cursor(page: &Page, signature: &str) -> Result<(i64, usize)> {
     Ok((offset, start))
 }
 
-pub(super) fn run(db: &Connection, cmd: &Command, out: &mut Value, usage: bool) -> Result<()> {
+pub(super) fn run(
+    db: &Connection,
+    cmd: &Command,
+    out: &mut Value,
+    usage: bool,
+    search: &mut Search,
+) -> Result<()> {
+    if let Command::Search { mode, .. } = cmd {
+        search.describe_mode(*mode, out)?;
+    }
     let (page, fields, key) = match cmd {
         Command::Sources(p) => (p, SOURCES, ""),
         Command::Show { page, .. } => (page, SHOW, "text"),
@@ -293,12 +351,14 @@ pub(super) fn run(db: &Connection, cmd: &Command, out: &mut Value, usage: bool) 
     let signature = digest(&serde_json::to_vec(&json!([
         cmd,
         out["generation"],
+        out["mode"],
+        out["model_fingerprint"],
         out["coverage"]["usage_generation"],
         caller
     ]))?);
     let (mut offset, mut start) = cursor(page, &signature)?;
     let mut args = Vec::new();
-    let sql = selection(db, cmd, usage, caller.as_deref(), &mut args)?;
+    let sql = selection(db, cmd, usage, caller.as_deref(), &mut args, search)?;
     let mut stmt = db.prepare(&format!("{sql} LIMIT {} OFFSET {offset}", page.limit + 1))?;
     let mut rows = stmt.query(params_from_iter(args))?;
     let mut budget =

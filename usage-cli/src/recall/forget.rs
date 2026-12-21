@@ -1,5 +1,5 @@
 //! Forget both physical copies of a Session. Keep only a hashed exclusion.
-use super::index;
+use super::{index, vectors};
 use crate::{
     error::{Failure, Result},
     model::digest,
@@ -38,8 +38,14 @@ pub(super) fn run(
         [&hash],
         |r| r.get(0),
     )?;
-    // Flat f32 cache shards use the same stable identity as the exclusion.
-    let vectors = path.with_added_extension(format!("{hash}.f32"));
+    // Native child Sessions share a shard. Invalidate the whole shard when
+    // removing one of its members, even when the file has already vanished.
+    let native: String = db.query_row(
+        "SELECT coalesce((SELECT native FROM events WHERE session=?1 LIMIT 1),?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    let vectors = vectors::file(path, &native);
     let bytes = if vectors.try_exists()? {
         store::check_private(&vectors, false)?;
         fs::metadata(&vectors)?.len()
@@ -60,7 +66,10 @@ pub(super) fn run(
         db.execute("UPDATE checkpoints SET context=json_remove(context,'$.projects.'||?1) WHERE json_type(context,'$.projects.'||?1) IS NOT NULL",[&hash])?;
         db.execute("DELETE FROM events WHERE native=?1 OR session=?1", [id])?;
         purge(db)?;
-        if bytes > 0 {
+        if vectors::exists(db)? {
+            db.execute("DELETE FROM vectors WHERE native=?", [native])?;
+        }
+        if vectors.try_exists()? {
             fs::remove_file(vectors)?;
         }
     }

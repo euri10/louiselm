@@ -501,3 +501,30 @@ fn isolated_default_discovery_and_incomplete_query() {
         f.recall(&args, 2);
     }
 }
+
+#[test]
+fn offline_model_contract() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    f.recall(&["index", "--source", &src], 0);
+    let default = f.recall(&["search", "violet"], 0);
+    assert_eq!(default["fallback"], "model_unavailable");
+    assert_eq!(default["coverage"]["vectors"], 0.0);
+    let keyword = f.recall(&["search", "violet", "--mode", "keyword"], 0);
+    assert!(keyword["fallback"].is_null());
+    assert!(keyword["coverage"]["vectors"].is_null());
+    assert_eq!(keyword["rows"], default["rows"]);
+    let failure = f.recall(&["search", "violet", "--mode", "semantic"], 2);
+    assert!(
+        failure["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("models install")
+    );
+    for weight in ["NaN", "1.1", "-1"] {
+        f.recall(&["search", "violet", "--weight", weight], 2);
+    }
+    assert_eq!(f.recall(&["models", "status"], 0)["installed"], false);
+    f.recall(&["models", "install", "--from", f.0.to_str().unwrap()], 3);
+    assert_eq!(f.recall(&["models", "status"], 0)["installed"], false);
+}

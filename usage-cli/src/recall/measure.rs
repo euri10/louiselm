@@ -1,5 +1,10 @@
 //! Aggregate measurements only. Query text, judgments and hits stay local.
-use super::{Cli, Command, SCHEMA, attach, index, keyword, metadata, query};
+use super::{
+    Cli, Command, Mode, SCHEMA, attach,
+    embedding::{self, Model},
+    index, keyword, metadata, query,
+    vectors::{self, Search},
+};
 use crate::{
     error::{Failure, Result},
     model::lower_hex,
@@ -81,10 +86,15 @@ fn read_cases(path: &Path) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-fn search(text: &str) -> Result<Command> {
+fn search(text: &str, mode: Mode) -> Result<Command> {
     // Use the CLI's actual search defaults, independent of the invoking Session.
     Cli::try_parse_from(["louiselm-recall", "search", "--include-self", "--", text])
-        .map(|cli| cli.command)
+        .map(|mut cli| {
+            if let Command::Search { mode: m, .. } = &mut cli.command {
+                *m = mode;
+            }
+            cli.command
+        })
         .map_err(|_| Failure::query("Invalid search query"))
 }
 
@@ -92,10 +102,16 @@ fn count(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| Failure::query("Measurement set too large"))
 }
 
-fn score(db: &Connection, case: &Case, k: u32) -> Result<(f64, f64)> {
+fn score(
+    db: &Connection,
+    case: &Case,
+    k: u32,
+    mode: Mode,
+    engine: &mut Search,
+) -> Result<(f64, f64)> {
     let (text, expected, column) = case.parts();
     let mut args = Vec::new();
-    let sql = query::selection(db, &search(text)?, false, None, &mut args)?;
+    let sql = query::selection(db, &search(text, mode)?, false, None, &mut args, engine)?;
     let mut stmt = db.prepare(&sql)?;
     let mut rows = stmt.query(params_from_iter(args))?;
     let mut found = BTreeSet::new();
@@ -125,26 +141,42 @@ fn score(db: &Connection, case: &Case, k: u32) -> Result<(f64, f64)> {
     ))
 }
 
-fn unavailable() -> Value {
-    json!({"unavailable":"model_unavailable"})
-}
+const MODES: [(&str, Mode); 3] = [
+    ("keyword", Mode::Keyword),
+    ("semantic", Mode::Semantic),
+    ("hybrid", Mode::Hybrid),
+];
 
-pub(super) fn evaluate(db: &Connection, out: &mut Value, path: &Path, k: u32) -> Result<()> {
+pub(super) fn evaluate(
+    db: &Connection,
+    out: &mut Value,
+    path: &Path,
+    k: u32,
+    db_path: &Path,
+) -> Result<()> {
     let cases = read_cases(path)?;
-    let mut recall = 0.0;
-    let mut mrr = 0.0;
-    for case in &cases {
-        let (r, rr) = score(db, case, k)?;
-        recall += r;
-        mrr += rr;
-    }
-    let n = f64::from(count(cases.len())?);
+    let mut model = embedding::load(db_path)?;
+    let mut engine = Search::new(db, db_path, model.as_mut())?;
     describe(db, out, cases.len())?;
+    engine.describe(out);
     out["k"] = json!(k);
-    out["scores"] = json!({
-        "keyword":{"recall_at_k":recall/n,"mrr":mrr/n},
-        "semantic":unavailable(),"hybrid":unavailable()
-    });
+    let n = f64::from(count(cases.len())?);
+    for (name, mode) in MODES {
+        if mode != Mode::Keyword
+            && let Some(reason) = engine.reason()
+        {
+            out["scores"][name] = json!({"unavailable":reason});
+            continue;
+        }
+        let mut recall = 0.0;
+        let mut mrr = 0.0;
+        for case in &cases {
+            let (r, rr) = score(db, case, k, mode, &mut engine)?;
+            recall += r;
+            mrr += rr;
+        }
+        out["scores"][name] = json!({"recall_at_k":recall/n,"mrr":mrr/n});
+    }
     Ok(())
 }
 
@@ -171,7 +203,7 @@ fn describe(db: &Connection, out: &mut Value, queries: usize) -> Result<()> {
     }
     out["corpus"] = json!({"events":events,"sha256":lower_hex(&hash.finalize())});
     out["queries"] = json!(queries);
-    out["model_fingerprint"] = Value::Null;
+
     let cpu = fs::read_to_string("/proc/cpuinfo")?;
     let model = cpu.lines().find_map(|s| {
         s.strip_prefix("model name")
@@ -197,14 +229,21 @@ fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-fn latency(db: &Connection, workload: &[String], repeat: u32, usage: bool) -> Result<Value> {
+fn latency(
+    db: &Connection,
+    workload: &[String],
+    repeat: u32,
+    usage: bool,
+    mode: Mode,
+    engine: &mut Search,
+) -> Result<Value> {
     let mut times = Vec::new();
     for _ in 0..repeat {
         for text in workload {
-            let cmd = search(text)?;
+            let cmd = search(text, mode)?;
             let start = Instant::now();
             let mut page = metadata(db, usage)?;
-            query::run(db, &cmd, &mut page, usage)?;
+            query::run(db, &cmd, &mut page, usage, engine)?;
             times.push(ms(start));
         }
     }
@@ -214,14 +253,26 @@ fn latency(db: &Connection, workload: &[String], repeat: u32, usage: bool) -> Re
     Ok(json!({"samples":n,"p50":times[n.div_ceil(2)-1],"p95":times[n-1-n/20]}))
 }
 
-fn import(db: &Connection, all: bool, sources: &[String]) -> Result<()> {
+fn import(
+    db: &Connection,
+    all: bool,
+    sources: &[String],
+    path: &Path,
+    model: Option<&mut Model>,
+) -> Result<()> {
     db.execute_batch("BEGIN IMMEDIATE")?;
     index::import(db, all, sources)?;
+    vectors::refresh(db, path, model)?;
     db.execute_batch("COMMIT")?;
     Ok(())
 }
 
-fn freshness(db: &Connection, path: &Path, usage: bool) -> Result<f64> {
+fn freshness(
+    db: &Connection,
+    path: &Path,
+    usage: bool,
+    mut model: Option<&mut Model>,
+) -> Result<f64> {
     // Use a private synthetic proxy archive, never append to an input log.
     // The disposable bench DB retains the probe after the measured generation.
     let probe = path.with_extension("probe.jsonl");
@@ -245,7 +296,7 @@ fn freshness(db: &Connection, path: &Path, usage: bool) -> Result<f64> {
             json!({"kind":"frame","session_id":session,"direction":"agent_to_client",
             "payload":{"jsonrpc":"2.0","id":2,"result":{"sessionId":session}}})
         )?;
-        import(db, false, &source)?;
+        import(db, false, &source, path, model.as_deref_mut())?;
         let primed: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sources WHERE path=? AND newest=1)
              AND NOT EXISTS(SELECT 1 FROM events WHERE native=?)",
@@ -262,9 +313,15 @@ fn freshness(db: &Connection, path: &Path, usage: bool) -> Result<f64> {
                 "sessionId":session,"prompt":[{"type":"text","text":marker}]}}});
         let start = Instant::now();
         writeln!(file, "{line}")?;
-        import(db, false, &source)?;
+        import(db, false, &source, path, model.as_deref_mut())?;
         let mut page = metadata(db, usage)?;
-        query::run(db, &search(&marker)?, &mut page, usage)?;
+        query::run(
+            db,
+            &search(&marker, Mode::Keyword)?,
+            &mut page,
+            usage,
+            &mut Search::default(),
+        )?;
         if page["rows"][0]["event_id"] != format!("acp:{session}:1") {
             return Err(Failure::storage(
                 "Appended benchmark event was not searchable",
@@ -300,7 +357,8 @@ pub(super) fn bench(options: &Bench, path: &Path, usage_path: &Path) -> Result<(
     let start = Instant::now();
     let db = store::create_index(path, SCHEMA)?;
     let usage = attach(&db, usage_path)?;
-    import(&db, options.all, &options.source)?;
+    let mut model = embedding::load(path)?;
+    import(&db, options.all, &options.source, path, model.as_mut())?;
     let full_index_ms = ms(start);
     db.execute_batch("BEGIN")?;
     let mut out = metadata(&db, usage)?;
@@ -308,11 +366,21 @@ pub(super) fn bench(options: &Bench, path: &Path, usage_path: &Path) -> Result<(
         "source":if options.queries.is_some() {"query_set"} else {"builtin"}});
     out["full_index_ms"] = json!(full_index_ms);
     out["index_bytes"] = json!(fs::metadata(path)?.len());
-    out["search_ms"] = json!({"keyword":latency(&db,&workload,options.repeat,usage)?,
-        "hybrid":unavailable()});
+    let mut engine = Search::new(&db, path, model.as_mut())?;
+    engine.describe(&mut out);
+    for (name, mode) in MODES {
+        out["search_ms"][name] = if mode != Mode::Keyword
+            && let Some(reason) = engine.reason()
+        {
+            json!({"unavailable":reason})
+        } else {
+            latency(&db, &workload, options.repeat, usage, mode, &mut engine)?
+        };
+    }
+    drop(engine);
     describe(&db, &mut out, workload.len())?;
     db.execute_batch("COMMIT")?;
-    out["new_line_ms"] = json!(freshness(&db, path, usage)?);
+    out["new_line_ms"] = json!(freshness(&db, path, usage, model.as_mut())?);
     out["peak_rss_bytes"] = json!(peak_rss()?);
     let code = if out["coverage"]["state"] == "indexed" {
         0

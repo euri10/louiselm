@@ -1,4 +1,5 @@
 //! Private Recall commands. Bench creates a separate disposable index.
+mod embedding;
 mod forget;
 mod identity;
 mod index;
@@ -9,6 +10,7 @@ mod native;
 mod proxy;
 mod query;
 mod redact;
+mod vectors;
 
 use crate::{
     error::{Failure, Result},
@@ -21,7 +23,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const COMMANDS: &[&str] = &[
-    "index", "forget", "sources", "search", "show", "schema", "bench", "eval",
+    "index", "forget", "sources", "search", "show", "schema", "bench", "eval", "models",
 ];
 const SCHEMA: &str = include_str!("schema.sql");
 const SEARCH: &[&str] = &[
@@ -52,16 +54,51 @@ pub(crate) struct Cli {
     command: Command,
 }
 #[derive(Subcommand, Serialize)]
+enum Models {
+    /// Download multilingual-e5-small, or import it entirely offline.
+    Install {
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+    /// Check the local model without network access.
+    Status,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Keyword,
+    Semantic,
+    Hybrid,
+}
+
+fn weight(value: &str) -> std::result::Result<f64, String> {
+    value
+        .parse()
+        .ok()
+        .filter(|x| (0.0..=1.0).contains(x))
+        .ok_or_else(|| "Use a semantic weight between 0 and 1".into())
+}
+
+#[derive(Subcommand, Serialize)]
 enum Command {
+    /// Manage the model belonging to this --db.
+    Models {
+        #[command(subcommand)]
+        action: Models,
+    },
     /// Inspect source freshness and gaps.
     Sources(Page),
     /// Import local transcripts explicitly.
     Index {
-        #[arg(long, required_unless_present_any = ["source","rebuild"])]
+        #[arg(long, required_unless_present_any = ["source","rebuild","vectors"])]
         all: bool,
         /// FORMAT=PATH, repeatable.
-        #[arg(long, required_unless_present_any = ["all","rebuild"])]
+        #[arg(long, required_unless_present_any = ["all","rebuild","vectors"])]
         source: Vec<String>,
+        /// Only catch up vectors from existing redacted turns.
+        #[arg(long,conflicts_with_all=["rebuild","all","source"])]
+        vectors: bool,
         /// Reprocess selected sources, or all known paths when none are specified.
         #[arg(long)]
         rebuild: bool,
@@ -88,9 +125,14 @@ enum Command {
         #[arg(long, default_value_t=10, value_parser=clap::value_parser!(u32).range(1..=1000))]
         k: u32,
     },
-    /// Rank keyword and code substring matches.
+    /// Search by keywords, meaning, or both.
     Search {
         query: String,
+        #[arg(long, value_enum, default_value = "hybrid")]
+        mode: Mode,
+        /// Semantic share of hybrid reciprocal rank fusion.
+        #[arg(long,default_value="0.35",value_parser=weight)]
+        weight: f64,
         #[command(flatten)]
         filters: Box<Filters>,
         #[arg(long)]
@@ -276,30 +318,51 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
     } else {
         "BEGIN"
     })?;
+    let before = store::generation(&db)?;
     let report = maintenance(&db, &path, &cli.command)?;
     let mut output = metadata(&db, usage)?;
     match &cli.command {
-        Command::Schema { command } => {
-            if command.as_deref().is_some_and(|s| !COMMANDS.contains(&s)) {
-                return Err(Failure::query("Unknown schema command"));
+        Command::Models { action } => {
+            let model = match action {
+                Models::Install { from } => Some(embedding::install(&path, from.as_deref())?),
+                Models::Status => embedding::load(&path)?,
+            };
+            output["installed"] = json!(model.is_some());
+            output["model"] = json!("intfloat/multilingual-e5-small");
+            output["model_fingerprint"] = json!(model.map(|m| m.fingerprint));
+        }
+        Command::Schema { command } => schema(command.as_deref(), &mut output)?,
+        Command::Index {
+            dry_run: false,
+            vectors,
+            ..
+        } => {
+            let mut model = embedding::load(&path)?;
+            if *vectors && model.is_none() {
+                return Err(Failure::query("Run models install before index --vectors"));
             }
-            output["fields"] = json!({"search":SEARCH,"show":SHOW,"sources":SOURCES});
-            output["contract"] = json!({
-                "event_id":"Session plus logical ordinal",
-                "citation":"source path and 1-based line or ordered SQLite part",
-                "newest":"last complete record by source id, compacted in sources order or paged via sources",
-                "max_tokens":"text bytes (conservative), paged with next_cursor",
-                "limit":1000,"max_bytes":32768,
-                "score":"distinct word coverage plus weighted BM25 normalized below 1",
-                "commands":COMMANDS,
-                "queries":"JSON array of {query, session_ids} or {query, event_ids} with nonempty ID arrays",
-                "formats":["acp","claude","codex","copilot","gemini","opencode"],
-                "exit":{"0":"success","2":"invalid_query","3":"storage_error","4":"partial index"}
-            });
+            if model.is_some() || before != store::generation(&db)? {
+                output["embedded"] = json!(vectors::refresh(&db, &path, model.as_mut())?);
+            }
+            output["model_fingerprint"] = json!(model.map(|m| m.fingerprint));
         }
         Command::Index { .. } | Command::Forget { .. } => (),
-        Command::Eval { queries, k } => measure::evaluate(&db, &mut output, queries, *k)?,
-        _ => query::run(&db, &cli.command, &mut output, usage)?,
+        Command::Eval { queries, k } => measure::evaluate(&db, &mut output, queries, *k, &path)?,
+        Command::Search {
+            mode: Mode::Semantic | Mode::Hybrid,
+            ..
+        } => {
+            let mut model = embedding::load(&path)?;
+            let mut search = vectors::Search::new(&db, &path, model.as_mut())?;
+            query::run(&db, &cli.command, &mut output, usage, &mut search)?;
+        }
+        _ => query::run(
+            &db,
+            &cli.command,
+            &mut output,
+            usage,
+            &mut vectors::Search::default(),
+        )?,
     }
     if let Some((key, value)) = report {
         output[key] = value;
@@ -326,8 +389,15 @@ fn maintenance(
             source,
             rebuild: true,
             dry_run,
+            ..
         } => Some(("changes", index::refresh(db, *all, source, true, *dry_run)?)),
-        Command::Index { all, source, .. } => Some(("changes", index::import(db, *all, source)?)),
+        Command::Index { vectors: true, .. } if !index::outdated(db)? => None,
+        Command::Index {
+            all,
+            source,
+            vectors: false,
+            ..
+        } => Some(("changes", index::import(db, *all, source)?)),
         Command::Forget {
             session,
             allow,
@@ -340,4 +410,26 @@ fn maintenance(
         }
         _ => None,
     })
+}
+
+fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
+    if command.is_some_and(|s| !COMMANDS.contains(&s)) {
+        return Err(Failure::query("Unknown schema command"));
+    }
+    output["fields"] = json!({"search":SEARCH,"show":SHOW,"sources":SOURCES});
+    output["contract"] = json!({
+        "event_id":"Session plus logical ordinal",
+        "citation":"source path and 1-based line or ordered SQLite part",
+        "newest":"last complete record by source id, compacted in sources order or paged via sources",
+        "max_tokens":"text bytes (conservative), paged with next_cursor",
+        "limit":1000,"max_bytes":32768,
+        "score":"keyword coverage + BM25, semantic cosine, hybrid weighted RRF K=60",
+        "modes":["keyword","semantic","hybrid"],"semantic_weight":0.35,
+        "fallback":["model_unavailable","partial_coverage"],
+        "commands":COMMANDS,
+        "queries":"JSON array of {query, session_ids} or {query, event_ids} with nonempty ID arrays",
+        "formats":["acp","claude","codex","copilot","gemini","opencode"],
+        "exit":{"0":"success","2":"invalid_query","3":"storage_error","4":"partial index"}
+    });
+    Ok(())
 }

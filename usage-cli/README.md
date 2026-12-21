@@ -325,10 +325,52 @@ Pages respect 32 KiB including JSON encoding and use a conservative one UTF-8
 byte per token for `--max-tokens` on returned text. A long event can continue
 on the next page under the same ID.
 
-Read `mode` to see how Recall searched. A `keyword` response alone tells
-you nothing about model availability. Report any supplied fallback reason.
-For example, `model_unavailable` means meaning search could not run.
-Try different literal terms before concluding there is no evidence.
+### Search by meaning
+
+Search defaults to hybrid. With no model it returns keyword results with
+`mode: "keyword"`, `fallback: "model_unavailable"` and zero vector coverage.
+Choose `--mode keyword` to skip model loading altogether.
+
+The build links ONNX Runtime. Cargo normally fetches the prebuilt library
+alongside the Rust dependencies. For offline builds and tests, cache those
+dependencies and set `ORT_LIB_PATH` to the directory containing the matching
+`libonnxruntime.a`. Tests use synthetic histories and deterministic vectors.
+
+Only `models install` downloads multilingual-e5-small. Install it separately
+for each `--db`. On an existing index, build the vectors without reading the
+original logs.
+
+```sh
+louiselm-recall models install
+louiselm-recall models status
+louiselm-recall index --vectors
+louiselm-recall search "retrouver la décision" --mode semantic --explain
+louiselm-recall search "retrouver la décision" --mode hybrid --weight 0.35 --explain
+```
+
+For offline installation use `models install --from DIR` with a trusted
+local copy of `intfloat/multilingual-e5-small`. Supply `onnx/model.onnx`,
+`config.json`, `tokenizer.json`, `tokenizer_config.json` and
+`special_tokens_map.json` under DIR. The local bundle lives at `<db>.e5`.
+For a benchmark, install against the new private `--db` before running
+`bench`. Installation leaves the SQLite path available for exclusive creation.
+
+With the model installed, ordinary indexing also updates the vectors.
+Each user event includes a short source and project header and its agent
+replies, all from redacted text. Passages cover up to 1,200 characters with
+200 overlapping characters and shrink to fit the 512-token E5 limit.
+Inference runs locally. A model, tokenizer or chunking fingerprint change
+invalidates vectors alone. The `embedded` count reports recomputed turns.
+
+Semantic search scores each user event by its best passage. Hybrid combines
+the two one-based ranks with `(1-weight)/(60+keyword_rank) +
+weight/(60+semantic_rank)`. Missing legs contribute zero.
+`--weight` ranges from 0 to 1 and defaults to 0.35. Inspect both ranks with
+`--explain`. If `coverage.vectors` is below 1, hybrid reports
+`fallback: "partial_coverage"` and uses keywords until `index --vectors`
+catches up. Explicit semantic search requires a model and complete coverage.
+
+### Keyword matching and filters
 
 Keyword search treats up to 32 whitespace-separated words as literals. FTS5 uses
 `unicode61` for words and `trigram` for substrings of at least three characters.

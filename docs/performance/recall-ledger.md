@@ -88,3 +88,45 @@ release CLI invocations, `index --source acp=PATH` and `search freshmarker`.
 All ten reported one appended source and returned `acp:demo:7` in
 generation 2. This includes process startup and prefix verification on the
 small fixture. Larger histories require separate measurements.
+
+## 2026-12-21 · Multilingual E5 on a private proxy sample
+
+Release build of `louiselm-recall-qtzlp.4` over `0bddb10a`, Linux x86_64,
+AMD Ryzen AI 7 PRO 350 w/ Radeon 860M, 16 available CPUs, SQLite 3.46.1.
+No usage index was attached. After explicit `models install` on a fresh
+private `--db`, `bench` indexed 30,238 events. All 523 user turns had
+current vectors across 1,516 passages.
+
+| Mode | Warm p50 / p95 (ms) | Recall@10 | MRR |
+| --- | ---: | ---: | ---: |
+| Keyword | 34.08 / 96.22 | 0.7000 | 0.4604 |
+| Hybrid, semantic weight 0.35 | 50.06 / 118.19 | 0.7833 | 0.5541 |
+| Meaning only | 32.49 / 42.17 | 0.3500 | 0.1814 |
+
+Warm search used four passes over the five built-in queries per mode with
+the model and vector maps open. All p95 values met the 300 ms target.
+Separate fresh-process searches for `acp-proxy` with `--include-self
+--fields event_id` took 2.265 s hybrid and 2.442 s semantic, one run each.
+Loading the model on each CLI invocation matters for interactive use.
+
+Full indexing took 220.85 s and append through first keyword hit including
+vector catch-up took 460.59 ms. Both met their targets on this sample.
+SQLite occupied 170,201,088 bytes and peak RSS was 1,384,050,688 bytes.
+
+- Select the midpoint of each of 64 equal-count bins of proxy Session
+  logs ordered by size. Include connection files containing any sampled
+  Session ID as a byte substring. This selected 732 connection logs,
+  including incidental matches. Generation 1 had 24 gaps in 796 sources
+  and zero mirrors. `bench` exited 4 for partial source coverage.
+- Remove only the synthetic benchmark Session with `forget` on the disposable
+  store. Generation 4 had the same event digest and full vector coverage,
+  with the removed probe log accounting for one additional gap.
+- For each Session, take the first user event in ordinal order with at
+  least three distinct alphabetic words of 4–32 characters, lowercased
+  and excluding the redaction marker. Use the first three as the query
+  and the event ID as the sole judgment. `eval --k 10` scored 60 queries.
+  This measures recovery from literal fragments. It favors keyword matches
+  and cannot establish paraphrase or cross-language quality.
+- Corpus SHA-256 `062b3efc69c01ad60fb22d1cb1482e978f13dc6d346d0430d8128ab0cfdbb243`.
+  E5 revision `614241f622f53c4eeff9890bdc4f31cfecc418b3`, model and policy
+  fingerprint `16b0f2a71a4a6c1194d742dc05db349f07fe7b5c147703897343fe01ba3bb9d4`.
