@@ -200,8 +200,13 @@ fn usage_joins_only_unique_recorded_turns() {
         "2026-01-02T03:04:06Z",
     ];
     f.recall(&["index", "--source", &proxy], 0);
+    let picker = ["search", "--fields", "agent,project,time_ms", "--", "found"];
+    let mut metadata = json!({"agent":null,"project":"/demo","time_ms":1_767_323_045_000_i64});
+    assert_eq!(f.recall(&picker, 0)["rows"][0], metadata);
     assert_eq!(f.recall(&filter, 0)["rows"], json!([]));
     f.ok(&["index", "--source", &turns]);
+    metadata["agent"] = json!("bot");
+    assert_eq!(f.recall(&picker, 0)["rows"][0], metadata);
     assert_eq!(f.recall(&filter, 0)["rows"][0]["event_id"], "acp:demo:6");
     for (name, value) in [
         ("--project", "/wrong"),

@@ -3,6 +3,7 @@
 ---@field response? string Static response text.
 ---@field chunks? fun(): string? Iterator of text chunks to emit before the final response.
 ---@field crash_on? "initialize"|"session/new"|"session/load"|"session/prompt" Crash before handling a request.
+---@field listed_session? string Advertise this saved Session during discovery.
 ---@field fail_session_load? boolean Respond to `session/load` with an ACP `RequestError.resourceNotFound`
 ---(-32002) instead of succeeding, while `initialize` still advertises `loadSession: true`. Models an Agent
 ---that advertises resume support but no longer has the requested session (evicted, expired, reinstalled).
@@ -462,6 +463,10 @@ function M.run(options)
     config_options = options.config_options,
   }
   local state = { initialized = false, next_session = 1, next_request = 1, sessions = {} }
+
+  if options.listed_session then
+    state.sessions[options.listed_session] = { cwd = nvim.fn.getcwd() }
+  end
 
   while true do
     local line = io.read("*l")

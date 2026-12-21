@@ -30,6 +30,7 @@
 :LouiselmPreflight	louiselm.txt	/*:LouiselmPreflight*
 :LouiselmProvenanceDecisions	louiselm.txt	/*:LouiselmProvenanceDecisions*
 :LouiselmQueue	louiselm.txt	/*:LouiselmQueue*
+:LouiselmRecall	louiselm.txt	/*:LouiselmRecall*
 :LouiselmRejectComparison	louiselm.txt	/*:LouiselmRejectComparison*
 :LouiselmResume	louiselm.txt	/*:LouiselmResume*
 :LouiselmResumePark	louiselm.txt	/*:LouiselmResumePark*

@@ -159,6 +159,7 @@ local nvim = vim
 ---@field pick_skill fun(self: louiselm.ui.Chat): boolean, string? Pick and queue a skill invocation.
 ---@field new_session fun(self: louiselm.ui.Chat, agent_name?: string, options?: louiselm.session.Options): louiselm.session.Session?, string? Create a session, using the picker when needed.
 ---@field hand_off fun(self: louiselm.ui.Chat): boolean, string? Hand the current session's reviewed transcript off to another configured agent.
+---@field recover_hit fun(self: louiselm.ui.Chat, hit: louiselm.ui.RecallHit, fallback: fun(reason:string)) Switch or recover a Recall hit.
 ---@field resume_session fun(self: louiselm.ui.Chat, all_workspaces?: boolean): boolean, string? Recover the current stopped Session or discover a prior ACP session.
 ---@field resume_current_session fun(self: louiselm.ui.Chat): boolean, string? Reload the current stopped conversation and retain its draft.
 ---@field resume_park fun(self: louiselm.ui.Chat): boolean, string? Discover and load a durable cold-Parked Run.
@@ -3583,23 +3584,29 @@ local function choose_resume_permissions(self, view)
 end
 
 ---@param self louiselm.ui.Chat
----@param agent string
+---@param agent string?
 ---@param acp_session_id string
 ---@return string? id
+---@return boolean? ambiguous
 local function active_conversation(self, agent, acp_session_id)
+  local found
   for _, id in ipairs(self.api:list_sessions()) do
     local existing = self.api:get_session(id)
     local state = existing and existing:inspect()
     if
       state
-      and state.agent == agent
+      and (not agent or state.agent == agent)
       and state.acp_session_id == acp_session_id
       and state.status ~= "disposed"
       and state.status ~= "error"
     then
-      return id
+      if found then
+        return found, true
+      end
+      found = id
     end
   end
+  return found
 end
 
 ---@param self louiselm.ui.Chat
@@ -3718,34 +3725,10 @@ function Chat:resume_current_session()
   return resume_current_session(self)
 end
 
----Recover the current stopped Session, or discover a prior ACP session to load.
 ---@param self louiselm.ui.Chat
----@param all_workspaces? boolean Omit the current-workspace filter when true.
----@return boolean started
----@return string? error_message Validation or discovery startup error.
-function Chat:resume_session(all_workspaces)
-  if self.disposed then
-    return false, "chat UI is disposed"
-  end
-  if self.decisions:is_active() then
-    return false, DECISION_OPEN_ERROR
-  end
-  if all_workspaces ~= nil and type(all_workspaces) ~= "boolean" then
-    return false, "all_workspaces must be a boolean"
-  end
-  if self.resume_discovery ~= nil then
-    return true
-  end
-  local current = self.current_id and self.views[self.current_id]
-  if current ~= nil and (current.resuming ~= nil or current.resume_choice ~= nil) then
-    return true
-  end
-  if current ~= nil and not all_workspaces then
-    local status = current.session:inspect().status
-    if status == "disposed" or status == "error" then
-      return self:resume_current_session()
-    end
-  end
+---@param all_workspaces? boolean
+---@param target? {id:string, agent?:string, fallback:fun(reason:string)}
+local function discover_for_resume(self, all_workspaces, target)
   local options = {}
   if not all_workspaces then
     options.cwd = nvim.fn.getcwd()
@@ -3761,11 +3744,11 @@ function Chat:resume_session(all_workspaces)
         return
       end
       discovered = true
-      if #errors > 0 then
+      if not target and #errors > 0 then
         local level = #sessions == 0 and nvim.log.levels.ERROR or nvim.log.levels.WARN
         nvim.notify("louiselm: session discovery: " .. discovery_error_summary(errors), level)
       end
-      if #sessions == 0 then
+      if not target and #sessions == 0 then
         self.resume_discovery = nil
         if #errors == 0 then
           nvim.notify("louiselm: no recoverable sessions found", nvim.log.levels.INFO)
@@ -3774,16 +3757,16 @@ function Chat:resume_session(all_workspaces)
       end
 
       local selected_once = false
-      Picker.select(sessions, {
-        prompt = all_workspaces and "louiselm session (all workspaces): " or "louiselm session: ",
-        format_item = discovered_session_summary,
-      }, function(selected)
+      local function load(selected)
         if selected_once or self.disposed or self.resume_discovery ~= discovery then
           return
         end
         selected_once = true
         if selected == nil or not nvim.tbl_contains(sessions, selected) or self.decisions:is_active() then
           self.resume_discovery = nil
+          if target then
+            target.fallback("Recovery unavailable while another decision is open.")
+          end
           return
         end
         -- A Session may have opened since discovery, even while the picker was visible.
@@ -3791,7 +3774,9 @@ function Chat:resume_session(all_workspaces)
         if existing then
           self.resume_discovery = nil
           local switched, err = self:switch(existing)
-          if not switched then
+          if not switched and target then
+            target.fallback("Could not switch to the live Session.")
+          elseif not switched then
             nvim.notify(
               "louiselm: this conversation is already open. " .. (err or "Could not switch to it"),
               nvim.log.levels.WARN
@@ -3822,6 +3807,13 @@ function Chat:resume_session(all_workspaces)
               return
             end
             view.resume_permission_modes = state.resume_permission_modes
+            if target then
+              close_view(self, view)
+              return target.fallback(
+                view.resume_permission_modes and "Recovery requires a permission choice. Use :LouiselmResume!."
+                  or "Recovery failed. The Agent could not load this Session."
+              )
+            end
             local _, dispose_error = session:dispose()
             if dispose_error ~= nil then
               nvim.notify("louiselm: " .. dispose_error, nvim.log.levels.ERROR)
@@ -3836,6 +3828,9 @@ function Chat:resume_session(all_workspaces)
         if session == nil then
           settled = true
           self.resume_discovery = nil
+          if target then
+            return target.fallback("Recovery failed. Could not start the Agent.")
+          end
           nvim.notify("louiselm: " .. (load_error or "could not load session"), nvim.log.levels.ERROR)
           return
         end
@@ -3844,18 +3839,103 @@ function Chat:resume_session(all_workspaces)
         if not attached then
           self.resume_discovery = nil
           local _, dispose_error = session:dispose()
+          if target then
+            return target.fallback("Recovery failed. Could not attach the Session.")
+          end
           nvim.notify(
             "louiselm: " .. (dispose_error or attach_error or "could not attach loaded session"),
             nvim.log.levels.ERROR
           )
         end
-      end)
+      end
+      if target then
+        local match
+        for _, item in ipairs(sessions) do
+          if item.session_id == target.id and (not target.agent or target.agent == item.agent) then
+            if match then
+              self.resume_discovery = nil
+              return target.fallback("Multiple Agents list this Session.")
+            end
+            match = item
+          end
+        end
+        if not match then
+          self.resume_discovery = nil
+          return target.fallback(
+            #errors > 0 and "Session discovery failed." or "No matching Session available for recovery."
+          )
+        end
+        return load(match)
+      end
+      Picker.select(sessions, {
+        prompt = all_workspaces and "louiselm session (all workspaces): " or "louiselm session: ",
+        format_item = discovered_session_summary,
+      }, load)
     end)
   end)
   if not started and self.resume_discovery == discovery then
     self.resume_discovery = nil
   end
   return started, discovery_error
+end
+
+---Recover the current stopped Session, or discover a prior ACP session to load.
+---@param self louiselm.ui.Chat
+---@param all_workspaces? boolean Omit the current-workspace filter when true.
+---@return boolean started
+---@return string? error_message Validation or discovery startup error.
+function Chat:resume_session(all_workspaces)
+  if self.disposed then
+    return false, "chat UI is disposed"
+  end
+  if self.decisions:is_active() then
+    return false, DECISION_OPEN_ERROR
+  end
+  if all_workspaces ~= nil and type(all_workspaces) ~= "boolean" then
+    return false, "all_workspaces must be a boolean"
+  end
+  if self.resume_discovery ~= nil then
+    return true
+  end
+  local current = self.current_id and self.views[self.current_id]
+  if current ~= nil and (current.resuming ~= nil or current.resume_choice ~= nil) then
+    return true
+  end
+  if current ~= nil and not all_workspaces then
+    local status = current.session:inspect().status
+    if status == "disposed" or status == "error" then
+      return self:resume_current_session()
+    end
+  end
+  return discover_for_resume(self, all_workspaces)
+end
+
+---Switch to a live Recall hit or recover a unique match from Agent discovery.
+---Only discovery supplies the workspace used to launch a Session.
+---@param self louiselm.ui.Chat
+---@param hit louiselm.ui.RecallHit
+---@param fallback fun(reason:string) Read the transcript if recovery fails.
+---@return nil
+function Chat:recover_hit(hit, fallback)
+  local id = hit.session_id:match("^%w+:(.+)$")
+  if not id or self.disposed or self.resume_discovery or self.decisions:is_active() then
+    return fallback("Session recovery unavailable while another operation is active.")
+  end
+  local found, ambiguous = active_conversation(self, hit.agent, id)
+  if ambiguous then
+    return fallback("Multiple live Sessions match this hit.")
+  end
+  if found then
+    local switched = self:switch(found)
+    if not switched then
+      fallback("Could not switch to the live Session.")
+    end
+    return
+  end
+  local started = discover_for_resume(self, true, { id = id, agent = hit.agent, fallback = fallback })
+  if not started then
+    fallback("Could not start Session discovery.")
+  end
 end
 
 ---Discover and load a durable cold-Parked Run through an operator picker.

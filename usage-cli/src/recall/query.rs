@@ -142,7 +142,12 @@ pub(super) fn selection(
         Command::Sources(_) => {
             Ok("SELECT id,format,path,state,newest,diagnostics FROM sources ORDER BY id".into())
         }
-        Command::Search { query, filters, .. } => {
+        Command::Search {
+            query,
+            filters,
+            page,
+            ..
+        } => {
             let rank = keyword::ranked(query, args)?;
             let conditions = predicates(filters, usage, caller, args)?;
             let needs_facts = filters.project.is_some()
@@ -151,10 +156,18 @@ pub(super) fn selection(
                 || filters.agent.is_some()
                 || filters.provider.is_some()
                 || filters.model.is_some()
-                || !filters.option.is_empty();
-            let joins = if usage && needs_facts { FACTS } else { "" };
+                || !filters.option.is_empty()
+                || page.fields.iter().any(|f| f == "agent" || f == "project");
+            let (joins, metadata) = if usage && needs_facts {
+                (
+                    FACTS,
+                    "json_extract(coalesce(facts,c.data),'$.agent'),coalesce(cwd,e.project,wire.project)",
+                )
+            } else {
+                ("", "NULL,e.project")
+            };
             Ok(format!(
-                "{rank} SELECT {COLUMNS},r.snippet,r.score,r.matched FROM ranked r
+                "{rank} SELECT {COLUMNS},r.snippet,r.score,r.matched,{metadata},e.time FROM ranked r
  JOIN events e ON e.rowid=r.event JOIN sources s ON s.id=e.source {joins}
  WHERE {conditions} ORDER BY r.score DESC,e.id"
             ))
@@ -210,10 +223,16 @@ fn render(row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
         "event_id":string(0)?,"session_id":string(1)?,"kind":kind,
         "citation":{"path":string(3)?,"line":row.get::<_,i64>(4)?}
     });
-    if let Command::Search { explain, .. } = cmd {
+    if let Command::Search { explain, page, .. } = cmd {
         let score = row.get::<_, f64>(6)?;
         v["score"] = json!(score);
         v["snippet"] = json!(string(5)?);
+        // Only explicit projections pay for picker metadata and its usage join.
+        if !page.fields.is_empty() {
+            v["agent"] = json!(row.get::<_, Option<String>>(8)?);
+            v["project"] = json!(row.get::<_, Option<String>>(9)?);
+            v["time_ms"] = json!(row.get::<_, Option<i64>>(10)?);
+        }
         if *explain {
             let weight = match kind.as_str() {
                 "plan" => 0.9,

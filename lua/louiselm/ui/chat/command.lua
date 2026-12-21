@@ -368,6 +368,7 @@ function M.register()
   local review_prompt ---@type louiselm.ui.DecisionPrompt?
   local attention_paste = AttentionPaste.new()
   local usage ---@type louiselm.ui.UsageView?
+  local dispose_recall ---@type fun()?
   local attention_view ---@type louiselm.ui.AttentionView?
   local inline ---@type louiselm.ui.Inline?
   local jsonl ---@type louiselm.ui.JsonlView?
@@ -850,6 +851,19 @@ function M.register()
     { bang = true, desc = "Recover the stopped Session or select a prior one; ! lists all workspaces", force = true }
   )
 
+  nvim.api.nvim_create_user_command("LouiselmRecall", function()
+    if dispose_recall then
+      dispose_recall()
+    end
+    dispose_recall = require("louiselm.ui.recall").open(function(hit, fallback)
+      local current = ensure_chat()
+      if not current then
+        return fallback("No configured Agent available for recovery.")
+      end
+      current:recover_hit(hit, fallback)
+    end)
+  end, { desc = "Search Recall transcripts", force = true })
+
   nvim.api.nvim_create_user_command("LouiselmResumePark", function()
     if not Config.enabled(configured, "workflows") then
       report_error("workflows are disabled; set workflows.enabled = true and run :checkhealth louiselm")
@@ -1302,6 +1316,9 @@ function M.register()
     end)
   end, { desc = "Replace the current selection with louiselm output", range = true, force = true })
   dispose_registered = function()
+    if dispose_recall then
+      dispose_recall()
+    end
     disposed = true
     local function dispose_api(api)
       local reported = false

@@ -259,3 +259,8 @@ Search filters include `--session`, `--project`, `--parent-session`,
 `--agent`, `--provider`, `--model` and typed `--option 'effort="high"'`.
 Usage is attached read-only. Missing usage is disclosed in `coverage.usage`.
 Filters that need unavailable facts return no matches.
+
+The native `:LouiselmRecall` picker needs `louiselm-recall` on PATH. It uses
+`search --fields event_id,session_id,agent,project,time_ms,snippet`. The three
+extra projection fields give the configured Agent from usage, the workspace
+and Unix milliseconds. Each is null when unknown. Default rows stay compact.
