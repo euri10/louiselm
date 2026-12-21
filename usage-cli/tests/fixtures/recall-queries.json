@@ -1,0 +1,6 @@
+[
+  {"query":"violet found","event_ids":["acp:demo:6","acp:demo:1"]},
+  {"query":"violet","session_ids":["acp:demo"]},
+  {"query":"find violet","event_ids":["acp:demo:6"]},
+  {"query":"absentword","session_ids":["acp:demo"]}
+]

@@ -32,22 +32,43 @@ pub(crate) fn open_index(
     version_id: i64,
     app_id: i64,
 ) -> Result<Connection> {
-    let new = !path.try_exists()?;
-    if write && new {
-        let parent = path
-            .parent()
-            .ok_or_else(|| Failure::query("Index requires a parent directory"))?;
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
-        check_private(parent, true)?;
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)?;
+    let connection = if write && !path.try_exists()? {
+        create_index(path, schema)?
+    } else {
+        connect(path, write)?
+    };
+    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let application: i64 = connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    if version != version_id || application != app_id {
+        return Err(Failure::storage(
+            "Unsupported index schema; use a new --db path to rebuild",
+        ));
     }
+    Ok(connection)
+}
+
+/// Exclusively create a private database. Never reuse an existing file.
+pub(crate) fn create_index(path: &Path, schema: &str) -> Result<Connection> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Failure::query("Index requires a parent directory"))?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    check_private(parent, true)?;
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    let connection = connect(path, true)?;
+    connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;")?;
+    connection.execute_batch(schema)?;
+    Ok(connection)
+}
+
+fn connect(path: &Path, write: bool) -> Result<Connection> {
     check_private(path, false)?;
     if let Some(parent) = path.parent() {
         check_private(parent, true)?;
@@ -64,17 +85,6 @@ pub(crate) fn open_index(
     )?;
     connection.busy_timeout(Duration::from_secs(1))?;
     connection.execute_batch("PRAGMA foreign_keys=ON;")?;
-    if new {
-        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;")?;
-        connection.execute_batch(schema)?;
-    }
-    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    let application: i64 = connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-    if version != version_id || application != app_id {
-        return Err(Failure::storage(
-            "Unsupported index schema; use a new --db path to rebuild",
-        ));
-    }
     Ok(connection)
 }
 

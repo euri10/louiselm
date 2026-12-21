@@ -131,7 +131,7 @@ fn predicates(
     Ok(conditions.join(" AND "))
 }
 
-fn selection(
+pub(super) fn selection(
     db: &Connection,
     cmd: &Command,
     usage: bool,

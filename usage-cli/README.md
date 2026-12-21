@@ -213,14 +213,24 @@ recall_demo search "violet found" --explain --limit 1
 recall_demo show acp:demo:6 --around 1
 recall_demo show session acp:demo --fields event_id,text --max-tokens 500
 recall_demo schema
+queries=usage-cli/tests/fixtures/recall-queries.json
+recall_demo eval --queries "$queries" --k 10
+recall_demo bench --source acp=usage-cli/transcript/tests/proxy --queries "$queries" --db "$demo/bench.db"
 ```
 
 The first hit cites the agent reply beginning on line 7. Its event ID uses
 logical message order, so splitting the reply into more chunks preserves the ID.
 Remove the disposable directory when finished.
 
+On Linux, `eval` reads an existing index. Supply a JSON array of queries with
+either `session_ids` or `event_ids` as in the fixture. Keep real queries in
+private state outside the checkout. `bench` requires a fresh, disposable
+`--db`. It adds a synthetic event there after timing search. See the
+[Recall performance ledger](../docs/performance/recall-ledger.md) for the
+workload, metric definitions and results.
+
 Use global `--db PATH` to choose another Recall store and `--usage-db PATH`
-to select a usage index. Only `index` imports histories. Repeat
+to select a usage index. Both `index` and `bench` import histories. Repeat
 `--source FORMAT=PATH` for `acp` (the proxy root containing `connections` and
 `sessions`), `codex`, `claude`, `copilot`, `gemini` or `opencode`.
 `index --all` imports from the corresponding configured roots. Each refresh

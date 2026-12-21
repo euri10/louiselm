@@ -1,7 +1,8 @@
-//! Private Recall commands. Only index opens a writable database.
+//! Private Recall commands. Bench creates a separate disposable index.
 mod identity;
 mod index;
 mod keyword;
+mod measure;
 mod native;
 mod query;
 
@@ -15,6 +16,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+const COMMANDS: &[&str] = &[
+    "index", "sources", "search", "show", "schema", "bench", "eval",
+];
 const SCHEMA: &str = include_str!("schema.sql");
 const SEARCH: &[&str] = &[
     "event_id",
@@ -51,6 +55,15 @@ enum Command {
         /// FORMAT=PATH, repeatable.
         #[arg(long, required_unless_present = "all")]
         source: Vec<String>,
+    },
+    /// Time a fresh index, searches and a synthetic append in a new --db.
+    Bench(measure::Bench),
+    /// Score ranked results against a JSON query set without refreshing the index.
+    Eval {
+        #[arg(long)]
+        queries: PathBuf,
+        #[arg(long, default_value_t=10, value_parser=clap::value_parser!(u32).range(1..=1000))]
+        k: u32,
     },
     /// Rank keyword and code substring matches.
     Search {
@@ -204,6 +217,13 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
         || sources::state_root().map(|p| p.join("index.sqlite3")),
         Ok,
     )?;
+    if let Command::Bench(options) = &cli.command {
+        let path = cli
+            .db
+            .as_deref()
+            .ok_or_else(|| Failure::query("bench requires a new private --db path"))?;
+        return measure::bench(options, path, &usage_path);
+    }
     let path = cli.db.map_or_else(
         || sources::state_root().map(|p| p.with_file_name("recall").join("index.sqlite3")),
         Ok,
@@ -227,10 +247,7 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
     let mut output = metadata(&db, usage)?;
     match &cli.command {
         Command::Schema { command } => {
-            if command
-                .as_deref()
-                .is_some_and(|s| !matches!(s, "search" | "show" | "sources" | "index" | "schema"))
-            {
+            if command.as_deref().is_some_and(|s| !COMMANDS.contains(&s)) {
                 return Err(Failure::query("Unknown schema command"));
             }
             output["fields"] = json!({"search":SEARCH,"show":SHOW,"sources":SOURCES});
@@ -241,12 +258,14 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
                 "max_tokens":"text bytes (conservative), paged with next_cursor",
                 "limit":1000,"max_bytes":32768,
                 "score":"distinct word coverage plus weighted BM25 normalized below 1",
-                "commands":["index","sources","search","show","schema"],
+                "commands":COMMANDS,
+                "queries":"JSON array of {query, session_ids} or {query, event_ids} with nonempty ID arrays",
                 "formats":["acp","claude","codex","copilot","gemini","opencode"],
                 "exit":{"0":"success","2":"invalid_query","3":"storage_error","4":"partial index"}
             });
         }
         Command::Index { .. } => (),
+        Command::Eval { queries, k } => measure::evaluate(&db, &mut output, queries, *k)?,
         _ => query::run(&db, &cli.command, &mut output, usage)?,
     }
     db.execute_batch("COMMIT")?;
