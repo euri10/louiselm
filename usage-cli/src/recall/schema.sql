@@ -7,22 +7,36 @@ CREATE TABLE events(
  project TEXT, parent TEXT, rpc TEXT, kind TEXT, body TEXT, own_output INTEGER,
  tool TEXT, identity TEXT, UNIQUE(session,ordinal)
 );
-CREATE VIRTUAL TABLE words USING fts5(message,summary,invocation,output,tokenize='unicode61');
-CREATE VIRTUAL TABLE grams USING fts5(message,summary,invocation,output,tokenize='trigram');
+-- Both tokenizers read the same redacted body for snippets and rebuilds.
+CREATE VIEW search_text AS
+ SELECT rowid AS rowid,
+ CASE WHEN kind IN ('user','agent','thought') THEN body END AS message,
+ CASE WHEN kind='plan' THEN body END AS summary,
+ CASE WHEN kind='tool_call' THEN body END AS invocation,
+ CASE WHEN kind='tool_output' THEN body END AS output
+ FROM events;
+CREATE VIRTUAL TABLE words USING fts5(message,summary,invocation,output,content='search_text',tokenize='unicode61');
+CREATE VIRTUAL TABLE grams USING fts5(message,summary,invocation,output,content='search_text',tokenize='trigram');
 PRAGMA user_version=2;
 PRAGMA application_id=1280136530;
-CREATE TRIGGER remove_text AFTER DELETE ON events BEGIN
+
+-- External-content deletes must see the old text. Redaction can replace
+-- a retained body even after its source log has gone.
+CREATE TRIGGER remove_text BEFORE DELETE ON events BEGIN
+ DELETE FROM words WHERE rowid=old.rowid;
+ DELETE FROM grams WHERE rowid=old.rowid;
+END;
+CREATE TRIGGER remove_old_text BEFORE UPDATE OF body ON events BEGIN
  DELETE FROM words WHERE rowid=old.rowid;
  DELETE FROM grams WHERE rowid=old.rowid;
 END;
 CREATE TRIGGER add_text AFTER INSERT ON events BEGIN
- INSERT INTO words(rowid,message,summary,invocation,output) VALUES(
- new.rowid,CASE WHEN new.kind IN ('user','agent','thought') THEN new.body END,
- CASE WHEN new.kind='plan' THEN new.body END,
- CASE WHEN new.kind='tool_call' THEN new.body END,
- CASE WHEN new.kind='tool_output' THEN new.body END);
- INSERT INTO grams(rowid,message,summary,invocation,output)
- SELECT rowid,message,summary,invocation,output FROM words WHERE rowid=new.rowid;
+ INSERT INTO words(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
+ INSERT INTO grams(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
+END;
+CREATE TRIGGER refresh_text AFTER UPDATE OF body ON events BEGIN
+ INSERT INTO words(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
+ INSERT INTO grams(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
 END;
 
 -- Match repeated text occurrence by occurrence, within a single native id.
@@ -37,16 +51,3 @@ CREATE TABLE checkpoints(
 );
 CREATE TABLE forgotten(id TEXT PRIMARY KEY);
 INSERT INTO meta VALUES('redaction_version',1);
-
--- Rules can change after the original log has been pruned.
-CREATE TRIGGER refresh_text AFTER UPDATE OF body ON events BEGIN
- UPDATE words SET
- message=CASE WHEN new.kind IN ('user','agent','thought') THEN new.body END,
- summary=CASE WHEN new.kind='plan' THEN new.body END,
- invocation=CASE WHEN new.kind='tool_call' THEN new.body END,
- output=CASE WHEN new.kind='tool_output' THEN new.body END
- WHERE rowid=new.rowid;
- UPDATE grams SET (message,summary,invocation,output)=
- (SELECT message,summary,invocation,output FROM words WHERE rowid=new.rowid)
- WHERE rowid=new.rowid;
-END;

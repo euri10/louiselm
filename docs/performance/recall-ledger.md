@@ -278,3 +278,74 @@ Agents or the full corpus.
 | Explanations | The rotation test and `coverage_beats_time_and_rotation_explains_both_directions` checked untouched, promoted and delayed hits with original leg ranks. |
 | Search and eval | The rotation and fusion tests covered filters, cursors, fallback, semantic and hybrid winners. `eval_counts_rotated_sessions_beyond_cutoff` found a usage-linked child at rank 3 with MRR 1/3 at both cutoffs. |
 | Ancestry | `usage_links_cross_unmatched_sessions_and_cycles_terminate` collapsed a recorded alias, followed an unmatched parent, grouped siblings under an absent root and returned through a cycle. |
+
+## 2026-12-22 · Recall storage (louiselm-recall-qtzlp.10)
+
+**Pass 1 of 3 allowed, kept.** Sharing event bodies between the two FTS5
+indexes saved **6,174,339,072 bytes (31.47%)** on the same histories.
+Keyword recall@10 stayed at 10/13 (0.769231) and MRR at 0.331742.
+The index now occupies 82.47% of the 16,307,360,484 source bytes.
+
+The first profile opened the existing 19,549,327,360-byte default index
+with `mode=ro&immutable=1`. Each tokenizer held 3,076,263,936 bytes of
+content in addition to the events. The paired runs below used a newer
+frozen input. In `docs/performance/recall-qtzlp.10/`, `dbstat.csv`
+lists every table and index for all three profiles. `samples.csv` records
+the individual measurements.
+
+| SQLite allocation in bytes | Before | With external content |
+| --- | ---: | ---: |
+| `events` | 3,630,419,968 | 3,630,419,968 |
+| `grams_content` | 3,087,167,488 | 0 |
+| `words_content` | 3,087,167,488 | 0 |
+| `grams_data` | 7,770,140,672 | 7,770,140,672 |
+| `words_data` | 1,432,821,760 | 1,432,821,760 |
+| `sqlite_schema` | 8,192 | 4,096 |
+| Remaining tables, indexes and locking page | 614,486,016 | 614,486,016 |
+| **Full file** | **19,622,211,584** | **13,447,872,512** |
+
+**Why stop above half?** The two FTS data tables together occupy
+9,202,962,432 bytes, already above the 8,153,680,242-byte budget.
+The trigram query matches quoted sequences longer than three characters.
+Removing positions would break that match. Capping indexed bodies would
+lose substring hits beyond the cap. No further measured source of
+redundant text justified changing those semantics or dropping citations.
+
+### Storage comparison protocol
+
+- Lower `bench.index_bytes` wins. Require over 5% savings and more than
+  the observed baseline range, with no drop on either private metric.
+  Three fresh builds of one 8,010,229-byte Codex log (534 events) had
+  median 13,750,272 bytes before and 9,519,104 after, range zero for both.
+  One full build per layout, no warmups. The small repeats check size
+  stability. They cannot establish full-run timing variance.
+- Linux x86_64, Ryzen AI 7 PRO 350, 16 CPUs, SQLite 3.46.1,
+  Rust and Cargo 1.99.0. From `usage-cli`, use
+  `cargo build --release --locked --bin louiselm-recall`.
+  Use `d49793a0` with no initial crate edits for both builds, isolating concurrent
+  parser and ranking edits. The only production change was
+  `src/recall/schema.sql`, Git blob `84afb123b36f4e0e4ef73710677b6e6c7710789f`.
+  The new view projects the same four weighted columns for both tokenizers.
+- Inside `scripts/with-scratch`, freeze the recognized histories once under
+  a private home, including a SQLite backup of OpenCode. Use identical
+  paths for both runs. Run `bench --all --repeat 1` with a fresh private
+  `--db`, absent `--usage-db` and no model. Use `--source codex=FILE`
+  in place of `--all` for the repeats. Parallel Cargo work and cache state
+  varied. Full indexing took 2,402.43 and 1,930.91 seconds respectively,
+  peak RSS 418,885,632 and 397,410,304 bytes. These single runs do not establish a speedup.
+- Both full runs exited 4 with partial coverage. Generation 1 had 817 gaps
+  in 9,332 sources, 78,457 mirrors and no retained sources. Profile after
+  the append probe with `SELECT name,pgsize FROM dbstat WHERE aggregate=1`.
+  Neither file grew from the probe. Each had zero free pages and one
+  4,096-byte locking page outside the B-trees.
+- Delete just the synthetic probe event, checkpoint and source in scratch.
+  Run `eval --queries "$HOME/.local/state/louiselm/recall/eval-queries.json" --k 10`
+  with the operator's query path and the same database flags. Generation 3
+  matched generation 1 in both runs, including coverage and all 1,536,887
+  events, SHA-256 `35d88eac770f7838d4b864ad9fed27ef11553c7be144a7ff192b868f7c752c97`.
+  Delete each database before creating the next.
+- Cargo fmt, locked all-feature Clippy (all targets, warnings denied),
+  tests and rustdoc (no deps, warnings denied) passed before (73 tests),
+  after (74) and on `0a81f21c` with the change (82).
+  `one_body_serves_both_search_indexes` went from three copies to one.
+  The freshness suite checked source edits, retained redaction and forget.

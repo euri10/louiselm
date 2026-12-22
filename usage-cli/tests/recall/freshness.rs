@@ -24,6 +24,41 @@ fn events(f: &Fixture) -> Value {
 }
 
 #[test]
+fn one_body_serves_both_search_indexes() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let index = ["index", "--source", &src];
+    let body = "indigo telescope horizon";
+    append(&f, &chunk(body));
+    f.recall(&index, 0);
+    for query in ["telescope", "lesco"] {
+        let hits = f.recall(&["search", query], 0);
+        assert_eq!(hits["rows"][0]["event_id"], "acp:demo:7");
+        assert!(hits["rows"][0]["snippet"].as_str().unwrap().contains(query));
+    }
+    let bytes = fs::read(f.0.join("private/recall.db")).unwrap();
+    assert_eq!(
+        bytes
+            .windows(body.len())
+            .filter(|w| *w == body.as_bytes())
+            .count(),
+        1
+    );
+
+    let path = f.0.join("proxy/sessions/demo/log.jsonl");
+    let edited = fs::read_to_string(&path).unwrap().replace(body, "compass");
+    fs::write(path, edited).unwrap();
+    f.recall(&index, 0);
+    for query in ["telescope", "lesco"] {
+        assert_eq!(f.recall(&["search", query], 0)["rows"], json!([]));
+    }
+    assert_eq!(
+        f.recall(&["search", "ompa"], 0)["rows"][0]["event_id"],
+        "acp:demo:7"
+    );
+}
+
+#[test]
 fn append_tail_and_hash_failure() {
     let f = Fixture::new();
     let src = f.proxy();
@@ -193,6 +228,13 @@ fn preview_version_and_retention() {
     f.recall(&index, 0);
     assert_eq!(events(&f)[6]["text"], "[REDACTED]");
     assert_eq!(f.recall(&["search", "extra"], 0)["rows"], json!([]));
+    for query in ["oldFixtureSecret", "FixtureSec"] {
+        assert_eq!(f.recall(&["search", query], 0)["rows"], json!([]));
+    }
+    for query in ["REDACTED", "DACT"] {
+        let hits = f.recall(&["search", query], 0);
+        assert_eq!(hits["rows"][0]["snippet"], "[REDACTED]");
+    }
     assert!(
         f.recall(&["sources"], 0)["rows"]
             .as_array()
@@ -238,6 +280,11 @@ fn forget_mirrors_until_explicit_allow() {
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     let removed = f.recall(&["forget", "--session", "acp:demo"], 0);
+    assert_eq!(f.recall(&["search", "iole"], 0)["rows"], json!([]));
+    assert_eq!(
+        f.recall(&["search", "eep"], 0)["rows"][0]["snippet"],
+        "keep"
+    );
     assert_eq!(f.recall(&index, 0)["generation"], removed["generation"]);
     assert!(!vectors.exists());
     assert!(!fs::read(&path).unwrap().windows(6).any(|s| s == b"violet"));

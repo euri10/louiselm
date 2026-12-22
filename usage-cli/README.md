@@ -232,6 +232,12 @@ older index. The default file is
 `~/.local/state` fallback. The usage index remains text-free. Recall retains
 its copy after log rotation. Use `forget` below to remove a Session.
 
+New databases store each event body once. Both FTS5 indexes read it from
+the event for snippets and rebuilds. Existing schema 2 databases keep their
+layout even with `index --rebuild`. To get the space savings, index into
+a fresh private `--db`. Check coverage before retiring the old database.
+Pruned sources and `forget` exclusions from the old database do not carry over.
+
 ### Try a disposable example
 
 Try the synthetic fixture from the repository root with a disposable home.
