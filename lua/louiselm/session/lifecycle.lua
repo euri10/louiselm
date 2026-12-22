@@ -361,6 +361,9 @@ local function emit(self, event_type, data, respond)
   end
 end
 
+---@param self louiselm.session.Session
+---@param cancel boolean Send cancellation replies while the transport is still available.
+---@return string? failure First write failure, after retiring every request.
 local function retire_permissions(self, cancel)
   local outstanding = self.permission_queue
   local active = self.permission_active
@@ -370,12 +373,15 @@ local function retire_permissions(self, cancel)
   if active ~= nil then
     table.insert(outstanding, 1, active)
   end
-  local request_ids = {}
+  local request_ids, failure = {}, nil
   for _, entry in ipairs(outstanding) do
     if not entry.answered then
       entry.answered = true
       if cancel then
-        entry.respond({ outcome = { outcome = "cancelled" } })
+        local sent, err = entry.respond({ outcome = { outcome = "cancelled" } })
+        if not sent then
+          failure = failure or err or "could not cancel ACP permission request"
+        end
       end
       request_ids[#request_ids + 1] = entry.data.request_id
     end
@@ -383,6 +389,7 @@ local function retire_permissions(self, cancel)
   if #request_ids > 0 then
     emit(self, "permission_cancelled", { request_ids = request_ids })
   end
+  return failure
 end
 
 ---@param self louiselm.session.Session
@@ -512,7 +519,10 @@ local function fail(self, message, peer_response, safe_startup)
   if interaction_error ~= nil then
     message = message .. "; interaction cleanup failed" .. (private_startup and "" or ": " .. interaction_error)
   end
-  retire_permissions(self, self.shared_member ~= nil)
+  local permission_error = retire_permissions(self, self.shared_member ~= nil)
+  if permission_error ~= nil then
+    message = message .. "; permission cleanup failed" .. (private_startup and "" or ": " .. permission_error)
+  end
   local client = self.client
   if self.shared_member then
     Shared.release(self.shared_member, function(err)
@@ -1045,12 +1055,24 @@ local function respond_permission(self, entry, result, rpc_error)
   return send_permission(self, entry, result, rpc_error)
 end
 
+---Automatic replies have no caller to receive a write failure or retry the request.
+---@param self louiselm.session.Session
+---@param respond fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?
+---@param result unknown
+---@param rpc_error? louiselm.acp.JsonRpcError
+local function send_automatic_permission(self, respond, result, rpc_error)
+  local sent, err = respond(result, rpc_error)
+  if not sent then
+    fail(self, err or "could not send ACP permission response")
+  end
+end
+
 ---Answer a queued request from remembered permissions, or annotate it for a human decision.
 ---Remembered rules are read here rather than on arrival so that a choice made for one
 ---request also covers the parallel requests still queued behind it.
 ---@param self louiselm.session.Session
 ---@param entry louiselm.session.PermissionEntry Queued request.
----@return boolean answered Whether the request was answered without asking.
+---@return boolean handled Whether an automatic reply was attempted, including a terminal write failure.
 local function apply_remembered_permission(self, entry)
   local data = entry.data
   if data.policy_decision ~= "ask" then
@@ -1074,9 +1096,9 @@ local function apply_remembered_permission(self, entry)
     data.remembered_decision = remembered
     return false
   end
-  local sent = entry.respond(response)
-  entry.answered = sent
-  return sent
+  entry.answered = true
+  send_automatic_permission(self, entry.respond, response)
+  return true
 end
 
 ---Publish the next permission request that still needs a human decision.
@@ -1198,14 +1220,11 @@ local function handle_request(self, request, respond)
     return
   end
   if type(request.params) ~= "table" or request.params.sessionId ~= self.acp_session_id then
-    respond(nil, { code = -32602, message = "malformed ACP permission request" })
+    send_automatic_permission(self, respond, nil, { code = -32602, message = "malformed ACP permission request" })
     return
   end
   if late then
-    local sent, err = respond({ outcome = { outcome = "cancelled" } })
-    if not sent then
-      fail(self, err or "could not cancel late permission")
-    end
+    send_automatic_permission(self, respond, { outcome = { outcome = "cancelled" } })
     return
   end
   local data = {}
@@ -1216,7 +1235,7 @@ local function handle_request(self, request, respond)
   data.operation = Permission.gates.from_acp(data)
   local decision, policy_error = Permission.gates.check(self.permission_policy, data.operation)
   if decision == nil then
-    respond(nil, {
+    send_automatic_permission(self, respond, nil, {
       code = -32602,
       message = "invalid ACP permission request: " .. (policy_error or "permission policy failed"),
     })
@@ -1226,13 +1245,13 @@ local function handle_request(self, request, respond)
   if decision ~= "ask" then
     local automatic_response = Permission.gates.response(data, decision)
     if automatic_response ~= nil then
-      respond(automatic_response)
+      send_automatic_permission(self, respond, automatic_response)
       return
     end
     if self.options.launch_request ~= nil then
       -- An automatic contained decision must never turn into human attendance
       -- when the peer offers no compatible option. Refuse that request instead.
-      respond({ outcome = { outcome = "cancelled" } })
+      send_automatic_permission(self, respond, { outcome = { outcome = "cancelled" } })
       return
     end
   end
@@ -3227,11 +3246,12 @@ local function cancel_turn(self)
     return false, message
   end
   record_observation(self, "cancel_requested", {})
-  retire_permissions(self, true)
+  local permission_error = retire_permissions(self, true)
   local interaction_error = cancel_interactions(self)
-  if interaction_error ~= nil then
-    fail(self, interaction_error)
-    return false, interaction_error
+  local cancellation_error = permission_error or interaction_error
+  if cancellation_error ~= nil then
+    fail(self, cancellation_error)
+    return false, cancellation_error
   end
   clear_session_failure(self)
   return true
@@ -3667,7 +3687,7 @@ function Session:dispose(reason, callback)
   end
   local interaction_error = cancel_interactions(self)
   self.permission_store:clear_session(self.state.id)
-  retire_permissions(self, member ~= nil)
+  local permission_error = retire_permissions(self, member ~= nil)
   self.prompt_callback = nil
   if self.routing_read ~= nil then
     self.routing_read()
@@ -3682,10 +3702,11 @@ function Session:dispose(reason, callback)
   if client ~= nil and not member then
     closed, close_error = client:close()
   end
-  if not closed or interaction_error ~= nil then
+  if not closed or interaction_error ~= nil or permission_error ~= nil then
     self.disposal_local_failure = self.disposal_local_failure
       or close_error
       or interaction_error
+      or permission_error
       or "Session process close could not be confirmed"
   end
   local function finish(fence_error)

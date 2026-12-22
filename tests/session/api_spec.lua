@@ -194,6 +194,23 @@ local function permission_request(process, acp_session_id, id, options)
   process.options.stdout(nil, assert(Protocol.encode(message)) .. "\n")
 end
 
+-- Fail only the targeted peer reply. Leave cancellation, close and EOF writable.
+local function fail_permission_write(process, id)
+  local attempts = {}
+  local write = process.handle.write
+  process.handle.write = function(handle, data)
+    if data then
+      local message = assert(Protocol.decode(data:sub(1, -2)))
+      if message.method == nil and message.id == id then
+        attempts[#attempts + 1] = message
+        error("permission write failed", 0)
+      end
+    end
+    return write(handle, data)
+  end
+  return attempts
+end
+
 ---@return { id: string|number, outcome: unknown }[] outcomes One entry per permission response written to the agent.
 local function permission_outcomes(process)
   local outcomes = {}
@@ -474,6 +491,43 @@ T["delegated processes"]["close cancels only its own prompt and permissions and 
   assert(result.ok, result.err)
   MiniTest.expect.equality(completions, 0)
   MiniTest.expect.equality(b:inspect().status, "ready")
+end
+
+for _, action in ipairs({ "error", "dispose" }) do
+  T["delegated processes"]["reports failed permission cleanup on " .. action] = function()
+    local _, processes, a, b = worker_pair()
+    local process = processes[1]
+    local errors, disposed = {}, nil
+    a:on(function(event)
+      if event.type == "error" then
+        errors[#errors + 1] = event.data.message
+      end
+    end)
+    permission_request(process, "a", 9, { "allow", "deny" })
+    local attempts = fail_permission_write(process, 9)
+    if action == "error" then
+      notification(process, "session/update", { sessionId = "a", update = {} })
+    else
+      a:dispose(nil, function(ok, err)
+        disposed = { ok, err }
+      end)
+    end
+    local close = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2)))
+    MiniTest.expect.equality(close.method, "session/close")
+    respond(process, close.id, nvim.empty_dict())
+    MiniTest.expect.equality(#attempts, 1)
+    MiniTest.expect.equality(b:inspect().status, "ready")
+    if action == "error" then
+      MiniTest.expect.equality(errors, {
+        "malformed ACP session/update notification; permission cleanup failed: permission write failed",
+      })
+    else
+      assert(nvim.wait(1000, function()
+        return disposed ~= nil
+      end))
+      MiniTest.expect.equality(disposed, { false, "permission write failed" })
+    end
+  end
 end
 
 T["delegated processes"]["a lost process fails its workers without forwarding unscoped stderr"] = function()
@@ -4935,13 +4989,89 @@ T["new"]["failed late permission cancellation fails the Session"] = function()
     failure = err
   end))
   assert(session:cancel())
-  process.handle.write = function(_, data)
-    if data then
-      error("permission write failed", 0)
-    end
-  end
+  fail_permission_write(process, 9)
   permission_request(process, "agent-acp", 9, { "allow", "deny" })
   MiniTest.expect.equality({ session:inspect().status, failure }, { "error", "permission write failed" })
+end
+
+T["new"]["reports failed cancellation and still retires every permission once"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local permissions, retired, errors, completions = {}, {}, {}, {}
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      permissions[#permissions + 1] = event
+    elseif event.type == "permission_cancelled" then
+      retired[#retired + 1] = event.data.request_ids
+    elseif event.type == "error" then
+      errors[#errors + 1] = event.data
+    end
+  end)
+  assert(submit(session, "cancel", function(_, err)
+    completions[#completions + 1] = err
+  end))
+  permission_request(process, "agent-acp", 9, { "allow" })
+  permission_request(process, "agent-acp", 10, { "allow" })
+  local attempts = fail_permission_write(process, 9)
+  local ok, err = session:cancel()
+  MiniTest.expect.equality(#attempts, 1)
+  MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "cancelled" } })
+  MiniTest.expect.equality(permission_outcomes(process), { { id = 10, outcome = "cancelled" } })
+  MiniTest.expect.equality(retired, { { 9, 10 } })
+  MiniTest.expect.equality(#permissions, 1)
+  MiniTest.expect.equality(
+    { permissions[1].respond({ outcome = { outcome = "selected", optionId = "allow" } }) },
+    { false, "permission request was already answered" }
+  )
+  MiniTest.expect.equality({ ok, err }, { false, "permission write failed" })
+  MiniTest.expect.equality(session:inspect().status, "error")
+  MiniTest.expect.equality(errors, { { message = err, can_continue = false } })
+  MiniTest.expect.equality(completions, { err })
+end
+
+for _, kind in ipairs({ "malformed", "invalid policy", "automatic" }) do
+  T["new"]["reports failed permission reply for " .. kind] = function()
+    local processes = fake_processes()
+    local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+    local session = assert(api:create_session("agent", {
+      cwd = "/tmp/project",
+      permission_policy = {
+        name = "test",
+        evaluate = function()
+          if kind == "invalid policy" then
+            error("policy failed", 0)
+          end
+          return "allow"
+        end,
+      },
+    }))
+    local process = processes[1]
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
+    respond(process, 2, { sessionId = "agent-acp" })
+    local errors = {}
+    session:on(function(event)
+      if event.type == "error" then
+        errors[#errors + 1] = event.data
+      end
+    end)
+    local attempts = fail_permission_write(process, 9)
+    permission_request(process, kind == "malformed" and "other" or "agent-acp", 9, {
+      { optionId = "once", kind = "allow_once" },
+    })
+    MiniTest.expect.equality(#attempts, 1)
+    if kind == "automatic" then
+      MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "selected", optionId = "once" } })
+    else
+      MiniTest.expect.equality(attempts[1].error, {
+        code = -32602,
+        message = kind == "malformed" and "malformed ACP permission request"
+          or "invalid ACP permission request: policy failed",
+      })
+    end
+    MiniTest.expect.equality(errors, { { message = "permission write failed", can_continue = false } })
+    MiniTest.expect.equality(session:inspect().status, "error")
+  end
 end
 
 T["new"]["publishes pathless edit permission requests as generic decisions"] = function()
@@ -5080,6 +5210,13 @@ T["new"]["contained automatic approval cancels an unapprovable request without h
   MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, {
     outcome = { outcome = "cancelled" },
   })
+
+  local attempts = fail_permission_write(process, 10)
+  request.id = 10
+  process.options.stdout(nil, assert(Protocol.encode(request)) .. "\n")
+  MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "cancelled" } })
+  MiniTest.expect.equality(permissions, 0)
+  MiniTest.expect.equality(session:inspect().status, "error")
 end
 
 T["new"]["history follows queued permission replacement"] = function()
@@ -5182,6 +5319,12 @@ T["new"]["persists exact always choices and replays only through compatible opti
   request(11, { { optionId = "custom", name = "Allow", kind = "custom" } })
   MiniTest.expect.equality(#permission_events, 2)
   assert(permission_events[2].respond({ outcome = { outcome = "cancelled" } }))
+
+  local attempts = fail_permission_write(process, 12)
+  request(12, { { optionId = "allow-once", kind = "allow_once" } })
+  MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "selected", optionId = "allow-once" } })
+  MiniTest.expect.equality(#permission_events, 2)
+  MiniTest.expect.equality(session:inspect().status, "error")
   api:dispose()
 
   local reloaded_api =
