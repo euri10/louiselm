@@ -572,6 +572,11 @@ local function watch_review(directory, receipt, command)
   local eq = MiniTest.expect.equality
   eq(receipt.delivery, "pending")
   eq(receipt.review, { operator_command = command, coordinator_watch = { "watch", receipt.id } })
+  local blocked = run(directory, { "wait", receipt.id, "--timeout-ms", "2000" })
+  eq(blocked.code, 0)
+  local rows = records(blocked)
+  eq(#rows, 1)
+  eq({ rows[1].phase, rows[1].outcome, rows[1].blockers }, { "pending", "blocked", { approval = true } })
   local pending, finish = start_watch(directory, receipt.review.coordinator_watch, 5000)
   eq({ pending.id, pending.phase, pending.review }, { receipt.id, "pending", receipt.review })
   return function()
@@ -1198,6 +1203,14 @@ T["inspect reports pending decision kinds only until their owner retires them"] 
       end))
       local waiting = inspect(kind)
       MiniTest.expect.equality(waiting.live.blockers, { [kind] = true })
+      local result = run(directory, { "wait", kind, "--timeout-ms", "2000" })
+      MiniTest.expect.equality(result.code, 0)
+      local rows = records(result)
+      MiniTest.expect.equality(#rows, 1)
+      MiniTest.expect.equality(
+        { rows[1].id, rows[1].outcome, rows[1].blockers },
+        { kind, "blocked", { [kind] = true } }
+      )
       local encoded = nvim.json.encode(waiting)
       assert(not encoded:find("PRIVATE") and not encoded:find("QA") and not encoded:find("call%-"))
       MiniTest.expect.equality(inspect(kind), waiting)
@@ -1285,6 +1298,128 @@ T["inspection distinguishes a cancel request from its acknowledgement and preser
   MiniTest.expect.equality(final.live.queue.waiting, 1)
   assert(not nvim.json.encode(final):find("PRIVATE"))
   MiniTest.expect.equality(inspect("cancel"), final)
+end
+
+T["wait stays quiet through revisions and returns only the original terminal receipt"] = function()
+  local child, directory = server([[
+local M = { calls = 0 }
+function M.session_control(request)
+  assert(request.action == "inspect" and not request.result)
+  M.calls = M.calls + 1
+  local done = M.calls == 3
+  return { id = request.id, revision = M.calls, phase = done and "completed" or "running",
+    admission = "dispatched", delivery = "sent", session_id = "local", acp_session_id = "acp", turn_id = "first",
+    activity = { sequence = M.calls }, stop_reason = done and "end_turn" or nil,
+    live = done and { state = "waiting", turn_id = "later", blockers = { permission = true } } or nil,
+    result = { text = "PRIVATE", truncated = false } }
+end
+return M
+]])
+  local result = run(directory, { "wait", "quiet" })
+  MiniTest.expect.equality(result.code, 0)
+  MiniTest.expect.equality(records(result), {
+    {
+      id = "quiet",
+      phase = "completed",
+      session_id = "local",
+      acp_session_id = "acp",
+      admission = "dispatched",
+      delivery = "sent",
+      turn_id = "first",
+      stop_reason = "end_turn",
+    },
+  })
+  MiniTest.expect.equality(child.lua_get("require('louiselm').calls"), 3)
+end
+
+T["wait reports mixed settlements once in observation order with opt-in text"] = function()
+  local child, directory = server([[
+local M = { calls = {} }
+function M.session_control(r)
+  assert(r.action == "inspect" and r.result)
+  table.insert(M.calls, r.id)
+  if r.id == "slow" and #M.calls == 1 then return { id = r.id, phase = "running" } end
+  return { id = r.id, phase = r.id == "slow" and "completed" or r.id,
+    error = r.id == "failed" and "failure" or nil, result = { text = "answer", truncated = false } }
+end
+return M
+]])
+  local result = run(directory, { "wait", "slow", "failed", "cancelled", "timed_out", "--result", "--unlimited" })
+  MiniTest.expect.equality(result.code, 1)
+  local phases = {}
+  for _, row in ipairs(records(result)) do
+    phases[#phases + 1] = row.phase
+    MiniTest.expect.equality(row.result, { text = "answer", truncated = false })
+  end
+  MiniTest.expect.equality(phases, { "failed", "cancelled", "timed_out", "completed" })
+  MiniTest.expect.equality(records(result)[1].error, "failure")
+  MiniTest.expect.equality(
+    child.lua_get("require('louiselm').calls"),
+    { "slow", "failed", "cancelled", "timed_out", "slow" }
+  )
+end
+
+T["wait preserves early results and reports every pending ID on expiry without acting"] = function()
+  local child, directory = server([[
+local M = { requests = {} }
+function M.session_control(r)
+  table.insert(M.requests, r.action)
+  if r.id == "gone" then return nil, "unknown operation" end
+  return { id = r.id, phase = r.id == "done" and "completed" or "running" }
+end
+return M
+]])
+  local result = run(directory, { "wait", "busy", "gone", "done", "other", "--timeout-ms", "1000" })
+  MiniTest.expect.equality(result.code, 1)
+  local rows = records(result)
+  MiniTest.expect.equality(#rows, 4)
+  MiniTest.expect.equality(rows[1], { id = "gone", error = "unknown operation", outcome = "unknown" })
+  MiniTest.expect.equality(rows[2], { id = "done", phase = "completed" })
+  for i, id in ipairs({ "busy", "other" }) do
+    local row = rows[i + 2]
+    MiniTest.expect.equality({ row.id, row.outcome }, { id, "unknown" })
+    assert(row.error:find("deadline", 1, true))
+  end
+  for _, action in ipairs(child.lua_get("require('louiselm').requests")) do
+    MiniTest.expect.equality(action, "inspect")
+  end
+end
+
+T["unlimited wait still bounds stalled inspections and accounts for missing replies"] = function()
+  local child, directory = server([[
+local M = { actions = {} }
+function M.session_control(r)
+  table.insert(M.actions, r.action)
+  if r.id == "stalled" then vim.uv.sleep(6500) end
+  return { id = r.id, phase = "completed" }
+end
+return M
+]])
+  local result = run(directory, { "wait", "done", "stalled", "other", "--unlimited" })
+  MiniTest.expect.equality(result.code, 1)
+  local rows = records(result)
+  MiniTest.expect.equality(#rows, 3)
+  MiniTest.expect.equality(rows[1], { id = "done", phase = "completed" })
+  for i, id in ipairs({ "stalled", "other" }) do
+    local row = rows[i + 1]
+    MiniTest.expect.equality({ row.id, row.outcome }, { id, "unknown" })
+    assert(row.error:find("busy", 1, true))
+  end
+  MiniTest.expect.equality(child.lua_get("require('louiselm').actions"), { "inspect", "inspect" })
+end
+
+T["wait accounts for every ID when the editor vanishes"] = function()
+  local _, directory = server(stub)
+  local result = run(directory, { "wait", "a", "b" }, nil, directory .. "/missing.sock")
+  MiniTest.expect.equality(result.code, 1)
+  local rows = records(result)
+  MiniTest.expect.equality(#rows, 2)
+  for i, id in ipairs({ "a", "b" }) do
+    MiniTest.expect.equality(
+      rows[i],
+      { id = id, outcome = "unknown", error = "could not connect to the editor in NVIM" }
+    )
+  end
 end
 
 T["watch coalesces activity alone and publishes waits and settlement at fixed revision"] = function()
@@ -1379,6 +1514,13 @@ T["invalid arguments and bounded JSON fail before any RPC"] = function()
   local cases = {
     { { "inspect", "qa", "--unknown" } },
     { { "cancel", "qa", "--result" } },
+    { { "wait" } },
+    { { "wait", "--result" } },
+    { { "wait", "qa", "qa" } },
+    { { "wait", "qa", "--timeout-ms", "0" } },
+    { { "wait", "qa", "--timeout-ms", "1.5" } },
+    { { "wait", "qa", "--timeout-ms", "1", "--unlimited" } },
+    { { "wait", "qa", "--unknown" } },
     { { "watch", "qa", "--timeout-ms", "60001" } },
     { { "watch", "qa", "--timeout-ms", "0" } },
     { { "watch", "qa", "--timeout-ms", "2.5" } },

@@ -188,7 +188,7 @@ the actual parent admission/turn ID is known; it supplies correlation.
 
 ```sh
 "$control" start request.json
-"$control" watch '<own-acp-id>:qa-1' --timeout-ms 60000
+"$control" wait '<own-acp-id>:qa-1' --timeout-ms 60000
 "$control" inspect '<own-acp-id>:qa-1' --result
 "$control" cancel '<own-acp-id>:qa-1'
 ```
@@ -265,12 +265,36 @@ This affects all threads opened by that Agent's new processes. A thread with
 activity or a subscriber stays loaded. Closing a worker still requires an
 acknowledgment, and another client can still hold the conversation open.
 
+### Quiet supervision
+
+After dispatch, supervise one or more distinct operations with one call.
+
+```sh
+"$control" wait task-1 task-2 task-3 --timeout-ms 300000
+```
+
+`wait` inspects each outstanding ID in turn, pausing about 250 ms between
+rounds. It prints one compact JSON line per ID in observed order. There is
+no global completion order. A terminal receipt wins even if a later turn
+needs help. Otherwise an operator decision yields `outcome=blocked` with
+`blockers` such as `permission` or `approval`. Relay the decision promptly.
+The call keeps listening for the other IDs. After intervention, wait again
+only for unfinished operations. Use `watch` for progress or to continue
+through a pending approval in the same coordinator turn.
+
+Check each line for the phase, available Session and turn IDs, admission,
+delivery, stop reason and error. Unknown IDs report `outcome=unknown`.
+On deadline, stalled RPC or editor loss, each remaining ID reports uncertainty.
+Inspect the original IDs before proceeding. Waiting never starts, retries
+or cancels work. Failed, timed-out or unknown operations cause a nonzero exit.
+Blocked and cancelled operations can exit zero.
+
 ### Reading progress
 
 Read the operation receipt and the current child separately. The top-level
 `phase`, `revision`, `turn_id`, `status`, admission, confirmed options and
 stop reason describe the operation through settlement. A later human turn
-leaves that receipt and its result intact. Only `inspect --result` adds
+leaves that receipt and its result intact. Only `--result` on `inspect` or `wait` adds
 the original assistant text tail (at most 8192 UTF-8 bytes) with `truncated`.
 Treat that text as private.
 
@@ -594,6 +618,7 @@ restore it. Keep the original operation and editor for this trial.
 | Results/errors | Assistant tail at most 8192 bytes; error at most 1024 bytes |
 | Child deadline | `timeout_ms` covers creation through initial-turn completion; default 300000, maximum 3600000; `false` explicitly means no deadline; expiry disposes a still-owned child |
 | Local watch | Default/maximum 60000 ms per call; expiration does not cancel the child |
+| Local wait | Default 60000 ms for all IDs together. Choose `--timeout-ms N` (1–2147483647) or explicit `--unlimited`. A separate five-second watchdog still bounds each inspection. |
 | CLI transport | JSON file/stdin at most 1 MiB; ordinary RPC calls have a 5-second client deadline; batch dispatch waiting is at most 60 seconds plus a 5-second reporting grace |
 
 For an explicitly unlimited task, set `"timeout_ms": false`. No operation timer

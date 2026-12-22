@@ -5,10 +5,11 @@ local MAX_INPUT = 1024 * 1024
 -- The worker reports its own deadline; the supervisor waits this much longer so
 -- a definite worker answer is never cut off by an equal outer deadline.
 local REPORT_GRACE_MS = 5000
+local RPC_TIMEOUT_MS = 5000
 local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
 local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
-  "usage: session-control start FILE|- | followup FILE|- | withdraw ID ACP_SESSION_ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N]"
+  "usage: session-control start FILE|- | followup FILE|- | withdraw ID ACP_SESSION_ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N] | wait ID [ID...] [--timeout-ms N | --unlimited] [--result]"
 
 ---@param value table
 local function emit(value)
@@ -78,6 +79,9 @@ if action ~= "discover" and (target == nil or target == "") then
 end
 local request
 local watch_timeout = 60000
+local wait_ids ---@type string[]?
+local wait_result ---@type boolean?
+local wait_timeout ---@type integer?
 local batch_requests
 local is_batch = action == "batch" or action == "resume-batch"
 local is_file = action == "followup" or action == "start" or action == "resume" or is_batch
@@ -123,6 +127,38 @@ elseif action == "withdraw" and (#arguments == 2 or #arguments == 3) then
   request = { action = action, id = target, acp_session_id = arguments[3] }
 elseif action == "cancel" and #arguments == 2 then
   request = { action = action, id = target }
+elseif action == "wait" then
+  wait_ids = {}
+  local seen, unlimited = {}, false
+  local index = 2
+  while index <= #arguments do
+    local value = arguments[index]
+    if value == "--result" and not wait_result then
+      wait_result = true
+    elseif value == "--unlimited" and not unlimited and not wait_timeout then
+      unlimited = true
+    elseif value == "--timeout-ms" and not unlimited and not wait_timeout then
+      index = index + 1
+      local raw = arguments[index] or ""
+      local ms = raw:match("^%d+$") and tonumber(raw) or nil
+      if not ms or ms < 1 or ms > 2147483647 then
+        return fail("wait timeout must be an integer from 1 to 2147483647 milliseconds")
+      end
+      wait_timeout = math.floor(ms)
+    elseif value == "" or value:match("^%-%-") or seen[value] then
+      return fail(USAGE)
+    else
+      seen[value] = true
+      wait_ids[#wait_ids + 1] = value
+    end
+    index = index + 1
+  end
+  if #wait_ids == 0 then
+    return fail(USAGE)
+  end
+  if not unlimited then
+    wait_timeout = wait_timeout or 60000
+  end
 elseif action == "watch" and (#arguments == 2 or (#arguments == 4 and arguments[3] == "--timeout-ms")) then
   request = { action = "inspect", id = target }
 else
@@ -136,6 +172,10 @@ if action == "watch" or is_batch then
     end
     watch_timeout = math.floor(timeout)
   end
+end
+
+local function now_ms()
+  return nvim.uv.hrtime() / 1000000
 end
 
 local socket = nvim.env.NVIM
@@ -166,6 +206,9 @@ if not rpc_worker then
   local partial, output_error, emitted = "", nil, false
   local worker_failure ---@type string?
   local received_ids = {}
+  local last_reply = now_ms()
+  local deadline = wait_timeout and last_reply + wait_timeout
+  local finished = false
   local process = nvim.system(command, {
     stdin = is_file and nvim.json.encode(request) or nil,
     -- vim.system otherwise replaces NVIM with this client's own address.
@@ -182,10 +225,15 @@ if not rpc_worker then
           end
           local line = partial:sub(1, newline)
           local forward = true
-          if is_batch then
+          if wait_ids and line == "\n" then
+            -- A quiet inspection completed. Only the watchdog needs to know.
+            last_reply = now_ms()
+            forward = false
+          elseif is_batch or wait_ids then
             local decoded, record = pcall(nvim.json.decode, line)
             if decoded and type(record) == "table" and type(record.id) == "string" then
               received_ids[record.id] = true
+              last_reply = now_ms()
             elseif decoded and type(record) == "table" and type(record.error) == "string" then
               -- Every editor reply carries an ID, so an ID-less error precedes contact.
               worker_failure = record.error
@@ -205,9 +253,40 @@ if not rpc_worker then
       end
     end,
     stderr = false,
-  })
+  }, function()
+    finished = true
+  end)
+  if wait_ids then
+    -- Bound each silent interval independently, even without an overall deadline.
+    while not finished do
+      local remaining = math.ceil(math.min(last_reply + RPC_TIMEOUT_MS, deadline or math.huge) - now_ms())
+      if remaining <= 0 then
+        break
+      end
+      local _, reason = nvim.wait(remaining, function()
+        return finished
+      end)
+      if reason == -2 then
+        worker_failure = "wait interrupted; child unchanged"
+        break
+      end
+    end
+    local reason = worker_failure or "wait worker ended without a response"
+    if not finished and not worker_failure then
+      reason = deadline and now_ms() >= deadline and "wait deadline reached; child unchanged" or BUSY
+    end
+    local result = process:wait(0)
+    local missing = false
+    for _, id in ipairs(wait_ids) do
+      if not received_ids[id] then
+        missing = true
+        emit({ id = id, outcome = "unknown", error = reason })
+      end
+    end
+    os.exit((missing or output_error ~= nil or partial ~= "" or result.code ~= 0) and 1 or 0)
+  end
   local result =
-    process:wait(action == "watch" and watch_timeout or is_batch and watch_timeout + REPORT_GRACE_MS or 5000)
+    process:wait(action == "watch" and watch_timeout or is_batch and watch_timeout + REPORT_GRACE_MS or RPC_TIMEOUT_MS)
   if batch_requests then
     local missing = false
     for index, child in ipairs(batch_requests) do
@@ -310,6 +389,72 @@ local function inspect_or_apply(input)
 end
 
 local terminal = { completed = true, failed = true, cancelled = true, timed_out = true }
+-- Settlement belongs to the original operation. A later turn can already
+-- be blocked on the same Session when we first observe this receipt.
+---@param id string
+---@return table? row Nil while the operation can still progress.
+local function wait_row(id)
+  local state = inspect_or_apply({ action = "inspect", id = id, result = wait_result })
+  if state.id ~= id or type(state.phase) ~= "string" then
+    return { id = id, outcome = "unknown", error = state.error or "invalid inspection response" }
+  end
+
+  local blockers
+  if not terminal[state.phase] then
+    if state.phase == "pending" then
+      blockers = { approval = true }
+    elseif state.live and state.live.state == "waiting" then
+      blockers = state.live.blockers
+    elseif state.status == "waiting_permission" then
+      blockers = { permission = true }
+    else
+      return nil
+    end
+  end
+  return {
+    id = id,
+    phase = state.phase,
+    session_id = state.session_id,
+    acp_session_id = state.acp_session_id,
+    turn_id = state.turn_id,
+    admission = state.admission,
+    delivery = state.delivery,
+    blockers = blockers,
+    stop_reason = state.stop_reason,
+    outcome = blockers and "blocked" or nil,
+    error = state.error,
+    result = wait_result and state.result or nil,
+  }
+end
+
+if wait_ids then
+  local pending, failed = wait_ids, false
+  while #pending > 0 do
+    local active = {}
+    for _, id in ipairs(pending) do
+      local row = wait_row(id)
+      if row then
+        emit(row)
+        failed = failed or row.error ~= nil or row.phase == "failed" or row.phase == "timed_out"
+      else
+        active[#active + 1] = id
+        -- A closed supervisor pipe also ends an unlimited wait.
+        if not io.stdout:write("\n") or not io.stdout:flush() then
+          os.exit(1)
+        end
+      end
+    end
+    pending = active
+    if #pending > 0 then
+      nvim.wait(250, function()
+        return false
+      end, 250)
+    end
+  end
+  nvim.fn.chanclose(channel)
+  os.exit(failed and 1 or 0)
+end
+
 if batch_requests then
   if request.coordination then
     -- A single owner call reserves the entire review. Human deliberation has no CLI deadline.

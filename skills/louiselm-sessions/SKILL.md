@@ -179,19 +179,24 @@ diff review and commit. Wait and recheck if others have staged work. Preserve
 their edits and staging. Have each child report its SHA and checks. Independently
 verify each commit's diff, attribution and evidence against its task.
 
+For start-only requests, verify dispatch and requested settings, then return.
+When asked to supervise, use one quiet wait for the selected operation IDs.
+
 ```sh
-"$control" watch '<operation-id>' --timeout-ms 60000
+"$control" wait '<operation-id>' '<another-id>' --timeout-ms 60000
 "$control" inspect '<operation-id>' --result
 ```
 
-For start-only requests, verify dispatch and requested settings, then return.
-When asked to supervise, repeat bounded `watch` calls (at most 60 seconds each)
-until the agreed stopping point. Set a finite monitoring deadline unless the
-operator explicitly requests unlimited supervision. A watch timeout reports
-`unknown` and leaves the child alone.
+`wait` prints one line per ID in observed order. Check the phase and delivery.
+Relay `outcome=blocked` and its blockers to the operator promptly. For a pending
+approval, inspect the ID and follow `review.coordinator_watch` in the same turn
+to continue through the decision. Use `watch` for progress updates too.
 
-`watch` prints each observed revision once per call. Text can advance silently.
-When needed, inspect the original operation ID with `--result` for `result.text`
+Allow for tool startup. The default wait budget is 60 seconds. Use
+`--unlimited` only for explicitly requested unlimited supervision. Each RPC
+remains bounded. On `unknown`, inspect the original IDs. Wait again only for
+unresolved work within the agreed budget. Expiry leaves children unchanged.
+Use `--result` on wait or inspect only when needed for private `result.text`
 (up to the last 8192 bytes) and `result.truncated`. Cross-check progress against
 tracker evidence such as Beads comments. For authorized cancellation of owned work:
 
