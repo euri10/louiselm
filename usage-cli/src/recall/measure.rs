@@ -104,6 +104,7 @@ fn count(n: usize) -> Result<u32> {
 
 fn score(
     db: &Connection,
+    usage: bool,
     case: &Case,
     k: u32,
     mode: Mode,
@@ -111,7 +112,7 @@ fn score(
 ) -> Result<(f64, f64)> {
     let (text, expected, column) = case.parts();
     let mut args = Vec::new();
-    let sql = query::selection(db, &search(text, mode)?, false, None, &mut args, engine)?;
+    let sql = query::selection(db, &search(text, mode)?, usage, None, &mut args, engine)?;
     let mut stmt = db.prepare(&sql)?;
     let mut rows = stmt.query(params_from_iter(args))?;
     let mut found = BTreeSet::new();
@@ -150,6 +151,7 @@ const MODES: [(&str, Mode); 3] = [
 pub(super) fn evaluate(
     db: &Connection,
     out: &mut Value,
+    usage: bool,
     path: &Path,
     k: u32,
     db_path: &Path,
@@ -171,7 +173,7 @@ pub(super) fn evaluate(
         let mut recall = 0.0;
         let mut mrr = 0.0;
         for case in &cases {
-            let (r, rr) = score(db, case, k, mode, &mut engine)?;
+            let (r, rr) = score(db, usage, case, k, mode, &mut engine)?;
             recall += r;
             mrr += rr;
         }

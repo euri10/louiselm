@@ -208,3 +208,73 @@ The checks used the `louiselm-recall-qtzlp.13` changes over `726c5c6d`.
   owner and in seven files two did. Each link matched `forked_from_id`.
   Checking all 953,476 emitted events against the first header rules out native
   ordinal conflicts between these files.
+
+## 2026-12-22 · Session variety and weight tuning
+
+Hybrid MRR rose from **0.8846 to 0.9615** while all 13 expected Sessions
+stayed in the first ten hits. The release builds used `be5cc0d7` before
+and `louiselm-recall-qtzlp.6` over that commit after. Both ran
+`eval --queries "$HOME/.local/state/louiselm/recall/eval-queries.json" --k 10`
+with the same private scratch `--db` and an unused `--usage-db` path.
+
+| Mode | Recall@10 before | Recall@10 after | MRR before | MRR after |
+| --- | ---: | ---: | ---: | ---: |
+| Keyword | 1.0000 | 1.0000 | 0.9231 | 0.9615 |
+| Semantic | 0.6154 | 0.6154 | 0.4730 | 0.4764 |
+| Hybrid | 1.0000 | 1.0000 | 0.8846 | 0.9615 |
+
+### Choosing the defaults
+
+Each row below uses the new ranking. The sweep varied BM25 column weights
+and the semantic share in scratch builds of `eval`. The final release run
+reproduced the selected row. Keyword recall@10 was 1.0000 throughout.
+
+| Message / plan / call / output | Semantic share | Keyword MRR | Hybrid recall@10 | Hybrid MRR |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / .9 / .8 / .6 | .35 | .9231 | 1.0000 | .8846 |
+| 1 / .9 / .8 / .6 | .55 | .9231 | .6154 | .5704 |
+| 1 / .9 / .8 / .6 | .05 or .15 | .9231 | 1.0000 | .9231 |
+| 1 / .9 / .8 / .2 | .35 | .9615 | 1.0000 | .8654 |
+| 1 / .9 / .4 / .2 | .35 | .9615 | 1.0000 | .8654 |
+| 1 / .9 / .6 / .4 | .35 | .9615 | 1.0000 | .8654 |
+| 1 / 1 / 1 / 1 | .35 | .9615 | 1.0000 | .9615 |
+| 1 / .9 / .6 / .4 | .05 | .9615 | 1.0000 | .9615 |
+| **1 / .9 / .6 / .4** | **.15** | **.9615** | **1.0000** | **.9615** |
+
+Choose the highest MRR among runs retaining all 13 hits. The selected
+weights preserve the preference for messages over identical tool output
+and give meaning search the larger of the two tied shares with that
+preference. No plans occurred in the sample, so the plan weight stays at
+0.9. These are tuning scores on 13 issue-title queries with one judged
+Session each. They cannot establish generalization to paraphrases, other
+Agents or the full corpus.
+
+### Sample and coverage
+
+- Use the original private generation 1 index read-only for source selection.
+  Take the Codex source at ordinal 1 of each judged Session. Among other
+  Codex Sessions with one source still on disk and 1–8 user events, sort by
+  Session ID and take the midpoint of each of 96 equal-count bins. Index
+  those native files in scratch. Three ordinal-1 paths belonged to forks
+  with copied headers. Add the three original logs after checking their
+  first header. Verify all 13 judged IDs are present before scoring.
+- Generation 2 held 39,851 events in 112 Sessions from 112 sources, zero
+  gaps, retained sources or mirrors. All 550 user events had vectors
+  across 2,754 passages. No usage index was attached. Fixed inputs below
+  exercise parent links separately.
+- Linux x86_64, AMD Ryzen AI 7 PRO 350 w/ Radeon 860M, 16 available CPUs,
+  SQLite 3.46.1. Corpus SHA-256
+  `03f7e94aa9a2bf2b6e46ef36f60572026bb7632e790de7be0843cd2215de88c7`.
+  E5 revision `614241f622f53c4eeff9890bdc4f31cfecc418b3`, model and policy
+  fingerprint `16b0f2a71a4a6c1194d742dc05db349f07fe7b5c147703897343fe01ba3bb9d4`.
+
+### Acceptance evidence
+
+| Case | Passing check and observation |
+| --- | --- |
+| Best event and root rotation | `rotation_precedes_paging_and_preserves_leg_ranks` kept one winner per Session and interleaved two families before the limit. |
+| Ties | `ties_use_newest_then_numeric_ordinal_then_id` put missing time last, ordinal 2 before 10 and IDs in ascending order. |
+| Weights | The release comparison above matched the selected sweep row. `private_search_contract`, `caller_and_own_output` and `turns_cache_scan_and_fusion` checked the reported weights and RRF calculation. |
+| Explanations | The rotation test and `coverage_beats_time_and_rotation_explains_both_directions` checked untouched, promoted and delayed hits with original leg ranks. |
+| Search and eval | The rotation and fusion tests covered filters, cursors, fallback, semantic and hybrid winners. `eval_counts_rotated_sessions_beyond_cutoff` found a usage-linked child at rank 3 with MRR 1/3 at both cutoffs. |
+| Ancestry | `usage_links_cross_unmatched_sessions_and_cycles_terminate` collapsed a recorded alias, followed an unmatched parent, grouped siblings under an absent root and returned through a cycle. |

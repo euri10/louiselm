@@ -11,9 +11,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 // Usage aliases require explicit origin. Text equality alone cannot transfer a turn.
-const FACTS: &str = " LEFT JOIN usage.native_aliases a ON a.native_id=e.native
- LEFT JOIN usage.call_facts c ON c.id=(CASE WHEN e.session='acp:'||e.native
- THEN coalesce(a.id,e.session) ELSE e.session END)||':call:'||e.tool
+const SESSIONS: &str = "SELECT id AS session_id,min(json_extract(data,'$.project')) AS cwd,
+ min(json_extract(data,'$.parent_session_id')) AS parent_id FROM usage.sessions GROUP BY id";
+const LINKS: &str = " LEFT JOIN usage.native_aliases a ON a.native_id=e.native
+ LEFT JOIN session_data ON session_id=CASE WHEN e.session='acp:'||e.native
+ THEN coalesce(a.id,e.session) ELSE e.session END";
+const FACTS: &str = "
+ LEFT JOIN usage.call_facts c ON c.id=coalesce(session_id,e.session)||':call:'||e.tool
  LEFT JOIN mirrors m ON m.canonical=e.id AND a.id=e.session
  LEFT JOIN events wire ON wire.id=m.proxy
  LEFT JOIN (
@@ -21,11 +25,7 @@ const FACTS: &str = " LEFT JOIN usage.native_aliases a ON a.native_id=e.native
  json_extract(data,'$.rpc_request_id') AS request,min(data) AS facts
  FROM usage.turn_facts WHERE json_extract(data,'$.dispatched')=1
  GROUP BY native_id,request HAVING count(*)=1
- ) AS turns ON turns.native_id=e.native AND request=coalesce(e.rpc,wire.rpc)
- LEFT JOIN (
- SELECT id AS sid,min(json_extract(data,'$.project')) AS cwd,
- min(json_extract(data,'$.parent_session_id')) AS parent_id FROM usage.sessions GROUP BY id
- ) ON sid=CASE WHEN e.session='acp:'||e.native THEN coalesce(a.id,e.session) ELSE e.session END";
+ ) AS turns ON turns.native_id=e.native AND request=coalesce(e.rpc,wire.rpc)";
 const COLUMNS: &str = "e.id,e.session,e.kind,s.path,e.line";
 
 fn predicates(
@@ -135,8 +135,6 @@ fn predicates(
 
 fn usage_sql(filters: &Filters, page: &Page, usage: bool) -> (&'static str, &'static str) {
     let needs_facts = filters.project.is_some()
-        || filters.parent_session.is_some()
-        || filters.children != "all"
         || filters.agent.is_some()
         || filters.provider.is_some()
         || filters.model.is_some()
@@ -150,6 +148,65 @@ fn usage_sql(filters: &Filters, page: &Page, usage: bool) -> (&'static str, &'st
     } else {
         ("", "NULL,e.project")
     }
+}
+
+// Filters run between candidate generation and ordering. A single leg
+// already has the final event order, so only fusion needs extra sorts.
+fn candidates(
+    query: &str,
+    mode: Mode,
+    weight: f64,
+    args: &mut Vec<Param>,
+    search: &mut Search,
+) -> Result<(String, String)> {
+    let ties = "time DESC,ordinal,id";
+    let single = |score: &str| {
+        format!(
+            "ordered AS (SELECT *,{score} AS final_score,NULL AS kr,NULL AS sr,
+ row_number() OVER (ORDER BY {score} DESC,{ties}) AS position FROM filtered)"
+        )
+    };
+    if mode == Mode::Semantic {
+        keyword::ranked(query, &mut Vec::new())?;
+        args.push(search.scores(query)?.into());
+        return Ok((
+            format!(
+                "WITH candidates_by_event AS (
+ SELECT e.rowid AS event,NULL AS score,NULL AS snippet,'[]' AS matched,j.value AS similarity
+ FROM json_each(?{}) j JOIN events e ON e.id=j.key)",
+                args.len()
+            ),
+            single("similarity"),
+        ));
+    }
+    let keyword = keyword::ranked(query, args)?;
+    if mode == Mode::Keyword || search.reason().is_some() {
+        return Ok((
+            format!("{keyword}, candidates_by_event AS (SELECT *,NULL AS similarity FROM ranked)"),
+            single("score"),
+        ));
+    }
+    args.push(search.scores(query)?.into());
+    let scores = args.len();
+    let candidates = format!(
+        "{keyword},
+ semantic AS (SELECT e.rowid AS event,j.value AS similarity
+ FROM json_each(?{scores}) j JOIN events e ON e.id=j.key),
+ pool AS (SELECT event FROM ranked UNION SELECT event FROM semantic),
+ candidates_by_event AS (
+ SELECT p.event,r.score,coalesce(r.matched,'[]') AS matched,r.snippet,v.similarity
+ FROM pool p LEFT JOIN ranked r ON r.event=p.event
+ LEFT JOIN semantic v ON v.event=p.event)"
+    );
+    args.push(weight.into());
+    let share = args.len();
+    let ordering = format!("legs AS (SELECT *,
+ CASE WHEN score IS NOT NULL THEN row_number() OVER (ORDER BY score DESC,{ties}) END AS kr,
+ CASE WHEN similarity IS NOT NULL THEN row_number() OVER (ORDER BY similarity DESC,{ties}) END AS sr
+ FROM filtered),
+ scored AS (SELECT *,coalesce((1.0-?{share})/(60+kr),0)+coalesce(?{share}/(60+sr),0) AS final_score FROM legs),
+ ordered AS (SELECT *,row_number() OVER (ORDER BY final_score DESC,{ties}) AS position FROM scored)");
+    Ok((candidates, ordering))
 }
 
 pub(super) fn selection(
@@ -172,46 +229,34 @@ pub(super) fn selection(
             page,
             ..
         } => {
-            let meaning = *mode != Mode::Keyword && search.reason().is_none();
-            let rank = if *mode == Mode::Semantic {
-                keyword::ranked(query, &mut Vec::new())?;
-                "WITH ranked(event,score,matched,snippet) AS (SELECT NULL,NULL,NULL,NULL WHERE 0)"
-                    .to_owned()
-            } else {
-                keyword::ranked(query, args)?
-            };
+            let (candidates, ordering) = candidates(query, *mode, *weight, args, search)?;
             let conditions = predicates(filters, usage, caller, args)?;
-            let (joins, metadata) = usage_sql(filters, page, usage);
-            if meaning {
-                args.push(search.scores(query)?.into());
-                let scores = args.len();
-                let score = if *mode == Mode::Semantic {
-                    "similarity".into()
-                } else {
-                    args.push((*weight).into());
-                    format!(
-                        "coalesce((1.0-?{0})/(60+kr),0)+coalesce(?{0}/(60+sr),0)",
-                        args.len()
-                    )
-                };
-
-                return Ok(format!("{rank},
- semantic AS (SELECT e.rowid AS event,j.value AS similarity FROM json_each(?{scores}) j JOIN events e ON e.id=j.key),
- pool AS (SELECT event FROM ranked UNION SELECT event FROM semantic),
- filtered(id,session,kind,path,line,score,snippet,matched,similarity,agent,project,time) AS (SELECT {COLUMNS},r.score,coalesce(r.snippet,substr(e.body,1,240)) AS snippet,
- coalesce(r.matched,'[]') AS matched,v.similarity,{metadata},e.time
- FROM pool p JOIN events e ON e.rowid=p.event JOIN sources s ON s.id=e.source LEFT JOIN ranked r ON r.event=p.event
- LEFT JOIN semantic v ON v.event=p.event {joins} WHERE {conditions}),
- legs AS (SELECT *, CASE WHEN score IS NOT NULL THEN row_number() OVER (ORDER BY score DESC,id) END AS kr,
- CASE WHEN similarity IS NOT NULL THEN row_number() OVER (ORDER BY similarity DESC,id) END AS sr FROM filtered)
- SELECT id,session,kind,path,line,snippet,{score} AS final_score,matched,agent,project,time,kr,sr
- FROM legs ORDER BY final_score DESC,id"));
-            }
-            Ok(format!(
-                "{rank} SELECT {COLUMNS},r.snippet,r.score,r.matched,{metadata},e.time FROM ranked r
- JOIN events e ON e.rowid=r.event JOIN sources s ON s.id=e.source {joins}
- WHERE {conditions} ORDER BY r.score DESC,e.id"
-            ))
+            let (facts, metadata) = usage_sql(filters, page, usage);
+            let (sessions, links, sid, parent) = if usage {
+                (
+                    SESSIONS,
+                    LINKS,
+                    "coalesce(session_id,e.session)",
+                    "coalesce(parent_id,e.parent)",
+                )
+            } else {
+                (
+                    "SELECT NULL AS session_id,NULL AS parent_id WHERE 0",
+                    "",
+                    "e.session",
+                    "e.parent",
+                )
+            };
+            let ranking = include_str!("ranking.sql");
+            Ok(format!("{candidates},
+ session_data AS MATERIALIZED ({sessions}),
+ filtered(id,session,kind,path,line,score,snippet,matched,similarity,agent,project,time,ordinal,sid,parent) AS (
+ SELECT {COLUMNS},r.score,coalesce(r.snippet,substr(e.body,1,240)),r.matched,r.similarity,
+ {metadata},e.time,e.ordinal,{sid},{parent}
+ FROM candidates_by_event r JOIN events e ON e.rowid=r.event JOIN sources s ON s.id=e.source
+ {links} {facts} WHERE {conditions}),
+ {ordering},
+ {ranking}"))
         }
         Command::Show {
             event, id, around, ..
@@ -268,30 +313,28 @@ fn render(row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
         let score = row.get::<_, f64>(6)?;
         v["score"] = json!(score);
         v["snippet"] = json!(string(5)?);
-        // Only explicit projections pay for picker metadata and its usage join.
+        // Only explicit projections pay for picker metadata.
         if !page.fields.is_empty() {
             v["agent"] = json!(row.get::<_, Option<String>>(8)?);
             v["project"] = json!(row.get::<_, Option<String>>(9)?);
             v["time_ms"] = json!(row.get::<_, Option<i64>>(10)?);
         }
         if *explain {
-            let weight = match kind.as_str() {
-                "plan" => 0.9,
-                "tool_call" => 0.8,
-                "tool_output" => 0.6,
-                _ => 1.0,
-            };
-            let (keyword_rank, semantic_rank) = if row.as_ref().column_count() > 11 {
-                (
-                    row.get::<_, Option<i64>>(11)?,
-                    row.get::<_, Option<i64>>(12)?,
-                )
-            } else {
-                (Some(rank), None)
-            };
+            let weight = keyword::weight(&kind);
+            let keyword_rank = row.get::<_, Option<i64>>(11)?;
+            let semantic_rank = row.get::<_, Option<i64>>(12)?;
+            let position = row.get::<_, i64>(13)?;
+            let session_rank = row.get::<_, i64>(14)?;
+            let mut variety = Vec::new();
+            if position != session_rank {
+                variety.push("best_per_session");
+            }
+            if session_rank != rank {
+                variety.push("root_rotation");
+            }
             v["explain"] = json!({
                 "weight":weight,"score":score,"keyword_rank":keyword_rank,"semantic_rank":semantic_rank,
-                "matched_words":serde_json::from_str::<Value>(&string(7)?)?
+                "variety":variety,"matched_words":serde_json::from_str::<Value>(&string(7)?)?
             });
         }
     } else {
@@ -423,4 +466,156 @@ pub(super) fn run(
     out["rows"] = Value::Array(result);
     out["next_cursor"] = json!(more.then(|| format!("{signature}:{offset}:{start}")));
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "In-memory ranking fixtures")]
+mod tests {
+    use super::*;
+    use crate::recall::{Cli, SCHEMA};
+    use clap::Parser;
+
+    fn fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch("INSERT INTO sources VALUES('s','opencode','fixture','indexed',1,'{}')")
+            .unwrap();
+        db
+    }
+
+    fn event(
+        db: &Connection,
+        session: &str,
+        parent: Option<&str>,
+        n: i64,
+        time: Option<i64>,
+        body: &str,
+    ) {
+        db.execute("INSERT INTO events(id,session,native,source,line,ordinal,time,parent,kind,body,own_output)
+            VALUES(?1,?2,?2,'s',?3,?3,?4,?5,'user',?6,0)",
+            rusqlite::params![format!("{session}:{n}"),session,n,time,parent,body]).unwrap();
+    }
+
+    fn search(db: &Connection, usage: bool, extra: &[&str]) -> Value {
+        search_for(db, usage, "match", extra)
+    }
+
+    fn search_for(db: &Connection, usage: bool, query: &str, extra: &[&str]) -> Value {
+        let cmd = Cli::try_parse_from(
+            ["recall", "search", query, "--include-self", "--explain"]
+                .into_iter()
+                .chain(extra.iter().copied()),
+        )
+        .unwrap()
+        .command;
+        let mut out = json!({"coverage":{}});
+        run(db, &cmd, &mut out, usage, &mut Search::default()).unwrap();
+        out
+    }
+
+    fn ids(page: &Value) -> Vec<&str> {
+        page["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["event_id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn rotation_precedes_paging_and_preserves_leg_ranks() {
+        let db = fixture();
+        event(&db, "middle", Some("root"), 1, None, "absent");
+        event(&db, "grandchild", Some("middle"), 1, Some(60), "match");
+        event(&db, "grandchild", Some("middle"), 2, Some(50), "match");
+        event(&db, "sibling", Some("root"), 1, Some(40), "match");
+        event(&db, "root", None, 1, Some(30), "match");
+        event(&db, "other", None, 1, Some(20), "match");
+        event(&db, "child", Some("other"), 1, Some(10), "match");
+        let page = search(&db, false, &["--limit", "2"]);
+        assert_eq!(ids(&page), ["grandchild:1", "other:1"]);
+        assert_eq!(page["rows"][0]["explain"]["variety"], json!([]));
+        assert_eq!(page["rows"][1]["explain"]["keyword_rank"], 5);
+        assert_eq!(
+            page["rows"][1]["explain"]["variety"],
+            json!(["best_per_session", "root_rotation"])
+        );
+        let next = search(
+            &db,
+            false,
+            &[
+                "--limit",
+                "2",
+                "--cursor",
+                page["next_cursor"].as_str().unwrap(),
+            ],
+        );
+        assert_eq!(ids(&next), ["sibling:1", "child:1"]);
+        assert_eq!(next["rows"][0]["explain"]["keyword_rank"], 3);
+        assert_eq!(
+            ids(&search(
+                &db,
+                false,
+                &["--mode", "keyword", "--children", "child"]
+            )),
+            ["grandchild:1", "child:1", "sibling:1"]
+        );
+    }
+
+    #[test]
+    fn coverage_beats_time_and_rotation_explains_both_directions() {
+        let db = fixture();
+        event(&db, "a", None, 1, Some(40), "match");
+        event(&db, "a", None, 2, Some(30), "match both");
+        event(&db, "b", Some("a"), 1, Some(20), "match both");
+        event(&db, "c", None, 1, Some(10), "match");
+        let page = search_for(&db, false, "match both", &[]);
+        assert_eq!(ids(&page), ["a:2", "c:1", "b:1"]);
+        assert_eq!(
+            page["rows"][2]["explain"]["variety"],
+            json!(["root_rotation"])
+        );
+        assert_eq!(page["rows"][2]["explain"]["keyword_rank"], 2);
+    }
+
+    #[test]
+    fn ties_use_newest_then_numeric_ordinal_then_id() {
+        let db = fixture();
+        for (session, n, time) in [
+            ("a", 1, None),
+            ("b", 10, Some(1)),
+            ("c", 2, Some(1)),
+            ("d", 2, Some(1)),
+            ("z", 3, Some(2)),
+        ] {
+            event(&db, session, None, n, time, "match");
+        }
+        assert_eq!(
+            ids(&search(&db, false, &[])),
+            ["z:3", "c:2", "d:2", "b:10", "a:1"]
+        );
+    }
+
+    #[test]
+    fn usage_links_cross_unmatched_sessions_and_cycles_terminate() {
+        let db = fixture();
+        db.execute_batch(
+            "ATTACH ':memory:' AS usage;
+            CREATE TABLE usage.sessions(id,data);
+            CREATE TABLE usage.native_aliases(native_id,id);
+            INSERT INTO usage.native_aliases VALUES('x','codex:x');
+            INSERT INTO usage.sessions VALUES
+            ('codex:x','{\"parent_session_id\":\"middle\"}'),
+            ('middle','{\"parent_session_id\":\"absent\"}'),
+            ('y','{\"parent_session_id\":\"absent\"}');",
+        )
+        .unwrap();
+        event(&db, "acp:x", None, 1, Some(5), "match");
+        db.execute("UPDATE events SET native='x'", []).unwrap();
+        event(&db, "codex:x", None, 1, Some(4), "match");
+        event(&db, "y", None, 1, Some(3), "match");
+        event(&db, "z", Some("cycle"), 1, Some(2), "match");
+        event(&db, "cycle", Some("z"), 1, None, "absent");
+        assert_eq!(ids(&search(&db, true, &[])), ["acp:x:1", "z:1", "y:1"]);
+    }
 }

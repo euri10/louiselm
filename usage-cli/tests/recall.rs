@@ -77,7 +77,9 @@ impl Fixture {
 #[test]
 fn private_search_contract() {
     let f = Fixture::new();
-    assert_eq!(f.recall(&["schema"], 0)["fields"]["search"][0], "event_id");
+    let schema = f.recall(&["schema"], 0);
+    assert_eq!(schema["fields"]["search"][0], "event_id");
+    assert_eq!(schema["contract"]["semantic_weight"], 0.15);
     assert_eq!(
         f.recall(&["search", "nothing"], 0)["coverage"]["state"],
         "not_indexed"
@@ -95,6 +97,12 @@ fn private_search_contract() {
         f.recall(&["sources"], 0)["rows"].as_array().unwrap().len(),
         2
     );
+    let second = f.log(
+        "claude",
+        "second.jsonl",
+        &[json!({"sessionId":"second","type":"user","message":{"content":"violet"}})],
+    );
+    f.recall(&["index", "--source", &second], 0);
     let search = f.recall(&["search", "violet found", "--explain", "--limit", "1"], 0);
     let hit = &search["rows"][0];
     assert_eq!(hit["event_id"], "acp:demo:6");
@@ -111,6 +119,12 @@ fn private_search_contract() {
     assert_eq!(hit["explain"]["weight"], 1.0);
     assert_eq!(hit["explain"]["score"], hit["score"]);
     assert_eq!(search["coverage"]["usage"], "missing");
+    for (term, weight) in [("report", 0.9), ("ynth", 0.6)] {
+        assert_eq!(
+            f.recall(&["search", term, "--explain"], 0)["rows"][0]["explain"]["weight"],
+            weight
+        );
+    }
     let cursor = search["next_cursor"].as_str().unwrap();
     let next = f.recall(
         &[
@@ -124,7 +138,8 @@ fn private_search_contract() {
         ],
         0,
     );
-    assert_ne!(next["rows"][0]["event_id"], hit["event_id"]);
+    assert_eq!(next["rows"][0]["event_id"], "claude:second:1");
+    assert!(next["next_cursor"].is_null());
     assert_eq!(
         f.recall(&["search", "ynth", "--fields", "event_id"], 0)["rows"],
         json!([{"event_id":"acp:demo:3"}])
@@ -245,7 +260,8 @@ fn caller_and_own_output() {
         &path,
         fs::read_to_string(&path)
             .unwrap()
-            .replace("ls /synthetic", "louiselm-recall sources"),
+            .replace("ls /synthetic", "louiselm-recall sources")
+            .replace("\"violet\"", "\"violet uniqueoutput\""),
     )
     .unwrap();
     f.recall(&["index", "--source", &src], 0);
@@ -255,16 +271,15 @@ fn caller_and_own_output() {
         json!([])
     );
     let visible = f.as_caller(&["search", "violet", "--include-self"], 0, &caller);
-    assert_eq!(visible["rows"].as_array().unwrap().len(), 2);
-    let all = f.recall(&["search", "violet", "--include-recall", "--explain"], 0);
-    assert_eq!(all["rows"].as_array().unwrap().len(), 3);
-    let tool = all["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["kind"] == "tool_output")
-        .unwrap();
-    assert_eq!(tool["explain"]["weight"], 0.6);
+    assert_eq!(visible["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(f.recall(&["search", "uniqueoutput"], 0)["rows"], json!([]));
+    let all = f.recall(
+        &["search", "uniqueoutput", "--include-recall", "--explain"],
+        0,
+    );
+    let tool = &all["rows"][0];
+    assert_eq!(tool["kind"], "tool_output");
+    assert_eq!(tool["explain"]["weight"], 0.4);
 }
 
 #[test]
@@ -349,7 +364,8 @@ fn long_event_pages_are_lossless_and_generation_bound() {
 #[test]
 fn weight_breaks_identical_text_tie() {
     let f = Fixture::new();
-    let source=f.log("claude","text.jsonl",&[json!({"sessionId":"a","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"tie"},{"type":"text","text":"tie"}]}})]);
+    let source=f.log("claude","text.jsonl",&[json!({"sessionId":"a","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"tie"}]}}),
+        json!({"sessionId":"b","type":"user","message":{"content":"tie"}})]);
     f.recall(&["index", "--source", &source], 0);
     let hits = f.recall(&["search", "tie", "--explain"], 0);
     assert_eq!(hits["rows"][0]["kind"], "user");
@@ -458,7 +474,11 @@ fn proxy_tool_and_native_result_use_stable_call_id() {
     let native=f.log("codex","native.jsonl",&[json!({"type":"session_meta","payload":{"id":"demo"}}),json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"t","output":"violet plus metadata"}})]);
     f.recall(&["index", "--source", &src, "--source", &native], 0);
     let result = f.recall(&["search", "violet"], 0);
-    assert_eq!(result["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(result["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        f.recall(&["search", "metadata"], 0)["rows"][0]["session_id"],
+        "codex:demo"
+    );
     assert_eq!(result["coverage"]["mirrors"], 1);
 }
 
@@ -493,7 +513,7 @@ fn isolated_default_discovery_and_incomplete_query() {
     let index = f.recall(&["index", "--all"], 0);
     assert_eq!(index["coverage"]["sources"], 2);
     let rows = f.recall(&["search", "violet"], 0);
-    assert_eq!(rows["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(rows["rows"].as_array().unwrap().len(), 1);
     for args in [
         vec!["search", " "],
         vec!["search", "x", "--option", "bad"],

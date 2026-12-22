@@ -373,7 +373,7 @@ invalidates vectors alone. The `embedded` count reports recomputed turns.
 Semantic search scores each user event by its best passage. Hybrid combines
 the two one-based ranks with `(1-weight)/(60+keyword_rank) +
 weight/(60+semantic_rank)`. Missing legs contribute zero.
-`--weight` ranges from 0 to 1 and defaults to 0.35. Inspect both ranks with
+`--weight` ranges from 0 to 1 and defaults to 0.15. Inspect both ranks with
 `--explain`. If `coverage.vectors` is below 1, hybrid reports
 `fallback: "partial_coverage"` and uses keywords until `index --vectors`
 catches up. Explicit semantic search requires a model and complete coverage.
@@ -382,7 +382,8 @@ catches up. Explicit semantic search requires a model and complete coverage.
 
 Keyword search treats up to 32 whitespace-separated words as literals. FTS5 uses
 `unicode61` for words and `trigram` for substrings of at least three characters.
-Distinct word count ranks first, then weighted BM25. `--explain` includes the
+Distinct word count ranks first, then weighted BM25. Messages and thoughts
+weigh 1.0, plans 0.9, tool calls 0.6 and tool output 0.4. `--explain` includes the
 matched words, weight, rank and score. By default search excludes the
 identifiable caller and recorded Recall tool outputs. Override those exclusions
 independently with `--include-self` and `--include-recall`.
@@ -391,6 +392,22 @@ Search filters include `--session`, `--project`, `--parent-session`,
 `--agent`, `--provider`, `--model` and typed `--option 'effort="high"'`.
 Usage is attached read-only. Missing usage is disclosed in `coverage.usage`.
 Filters that need unavailable facts return no matches.
+
+### Reading ranked hits
+
+After filtering and scoring, every mode keeps the best event per Session.
+Ties favor newer timestamps (unknown last), then lower numeric event order,
+then event ID. Each round returns the best remaining hit from every root
+Session in rank order. Recorded parent links can pass through nonmatching
+Sessions. An absent parent groups its children under its ID. A cycle leaves
+each affected Session independent. Rotation happens before pagination.
+
+`--explain` preserves the original ranks and score. Its `variety` array
+lists each step that changed the hit's position, in order. `best_per_session`
+means earlier duplicates dropped out. `root_rotation` means the hit moved
+up or down across roots. An empty array means neither step moved it.
+Use `show session ID` for the other events. `eval` uses the same ordering,
+so only the winning event can satisfy an event judgment for that Session.
 
 The native `:LouiselmRecall` picker needs `louiselm-recall` on PATH. It uses
 `search --fields event_id,session_id,agent,project,time_ms,snippet`. The three

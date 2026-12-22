@@ -72,6 +72,8 @@ enum Mode {
     Hybrid,
 }
 
+const SEMANTIC_WEIGHT: f64 = 0.15;
+
 fn weight(value: &str) -> std::result::Result<f64, String> {
     value
         .parse()
@@ -131,7 +133,7 @@ enum Command {
         #[arg(long, value_enum, default_value = "hybrid")]
         mode: Mode,
         /// Semantic share of hybrid reciprocal rank fusion.
-        #[arg(long,default_value="0.35",value_parser=weight)]
+        #[arg(long,default_value_t=SEMANTIC_WEIGHT,value_parser=weight)]
         weight: f64,
         #[command(flatten)]
         filters: Box<Filters>,
@@ -347,7 +349,9 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
             output["model_fingerprint"] = json!(model.map(|m| m.fingerprint));
         }
         Command::Index { .. } | Command::Forget { .. } => (),
-        Command::Eval { queries, k } => measure::evaluate(&db, &mut output, queries, *k, &path)?,
+        Command::Eval { queries, k } => {
+            measure::evaluate(&db, &mut output, usage, queries, *k, &path)?;
+        }
         Command::Search {
             mode: Mode::Semantic | Mode::Hybrid,
             ..
@@ -424,7 +428,9 @@ fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
         "max_tokens":"text bytes (conservative), paged with next_cursor",
         "limit":1000,"max_bytes":32768,
         "score":"keyword coverage + BM25, semantic cosine, hybrid weighted RRF K=60",
-        "modes":["keyword","semantic","hybrid"],"semantic_weight":0.35,
+        "ranking":"best event per Session, then one per root per round",
+        "explain_variety":["best_per_session","root_rotation"],
+        "modes":["keyword","semantic","hybrid"],"semantic_weight":SEMANTIC_WEIGHT,
         "fallback":["model_unavailable","partial_coverage"],
         "commands":COMMANDS,
         "queries":"JSON array of {query, session_ids} or {query, event_ids} with nonempty ID arrays",

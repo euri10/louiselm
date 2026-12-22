@@ -4,6 +4,21 @@ use crate::error::{Failure, Result};
 use rusqlite::types::Value;
 use std::collections::BTreeSet;
 
+// FTS column order in schema.sql. See the private-query comparison in the ledger.
+const MESSAGE: f64 = 1.0;
+const PLAN: f64 = 0.9;
+const CALL: f64 = 0.6;
+const OUTPUT: f64 = 0.4;
+
+pub(super) fn weight(kind: &str) -> f64 {
+    match kind {
+        "plan" => PLAN,
+        "tool_call" => CALL,
+        "tool_output" => OUTPUT,
+        _ => MESSAGE,
+    }
+}
+
 pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
     let mut seen = BTreeSet::new();
     let mut legs = Vec::new();
@@ -24,7 +39,7 @@ pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
             }
             legs.push(format!(
                 "SELECT rowid AS event,{label} AS position,?{label} AS term,
- -bm25({table},1.0,0.9,0.8,0.6) AS relevance,
+ -bm25({table},{MESSAGE},{PLAN},{CALL},{OUTPUT}) AS relevance,
  snippet({table},-1,'','','…',24) AS excerpt
  FROM {table} WHERE {table} MATCH ?{term}"
             ));

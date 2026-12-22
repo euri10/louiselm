@@ -100,9 +100,9 @@ fn eval_scores_expected_ids_misses_and_cutoff() {
     let result = run(&f, &["eval", "--queries", QUERIES, "--k", "1"], 0);
     provenance(&result);
     assert_eq!(result["k"], 1);
-    // One of two events, one Session, the third-ranked result and a miss.
+    // One of two events, one Session, a suppressed event and a miss.
     assert_eq!(result["scores"]["keyword"]["recall_at_k"], 0.375);
-    assert_eq!(result["scores"]["keyword"]["mrr"], 7.0 / 12.0);
+    assert_eq!(result["scores"]["keyword"]["mrr"], 0.5);
     for mode in ["semantic", "hybrid"] {
         assert_eq!(
             result["scores"][mode],
@@ -110,7 +110,7 @@ fn eval_scores_expected_ids_misses_and_cutoff() {
         );
     }
     let wider = run(&f, &["eval", "--queries", QUERIES], 0);
-    assert_eq!(wider["scores"]["keyword"]["recall_at_k"], 0.75);
+    assert_eq!(wider["scores"]["keyword"]["recall_at_k"], 0.375);
     assert_eq!(
         wider["scores"]["keyword"]["mrr"],
         result["scores"]["keyword"]["mrr"]
@@ -164,4 +164,41 @@ fn schema_and_partial_bench_report_actual_coverage() {
     assert_eq!(partial["coverage"]["state"], "partial");
     assert_eq!(partial["search_ms"]["keyword"]["samples"], 20);
     assert_eq!(partial["corpus"]["events"], 6);
+}
+
+#[test]
+fn eval_counts_rotated_sessions_beyond_cutoff() {
+    let f = Fixture::new();
+    let source = f.log(
+        "claude",
+        "sessions.jsonl",
+        &[
+            json!({"sessionId":"a","type":"user","message":{"content":"match"}}),
+            json!({"sessionId":"a","type":"user","agentId":"sub","message":{"content":"match"}}),
+            json!({"sessionId":"b","type":"user","message":{"content":"match"}}),
+        ],
+    );
+    run(&f, &["index", "--source", &source], 0);
+    // Only the attached usage index has the link, as for a proxy-only hit.
+    f.ok(&["index", "--source", &source]);
+    rusqlite::Connection::open(f.0.join("private/bench.db"))
+        .unwrap()
+        .execute("UPDATE events SET parent=NULL", [])
+        .unwrap();
+    let path = f.0.join("cases.json");
+    fs::write(
+        &path,
+        json!([{"query":"match","session_ids":["claude:a:agent:sub"]}]).to_string(),
+    )
+    .unwrap();
+    let score = |k| {
+        run(
+            &f,
+            &["eval", "--queries", path.to_str().unwrap(), "--k", k],
+            0,
+        )["scores"]["keyword"]
+            .clone()
+    };
+    assert_eq!(score("2"), json!({"recall_at_k":0.0,"mrr":1.0/3.0}));
+    assert_eq!(score("3"), json!({"recall_at_k":1.0,"mrr":1.0/3.0}));
 }

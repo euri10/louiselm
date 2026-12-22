@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(top["event_id"], "e1");
         assert_eq!(top["explain"]["keyword_rank"], 1);
         assert_eq!(top["explain"]["semantic_rank"], 2);
-        assert!((top["score"].as_f64().unwrap() - (0.65 / 61.0 + 0.35 / 62.0)).abs() < 1e-12);
+        assert!((top["score"].as_f64().unwrap() - (0.85 / 61.0 + 0.15 / 62.0)).abs() < 1e-12);
         let cursor = hybrid["next_cursor"].as_str().unwrap();
         let next = run(
             db,
@@ -386,8 +386,16 @@ mod tests {
         let out = run(&db, &mut search, &["bleu", "--mode", "semantic"]).unwrap();
         assert_eq!(out["mode"], json!(Mode::Semantic));
         assert_eq!(out["rows"][0]["event_id"], "e4");
-        assert_eq!(out["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(out["rows"].as_array().unwrap().len(), 1);
         assert_eq!(calls.borrow().last().unwrap(), "query: bleu");
+        let fused = run(&db, &mut search, &["print bleu"]).unwrap();
+        assert_eq!(fused["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(fused["rows"][0]["event_id"], "e1");
+        drop(search);
+        // Keep the same shard and turn contents, but make both hits eligible.
+        db.execute("UPDATE events SET session='acp:other' WHERE ordinal>=4", [])
+            .unwrap();
+        let mut search = vectors::Search::new(&db, &db_path, Some(&mut model)).unwrap();
         check_fusion(&db, &mut search);
         drop(search);
         let shard = db_path.with_added_extension(format!("{}.f32", digest(b"s")));
