@@ -15,6 +15,8 @@ pub enum Gap {
     MissingConnection,
     /// Invalid JSON or consumed field.
     Malformed,
+    /// The proxy replaced a prompt or message block with its redaction marker.
+    SourceRedacted,
     /// Not newline terminated.
     Incomplete,
     /// Exceeds the record bound.
@@ -33,6 +35,7 @@ impl Gap {
         match self {
             Self::MissingConnection => "missing_connection",
             Self::Malformed => "malformed_record",
+            Self::SourceRedacted => "source_redacted",
             Self::Incomplete => "incomplete_tail",
             Self::Oversize => "oversize_record",
             Self::UnknownUpdate => "unknown_update",
@@ -198,6 +201,9 @@ fn update<'a>(s: &'a str, u: &'a Value) -> Result<Frame<'a>, Gap> {
         _ => return Err(Gap::UnknownUpdate),
     };
     let content = &u["content"];
+    if content == "[REDACTED]" {
+        return Err(Gap::SourceRedacted);
+    }
     match content["type"].as_str() {
         Some("text") => Ok(Frame::Piece(
             s,
@@ -271,7 +277,8 @@ impl Connections {
                     _ => (),
                 },
                 Some("session-bound") => {
-                    if let Some(s) = p["sessionId"].as_str().filter(|s| row["session_id"] == **s) {
+                    let id = p.as_str().or_else(|| p["sessionId"].as_str());
+                    if let Some(s) = id.filter(|s| !s.is_empty() && row["session_id"] == **s) {
                         let entry = self.0.entry(s.into()).or_default();
                         if entry.launch.is_null() || !info.new.is_null() {
                             *entry = info.clone();
@@ -435,6 +442,9 @@ impl Builder {
                 return Ok(());
             }
             Frame::Prompt(_, params) => {
+                if params["prompt"] == "[REDACTED]" {
+                    return Err(Gap::SourceRedacted);
+                }
                 let blocks = params["prompt"].as_array().ok_or(Gap::Malformed)?;
                 let text = blocks
                     .iter()

@@ -273,6 +273,11 @@ to select a usage index. Both `index` and `bench` import histories. Repeat
 `index --all` imports from the corresponding configured roots. Native copies
 take precedence over matching proxy events by Session, kind and tool ID or
 repeated text occurrence. Physical citations remain available through `show`.
+These mirrors count separately from gaps. A Codex fork can include copied
+ancestor headers. Recall follows consecutive `forked_from_id` links and keeps
+the history under the fork's own Session ID. If two native sources still
+claim the same Session and event ordinal, `overlapping_session` signals a
+skipped event.
 
 An incremental refresh verifies the SHA-256 of each indexed JSONL prefix
 and resumes at the next complete line. Look in `changes` for counts by
@@ -291,6 +296,7 @@ recall_demo forget --session acp:demo --dry-run
 
 Rebuild previews count events before and after processing the selected
 sources. With no source arguments, rebuild uses previously indexed paths.
+Use a rebuild to apply parser changes to unchanged prefixes.
 Omit `--dry-run` to apply either operation. Forget removes both native and
 proxy copies by shared ID, clears search and parser caches, and removes
 the private vector file if present (`<db>.<SHA-256 of native ID>.f32`).
@@ -315,6 +321,8 @@ cover both binaries and the transcript library.
 Read `coverage.state` before interpreting empty rows. For `not_indexed`,
 report the missing index. For `partial`, check `coverage.gaps` and page
 `sources` for diagnostics. Even `indexed` describes only the last import.
+`source_redacted` means the proxy masked a prompt or message chunk before
+Recall could read it. The mask breaks the message and stays out of search.
 `newest` gives the last complete record number per source ID.
 Large inventories use an array in source order, or refer to the same generation
 of paged `sources` when even the array exceeds the response budget.

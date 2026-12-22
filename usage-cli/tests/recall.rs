@@ -66,6 +66,13 @@ impl Fixture {
         .unwrap();
         format!("acp={}", dir.display())
     }
+
+    fn default_proxy(&self) {
+        self.proxy();
+        let root = self.0.join(".local/state/acp-llm-adapter");
+        fs::create_dir_all(&root).unwrap();
+        fs::rename(self.0.join("proxy"), root.join("proxy")).unwrap();
+    }
 }
 #[test]
 fn private_search_contract() {
@@ -482,10 +489,7 @@ fn usage_supplies_native_tool_facts() {
 #[test]
 fn isolated_default_discovery_and_incomplete_query() {
     let f = Fixture::new();
-    f.proxy();
-    let root = f.0.join(".local/state/acp-llm-adapter");
-    fs::create_dir_all(&root).unwrap();
-    fs::rename(f.0.join("proxy"), root.join("proxy")).unwrap();
+    f.default_proxy();
     let index = f.recall(&["index", "--all"], 0);
     assert_eq!(index["coverage"]["sources"], 2);
     let rows = f.recall(&["search", "violet"], 0);
@@ -527,4 +531,63 @@ fn offline_model_contract() {
     assert_eq!(f.recall(&["models", "status"], 0)["installed"], false);
     f.recall(&["models", "install", "--from", f.0.to_str().unwrap()], 3);
     assert_eq!(f.recall(&["models", "status"], 0)["installed"], false);
+}
+
+#[test]
+fn codex_fork_headers_keep_the_rollout_owner_across_refreshes() {
+    // Observed rollout order: child metadata, copied ancestor metadata, history.
+    // Synthetic nested fork, append split and matching proxy.
+    let f = Fixture::new();
+    f.default_proxy();
+    fs::create_dir_all(f.0.join(".codex/sessions")).unwrap();
+    let root = json!({"type":"session_meta","payload":{"id":"demo","cwd":"/root"}});
+    let parent = json!({"type":"session_meta","payload":{"id":"parent","forked_from_id":"demo"}});
+    let child = json!({"type":"session_meta","payload":{
+        "id":"child","forked_from_id":"parent","cwd":"/child"
+    }});
+    let message = |text| {
+        json!({"type":"response_item","payload":{
+            "type":"message","role":"assistant","content":[{"type":"output_text","text":text}]
+        }})
+    };
+    let rollout = ".codex/sessions/child.jsonl";
+    f.log(
+        "codex",
+        ".codex/sessions/root.jsonl",
+        &[root.clone(), message("violet found")],
+    );
+    f.log("codex", rollout, std::slice::from_ref(&child));
+    let index = ["index", "--all"];
+    assert_eq!(f.recall(&index, 0)["coverage"]["mirrors"], 1);
+    f.log(
+        "codex",
+        rollout,
+        &[child, parent, root.clone(), message("forkmarker")],
+    );
+    for args in [&index[..], &["index", "--rebuild", "--all"]] {
+        let result = f.recall(args, 0);
+        assert_eq!(result["coverage"]["gaps"], 0);
+        assert_eq!(result["coverage"]["mirrors"], 1);
+        assert_eq!(
+            f.recall(&["search", "forkmarker", "--project", "/child"], 0)["rows"][0]["event_id"],
+            "codex:child:1"
+        );
+        assert_eq!(
+            f.recall(&["show", "codex:demo:1"], 0)["rows"][0]["text"],
+            "violet found"
+        );
+    }
+    f.log(
+        "codex",
+        ".codex/sessions/conflict.jsonl",
+        &[root, message("different")],
+    );
+    assert_eq!(f.recall(&index, 4)["coverage"]["gaps"], 1);
+    assert!(
+        f.recall(&["sources"], 0)["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["diagnostics"]["overlapping_session"] == 1)
+    );
 }

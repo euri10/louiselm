@@ -116,3 +116,60 @@ fn interleaved_calls_keep_their_own_deltas() {
     assert_eq!(t.events[1].text, "ac");
     assert_eq!(t.events[3].text, "b");
 }
+
+// Shapes from proxy/connections/d8e892b1-0fc4-4495-aa37-f655b5a2a810.jsonl
+// and proxy/sessions/01a11558-9567-78e3-af85-3088d7b3b7cd/log.jsonl.
+// Synthetic IDs. Keep prompt -> thought -> reply, with extra boundary probes.
+#[test]
+fn scalar_bindings_require_a_matching_nonempty_outer_id() {
+    let mut connections = Connections::default();
+    for (outer, payload) in [
+        ("other", json!("demo")),
+        ("", json!("")),
+        ("demo", json!({"sessionId":"other"})),
+    ] {
+        let row = json!({"kind":"session-bound","session_id":outer,"payload":payload});
+        let report = connections.add(format!("{row}\n").as_bytes()).unwrap();
+        assert_eq!(report.gaps, [(1, Gap::Malformed)]);
+    }
+    assert_eq!(connections.bindings().count(), 0);
+    let bind = b"{\"kind\":\"session-bound\",\"session_id\":\"demo\",\"payload\":\"demo\"}\n";
+    assert_eq!(connections.add(&bind[..]).unwrap().gaps, []);
+    assert_eq!(
+        read_session("demo", LOG, &connections).unwrap().report.gaps,
+        []
+    );
+}
+
+#[test]
+fn proxy_masks_are_gaps_and_split_messages() {
+    let prompt = json!({"kind":"frame","session_id":"demo","payload":{
+        "method":"session/prompt","params":{"prompt":"[REDACTED]"}
+    }});
+    let masked = |kind, value| {
+        json!({"kind":"frame","session_id":"demo","payload":{
+            "method":"session/update","params":{"update":{"sessionUpdate":kind,"content":value}}
+        }})
+    };
+    let thought = masked("agent_thought_chunk", "[REDACTED]");
+    let reply = masked("agent_message_chunk", "[REDACTED]");
+    let bad = masked("agent_message_chunk", "unexpected");
+    let piece = chunk("agent_message_chunk", "part");
+    let input = format!("{prompt}\n{thought}\n{piece}{reply}\n{piece}{bad}\n");
+    let t = read_session("demo", input.as_bytes(), &Connections::default()).unwrap();
+    assert_eq!(t.events.len(), 2);
+    assert_eq!(
+        t.report
+            .gaps
+            .iter()
+            .map(|(line, gap)| (*line, gap.code()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "missing_connection"),
+            (1, "source_redacted"),
+            (2, "source_redacted"),
+            (4, "source_redacted"),
+            (6, "malformed_record")
+        ]
+    );
+}

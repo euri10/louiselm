@@ -171,3 +171,40 @@ SQLite occupied 170,201,088 bytes and peak RSS was 1,384,050,688 bytes.
 - Corpus SHA-256 `062b3efc69c01ad60fb22d1cb1482e978f13dc6d346d0430d8128ab0cfdbb243`.
   E5 revision `614241f622f53c4eeff9890bdc4f31cfecc418b3`, model and policy
   fingerprint `16b0f2a71a4a6c1194d742dc05db349f07fe7b5c147703897343fe01ba3bb9d4`.
+
+## 2026-12-22 · Coverage audit of generation 1
+
+The revised parsers leave **30 of 10,499 sources with gaps** (23 ACP,
+7 Codex), down from 824. This is a reconstruction from the read-only
+default index and source prefixes. The default database still reports
+824 until rebuilt. No full index or timing run was needed.
+
+| Sources with each diagnostic | Before | After | Evidence |
+| --- | ---: | ---: | --- |
+| ACP `malformed_record` | 273 | 6 | Six lines start with NUL bytes before other data. |
+| ACP `source_redacted` | 0 | 11 | The proxy masked 15 prompts and 225 chunks. These used to count as malformed. |
+| ACP `missing_connection` | 184 | 3 | 256 scalar `session-bound` payloads matched their outer IDs and resolved 181 bindings. Three Sessions have no binding in the connection logs. |
+| ACP `incomplete_tail` | 3 | 3 | Three connection logs end in unterminated runs of NUL bytes. |
+| Codex `malformed_record` | 7 | 7 | Six NUL-only lines and two JSON strings cut off at newline. |
+| Codex `overlapping_session` | 369 | 0 | Copied ancestor headers redirected fork events to the same native Session and ordinal. |
+
+Each row counts sources once. Ten ACP and two Codex sources had two
+diagnoses before the fix. All 369 collisions were against another Codex
+file at ordinal 1, including 296 fork files and 73 other rollouts. Proxy
+mirrors have distinct event IDs. The 58,261 Codex matches among the
+77,987 original mirrors count as expected duplication.
+
+To check the counts, use the generation 1 `sources` diagnostics and
+verify the input prefixes against `checkpoints` before replay.
+The checks used the `louiselm-recall-qtzlp.13` changes over `726c5c6d`.
+
+- A fresh private CLI index of 309 sources reproduced all 30 remaining
+  gaps (exit 4) and 761 mirrors. It included all originally malformed
+  sources, incomplete tails, unbound Sessions, relevant connection logs
+  and five small fork/parent pairs. Matching the new binding keys to the
+  original 184 missing IDs confirmed 181 repairs.
+- Parsing all 2,394 Codex prefixes without storing events gave 2,394
+  distinct rollout owners. In 365 files one copied header followed the
+  owner and in seven files two did. Each link matched `forked_from_id`.
+  Checking all 953,476 emitted events against the first header rules out native
+  ordinal conflicts between these files.
