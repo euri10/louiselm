@@ -1,6 +1,6 @@
 ---
 name: louiselm-sessions
-description: Launch a LouiseLM Session for any task or topic in the current Neovim. Use when asked to start a new Session, delegate work, or monitor explicitly selected Session operations.
+description: Launch a LouiseLM Session for any task or topic in the current Neovim. Use when asked to delegate work, start or continue a Session, or monitor explicitly selected Session operations.
 ---
 
 # LouiseLM Sessions
@@ -13,13 +13,17 @@ For an interactive grill, have it ask the first question and wait. Give the
 operator the Session name and local ID so they can answer directly in its Chat.
 Send no further prompts. Recovery only reloads a stopped Session.
 
-Use the configured owner's controls through `$NVIM`. Find the installed helper
-once; if the socket, helper or control API is unavailable, report that boundary.
-Agent-created Sessions must stay in the background. Use the structured helper;
-never launch through `:LouiselmSessionNew`, open or drive pickers, switch focus,
-or simulate keyboard input. The helper owns background attachment and ordered
-configuration. A missing control capability is not a reason to reconstruct the
-owner or improvise an interactive launch path.
+Use `session-control` to delegate work, continue Sessions and monitor operations.
+Use `followup` for authorized continuations. If the CLI cannot express an
+operation, file a Bead against `session-control` describing the gap. Never
+write a helper to bypass it. Lua remains available for identity lookups and
+read-only diagnosis.
+
+Find the configured owner's installed helper once through `$NVIM`. Report an
+unavailable socket, helper or control API and stop. The helper owns background
+attachment and ordered configuration. Keep Agent-created Sessions in the
+background. Never reconstruct the owner, launch through `:LouiselmSessionNew`,
+open or drive pickers, switch focus or simulate keyboard input.
 
 ```sh
 control=$(timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing editor socket}" --remote-expr \
@@ -36,13 +40,18 @@ control=$(timeout -k 2s 10s nvim --headless -i NONE --server "${NVIM:?missing ed
 }
 ```
 
-Resolve your own exposed ACP ID with `require('louiselm.session').identity(id)`
-using the same read-only client and timeout. Stop on unknown or ambiguous
-identity. Focus cannot establish ownership. If either read times out, report
-the editor busy and retry only that read after recovery. Keep the same socket
-and ACP ID. Stop if the bound is unavailable. Never apply this timeout to
-`start`, `batch` or workers. If dispatch was already attempted, inspect the
-original operation IDs before retrying.
+Follow `docs/agent-workflow.md` for identity lookups with the same bounded
+read-only client. Resolve your own exposed ACP ID with
+`require('louiselm.session').identity(id)`. Only when the adapter exposes no ID,
+validate your own `LOUISELM_SESSION_HANDLE` (32 lowercase hex digits) and use
+`require('louiselm.session').identity_from_handle(handle)`. Never switch recipes
+after a failed lookup or infer ownership from focus. Stop on unknown or
+ambiguous identity or an unavailable timeout tool.
+
+If either read times out, report the editor busy and retry only that read
+after recovery with the same socket and identity input. Never apply this
+timeout to submissions or workers. If dispatch was already attempted,
+inspect the original operation IDs before retrying.
 
 Extract the objective, cwd, configured Agent, requested options, allowed
 effects, deliverable and stopping condition. Default one-off delegation to
