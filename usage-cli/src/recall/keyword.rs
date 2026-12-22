@@ -1,7 +1,7 @@
 //! Keyword engine boundary. Return ranked candidates keyed by event rowid.
 //! Each word contributes once, even when both tokenizers match it.
 use crate::error::{Failure, Result};
-use rusqlite::types::Value;
+use rusqlite::{Connection, types::Value};
 use std::collections::BTreeSet;
 
 // FTS column order in schema.sql. See the private-query comparison in the ledger.
@@ -19,6 +19,42 @@ pub(super) fn weight(kind: &str) -> f64 {
     }
 }
 
+fn phrase(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
+}
+
+// Only the page needs text. Replay the winning MATCH by rowid, keeping the
+// same lexical minimum across terms as the original FTS aggregation.
+pub(super) fn snippet(db: &Connection, event: i64, matches: &[(String, String)]) -> Result<String> {
+    let mut best = None;
+    for (word, tokenizer) in matches {
+        let sql = match tokenizer.as_str() {
+            "words" => {
+                "SELECT snippet(words,-1,'','','…',24) FROM words WHERE rowid=?1 AND words MATCH ?2"
+            }
+            "grams" => {
+                "SELECT snippet(grams,-1,'','','…',24) FROM grams WHERE rowid=?1 AND grams MATCH ?2"
+            }
+            _ => return Err(Failure::storage("Invalid keyword tokenizer")),
+        };
+        let text: String = db
+            .prepare_cached(sql)?
+            .query_row(rusqlite::params![event, phrase(word)], |r| r.get(0))?;
+        if best.as_ref().is_none_or(|current| &text < current) {
+            best = Some(text);
+        }
+    }
+    match best {
+        Some(text) => Ok(text),
+        // Semantic-only hit.
+        None => Ok(db.query_row(
+            "SELECT substr(body,1,240) FROM events WHERE rowid=?",
+            [event],
+            |r| r.get(0),
+        )?),
+    }
+}
+
 pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
     let mut seen = BTreeSet::new();
     let mut legs = Vec::new();
@@ -31,7 +67,7 @@ pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
         }
         args.push(word.to_owned().into());
         let label = args.len();
-        args.push(format!("\"{}\"", word.replace('"', "\"\"")).into());
+        args.push(phrase(word).into());
         let term = args.len();
         for table in ["words", "grams"] {
             if table == "grams" && word.chars().count() < 3 {
@@ -40,7 +76,7 @@ pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
             legs.push(format!(
                 "SELECT rowid AS event,{label} AS position,?{label} AS term,
  -bm25({table},{MESSAGE},{PLAN},{CALL},{OUTPUT}) AS relevance,
- snippet({table},-1,'','','…',24) AS excerpt
+ '{table}' AS tokenizer
  FROM {table} WHERE {table} MATCH ?{term}"
             ));
         }
@@ -51,10 +87,10 @@ pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
     // Saturate the weighted BM25 tie-breaker below one whole word.
     Ok(format!(
         "WITH candidates AS MATERIALIZED ({}),
- matches AS (SELECT event,term,max(relevance) AS best,excerpt
+ matches AS (SELECT event,term,max(relevance) AS best,tokenizer
  FROM candidates GROUP BY event,term ORDER BY event,position),
  ranked AS (SELECT event,count(*)+sum(best)/(1+sum(best)) AS score,
- json_group_array(term) AS matched,min(excerpt) AS snippet FROM matches GROUP BY event)",
+ json_group_array(json_array(term,tokenizer)) AS matched FROM matches GROUP BY event)",
         legs.join(" UNION ALL ")
     ))
 }

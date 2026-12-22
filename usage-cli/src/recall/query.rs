@@ -172,7 +172,7 @@ fn candidates(
         return Ok((
             format!(
                 "WITH candidates_by_event AS (
- SELECT e.rowid AS event,NULL AS score,NULL AS snippet,'[]' AS matched,j.value AS similarity
+ SELECT e.rowid AS event,NULL AS score,'[]' AS matched,j.value AS similarity
  FROM json_each(?{}) j JOIN events e ON e.id=j.key)",
                 args.len()
             ),
@@ -194,7 +194,7 @@ fn candidates(
  FROM json_each(?{scores}) j JOIN events e ON e.id=j.key),
  pool AS (SELECT event FROM ranked UNION SELECT event FROM semantic),
  candidates_by_event AS (
- SELECT p.event,r.score,coalesce(r.matched,'[]') AS matched,r.snippet,v.similarity
+ SELECT p.event,r.score,coalesce(r.matched,'[]') AS matched,v.similarity
  FROM pool p LEFT JOIN ranked r ON r.event=p.event
  LEFT JOIN semantic v ON v.event=p.event)"
     );
@@ -250,8 +250,8 @@ pub(super) fn selection(
             let ranking = include_str!("ranking.sql");
             Ok(format!("{candidates},
  session_data AS MATERIALIZED ({sessions}),
- filtered(id,session,kind,path,line,score,snippet,matched,similarity,agent,project,time,ordinal,sid,parent) AS (
- SELECT {COLUMNS},r.score,coalesce(r.snippet,substr(e.body,1,240)),r.matched,r.similarity,
+ filtered(id,session,kind,path,line,score,event,matched,similarity,agent,project,time,ordinal,sid,parent) AS (
+ SELECT {COLUMNS},r.score,r.event,r.matched,r.similarity,
  {metadata},e.time,e.ordinal,{sid},{parent}
  FROM candidates_by_event r JOIN events e ON e.rowid=r.event JOIN sources s ON s.id=e.source
  {links} {facts} WHERE {conditions}),
@@ -295,7 +295,7 @@ pub(super) fn selection(
     }
 }
 
-fn render(row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
+fn render(db: &Connection, row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
     let string = |i: usize| row.get::<_, String>(i);
     if matches!(cmd, Command::Sources(_)) {
         return Ok(json!({
@@ -312,7 +312,8 @@ fn render(row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
     if let Command::Search { explain, page, .. } = cmd {
         let score = row.get::<_, f64>(6)?;
         v["score"] = json!(score);
-        v["snippet"] = json!(string(5)?);
+        let matches: Vec<(String, String)> = serde_json::from_str(&string(7)?)?;
+        v["snippet"] = json!(keyword::snippet(db, row.get(5)?, &matches)?);
         // Only explicit projections pay for picker metadata.
         if !page.fields.is_empty() {
             v["agent"] = json!(row.get::<_, Option<String>>(8)?);
@@ -334,7 +335,7 @@ fn render(row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
             }
             v["explain"] = json!({
                 "weight":weight,"score":score,"keyword_rank":keyword_rank,"semantic_rank":semantic_rank,
-                "variety":variety,"matched_words":serde_json::from_str::<Value>(&string(7)?)?
+                "variety":variety,"matched_words":matches.into_iter().map(|(word,_)|word).collect::<Vec<_>>()
             });
         }
     } else {
@@ -414,7 +415,7 @@ pub(super) fn run(
             more = true;
             break;
         }
-        let mut v = render(row, cmd, offset + 1)?;
+        let mut v = render(db, row, cmd, offset + 1)?;
         if !page.fields.is_empty()
             && let Some(map) = v.as_object_mut()
         {
@@ -560,6 +561,53 @@ mod tests {
             )),
             ["grandchild:1", "child:1", "sibling:1"]
         );
+    }
+
+    #[test]
+    fn snippets_follow_the_winning_tokenizer_and_resume_at_byte_boundaries() {
+        let db = fixture();
+        let body = format!(
+            "{}alpha {}ébébébé {}",
+            "prefix ".repeat(50),
+            "long ".repeat(50),
+            "suffix ".repeat(50)
+        );
+        event(&db, "a", None, 1, None, &body);
+        // Equal BM25 keeps the word excerpt, which spans more than 24 characters.
+        let word = search_for(&db, false, "alpha", &[]);
+        let quoted = search_for(&db, false, "alpha\"", &[]);
+        let snippet = &word["rows"][0]["snippet"];
+        assert!(
+            snippet
+                .as_str()
+                .unwrap()
+                .contains("prefix prefix prefix prefix alpha")
+        );
+        assert_eq!(snippet, &quoted["rows"][0]["snippet"]);
+
+        let substring = search_for(&db, false, "béb", &[]);
+        let excerpt = substring["rows"][0]["snippet"].as_str().unwrap();
+        assert!(excerpt.contains("ébébébé"));
+        assert!(excerpt < snippet.as_str().unwrap());
+        let first = search_for(&db, false, "alpha béb", &["--max-tokens", "19"]);
+        assert_eq!(
+            first["rows"][0]["explain"]["matched_words"],
+            json!(["alpha", "béb"])
+        );
+        let next = search_for(
+            &db,
+            false,
+            "alpha béb",
+            &[
+                "--max-tokens",
+                "19",
+                "--cursor",
+                first["next_cursor"].as_str().unwrap(),
+            ],
+        );
+        let mut text = first["rows"][0]["snippet"].as_str().unwrap().to_owned();
+        text.push_str(next["rows"][0]["snippet"].as_str().unwrap());
+        assert_eq!(text, excerpt);
     }
 
     #[test]

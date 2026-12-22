@@ -349,3 +349,108 @@ redundant text justified changing those semantics or dropping citations.
   after (74) and on `0a81f21c` with the change (82).
   `one_body_serves_both_search_indexes` went from three copies to one.
   The freshness suite checked source edits, retained redaction and forget.
+
+## 2026-12-22 · Keyword first page (louiselm-recall-qtzlp.11)
+
+### Search profile
+
+The slowest query matched 43,987 word rows and 44,233 trigram rows.
+Computing their snippets took about 10.5 seconds. The whole ranking
+without snippets, including Session variety, took 381 ms.
+
+| Built-in query | Words | Grams | Score | Filter | Order | Rotate | Metadata |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| acp-proxy | 2.8 / 13.8 / 949.0 | 17.9 / 23.6 / 1895.8 | 42.2 | 61.0 | 73.4 | 96.3 | 5.3 |
+| session/update | 10.8 / 22.2 / 289.1 | 35.3 / 78.7 / 587.7 | 95.8 | 103.7 | 109.5 | 113.8 | 4.8 |
+| neovim | 1.0 / 30.4 / 3197.3 | 11.3 / 53.5 / 7381.1 | 129.2 | 225.6 | 277.0 | 380.6 | 4.4 |
+| redaction | 0.4 / 6.7 / 413.8 | 122.2 / 238.7 / 1185.5 | 248.2 | 258.1 | 259.3 | 274.0 | 4.7 |
+| louiselm-recall | 1.1 / 2.5 / 34.4 | 40.6 / 80.1 / 142.9 | 81.1 | 88.9 | 90.2 | 98.2 | 4.6 |
+
+All figures are milliseconds. Each tokenizer shows MATCH count, then
+materialization with BM25, then with BM25 and snippet. Score through
+Rotate are cumulative probes of both legs with excerpts replaced by NULL.
+Count the ranked rows, materialized filtered joins and ordered events
+separately, then fetch the rotated page with LIMIT 21. These independent
+SQL probes ran once each after the baseline. Plans and cache state can
+differ, so use them for attribution only. Metadata is the median of four
+in-process observations including freshness and coverage. See
+`recall-qtzlp.11/stages.csv` for counts and `recall-qtzlp.11/plan.txt` for
+EXPLAIN QUERY PLAN. Both FTS scans use MATCH, followed by indexed joins
+and temporary B-trees for grouping, ordering and rotation.
+
+### Search comparison protocol
+
+- Lower first-page keyword p95 wins. Allow 3 passes. Require a gain
+  above both 5% and the previous slowest query's four-sample range
+  (initially 563.16 ms), unchanged private quality and no higher peak RSS.
+  Four repetitions give a noise check, with limited precision in the tail.
+- Export clean `usage-cli` and `rust-toolchain.toml` from `8379381f`,
+  including Session variety, into `scripts/with-scratch`. Isolate search
+  changes from concurrent indexer work. Linux x86_64, Ryzen AI 7 PRO 350,
+  16 CPUs, Rust/Cargo 1.99.0, system SQLite 3.46.1.
+  Use `cargo build --release --locked --bin louiselm-recall`.
+- Run `index --all` once with a fresh private `--db`, missing `--usage-db`
+  and no model. Exit 4, generation 1, 14,413,230,080 bytes, 1,606,496
+  events, 10,613 sources, 30 gaps, 80,122 mirrors, zero retained. Corpus
+  SHA-256 `634d7ed27dea982a8930aa0f49e6f6c52c636ed1f931df940a9e08cc516c28b0`.
+- Replay the search portion of `bench --all --repeat 4` in scratch.
+  In `measure::bench` replace exclusive creation and import with read-only
+  `open_index` and omit the append probe. Keep the workload, open
+  transaction, `latency` loop and nearest ranks. Record metadata elapsed
+  inside the timer and compare serialized page digests outside it. All five
+  fixture pages matched stock CLI keyword search with `--include-self`.
+  No warmup or cache flush. Each run includes all 20 pages in built-in order.
+  Check `ps` before each timing sample and poll during runs every 250 ms.
+  Discard overlapping runs. No retained sample overlapped a detected
+  Recall index or bench process.
+- Run `eval --queries "$HOME/.local/state/louiselm/recall/eval-queries.json" --k 10`
+  against the same snapshot. Compare scores and, privately, the ordered
+  event and Session IDs consumed by each judgment. Semantic and hybrid
+  were unavailable on this keyword index.
+
+### Pass 1 · Defer snippets to rendering
+
+Carry each term's winning tokenizer through ranking. Replay only those
+matches by rowid for rendered rows, preserving the minimum excerpt across
+terms. The three changed blobs over the pin, in `src/recall`, are
+`keyword.rs` (`9054eb24`), `query.rs` (`48a1d4b9`) and `ranking.sql`
+(`420aa3d9`). See `recall-qtzlp.11/samples.csv` for raw milliseconds.
+
+| Build | p50 | p95 | Median | Min–max | Peak RSS bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base | 1663.04 | 11101.01 | 1673.95 | 180.13–11335.56 | 45,158,400 |
+| one | 260.57 | 893.01 | 285.59 | 117.25–1097.91 | 44,867,584 |
+
+Keep the 92.0% p95 reduction. All 20 pages matched byte for byte.
+Both private runs found 12 of 13 at ten (0.923077), MRR 0.402137,
+with identical ordered IDs in all 13 evaluations. An overlapping eval
+was discarded and repeated without collecting timing data.
+Cargo fmt, locked all-target Clippy and rustdoc with warnings denied,
+and locked all-feature tests passed before (82) and after (83).
+The new characterization passed on both paths for word/trigram ties,
+quoted terms, multi-term excerpts and Unicode cursor continuation.
+
+### Repeat and observed floor
+
+The first five candidate pages included both of its slowest samples.
+Repeat both builds with `--repeat 6`, allowing two complete warmup rounds
+before the same four measured rounds. The CSV keeps all six rounds for
+`warmbase` and `warmone`. The process guard discarded two interrupted
+attempts. All 30 pages per completed run matched the originals.
+
+| Warm build | p50 | p95 | Median | Min–max | Peak RSS bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| warmbase | 2253.20 | 15234.48 | 2390.80 | 199.05–15494.08 | 52,641,792 |
+| warmone | 242.46 | 804.27 | 247.87 | 107.44–874.25 | 44,707,840 |
+
+**Stop after 1 of 3 passes.** The lowest observed p95 was 804.27 ms,
+above 300 ms. The fastest `neovim` page still took 375.54 ms. Its
+498.71 ms warm range exceeds even the entire 155 ms between filtering
+and rotation in the profile. Other builds were active on this host.
+The repeat supports the large gain from deferred snippets but cannot
+resolve a smaller improvement to ranking.
+
+Next, measure on a quieter host. For the 42,185 filtered events, test
+selecting the unique minimum position per Session with GROUP BY before
+rotation in `ranking.sql`. Check that the winner carries its original
+leg ranks and all cursor pages keep their order (louiselm-recall-qtzlp.15).

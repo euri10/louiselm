@@ -22,7 +22,7 @@ rounds AS (
  SELECT winners.*,row_number() OVER (PARTITION BY root ORDER BY position) AS turn
  FROM winners JOIN roots ON origin=sid
 )
-SELECT id,session,kind,path,line,snippet,final_score,matched,agent,project,time,
+SELECT id,session,kind,path,line,event,final_score,matched,agent,project,time,
        CASE WHEN score IS NOT NULL THEN coalesce(kr,position) END,
        CASE WHEN similarity IS NOT NULL THEN coalesce(sr,position) END,
        position,session_rank
