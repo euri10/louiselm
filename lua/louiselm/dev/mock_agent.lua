@@ -16,6 +16,7 @@
 ---was created and what refused it, so a caller can observe the budget stopping the loop.
 ---@field generate_title? string Title prefix for generated work. Defaults to `Generated`.
 ---@field recording_probe? string Test-only SQLite path. Reply with committed turn IDs visible when the prompt arrives.
+---@field prompt_updates? table[] Ordered session/update notifications at prompt dispatch.
 ---@field replay_updates? table[] Ordered session/load updates from a captured structural fixture.
 ---@field usage? table Completed-turn ACP usage returned with each prompt result.
 ---@field config_options? table[] ACP configOptions advertised and independently mutable per mock Session.
@@ -333,6 +334,9 @@ local function handle_message(message, state, options, interaction)
       text = prompt_text(params.prompt),
     }
     state.pending_prompt = prompt
+    for _, update in ipairs(options.prompt_updates or {}) do
+      write_notification("session/update", { sessionId = prompt.session_id, update = update })
+    end
     if interaction ~= nil or options.mode == "permission" then
       state.pending_request = 1000 + state.next_request
       state.next_request = state.next_request + 1
@@ -458,6 +462,7 @@ function M.run(options)
     generate_count = generate_count,
     generate_title = options.generate_title or nvim.env.LOUISELM_MOCK_GENERATE_TITLE,
     recording_probe = options.recording_probe or nvim.env.LOUISELM_MOCK_RECORDING_PROBE,
+    prompt_updates = options.prompt_updates,
     replay_updates = options.replay_updates,
     usage = options.usage,
     config_options = options.config_options,

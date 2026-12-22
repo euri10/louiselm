@@ -4569,6 +4569,114 @@ T["new"]["does not reopen a completed turn for late permission responses"] = fun
   restore_processes(original_system)
 end
 
+T["new"]["cancel settles an unfinished mock tool across Chat, transcript, history and phone"] = function()
+  -- Codex ~/.local/state/acp-llm-adapter/proxy/sessions/01a24a4b-a176-75b0-a2d9-1821f19ba417/log.jsonl:1503-1507.
+  -- No terminal tool update between cancel and the answer. Omit usage and idle telemetry.
+  local api = assert(new_api({
+    mock = {
+      provider = "test-service",
+      command = nvim.v.progpath,
+      args = {
+        "--headless",
+        "--noplugin",
+        "-u",
+        "tests/mock/init.lua",
+        "-c",
+        [[lua require("louiselm.dev.mock_agent").run({ mode = "hold", prompt_updates = {
+          { sessionUpdate = "tool_call", toolCallId = "t", title = "Read", status = "in_progress" }
+        } })]],
+      },
+    },
+  }))
+  local session = assert(api:create_session("mock"))
+  wait_ready(session)
+  local chat =
+    assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false, markdown_highlighting = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  local phone = require("louiselm.phone_control.projection").new(function()
+    return session:inspect().status
+  end)
+  local events = {}
+  session:on(function(event)
+    phone:record(event)
+    if event.type == "tool_call_finished" or event.type == "turn_done" then
+      events[#events + 1] = event.type
+    end
+  end)
+  assert(session:prompt("read"))
+  assert(nvim.wait(6000, function()
+    return session:inspect().activity == "Read"
+  end))
+  assert(session:cancel())
+  wait_ready(session)
+  local history
+  session:read_history({ before = 0, limit = 10, revision = 0 }, function(page, err)
+    assert(page, err)
+    history = page
+  end)
+  assert(nvim.wait(6000, function()
+    return history ~= nil
+  end))
+  local lines = nvim.api.nvim_buf_get_lines(assert(chat:buffer()), 0, -1, false)
+  local transcript = session.transcript:snapshot()
+  local projected = assert(phone:page(0, 10, 0))
+  MiniTest.expect.equality({
+    nvim.tbl_contains(lines, "[tool] t: Read (cancelled)"),
+    transcript[2].raw.status,
+    history.entries[2].status,
+    projected.entries[2].status,
+  }, { true, "cancelled", "cancelled", "cancelled" })
+  MiniTest.expect.equality({ #transcript, #history.entries, #projected.entries }, { 2, 2, 2 })
+  MiniTest.expect.equality(events, { "tool_call_finished", "turn_done" })
+  MiniTest.expect.equality(session:inspect().activity, nil)
+end
+
+T["new"]["only unfinished tools of the cancelling prompt need a finish"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local finishes = {}
+  session:on(function(event)
+    if event.type == "tool_call_finished" then
+      finishes[#finishes + 1] = event.data.toolCallId .. ":" .. event.data.status
+    end
+  end)
+  local function tool(id, status, title)
+    notification(process, "session/update", {
+      sessionId = "agent-acp",
+      update = { sessionUpdate = "tool_call_update", toolCallId = id, status = status, title = title },
+    })
+  end
+
+  -- Synthetic prior turn, parallel calls, repeated cancel and late start.
+  local prior = assert(submit(session, "prior"))
+  tool("old", "in_progress")
+  respond(process, prior, { stopReason = "end_turn" })
+  local request = assert(submit(session, "cancel"))
+  tool("done", "completed")
+  tool("pending", "pending")
+  -- Claude ~/.local/state/acp-llm-adapter/proxy/sessions/c41cf028-4996-4e2e-961f-44e5a5b44ba3/log.jsonl:19104-19109.
+  tool("peer", "in_progress")
+  assert(session:cancel())
+  assert(session:cancel())
+  tool("peer", "failed")
+  tool("pending", nil, "Updated")
+  tool("late", "in_progress")
+  MiniTest.expect.equality(finishes, { "done:completed", "peer:failed" })
+  respond(process, request, { stopReason = "cancelled" })
+  table.sort(finishes)
+  MiniTest.expect.equality(finishes, { "done:completed", "late:cancelled", "peer:failed", "pending:cancelled" })
+  MiniTest.expect.equality(session.transcript:snapshot()[5].raw.title, "Updated")
+
+  local next_request = assert(submit(session, "agent cancels"))
+  tool("next", "pending")
+  respond(process, next_request, { stopReason = "cancelled" })
+  MiniTest.expect.equality(finishes[5], "next:cancelled")
+end
+
 T["new"]["keeps the Session usable after a cancelled prompt reports null usage"] = function()
   -- Observed order and shapes: codex/01a074b2-a152-70b1-81eb-21ed37d04e7d,
   -- ~/.local/state/acp-llm-adapter/proxy/sessions/01a074b2-a152-70b1-81eb-21ed37d04e7d/log.jsonl:70-73.

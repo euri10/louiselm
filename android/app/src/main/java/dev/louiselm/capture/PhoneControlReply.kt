@@ -297,7 +297,7 @@ private fun parseEntry(value: Any): PhoneControlEntry {
         "tool" -> {
             entry.wireKeys("kind", "seq", "id", "title", "status", "content", "truncated")
             val status = entry.wireString("status")
-            if (status !in setOf("pending", "in_progress", "completed", "failed", "unknown")) throw UnsupportedReply()
+            if (status !in setOf("pending", "in_progress", "completed", "failed", "cancelled", "unknown")) throw UnsupportedReply()
             PhoneControlEntry.Tool(seq, entry.wireString("id"), entry.wireString("title"), status, entry.wireString("content"), truncated)
         }
         "question" -> {

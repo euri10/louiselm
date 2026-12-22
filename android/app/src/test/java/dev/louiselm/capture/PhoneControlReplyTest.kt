@@ -78,6 +78,11 @@ class PhoneControlReplyTest {
         assertEquals(PhoneHistorySource("unverified", "unavailable", "present", true, false), parsed.source)
         val emptyPage = page.replace(Regex("\\\"entries\\\":\\[.*?\\],\\\"next_before\\\":0"), "\"entries\":[],\"next_before\":5")
         assertTrue(parse(emptyPage) is PhoneControlReply.SessionPage)
+        val tool = """{"kind":"tool","seq":6,"id":"t","title":"Read","status":"cancelled","content":"","truncated":false}"""
+        val withTool = emptyPage.replace("[]", "[$tool]")
+        val entry = (parse(withTool) as PhoneControlReply.SessionPage).entries.single()
+        assertEquals("cancelled", (entry as PhoneControlEntry.Tool).status)
+        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED), parse(withTool.replace("cancelled", "bogus")))
         for (bad in listOf(
             page.replace("\"seq\":2", "\"seq\":1"),
             page.replace("\"role\":\"assistant\"", "\"role\":\"system\""),

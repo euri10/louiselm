@@ -35,7 +35,7 @@ local MAX_BYTES = 245760
 ---@field seq integer
 ---@field id string
 ---@field title string
----@field status "pending"|"in_progress"|"completed"|"failed"|"unknown"
+---@field status "pending"|"in_progress"|"completed"|"failed"|"cancelled"|"unknown"
 ---@field content string
 ---@field truncated boolean
 

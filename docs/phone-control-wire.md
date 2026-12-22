@@ -1056,7 +1056,9 @@ Every `Entry` contains exactly the fields of one variant:
 - `{kind:"message",seq:integer,role:string,text:string,truncated:boolean}`;
   role is `user` or `assistant`.
 - `{kind:"tool",seq:integer,id:string,title:string,status:string,content:string,truncated:boolean}`;
-  status is `pending`, `in_progress`, `completed`, `failed`, or `unknown`.
+  status is `pending`, `in_progress`, `completed`, `failed`, `cancelled`, or `unknown`.
+  When a prompt ends cancelled, the Session marks its remaining open tools
+  `cancelled`. Final tool updates received before the answer take precedence.
 - `{kind:"question",seq:integer,request_id:string,question:string,options:[Option],mode:string,multi_select:boolean,truncated:boolean}`.
   Each `Option` is exactly `{label:string,description:string,preview:string}`;
   empty strings represent absent descriptions/previews. Options may be empty;

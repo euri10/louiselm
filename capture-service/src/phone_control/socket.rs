@@ -701,7 +701,12 @@ impl ReadEntry {
                     && valid_string(content)
                     && matches!(
                         status.as_str(),
-                        "pending" | "in_progress" | "completed" | "failed" | "unknown"
+                        "pending"
+                            | "in_progress"
+                            | "completed"
+                            | "failed"
+                            | "cancelled"
+                            | "unknown"
                     ),
             ),
             Self::Question {
@@ -3608,6 +3613,18 @@ mod tests {
             super::validate_read_response(&serde_json::to_vec(&stale).unwrap(), &request),
             Err(super::Refusal::Unavailable)
         );
+    }
+
+    #[test]
+    fn cancelled_tool_status_is_valid_in_history() {
+        for (status, expected) in [("cancelled", Some(1)), ("bogus", None)] {
+            let entry: super::ReadEntry = serde_json::from_value(json!({
+                "kind":"tool","seq":1,"id":"t","title":"Read","status":status,
+                "content":"","truncated":false
+            }))
+            .unwrap();
+            assert_eq!(entry.valid_sequence(), expected);
+        }
     }
 
     #[test]

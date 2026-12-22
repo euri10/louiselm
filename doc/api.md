@@ -483,7 +483,7 @@ fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.Record
 - `id: string`
 - `kind: "tool"`
 - `seq: integer`
-- `status: "completed"|"failed"|"in_progress"|"pending"|"unknown"`
+- `status: "cancelled"|"completed"|"failed"|"in_progress"|"pending"...(+1)`
 - `title: string`
 - `truncated: boolean`
 

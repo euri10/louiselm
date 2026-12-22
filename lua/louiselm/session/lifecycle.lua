@@ -1735,6 +1735,33 @@ local function handle_initialized(self, result, rpc_error)
   end
 end
 
+-- Claude can still finish a tool after session/cancel. Only the prompt answer
+-- tells us which calls need a local finish. Stop at this dispatch so replay
+-- and earlier turns are untouched.
+---@param self louiselm.session.Session
+---@param turn_id string
+local function finish_cancelled_tools(self, turn_id)
+  local transcript = self.transcript
+  local prompt = transcript.dispatched[turn_id]
+  if prompt == nil then
+    return
+  end
+  for index = #transcript.entries, 1, -1 do
+    local entry = transcript.entries[index]
+    if entry == prompt then
+      break
+    end
+    if entry.kind == "tool_call" and entry.id ~= nil and transcript.open_tool_calls[entry.id] == entry then
+      self.state.activity = nil
+      emit(self, "tool_call_finished", {
+        sessionUpdate = "tool_call_update",
+        toolCallId = entry.id,
+        status = "cancelled",
+      })
+    end
+  end
+end
+
 ---@param self louiselm.session.Session
 ---@param result unknown
 ---@param rpc_error? louiselm.acp.JsonRpcError
@@ -1790,6 +1817,9 @@ local function handle_prompt_result(self, result, rpc_error)
     peer_response = true,
     usage = usage,
   })
+  if cancelled and completed_turn_id ~= nil then
+    finish_cancelled_tools(self, completed_turn_id)
+  end
   complete_turn(self, result, turn_error)
   if self.queue ~= nil and completed_turn_id ~= nil then
     self.queue:target_result(completed_turn_id, cancelled, turn_error ~= nil)

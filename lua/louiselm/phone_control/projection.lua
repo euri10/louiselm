@@ -337,7 +337,7 @@ local function tool(self, data)
     entry.truncated = entry.truncated or truncated
   end
   if data.status ~= nil then
-    local statuses = { pending = true, in_progress = true, completed = true, failed = true }
+    local statuses = { pending = true, in_progress = true, completed = true, failed = true, cancelled = true }
     entry.status = statuses[data.status] and data.status or "unknown"
     if entry.status == "unknown" then
       self.omitted = true
