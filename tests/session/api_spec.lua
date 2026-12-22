@@ -4498,15 +4498,17 @@ T["new"]["does not reopen a completed turn for late permission responses"] = fun
   MiniTest.expect.equality(completed, { result = { stopReason = "end_turn" }, error = nil })
 
   permission_request(process, "agent-acp", 10, options)
+  MiniTest.expect.equality(permission_outcomes(process)[3], { id = 10, outcome = "cancelled" })
+  MiniTest.expect.equality(session:inspect().status, "waiting_permission")
   assert(permissions[3].respond({ outcome = { outcome = "selected", optionId = "once" } }))
-  assert(permissions[4].respond({ outcome = { outcome = "selected", optionId = "once" } }))
+  MiniTest.expect.equality(#permissions, 3)
 
   MiniTest.expect.equality(session:inspect().status, "ready")
   MiniTest.expect.equality(permission_outcomes(process), {
     { id = 7, outcome = "selected" },
     { id = 8, outcome = "cancelled" },
+    { id = 10, outcome = "cancelled" },
     { id = 9, outcome = "selected" },
-    { id = 10, outcome = "selected" },
   })
 
   api:dispose()
@@ -4866,6 +4868,82 @@ T["new"]["cancels every outstanding permission request when the turn is cancelle
   restore_processes(original_system)
 end
 
+-- Synthetic interleaving. The mock replies cancelled only after it receives
+-- both session/cancel and the matching cancelled permission outcome.
+T["new"]["cancels an in-flight mock permission before automatic approval"] = function()
+  local ledger = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(ledger)
+  end)
+  local api = assert(new_api({
+    mock = {
+      provider = "test",
+      command = "python3",
+      args = { nvim.fn.getcwd() .. "/tests/mock/shared_delegation.py", ledger },
+    },
+  }))
+  local session = assert(api:create_session("mock", {
+    cwd = nvim.fn.getcwd(),
+    permission_policy = {
+      name = "automatic",
+      evaluate = function()
+        return "allow"
+      end,
+    },
+  }))
+  wait_ready(session)
+  local completed
+  session:on(function(event)
+    if event.type == "prompt_dispatched" then
+      assert(session:cancel())
+    end
+  end)
+  assert(session:prompt("cancel", function(result, err)
+    completed = { result, err }
+  end))
+  assert(nvim.wait(6000, function()
+    return completed ~= nil
+  end))
+  MiniTest.expect.equality(completed, { { stopReason = "cancelled" } })
+end
+
+T["new"]["late permissions cannot reopen a cancelling turn"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local requested = 0
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      requested = requested + 1
+    end
+  end)
+  assert(submit(session, "cancel"))
+  assert(session:cancel())
+  permission_request(process, "agent-acp", 9, { "allow", "deny" })
+  MiniTest.expect.equality(
+    { requested, session:inspect().status, permission_outcomes(process) },
+    { 0, "cancelling", { { id = 9, outcome = "cancelled" } } }
+  )
+end
+
+T["new"]["failed late permission cancellation fails the Session"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local failure
+  assert(submit(session, "cancel", function(_, err)
+    failure = err
+  end))
+  assert(session:cancel())
+  process.handle.write = function(_, data)
+    if data then
+      error("permission write failed", 0)
+    end
+  end
+  permission_request(process, "agent-acp", 9, { "allow", "deny" })
+  MiniTest.expect.equality({ session:inspect().status, failure }, { "error", "permission write failed" })
+end
+
 T["new"]["publishes pathless edit permission requests as generic decisions"] = function()
   local processes, original_system = fake_processes()
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
@@ -4937,6 +5015,17 @@ T["new"]["automatically responds only to explicitly scoped permission requests"]
   MiniTest.expect.equality(permission_event, nil)
   MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, {
     outcome = { outcome = "selected", optionId = "allow-once" },
+  })
+
+  assert(submit(session, "cancel"))
+  assert(session:cancel())
+  request.id = 10
+  process.options.stdout(nil, assert(Protocol.encode(request)) .. "\n")
+  MiniTest.expect.equality(permission_event, nil)
+  MiniTest.expect.equality(session:inspect().status, "cancelling")
+  MiniTest.expect.equality(permission_outcomes(process), {
+    { id = 9, outcome = "selected" },
+    { id = 10, outcome = "cancelled" },
   })
 
   api:dispose()
@@ -5161,6 +5250,7 @@ T["new"]["applies a fresh always choice to permission requests already queued"] 
     })) .. "\n")
   end
 
+  assert(submit(session, "remember"))
   request(9)
   request(10)
   MiniTest.expect.equality(#permissions, 1)
@@ -5175,6 +5265,12 @@ T["new"]["applies a fresh always choice to permission requests already queued"] 
     outcome = { outcome = "selected", optionId = "allow-once" },
   })
   MiniTest.expect.equality(session:inspect().status, "prompting")
+
+  assert(session:cancel())
+  request(11)
+  MiniTest.expect.equality(#permissions, 1)
+  MiniTest.expect.equality(session:inspect().status, "cancelling")
+  MiniTest.expect.equality(permission_outcomes(process)[3], { id = 11, outcome = "cancelled" })
 
   api:dispose()
   restore_processes(original_system)
@@ -5557,6 +5653,20 @@ local function session_activity(process, state, session_id)
       _meta = { ["io.github.euri10.louiselm.sessionActivity"] = { version = 1, state = state } },
     },
   })
+end
+
+T["new"]["permissions after turn completion require running work"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local prompt = assert(submit(session, "done"))
+  respond(process, prompt, { stopReason = "end_turn" })
+  permission_request(process, "agent-acp", 9, { "allow", "deny" })
+  MiniTest.expect.equality(session:inspect().status, "ready")
+  MiniTest.expect.equality(permission_outcomes(process), { { id = 9, outcome = "cancelled" } })
+  session_activity(process, "running")
+  permission_request(process, "agent-acp", 10, { "allow", "deny" })
+  MiniTest.expect.equality(session:inspect().status, "waiting_permission")
 end
 
 T["new"]["tracks scheduled work separately from the completed client prompt"] = function()

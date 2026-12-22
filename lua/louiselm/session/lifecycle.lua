@@ -1152,6 +1152,10 @@ local function handle_request(self, request, respond)
     end)
     return
   end
+  local late = self.state.status == "disposed"
+    or self.state.status == "error"
+    or self.state.status == "cancelling"
+    or (self.state.current_turn > 0 and self.turn_done_turn == self.state.current_turn and not self.agent_running)
   if request.method ~= "session/request_permission" then
     local data, parse_error = Interactions.parse(request, self.acp_session_id)
     if data == nil then
@@ -1161,12 +1165,7 @@ local function handle_request(self, request, respond)
       end
       return
     end
-    if
-      self.state.status == "disposed"
-      or self.state.status == "error"
-      or self.state.status == "cancelling"
-      or (self.state.current_turn > 0 and self.turn_done_turn == self.state.current_turn and not self.agent_running)
-    then
+    if late then
       local sent, err = respond({ outcome = "cancelled" })
       if not sent then
         fail(self, err or "could not cancel late interaction")
@@ -1200,6 +1199,13 @@ local function handle_request(self, request, respond)
   end
   if type(request.params) ~= "table" or request.params.sessionId ~= self.acp_session_id then
     respond(nil, { code = -32602, message = "malformed ACP permission request" })
+    return
+  end
+  if late then
+    local sent, err = respond({ outcome = { outcome = "cancelled" } })
+    if not sent then
+      fail(self, err or "could not cancel late permission")
+    end
     return
   end
   local data = {}
