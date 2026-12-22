@@ -22,10 +22,9 @@ No usage index was attached. The model fingerprint was null.
 | Appended line through first hit | 5.06 ms | < 2,000 ms |
 | Recall@10 / MRR, four queries | 0.75 / 0.5833 | — |
 
-All three times fell below target on this tiny fixture. Real histories
-require a separate run. Meaning and hybrid report `model_unavailable`.
-Record their first comparison with the model fingerprint when
-`louiselm-recall-qtzlp.4` adds those retrieval modes.
+All three times fell below target on this tiny fixture. Meaning and hybrid
+reported `model_unavailable`. The real runs below used different workloads
+and corpora.
 
 ## Reproduce the smoke run
 
@@ -88,6 +87,48 @@ release CLI invocations, `index --source acp=PATH` and `search freshmarker`.
 All ten reported one appended source and returned `acp:demo:7` in
 generation 2. This includes process startup and prefix verification on the
 small fixture. Larger histories require separate measurements.
+
+## 2026-12-21 · Keyword search across operator histories
+
+All three timing targets were missed. The median search alone took
+1.59 seconds. The 300 ms target applies to the first page on an open
+connection, so CLI startup cannot explain the difference.
+
+| Metric | Keyword result | Target | Multiple of target |
+| --- | ---: | ---: | ---: |
+| Full index | 4,364,974.51 ms | < 300,000 ms | 14.55× |
+| Search p50 | 1,594.61 ms | < 300 ms | 5.32× |
+| Search p95 | 11,474.78 ms | < 300 ms | 38.25× |
+| Appended line through first hit | 11,233.05 ms | < 2,000 ms | 5.62× |
+| SQLite file | 19,549,327,360 bytes | — | — |
+| Process peak RSS | 414,797,824 bytes | — | — |
+
+The release build at `6cf1c827` ran `bench --all` after redaction landed.
+Both `--db` and `--usage-db` pointed to distinct, unused paths in a fresh
+private scratch directory. No usage index was attached. Four passes over
+the five built-in queries gave 20 samples. The model fingerprint was null
+and hybrid reported `model_unavailable`. The host ran Linux x86_64 on an
+AMD Ryzen AI 7 PRO 350 w/ Radeon 860M with 16 available CPUs and SQLite
+3.46.1. Cargo checks ran concurrently during part of indexing.
+
+**Partial coverage (exit 4).** Before the synthetic append, generation 1
+held 1,533,373 events, 77,987 mirrors and zero retained sources. Of 10,499
+sources, 824 had gaps. The 450 ACP sources with gaps included 273 with
+malformed records, 184 with a missing connection and 3 with an incomplete
+tail. The 374 Codex sources with gaps included 369 with overlapping
+Sessions and 7 with malformed records. A source can have several diagnoses.
+The indexed corpus SHA-256 was
+`d3ceef56e1c9680f458037395a754e715eee26a652e7d2f2fd40555497996578`.
+
+On the same build and machine, `eval --k 10` found 11 of 13 expected
+Sessions in the first ten hits (recall@10 0.8462, MRR 0.3425). Each
+private query used keywords from a closed issue title. Its sole expected
+Session was the assignee, verified against an indexed mention of the issue
+ID. This measures finding a known Session and omits other relevant hits.
+The model fingerprint remained null. The synthetic probe added one event
+and one partial source, so this check used generation 3 with 1,533,374
+events and 825 gaps in 10,500 sources. Its corpus SHA-256 was
+`bdb78f0a04a8a0620b17bcfb444fcf1b10ed7b81ef255f1231ab55c39954b109`.
 
 ## 2026-12-21 · Multilingual E5 on a private proxy sample
 
