@@ -454,3 +454,71 @@ Next, measure on a quieter host. For the 42,185 filtered events, test
 selecting the unique minimum position per Session with GROUP BY before
 rotation in `ranking.sql`. Check that the winner carries its original
 leg ranks and all cursor pages keep their order (louiselm-recall-qtzlp.15).
+
+## 2026-12-23 · Append to first hit (louiselm-recall-qtzlp.12)
+
+**Keep pass 1 of 3 and stop.** A fresh `bench --all --repeat 1` found
+the exact appended event first in 179.01 ms, below 2,000 ms. On the
+same real index, median time fell 99.0% (7,567.29 ms). The private
+scores held. Raw measurements are in `recall-qtzlp.12/samples.csv`
+and `recall-qtzlp.12/eval.csv`.
+
+| Run | Refresh ms | Search ms | Total ms | Total min–max ms |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh baseline | 9,959.55 | 45.90 | 10,005.45 | One run |
+| Baseline replay | 7,570.45 | 74.14 | 7,644.59 | 7,622.68–7,804.40 |
+| Pass 1 replay | 39.27 | 38.03 | 77.30 | 75.01–126.42 |
+| Fresh pass 1 | 140.56 | 38.45 | 179.01 | One run |
+
+`new_line_refresh_ms` covers the write through commit.
+`new_line_search_ms` covers metadata through checking the first
+keyword hit. `new_line_ms` is their sum. Replay columns show
+independent medians. Require a median reduction above both 5% and
+the baseline range of 181.72 ms, all candidate totals below 2,000 ms,
+unchanged quality and no resource regression on the matched workload.
+
+The probe already refreshes one explicit source. Rebuilding every
+mirror took a median 7,520.87 ms inside refresh. Pass 1 recomputes
+occurrences on both sides for each affected native ID using the
+existing index. The median fell to 0.19 ms for mirror work. The probe
+has no native counterpart. Its initial import still rebuilds all
+mirrors, outside the append timer, as do replacements, changes to
+redaction rules and forget. A large Session can cost more to refresh.
+
+### Reproduction and checks
+
+- Archive the clean `usage-cli` and `rust-toolchain.toml` at `78e445f0`
+  inside `scripts/with-scratch`. Both builds include the timing split
+  in `measure.rs` (blob `bd291ab8`). Pass 1 changes `index.rs`
+  (`d10461ed`), `mirrors.sql` (`a9d90237`) and `forget.rs` (`3fed6cff`).
+  Use `cargo build --release --locked --bin louiselm-recall` on Linux
+  x86_64, Ryzen AI 7 PRO 350, 16 CPUs, Rust/Cargo 1.99.0, SQLite 3.46.1.
+- Check `ps -eo pid,comm,args` before each sample and poll at 250 ms
+  intervals during it. Wait out other Recall index or bench processes.
+  No retained timing overlapped a detected run. No warmup or cache
+  flush. Other host load varied. Check the six-event fixture first.
+- Run the built-in workload with a fresh private `--db`, absent
+  `--usage-db` and no model. Both full runs exited 4 with 30 gaps in
+  10,627 sources. Keep only one full database at a time. Live inputs
+  grew by 216 events between imports. Treat these runs as independent
+  confirmations. Whole-process peak RSS rose from 400.75 to 421.93 MB
+  on the different inputs.
+- For comparison replay the append portion three times per build on
+  the first database. In scratch only, reopen it with `open_index`
+  and `synchronous=EXTRA`, skip creation, bulk import and the search
+  workload, and time mirror SQL with `Instant`. Run the same `freshness`
+  function. After each probe remove just its synthetic event, checkpoint
+  and source. Median process peak RSS was 23.81 then 23.77 MB, with
+  overlapping ranges. Three samples resolve only large changes.
+- Use `eval --queries "$HOME/.local/state/louiselm/recall/eval-queries.json" --k 10`
+  for scores only. Discard two attempts that overlapped another bench
+  and collect untimed scores separately. Generations 9 and 15 matched
+  the first import's fingerprint, 1,608,567 events and 80,444 mirrors.
+  Both and the fresh confirmation scored 12/13 at ten, MRR 0.401282.
+  Semantic and hybrid were unavailable.
+- The CLI test caught missing phase timings. A new freshness test
+  caught deletion of an unrelated mirror, then verified repeated
+  occurrences and streamed edits against rebuild. Existing prefix,
+  torn-tail and split-secret tests passed. After formatting the new
+  test, Cargo fmt, locked all-target Clippy and rustdoc with warnings
+  denied, and locked all-feature tests passed (83 before, 84 after).

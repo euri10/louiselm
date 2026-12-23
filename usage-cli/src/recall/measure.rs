@@ -274,7 +274,7 @@ fn freshness(
     path: &Path,
     usage: bool,
     mut model: Option<&mut Model>,
-) -> Result<f64> {
+) -> Result<(f64, f64)> {
     // Use a private synthetic proxy archive, never append to an input log.
     // The disposable bench DB retains the probe after the measured generation.
     let probe = path.with_extension("probe.jsonl");
@@ -316,6 +316,7 @@ fn freshness(
         let start = Instant::now();
         writeln!(file, "{line}")?;
         import(db, false, &source, path, model.as_deref_mut())?;
+        let refresh_ms = ms(start);
         let mut page = metadata(db, usage)?;
         query::run(
             db,
@@ -329,7 +330,7 @@ fn freshness(
                 "Appended benchmark event was not searchable",
             ));
         }
-        Ok(ms(start))
+        Ok((refresh_ms, ms(start) - refresh_ms))
     })();
     drop(file);
     fs::remove_file(probe)?;
@@ -382,7 +383,10 @@ pub(super) fn bench(options: &Bench, path: &Path, usage_path: &Path) -> Result<(
     drop(engine);
     describe(&db, &mut out, workload.len())?;
     db.execute_batch("COMMIT")?;
-    out["new_line_ms"] = json!(freshness(&db, path, usage, model.as_mut())?);
+    let (refresh, search) = freshness(&db, path, usage, model.as_mut())?;
+    out["new_line_refresh_ms"] = json!(refresh);
+    out["new_line_search_ms"] = json!(search);
+    out["new_line_ms"] = json!(refresh + search);
     out["peak_rss_bytes"] = json!(peak_rss()?);
     let code = if out["coverage"]["state"] == "indexed" {
         0

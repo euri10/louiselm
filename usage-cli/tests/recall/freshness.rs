@@ -99,6 +99,44 @@ fn append_tail_and_hash_failure() {
 }
 
 #[test]
+fn append_updates_only_affected_mirrors() {
+    let f = Fixture::new();
+    let proxy = f.proxy();
+    let message = |session: &str, body: &str| json!({"sessionId":session,"type":"assistant","message":{"content":body}});
+    let native = f.log("claude", "native.jsonl", &[message("demo", "violet found")]);
+    let index = ["index", "--source", &proxy, "--source", &native];
+    let mirrors = || f.recall(&index, 0)["coverage"]["mirrors"].clone();
+    assert_eq!(mirrors(), 1);
+    let db = Connection::open(f.0.join("private/recall.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER protect_mirror BEFORE DELETE ON mirrors
+         BEGIN SELECT RAISE(ABORT,'rewrote unrelated mirror'); END;",
+    )
+    .unwrap();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(f.0.join("native.jsonl"))
+        .unwrap();
+    writeln!(file, "{}", message("other", "violet found")).unwrap();
+    assert_eq!(mirrors(), 1);
+    db.execute_batch("DROP TRIGGER protect_mirror").unwrap();
+
+    // Both sides can append. Extending an open message breaks its old pairing.
+    append(&f, &chunk("violet found"));
+    assert_eq!(mirrors(), 1);
+    writeln!(file, "{}", message("demo", "violet found")).unwrap();
+    assert_eq!(mirrors(), 2);
+    append(&f, &chunk(" again"));
+    assert_eq!(mirrors(), 1);
+    let hits = || f.recall(&["search", "again"], 0)["rows"].clone();
+    let incremental = hits();
+    assert_eq!(incremental[0]["event_id"], "acp:demo:7");
+    let rebuilt = f.recall(&["index", "--rebuild"], 0);
+    assert_eq!(rebuilt["coverage"]["mirrors"], 1);
+    assert_eq!(hits(), incremental);
+}
+
+#[test]
 fn secrets_never_enter_sqlite() {
     let f = Fixture::new();
     let src = f.proxy();

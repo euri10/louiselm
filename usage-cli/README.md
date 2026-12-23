@@ -266,7 +266,10 @@ Remove the disposable directory when finished.
 On Linux, `eval` reads an existing index. Supply a JSON array of queries with
 either `session_ids` or `event_ids` as in the fixture. Keep real queries in
 private state outside the checkout. `bench` requires a fresh, disposable
-`--db`. It adds a synthetic event there after timing search. See the
+`--db`. It adds a synthetic event there after timing search. The append
+probe reports `new_line_refresh_ms` from write through commit and
+`new_line_search_ms` from metadata lookup through verification of the
+first keyword hit. Their sum is `new_line_ms`. See the
 [Recall performance ledger](../docs/performance/recall-ledger.md) for the
 workload, metric definitions and results.
 

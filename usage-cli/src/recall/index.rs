@@ -159,6 +159,8 @@ struct Refresh<'a> {
     force: Option<&'static str>,
     preview: bool,
     changes: BTreeMap<&'static str, u64>,
+    // Replacement can remove the last event for an ID. None rebuilds all mirrors.
+    mirror_ids: Option<BTreeSet<String>>,
 }
 
 impl Refresh<'_> {
@@ -428,11 +430,15 @@ impl Refresh<'_> {
             ],
         )?;
         if update.reason != "appended" || data.replace {
+            self.mirror_ids = None;
             self.db
                 .execute("DELETE FROM events WHERE source=?", [&s.id])?;
         }
         for e in &mut data.events {
             e.redact(&self.rules);
+            if let Some(ids) = &mut self.mirror_ids {
+                ids.insert(e.native.clone());
+            }
         }
         publish(self.db, s, &data.events, update.base)
     }
@@ -549,6 +555,7 @@ pub(super) fn refresh(
         force,
         preview,
         changes: BTreeMap::new(),
+        mirror_ids: (!version).then(BTreeSet::new),
     };
     let mut inputs = explicit.to_vec();
     let known = db
@@ -610,7 +617,7 @@ pub(super) fn refresh(
                 [VERSION],
             )?;
         }
-        changed(db)?;
+        changed(db, run.mirror_ids.as_ref())?;
     }
     if preview {
         run.changes.entry("events_before").or_default();
@@ -621,8 +628,22 @@ pub(super) fn refresh(
     Ok(changes)
 }
 
-pub(super) fn changed(db: &Connection) -> Result<()> {
-    db.execute_batch(include_str!("mirrors.sql"))?;
+pub(super) fn changed(db: &Connection, mirror_ids: Option<&BTreeSet<String>>) -> Result<()> {
+    if let Some(ids) = mirror_ids {
+        // A streamed edit keeps its event ID but can shift later occurrences.
+        // Recompute both sides of the pairing for the whole native ID.
+        let mut clear = db.prepare(
+            "DELETE FROM mirrors WHERE proxy IN (SELECT id FROM events WHERE native=?1)",
+        )?;
+        let mut pair = db.prepare(&format!(include_str!("mirrors.sql"), "AND native=?1"))?;
+        for id in ids {
+            clear.execute([id])?;
+            pair.execute([id])?;
+        }
+    } else {
+        db.execute("DELETE FROM mirrors", [])?;
+        db.execute(&format!(include_str!("mirrors.sql"), ""), [])?;
+    }
     db.execute("UPDATE meta SET value=value+1 WHERE key='generation'", [])?;
     Ok(())
 }

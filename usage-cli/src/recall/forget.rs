@@ -73,7 +73,7 @@ pub(super) fn run(
             fs::remove_file(vectors)?;
         }
     }
-    index::changed(db)?;
+    index::changed(db, None)?;
     Ok(plan)
 }
 

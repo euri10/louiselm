@@ -77,6 +77,10 @@ fn bench_measures_a_fresh_index_and_preserves_input() {
     ] {
         assert!(result[field].as_f64().unwrap() > 0.0);
     }
+    let refresh = result["new_line_refresh_ms"].as_f64().unwrap();
+    let search = result["new_line_search_ms"].as_f64().unwrap();
+    assert!(refresh > 0.0 && search > 0.0);
+    assert!((result["new_line_ms"].as_f64().unwrap() - refresh - search).abs() < 1e-6);
     let times = &result["search_ms"]["keyword"];
     assert_eq!(times["samples"], 8);
     assert!(times["p95"].as_f64().unwrap() >= times["p50"].as_f64().unwrap());
