@@ -168,11 +168,11 @@ Sessions                                                   *louiselm-sessions*
   The Session picker uses vim.ui.select with kind louiselm_session and plain
   id/label items. Chunk-aware pickers such as Snacks color the status cell
   with the same group as the Session's window-bar entry, so an unseen response
-  shows as a warning. Snacks is optional: its select.kinds configuration can
-  bind Ctrl-d to close marked Sessions, falling back to the cursor row only
-  when nothing is marked. Enter still switches. See docs/tutorial.md for the
-  configuration recipe; plain Neovim supports the same bulk-close command
-  without a picker plugin.
+  shows as a warning. With Snacks, the cursor starts on the current Session.
+  You can use select.kinds to bind Ctrl-d to close marked Sessions, falling
+  back to the cursor row only when nothing is marked. Enter still switches.
+  See docs/tutorial.md for the configuration recipe; plain Neovim supports the
+  same bulk-close command without a picker plugin.
 
   Hover the Agent name (for example, codex) in a chat window's winbar to
   display its full Agent-scoped Session ID without changing keyboard focus.

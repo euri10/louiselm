@@ -2472,14 +2472,24 @@ function Chat:switch_session()
   end
   local rows, chunks = Status.session_labels(states, unread_turns)
   local choices = {}
+  local snacks
   for index, state in ipairs(states) do
     choices[index] = { id = state.id, label = rows[index], chunks = chunks[index] }
+    if state.id == self.current_id then
+      snacks = {
+        on_show = function(picker)
+          -- view keeps the target even if Snacks is still loading rows.
+          picker.list:view(index)
+        end,
+      }
+    end
   end
   local suspension = self.decisions:suspend()
   self.session_picker_suspension = suspension
   local opened, picker_error = pcall(Picker.select, choices, {
     prompt = "louiselm session: ",
     kind = "louiselm_session",
+    snacks = snacks,
     -- Chunk-aware pickers (Snacks) pass `supports_chunks`; matching and stock select use the plain label.
     format_item = function(choice, supports_chunks)
       return supports_chunks and choice.chunks or choice.label

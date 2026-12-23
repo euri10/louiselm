@@ -6693,6 +6693,36 @@ T["chat"]["ordinary buffer entry and leave isolate pending permission UI"] = fun
   })
 end
 
+T["chat"]["Session picker asks Snacks to start on the current Session when present"] = function()
+  local chat = assert(Chat.new(fake_api(), { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(fake_session("first", "codex"), { background = true }))
+  assert(chat:attach(fake_session("second", "codex"), { background = true }))
+
+  local function initial_row()
+    local list = {}
+    function list:view(index)
+      self.row = index
+    end
+    nvim.ui.select = function(_, options, callback)
+      if options.snacks then
+        options.snacks.on_show({ list = list })
+      end
+      callback(nil)
+    end
+    assert(chat:switch_session())
+    return list.row
+  end
+
+  MiniTest.expect.equality(initial_row(), nil)
+  assert(chat:switch("first"))
+  MiniTest.expect.equality(initial_row(), 1)
+  assert(chat:switch("second"))
+  MiniTest.expect.equality(initial_row(), 2)
+end
+
 T["chat"]["Session navigation suspends a visible decision and restores it on return"] = function()
   local first, second = fake_session("session-1", "claude"), fake_session("session-2", "codex")
   local api = fake_api()
