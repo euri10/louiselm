@@ -29,7 +29,9 @@ local function await(name, fragment)
 end
 
 local function key(lhs)
-  api.nvim_feedkeys(api.nvim_replace_termcodes(lhs, true, false, true), "mx!", false)
+  -- The picker's pending :startinsert can run after the mapping. With "x!"
+  -- Neovim would wait for more input before this test can send the next key.
+  api.nvim_feedkeys(api.nvim_replace_termcodes(lhs, true, false, true), "mx", false)
 end
 
 local function type_query(query)
