@@ -337,7 +337,7 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
-        ":LouiselmRecall searches private Session transcripts with louiselm-recall on PATH. Type to search, use Up/Down or Ctrl-P/Ctrl-N to preview, and Esc to close. Enter always reads the transcript at the hit. Ctrl-R switches to the live Session or tries recovery across workspaces. If unavailable, it explains why and opens the transcript. The status shows coverage of the indexed snapshot. Search never refreshes histories or installs a model.",
+        ":LouiselmRecall searches private Session transcripts with louiselm-recall on PATH. Type to see keyword hits first. Hybrid results replace them when ready. Up/Down or Ctrl-P/Ctrl-N selects a preview and stops reranking. Esc closes the picker. Enter always reads the transcript at the hit. Ctrl-R switches to the live Session or tries recovery across workspaces. If unavailable, it explains why and opens the transcript. The status shows coverage of the indexed snapshot. Search never refreshes histories or installs a model.",
         context
       )
       append_prose(

@@ -612,3 +612,46 @@ by byte comparison of the restored code. All scratch copies were removed.
 The [campaign record](recall-qtzlp.9/README.md) lists gates and artifacts.
 Follow-up `louiselm-recall-qtzlp.16` separates word, trigram and other
 write costs at full scale.
+
+## 2026-12-23 · Full meaning search and keyword-first picker (louiselm-recall-qtzlp.14)
+
+**Show keywords first.** On the six-event E5 fixture, median time from
+an edit to the first hit fell from 1,551 to 160 ms including debounce.
+Preview followed at 164 ms and hybrid at 1,645 ms. Moving the selection,
+editing or closing cancels reranking. A failed refinement leaves the
+keyword page usable. These fixture times isolate model startup.
+
+A fresh scratch `bench --all --repeat 4` on 72e09866 indexed 1,611,026
+events in 15,078.49 s including embedding. It covered all 89,017 eligible
+turns. The 30 gaps in 10,649 sources explain exit 4. Usage was detached.
+Warm latencies cover 20 searches per mode with E5 already loaded.
+Private `eval --k 10` used 13 queries and the same corpus after removing
+the synthetic append probe. Hybrid used the default semantic weight 0.15.
+
+| Mode | Warm p50 / p95 (ms) | Recall@10 | MRR |
+| --- | ---: | ---: | ---: |
+| Keyword | 291.04 / 1,093.53 | 12/13 | 0.401282 |
+| Hybrid | 1,249.87 / 1,673.97 | 12/13 | 0.388462 |
+| Semantic | 586.87 / 601.35 | 4/13 | 0.128331 |
+
+Hybrid added no top-ten recall on this small set and lowered MRR by
+0.01282. All three p95s exceeded 300 ms. The append took 4,141 ms
+including 4,096 ms of refresh. Peak RSS was 1,485,553,664 bytes.
+
+**Keep paired turns.** A size-stratified sample of 368 turns from the
+operator's earlier snapshot produced 642 passages at 14.54 passages/s.
+At that rate even one passage per physical event would take 30.8 hours.
+The sample projected 2 h 58 min and 238 MB for 88,988 eligible turns.
+Keep the existing redacted user message, paired replies and short header
+with all overlapping tokenizer-checked chunks. The full scratch corpus
+averaged 2.15 passages per turn versus 1.74 in the sample.
+
+A separate `index --vectors` on that scratch corpus took **11,603.89 s**
+(3 h 13 min) for 191,618 passages, 294,325,248 bytes of flat vectors
+across 2,692 shards. SQLite occupied 14,494,539,776 bytes at bench time.
+Repetition took 12.18 s, recomputed zero turns and preserved generation 3.
+See the [campaign record and raw aggregates](recall-qtzlp.14/README.md).
+
+The operator snapshot remains keyword-only. Its E5 sidecar was absent.
+Operator catch-up and measurements on that snapshot are tracked in
+louiselm-recall-qtzlp.21 pending authorization for the additional file.

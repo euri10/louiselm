@@ -125,13 +125,17 @@ function M.open(recover)
   end
   local hits, selected = {}, 1
   local closed, disposed = false, false
-  local cancel, timer, transcript
+  local cancel, cancel_hybrid, timer, transcript
   local group = api.nvim_create_augroup("louiselm_recall_" .. bufs.search, {})
   local function stop()
     if timer and not timer:is_closing() then
       timer:stop()
       timer:close()
       timer = nil
+    end
+    if cancel_hybrid then
+      cancel_hybrid()
+      cancel_hybrid = nil
     end
     if cancel then
       cancel()
@@ -223,6 +227,25 @@ function M.open(recover)
     end
   end
 
+  ---@param page louiselm.ui.RecallPage
+  local function results(page)
+    local status, empty = summary(page)
+    write(bufs.status, { status })
+    local previous = hits[selected]
+    hits = page.rows
+    local lines = {}
+    for i, hit in ipairs(hits) do
+      lines[i] = label(hit)
+    end
+    write(bufs.results, #hits == 0 and { empty } or lines)
+    if not hits[1] then
+      stop()
+      write(bufs.preview, {})
+    elseif not previous or previous.event_id ~= hits[1].event_id then
+      move(1)
+    end
+  end
+
   local function changed()
     if closed then
       return
@@ -242,21 +265,25 @@ function M.open(recover)
         return
       end
       timer = nil
-      cancel = Cli.search(query, function(page, err)
+      cancel = Cli.search(query, "keyword", function(page, err)
         if not page then
           write(bufs.results, { err or "Recall unavailable" })
           write(bufs.status, { "Search unavailable" })
           return
         end
-        local status, empty = summary(page)
-        write(bufs.status, { status })
-        hits = page.rows
-        local lines = {}
-        for i, hit in ipairs(hits) do
-          lines[i] = label(hit)
+        results(page)
+        if page.coverage.state == "not_indexed" then
+          return
         end
-        write(bufs.results, #hits == 0 and { empty } or lines)
-        move(1)
+        -- Keep the keyword preview usable until a new ranking arrives.
+        cancel_hybrid = Cli.search(query, "hybrid", function(refined, failure)
+          cancel_hybrid = nil
+          if refined then
+            results(refined)
+          else
+            write(bufs.status, { summary(page), "Hybrid unavailable. " .. (failure or "Retry search.") })
+          end
+        end)
       end)
     end, 150)
     timer = pending

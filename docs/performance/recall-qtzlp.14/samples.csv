@@ -1,0 +1,4 @@
+workload,run,warmup,turns,passages,bytes,seconds,maxrss_kib
+paired,1,false,368,642,986112,44.105757,1351916
+paired,2,false,368,642,986112,44.163006,1351372
+paired,3,false,368,642,986112,49.480259,1355948

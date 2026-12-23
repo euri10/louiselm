@@ -150,10 +150,15 @@ end
 
 ---Search one ranked page. Report sanitized failures on the editor loop.
 ---@param query string Literal terms
+---@param mode "keyword"|"hybrid" Retrieval mode
 ---@param done fun(page?:louiselm.ui.RecallPage, err?:string)
 ---@return fun() cancel Suppress pending delivery and stop the process.
-function M.search(query, done)
-  return request({ "search", "--fields", "event_id,session_id,agent,project,time_ms,snippet", "--", query }, nil, done)
+function M.search(query, mode, done)
+  return request(
+    { "search", "--mode", mode, "--fields", "event_id,session_id,agent,project,time_ms,snippet", "--", query },
+    nil,
+    done
+  )
 end
 
 ---Read the selected context or Session, following generation-bound cursors.

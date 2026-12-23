@@ -85,15 +85,29 @@ local function fixture(real, fail_load)
     assert(result.code == 0, result.stderr)
     script[#script + 1] = 'exec env -i HOME="$PWD" ' .. nvim.fn.shellescape(executable) .. ' "$@"'
   else
-    script[#script + 1] = [[case "$1" in
-      search) cat search ;;
+    local responses = [[case "$1" in
+      search) case "$*" in
+        *"--mode keyword"*) cat search ;;
+        *held)
+          trap 'echo stopped >> stopped; exit 0' TERM
+          echo pending >> pending
+          while [ -e pending ] && [ ! -e release ]; do sleep 0.02; done
+          cat hybrid ;;
+        *failed) exit 3 ;;
+        *other) cat fallback ;;
+        *) cat search ;;
+      esac ;;
       show) case "$*" in
         *--cursor*) cat next ;;
         *) cat "$2" ;;
       esac ;;
       *) exit 2 ;;
     esac]]
+    nvim.list_extend(script, nvim.split(responses, "\n"))
     save("search", page({ hit(1), hit(4), hit(6) }))
+    local fallback = page({ hit(1) })
+    fallback.fallback = "model_unavailable"
+    save("fallback", fallback)
     local events = {}
     for i, body in ipairs({ "find violet", "look", "list", "violet", "report", "violet found" }) do
       events[i] = { session_id = "acp:demo", event_id = hit(i).event_id, kind = "user", text = body }
@@ -146,7 +160,12 @@ T["native search debounces edits, reflows and reads a selected event across page
   await("results", "2026-01-02")
   await("status", "3 hits")
   await("status", "Keywords only")
-  local calls = nvim.fn.readfile(root .. "/calls")
+  local function initial_calls()
+    return nvim.tbl_filter(function(line)
+      return not line:find("--mode hybrid", 1, true)
+    end, nvim.fn.readfile(root .. "/calls"))
+  end
+  local calls = initial_calls()
   assert(#calls == 2 and calls[1]:match("violet$"))
   local function pos(name)
     local _, win = pane(name)
@@ -159,7 +178,7 @@ T["native search debounces edits, reflows and reads a selected event across page
   key("<C-n>")
   await("preview", "violet found")
   assert(text("preview"):find("look") and not text("preview"):find("find violet"))
-  assert(nvim.fn.readfile(root .. "/calls")[3]:find("show acp:demo:4 --around 2", 1, true))
+  assert(initial_calls()[3]:find("show acp:demo:4 --around 2", 1, true))
   local preview = assert(pane("preview"))
   local marks =
     api.nvim_buf_get_extmarks(preview, api.nvim_get_namespaces()["louiselm.recall"], 0, -1, { details = true })
@@ -240,6 +259,59 @@ T["empty coverage, fallback, missing index and invalid replies stay visible"] = 
   type_query("bad")
   await("results", "Invalid Recall response")
   assert(not text("results"):find("private"))
+end
+
+T["keywords and preview arrive while hybrid is held, then hybrid replaces them"] = function()
+  local save, root = fixture(false)
+  local refined = page({ hit(4) })
+  refined.mode = "hybrid"
+  refined.rows[1].snippet = "refined"
+  save("hybrid", refined)
+  nvim.cmd("LouiselmRecall")
+  type_query("held")
+  await("status", "Keywords only")
+  await("preview", "find violet")
+  assert(nvim.wait(3000, function()
+    return nvim.fn.filereadable(root .. "/pending") == 1
+  end))
+  assert(text("results"):find("find violet"))
+  save("release", {})
+  await("status", "hybrid")
+  await("results", "refined")
+  await("preview", "violet found")
+  type_query("failed")
+  await("status", "Hybrid unavailable")
+  await("results", "find violet")
+  await("preview", "find violet")
+end
+
+T["selecting, editing or closing stops pending hybrid work"] = function()
+  local _, root = fixture(false)
+  nvim.cmd("LouiselmRecall")
+  for i, action in ipairs({ "move", "edit", "close" }) do
+    type_query("held")
+    await("preview", "find violet")
+    local function count(name)
+      local path = root .. "/" .. name
+      return nvim.fn.filereadable(path) == 1 and #nvim.fn.readfile(path) or 0
+    end
+    assert(nvim.wait(3000, function()
+      return count("pending") == i
+    end))
+    if action == "move" then
+      key("<C-n>")
+      await("preview", "violet found")
+    elseif action == "edit" then
+      type_query("other")
+      await("status", "Model unavailable")
+    else
+      key("<Esc>")
+    end
+    assert(nvim.wait(3000, function()
+      return count("stopped") == i
+    end))
+  end
+  assert(not pane("results"))
 end
 
 T["missing binary is actionable and re-registration cancels pending work"] = function()
