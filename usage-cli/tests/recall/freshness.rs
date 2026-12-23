@@ -403,3 +403,71 @@ fn late_connection_and_session_only_refresh() {
         "acp:demo:7"
     );
 }
+
+#[test]
+fn trigram_scope_follows_body_bytes_through_replacement_and_forget() {
+    let f = Fixture::new();
+    let index = |bytes: usize| {
+        let marker = "cargo fmt /opt/widget.rs prefix_mismatch E0867 é";
+        let body = format!("{marker}{}", ".".repeat(bytes - marker.len()));
+        let src = f.log(
+            "claude",
+            "output.jsonl",
+            &[
+                json!({"sessionId":"build","type":"user","message":{"content":[
+                    {"type":"tool_result","content":body}
+                ]}}),
+                json!({"sessionId":"other","type":"user","message":{"content":"unrelated"}}),
+            ],
+        );
+        f.recall(&["index", "--source", &src], 0);
+    };
+    let check = |short: bool| {
+        for term in [
+            "arg",
+            "pt/wid",
+            "fix_mism",
+            "086",
+            "prefix_mismatch",
+            "E0867",
+        ] {
+            let hits = f.recall(&["search", term], 0);
+            if short || matches!(term, "prefix_mismatch" | "E0867") {
+                assert_eq!(hits["rows"][0]["event_id"], "claude:build:1", "{term}");
+            } else {
+                assert_eq!(hits["rows"], json!([]), "{term}");
+            }
+        }
+    };
+    index(4096);
+    check(true);
+    index(4097);
+    check(false);
+    f.recall(&["forget", "--session", "other"], 0);
+    check(false);
+    index(4096);
+    check(true);
+}
+
+#[test]
+fn trigram_scope_rejects_the_previous_schema_before_reads_or_writes() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    f.recall(&["index", "--source", &src], 0);
+    let path = f.0.join("private/recall.db");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=2")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    for args in [&["search", "violet"], &["index", "--all"]] {
+        let error = f.recall(args, 3);
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("new --db path to rebuild")
+        );
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
+}

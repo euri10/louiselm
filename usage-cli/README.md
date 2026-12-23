@@ -391,7 +391,16 @@ catches up. Explicit semantic search requires a model and complete coverage.
 ### Keyword matching and filters
 
 Keyword search treats up to 32 whitespace-separated words as literals. FTS5 uses
-`unicode61` for words and `trigram` for substrings of at least three characters.
+`unicode61` for words in every event. Substrings of at least three characters
+also match via `trigram` when the entire redacted event is at most 4,096 UTF-8
+bytes. In longer output, search for a whole identifier such as
+`prefix_mismatch`. A fragment like `fix_mism` will miss it.
+
+Schema 3 requires a fresh `--db` path for older indexes. Run
+`louiselm-recall --db PATH index --all` and use that path for searches.
+Keep the old database if it holds events from pruned logs. A fresh index
+also starts without the old database’s forget exclusions.
+
 Distinct word count ranks first, then weighted BM25. Messages and thoughts
 weigh 1.0, plans 0.9, tool calls 0.6 and tool output 0.4. `--explain` includes the
 matched words, weight, rank and score. By default search excludes the

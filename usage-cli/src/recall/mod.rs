@@ -315,7 +315,7 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
         db.execute_batch(SCHEMA)?;
         db
     } else {
-        store::open_index(&path, write, SCHEMA, 2, 1_280_136_530)?
+        store::open_index(&path, write, SCHEMA, 3, 1_280_136_530)?
     };
     let usage = attach(&db, &usage_path)?;
     db.execute_batch(if write {

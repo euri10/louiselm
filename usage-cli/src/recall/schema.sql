@@ -16,8 +16,13 @@ CREATE VIEW search_text AS
  CASE WHEN kind='tool_output' THEN body END AS output
  FROM events;
 CREATE VIRTUAL TABLE words USING fts5(message,summary,invocation,output,content='search_text',tokenize='unicode61');
-CREATE VIRTUAL TABLE grams USING fts5(message,summary,invocation,output,content='search_text',tokenize='trigram');
-PRAGMA user_version=2;
+-- One byte limit for both trigger writes and FTS5 rebuilds after forget
+-- or redaction. Exactly one search column holds the redacted event body.
+CREATE VIEW short_text AS
+ SELECT * FROM search_text
+ WHERE length(CAST(coalesce(message,summary,invocation,output) AS BLOB)) <= 4096;
+CREATE VIRTUAL TABLE grams USING fts5(message,summary,invocation,output,content='short_text',tokenize='trigram');
+PRAGMA user_version=3;
 PRAGMA application_id=1280136530;
 
 -- External-content deletes must see the old text. Redaction can replace
@@ -32,11 +37,11 @@ CREATE TRIGGER remove_old_text BEFORE UPDATE OF body ON events BEGIN
 END;
 CREATE TRIGGER add_text AFTER INSERT ON events BEGIN
  INSERT INTO words(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
- INSERT INTO grams(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
+ INSERT INTO grams(rowid,message,summary,invocation,output) SELECT * FROM short_text WHERE rowid=new.rowid;
 END;
 CREATE TRIGGER refresh_text AFTER UPDATE OF body ON events BEGIN
  INSERT INTO words(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
- INSERT INTO grams(rowid,message,summary,invocation,output) SELECT * FROM search_text WHERE rowid=new.rowid;
+ INSERT INTO grams(rowid,message,summary,invocation,output) SELECT * FROM short_text WHERE rowid=new.rowid;
 END;
 
 -- Match repeated text occurrence by occurrence, within a single native id.
