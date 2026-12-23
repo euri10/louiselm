@@ -23,6 +23,30 @@ fn phrase(word: &str) -> String {
     format!("\"{}\"", word.replace('"', "\"\""))
 }
 
+// FTS5 counts overlapping trigrams, so even a 64-token fragment spans
+// only 66 characters. Locate that exact fragment in the redacted body.
+fn context(body: &str, fragment: &str) -> Result<String> {
+    const WINDOW: usize = 160;
+    let at = body
+        .find(fragment)
+        .ok_or_else(|| Failure::storage("Missing trigram fragment"))?;
+    // Shift the window back when the match is near the end of the event.
+    let following = body[at..].chars().take(WINDOW - 48).count();
+    let start = body[..at]
+        .char_indices()
+        .rev()
+        .nth(WINDOW - following - 1)
+        .map_or(0, |(i, _)| i);
+    let mut text: String = body[start..].chars().take(WINDOW).collect();
+    if start + text.len() < body.len() {
+        text.push('…');
+    }
+    if start > 0 {
+        text.insert(0, '…');
+    }
+    Ok(text)
+}
+
 // Only the page needs text. Replay the winning MATCH by rowid, keeping the
 // same lexical minimum across terms as the original FTS aggregation.
 pub(super) fn snippet(db: &Connection, event: i64, matches: &[(String, String)]) -> Result<String> {
@@ -33,13 +57,21 @@ pub(super) fn snippet(db: &Connection, event: i64, matches: &[(String, String)])
                 "SELECT snippet(words,-1,'','','…',24) FROM words WHERE rowid=?1 AND words MATCH ?2"
             }
             "grams" => {
-                "SELECT snippet(grams,-1,'','','…',24) FROM grams WHERE rowid=?1 AND grams MATCH ?2"
+                "SELECT snippet(grams,-1,'','','',64),coalesce(message,summary,invocation,output)
+                 FROM grams WHERE rowid=?1 AND grams MATCH ?2"
             }
             _ => return Err(Failure::storage("Invalid keyword tokenizer")),
         };
-        let text: String = db
-            .prepare_cached(sql)?
-            .query_row(rusqlite::params![event, phrase(word)], |r| r.get(0))?;
+        let mut stmt = db.prepare_cached(sql)?;
+        let mut rows = stmt.query(rusqlite::params![event, phrase(word)])?;
+        let row = rows
+            .next()?
+            .ok_or_else(|| Failure::storage("Missing keyword hit"))?;
+        let text = if tokenizer == "grams" {
+            context(&row.get::<_, String>(1)?, &row.get::<_, String>(0)?)?
+        } else {
+            row.get(0)?
+        };
         if best.as_ref().is_none_or(|current| &text < current) {
             best = Some(text);
         }

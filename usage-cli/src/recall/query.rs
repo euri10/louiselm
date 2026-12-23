@@ -15,11 +15,11 @@ const SESSIONS: &str = "SELECT id AS session_id,min(json_extract(data,'$.project
  min(json_extract(data,'$.parent_session_id')) AS parent_id FROM usage.sessions GROUP BY id";
 const LINKS: &str = " LEFT JOIN usage.native_aliases a ON a.native_id=e.native
  LEFT JOIN session_data ON session_id=CASE WHEN e.session='acp:'||e.native
- THEN coalesce(a.id,e.session) ELSE e.session END";
+ THEN coalesce(a.id,e.session) ELSE e.session END
+ LEFT JOIN mirrors m ON m.canonical=e.id AND a.id=e.session
+ LEFT JOIN events wire ON wire.id=m.proxy";
 const FACTS: &str = "
  LEFT JOIN usage.call_facts c ON c.id=coalesce(session_id,e.session)||':call:'||e.tool
- LEFT JOIN mirrors m ON m.canonical=e.id AND a.id=e.session
- LEFT JOIN events wire ON wire.id=m.proxy
  LEFT JOIN (
  SELECT json_extract(data,'$.native_session_id') AS native_id,
  json_extract(data,'$.rpc_request_id') AS request,min(data) AS facts
@@ -134,19 +134,21 @@ fn predicates(
 }
 
 fn usage_sql(filters: &Filters, page: &Page, usage: bool) -> (&'static str, &'static str) {
-    let needs_facts = filters.project.is_some()
-        || filters.agent.is_some()
+    if !usage {
+        return ("", "NULL,e.project");
+    }
+    let needs_facts = filters.agent.is_some()
         || filters.provider.is_some()
         || filters.model.is_some()
         || !filters.option.is_empty()
-        || page.fields.iter().any(|f| f == "agent" || f == "project");
-    if usage && needs_facts {
+        || page.fields.iter().any(|f| f == "agent");
+    if needs_facts {
         (
             FACTS,
             "json_extract(coalesce(facts,c.data),'$.agent'),coalesce(cwd,e.project,wire.project)",
         )
     } else {
-        ("", "NULL,e.project")
+        ("", "NULL,coalesce(cwd,e.project,wire.project)")
     }
 }
 
@@ -259,7 +261,11 @@ pub(super) fn selection(
  {ranking}"))
         }
         Command::Show {
-            event, id, around, ..
+            event,
+            id,
+            around,
+            tail,
+            ..
         } => {
             let condition = if event == "session" {
                 let id = id
@@ -267,7 +273,16 @@ pub(super) fn selection(
                     .filter(|_| *around == 0)
                     .ok_or_else(|| Failure::query("Use show session ID"))?;
                 args.push(id.clone().into());
-                "(e.session=?1 OR (e.native=?1 AND e.parent IS NULL AND NOT EXISTS(SELECT 1 FROM mirrors WHERE proxy=e.id)))"
+                let session = "(e.session=?1 OR (e.native=?1 AND e.parent IS NULL AND NOT EXISTS(SELECT 1 FROM mirrors WHERE proxy=e.id)))";
+                if let Some(n) = tail {
+                    args.push((*n).into());
+                    format!(
+                        "e.rowid IN (SELECT e.rowid FROM events e WHERE {session}
+                              ORDER BY e.session DESC,e.ordinal DESC LIMIT ?2)"
+                    )
+                } else {
+                    session.to_owned()
+                }
             } else {
                 if id.is_some() {
                     return Err(Failure::query("Use show EVENT --around K"));
@@ -285,7 +300,7 @@ pub(super) fn selection(
                     (n - i64::from(*around)).into(),
                     n.saturating_add(i64::from(*around)).into(),
                 ]);
-                "e.session=?1 AND e.ordinal BETWEEN ?2 AND ?3"
+                "e.session=?1 AND e.ordinal BETWEEN ?2 AND ?3".to_owned()
             };
             Ok(format!(
                 "SELECT {COLUMNS},e.body FROM events e JOIN sources s ON s.id=e.source WHERE {condition} ORDER BY e.session,e.ordinal"
@@ -314,11 +329,10 @@ fn render(db: &Connection, row: &Row, cmd: &Command, rank: i64) -> Result<Value>
         v["score"] = json!(score);
         let matches: Vec<(String, String)> = serde_json::from_str(&string(7)?)?;
         v["snippet"] = json!(keyword::snippet(db, row.get(5)?, &matches)?);
-        // Only explicit projections pay for picker metadata.
+        v["project"] = json!(row.get::<_, Option<String>>(9)?);
+        v["time_ms"] = json!(row.get::<_, Option<i64>>(10)?);
         if !page.fields.is_empty() {
             v["agent"] = json!(row.get::<_, Option<String>>(8)?);
-            v["project"] = json!(row.get::<_, Option<String>>(9)?);
-            v["time_ms"] = json!(row.get::<_, Option<i64>>(10)?);
         }
         if *explain {
             let weight = keyword::weight(&kind);
@@ -594,19 +608,22 @@ mod tests {
             first["rows"][0]["explain"]["matched_words"],
             json!(["alpha", "béb"])
         );
-        let next = search_for(
-            &db,
-            false,
-            "alpha béb",
-            &[
-                "--max-tokens",
-                "19",
-                "--cursor",
-                first["next_cursor"].as_str().unwrap(),
-            ],
-        );
-        let mut text = first["rows"][0]["snippet"].as_str().unwrap().to_owned();
-        text.push_str(next["rows"][0]["snippet"].as_str().unwrap());
+        let mut page = first;
+        let mut text = String::new();
+        loop {
+            let piece = page["rows"][0]["snippet"].as_str().unwrap();
+            assert!(piece.len() <= 19);
+            text.push_str(piece);
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                break;
+            };
+            page = search_for(
+                &db,
+                false,
+                "alpha béb",
+                &["--max-tokens", "19", "--cursor", cursor],
+            );
+        }
         assert_eq!(text, excerpt);
     }
 

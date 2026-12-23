@@ -142,12 +142,15 @@ enum Command {
         #[command(flatten)]
         page: Page,
     },
-    /// Read EVENT or session ID.
+    /// Read EVENT [--around K] or session ID [--tail N].
     Show {
         event: String,
         id: Option<String>,
         #[arg(long, default_value_t = 0)]
         around: u32,
+        /// Select the last N Session events in original order before paging.
+        #[arg(long, requires = "id", conflicts_with = "around", value_parser=clap::value_parser!(u32).range(1..))]
+        tail: Option<u32>,
         #[command(flatten)]
         page: Page,
     },
@@ -423,6 +426,7 @@ fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
     output["fields"] = json!({"search":SEARCH,"show":SHOW,"sources":SOURCES});
     output["contract"] = json!({
         "event_id":"Session plus logical ordinal",
+        "show":"show EVENT [--around K] or show session ID [--tail N] in event order",
         "citation":"source path and 1-based line or ordered SQLite part",
         "newest":"last complete record by source id, compacted in sources order or paged via sources",
         "max_tokens":"text bytes (conservative), paged with next_cursor",

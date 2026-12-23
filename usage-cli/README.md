@@ -253,6 +253,7 @@ recall_demo sources
 recall_demo search "violet found" --explain --limit 1
 recall_demo show acp:demo:6 --around 1
 recall_demo show session acp:demo --fields event_id,text --max-tokens 500
+recall_demo show session acp:demo --tail 2 --max-tokens 500
 recall_demo schema
 queries=usage-cli/tests/fixtures/recall-queries.json
 recall_demo eval --queries "$queries" --k 10
@@ -415,10 +416,20 @@ each affected Session independent. Rotation happens before pagination.
 lists each step that changed the hit's position, in order. `best_per_session`
 means earlier duplicates dropped out. `root_rotation` means the hit moved
 up or down across roots. An empty array means neither step moved it.
-Use `show session ID` for the other events. `eval` uses the same ordering,
-so only the winning event can satisfy an event judgment for that Session.
+`eval` uses the same ordering, so only the winning event can satisfy an
+event judgment for that Session.
+
+Default hits include `time_ms` (Unix milliseconds) and `project` (workspace
+path). Either can be null when unknown. Word snippets cover up to 24 tokens
+and substring hits include up to 160 characters of context. Both share the
+page's `--max-tokens` byte budget.
+
+Use `show session ID` to read from the beginning. Add `--tail N` to select
+the last N events in their original order, or the whole Session if shorter.
+Use a positive N and the hit's exact `session_id`. Selection precedes
+`--limit` and the text budget. Follow `next_cursor` with the same options
+until it is null to reach the end. Use `--around` only with an event ID.
 
 The native `:LouiselmRecall` picker needs `louiselm-recall` on PATH. It uses
-`search --fields event_id,session_id,agent,project,time_ms,snippet`. The three
-extra projection fields give the configured Agent from usage, the workspace
-and Unix milliseconds. Each is null when unknown. Default rows stay compact.
+`search --fields event_id,session_id,agent,project,time_ms,snippet`.
+The optional `agent` field gives the configured Agent from usage or null.

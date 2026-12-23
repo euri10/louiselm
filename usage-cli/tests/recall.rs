@@ -107,6 +107,8 @@ fn private_search_contract() {
     let hit = &search["rows"][0];
     assert_eq!(hit["event_id"], "acp:demo:6");
     assert_eq!(hit["session_id"], "acp:demo");
+    assert_eq!(hit["time_ms"], 1_767_323_045_000_i64);
+    assert_eq!(hit["project"], "/demo");
     assert_eq!(hit["citation"]["line"], 7);
     assert!(
         hit["citation"]["path"]
@@ -139,6 +141,9 @@ fn private_search_contract() {
         0,
     );
     assert_eq!(next["rows"][0]["event_id"], "claude:second:1");
+    for field in ["project", "time_ms"] {
+        assert_eq!(next["rows"][0].get(field), Some(&Value::Null));
+    }
     assert!(next["next_cursor"].is_null());
     assert_eq!(
         f.recall(&["search", "ynth", "--fields", "event_id"], 0)["rows"],
@@ -231,6 +236,10 @@ fn usage_joins_only_unique_recorded_turns() {
     f.ok(&["index", "--source", &turns]);
     metadata["agent"] = json!("bot");
     assert_eq!(f.recall(&picker, 0)["rows"][0], metadata);
+    let default = f.recall(&["search", "found"], 0);
+    for field in ["project", "time_ms"] {
+        assert_eq!(default["rows"][0][field], metadata[field]);
+    }
     assert_eq!(f.recall(&filter, 0)["rows"][0]["event_id"], "acp:demo:6");
     for (name, value) in [
         ("--project", "/wrong"),
@@ -328,6 +337,89 @@ fn native_sources_and_parent() {
             .len(),
         4
     );
+}
+
+#[test]
+fn trigram_context_pages_preserve_the_match_and_both_sides() {
+    let f = Fixture::new();
+    let text = format!(
+        "{}left_context_before_ÉclAvier_after_right_context{}",
+        "près ".repeat(80),
+        " fin".repeat(80)
+    );
+    let source = f.log(
+        "claude",
+        "text.jsonl",
+        &[json!({"sessionId":"a","type":"user","message":{"content":text}})],
+    );
+    f.recall(&["index", "--source", &source], 0);
+    let full = f.recall(&["search", "clavi"], 0);
+    let snippet = full["rows"][0]["snippet"].as_str().unwrap();
+    assert!(snippet.contains("left_context_before_ÉclAvier_after_right_context"));
+    assert!(snippet.chars().count() >= 120);
+    let args = ["search", "clavi", "--max-tokens", "53"];
+    let mut page = f.recall(&args, 0);
+    let mut joined = String::new();
+    loop {
+        let piece = page["rows"][0]["snippet"].as_str().unwrap();
+        assert!(piece.len() <= 53);
+        joined.push_str(piece);
+        let Some(cursor) = page["next_cursor"].as_str() else {
+            break;
+        };
+        page = f.recall(&[args.as_slice(), &["--cursor", cursor]].concat(), 0);
+    }
+    assert_eq!(joined, snippet);
+}
+
+#[test]
+fn session_tail_selects_before_paging() {
+    let f = Fixture::new();
+    f.recall(&["index", "--source", &f.proxy()], 0);
+    let args = [
+        "show",
+        "session",
+        "acp:demo",
+        "--tail",
+        "2",
+        "--max-tokens",
+        "8",
+    ];
+    let first = f.recall(&args, 0);
+    assert_eq!(first["rows"][0]["event_id"], "acp:demo:5");
+    assert_eq!(first["rows"][1]["text"], "vi");
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let mut next = [args.as_slice(), &["--cursor", cursor]].concat();
+    let second = f.recall(&next, 0);
+    assert_eq!(second["rows"][0]["text"], "olet fou");
+    next[4] = "3";
+    f.recall(&next, 2);
+    let tail = f.recall(
+        &[
+            "show", "session", "demo", "--tail", "2", "--fields", "event_id",
+        ],
+        0,
+    );
+    assert_eq!(
+        tail["rows"],
+        json!([{"event_id":"acp:demo:5"},{"event_id":"acp:demo:6"}])
+    );
+    assert!(tail["next_cursor"].is_null());
+    for session in ["acp:demo", "missing"] {
+        assert_eq!(
+            f.recall(&["show", "session", session, "--tail", "10"], 0)["rows"],
+            f.recall(&["show", "session", session], 0)["rows"]
+        );
+    }
+    for args in [
+        &["show", "acp:demo:6", "--tail", "2"][..],
+        &["show", "session", "acp:demo", "--tail", "0"],
+        &[
+            "show", "session", "acp:demo", "--tail", "2", "--around", "1",
+        ],
+    ] {
+        f.recall(args, 2);
+    }
 }
 
 #[test]
