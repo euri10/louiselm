@@ -522,3 +522,93 @@ redaction rules and forget. A large Session can cost more to refresh.
   torn-tail and split-secret tests passed. After formatting the new
   test, Cargo fmt, locked all-target Clippy and rustdoc with warnings
   denied, and locked all-feature tests passed (83 before, 84 after).
+
+## 2026-12-22–23 · Full indexing (louiselm-recall-qtzlp.9)
+
+**The fastest complete trial took 33 min 18 s, 6.66× the five-minute
+target.** It used more memory and disk and missed the repeated sample
+threshold. Both candidates were reverted. The retained build took
+39 min 48 s on the frozen histories. Neither time is a lower bound.
+
+The baseline was a clean archive of `8379381f`, including the fork parser
+and shared bodies. Both candidates used that revision to isolate concurrent
+search and append edits. The budget was 3 passes with one change each.
+To keep a change, require a reduction in median `bench.full_index_ms`
+above both 5% and the 36.79 ms baseline range (0.673%) on the repeated sample, plus full
+confirmation, equal corpus and coverage, no private score loss and
+no resource regression. Raw measurements are in
+`docs/performance/recall-qtzlp.9/samples.csv` and `profile.csv`.
+
+- Linux x86_64, Ryzen AI 7 PRO 350, 16 CPUs, SQLite 3.46.1, Rust and
+  Cargo 1.99.0. In usage-cli run
+  `cargo build --release --locked --bin louiselm-recall`.
+  Inside `scripts/with-scratch` freeze recognized histories once under
+  a private HOME, including a read-only SQLite backup of OpenCode.
+  Keep discovery paths fixed. Use `bench --all --repeat 1` with a fresh
+  private `--db`, absent `--usage-db`, built-in queries and no model.
+  Check `ps -eo pid,comm,args` before each run and poll every second.
+  Wait out other louiselm-recall index/bench processes and discard
+  overlaps. Other host load and filesystem caches were uncontrolled.
+- One full run each for the baseline and pass 2. For three repeats
+  replace `--all` with 24 `--source codex=FILE` arguments, midpoints
+  of equal-count bins sorted by size then path under .codex/sessions
+  (94,081,147 bytes). No discarded warmup runs. The baseline profiler ran first
+  on the subset. A fixture smoke test verified six events, the recorded
+  fixture hash and the removal of the synthetic append probe.
+- After each full run delete only the synthetic probe event, checkpoint
+  and source from scratch. Require generation 3 to match generation 1
+  in coverage and SHA-256 before accepting
+  `eval --queries "$HOME/.local/state/louiselm/recall/eval-queries.json" --k 10`
+  using the operator's query path. Discard each database before the next.
+
+A scratch build timed the first import with `Instant` around `Refresh::read`,
+the event redaction loop, `publish` and `changed`. Of 5,514 ms, `publish` took
+4,527 ms (82%), reading took 247 ms, redaction 600 ms and mirror refresh
+15 ms. The writer already uses one transaction. Skipping native mirrors
+would lose physical citations. Even eliminating read and redaction on this
+sample would leave the bulk of the time in the writer.
+
+| Pass | Lever against 8379381f | Subset median ms | Min–max ms | Delta | Decision |
+| --- | --- | ---: | ---: | ---: | --- |
+| Base | Per-event insert triggers | 5,469.46 | 5,452.92–5,489.71 | — | Reference |
+| 1 | Defer both FTS indexes to one rebuild each | 7,468.91 | 7,128.03–9,225.82 | +36.6% | Reject |
+| 2 | Raise trigram automerge from 4 to 8 | 5,934.15 | 5,372.82–6,383.41 | +8.5% | Reject |
+
+Pass 1 disabled triggers on the connection only during import with no
+prior sources, restored them and reused the redaction rebuild before
+commit. Clippy flagged `refresh` at 107 lines. Extracting `import_sources`
+kept trigger restoration on import errors. The tested `index.rs` blob was
+`d0fd811b304a1dadfccf84df9f7a1f87d5919db0`. All three runs were slower,
+with a wide range. The 8,285 events matched. Restored the baseline byte
+for byte before continuing.
+
+Pass 2 targeted repeated segment merges in the largest table, `grams_data`
+(7.77 GB in the storage profile). Add only
+`INSERT INTO grams(grams,rank) VALUES('automerge',8);` after creating
+`grams` in `schema.sql` (blob `f3b7046dd45be5f67069b6c4f3e2958cc1d9ba2e`).
+The full comparison tests whether the effect changes with more segments.
+
+| Full run | Index ms | File bytes | Peak RSS bytes | Recall@10 | MRR |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Base | 2,388,197.65 | 14,392,684,544 | 408,305,664 | 12/13 | 0.402137 |
+| Pass 2 | 1,998,306.03 | 14,405,091,328 | 434,999,296 | 12/13 | 0.402137 |
+
+Both indexed 1,606,394 events from 16,354,644,868 input bytes with
+SHA-256 `91102778431e416fc3a357cc8173a127604e118d7cf1813b73fb1684adf0cf12`.
+Both exited 4 with partial coverage, 30 gaps in 10,613 sources, 80,117
+mirrors and zero retained sources. Both private keyword evaluations
+exited 0. Semantic and hybrid reported `model_unavailable`.
+
+**Stop after 2 of 3 passes.** Neither passed both thresholds and the
+resource checks. Pass 2 took 16.3% less time in the single full pair
+but added 12,406,784 file bytes and 26,693,632 peak RSS bytes. The
+subset median went the other way and its range widened to 1,011 ms.
+Full-run variance is unknown. Use the CLI's monotonic interval for
+indexing, as wall time jumped during the baseline. The process guard
+discarded interrupted attempts, including those interrupted at eval.
+No third pass or retained code change. Original-to-final delta is zero
+by byte comparison of the restored code. All scratch copies were removed.
+
+The [campaign record](recall-qtzlp.9/README.md) lists gates and artifacts.
+Follow-up `louiselm-recall-qtzlp.16` separates word, trigram and other
+write costs at full scale.
