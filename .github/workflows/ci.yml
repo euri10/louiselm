@@ -170,8 +170,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/test-stage-beads-records.py
-      - run: ./scripts/stage-beads-records --check HEAD
+      - &build-br
+        name: Build the qualified native Beads tracker
+        run: |
+          set -euo pipefail
+          revision=72611339ae89495b7ac387e21e11d7a50c80d25f
+          git init --quiet "$RUNNER_TEMP/qualified-br"
+          git -C "$RUNNER_TEMP/qualified-br" fetch --depth=1 https://github.com/euri10/beads_rust.git "$revision"
+          git -C "$RUNNER_TEMP/qualified-br" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/qualified-br" rev-parse HEAD)" = "$revision"
+          cd "$RUNNER_TEMP/qualified-br"
+          rustup toolchain install nightly-2026-08-31 --profile minimal
+          export CARGO_BUILD_JOBS=1
+          if [[ "$GITHUB_JOB" == beads-records ]]; then
+            CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --bin br
+            binary=target/debug/br
+          else
+            # The upstream size profile can exhaust the broker's 20s private import budget.
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release --locked --bin br
+            binary=target/release/br
+          fi
+          "$binary" version --json | jq -e --arg revision "$revision" '.commit == $revision'
+          install -m 755 "$binary" "$RUNNER_TEMP/louiselm-native-br"
+      - name: Check committed Beads records and selective staging
+        run: |
+          export LOUISELM_TEST_BR="$RUNNER_TEMP/louiselm-native-br"
+          export LOUISELM_TEST_BR_ACTOR="ci/$GITHUB_RUN_ID"
+          "$LOUISELM_TEST_BR" sync --check HEAD
+          python3 scripts/test-beads-sync.py
 
   ecosystem-radar:
     name: Ecosystem radar offline contract
@@ -251,20 +277,7 @@ jobs:
           printf 'XDG_RUNTIME_DIR=%s\n' "$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           test -r /dev/kvm && test -w /dev/kvm
           systemctl --user show-environment >/dev/null
-      - name: Build the qualified native Beads tracker
-        run: |
-          set -euo pipefail
-          revision=1dce41f71a1605140cab31d8e34190d7e02911e4
-          git init --quiet "$RUNNER_TEMP/qualified-br"
-          git -C "$RUNNER_TEMP/qualified-br" fetch --depth=1 https://github.com/euri10/beads_rust.git "$revision"
-          git -C "$RUNNER_TEMP/qualified-br" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/qualified-br" rev-parse HEAD)" = "$revision"
-          cd "$RUNNER_TEMP/qualified-br"
-          rustup toolchain install nightly-2026-08-31 --profile minimal
-          # The upstream size profile can exhaust the broker's 20s private import budget.
-          CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release --locked --bin br
-          ./target/release/br version --json | jq -e --arg revision "$revision" '.commit == $revision'
-          install -m 755 target/release/br "$RUNNER_TEMP/louiselm-native-br"
+      - *build-br
       - name: Prepare the pinned guest with build and verifier tools
         run: |
           install -d -m 700 "${XDG_CACHE_HOME:-$HOME/.cache}"

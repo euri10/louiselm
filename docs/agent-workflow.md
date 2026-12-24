@@ -186,8 +186,8 @@ maintainer rather than falling back to one.
   original issue. If a clean slice depends on an unresolved product or
   architecture decision, create a blocking `needs-design` question and pause
   implementation for a focused grill-me session.
-- Run `br sync --flush-only` before committing, and commit `.beads/` alongside
-  the work it describes.
+- Run `br sync --flush-only --actor "$actor"` before committing. Include the
+  relevant Beads records alongside the work they describe.
 - Stage the paths you changed by name. Never `git add -A`/`git add .`. Other
   sessions work this tree at the same time, and a blanket stage silently sweeps
   their in-flight edits into your commit — the work is not lost, but it lands
@@ -196,22 +196,17 @@ maintainer rather than falling back to one.
   case belonging to the fix committed separately as `c5a7046`. Run
   `git status --short` before staging and account for every path you did not
   write.
-- Stage Beads records with `scripts/stage-beads-records <id>...`, never with
-  `git add .beads/issues*.jsonl` or hand-picked hunks. The working exports hold
-  every live session's flushed records and workflow evidence, so staging them
-  whole commits theirs.
-  Hand-editing hunks committed unsorted and hand-trimmed records, and each
-  later diff then showed fake moves that the next session staged half of
-  (louiselm-ha7ic, `fb0c41f`). The script stages the index's file plus only the
-  named records, sorted by id as `br` exports them. It stages their matching
-  `issues.history.jsonl` evidence in the same index transaction, preserving
-  indexed evidence for all other records. Checksums, format versions and
-  nanosecond issue anchors must agree; a refusal means flush/review, not
-  blanket-stage the companion. Initial enrollment keeps unselected legacy
-  rows as bare committed anchors with an explicit missing-history warning,
-  never fabricated events or other Sessions' uncommitted evidence
-  (`louiselm-t7new`). Neither working export is rewritten. CI runs `--check`
-  on both staged/committed files.
+- Inspect the index first. `br sync --stage <id>... --actor "$actor"` adds
+  only the exact IDs and matching workflow history to the existing index in
+  one transaction. Earlier selections accumulate. If another Session has
+  staged work, coordinate before committing. Both working exports retain
+  every Session's edits. Never stage them with Git or hand-pick hunks
+  (louiselm-ha7ic, louiselm-beads-jsonl-staging-sweep-czli).
+- Run `br sync --check` and review `git diff --cached --stat` before committing.
+  The check validates the issue/history pair, including order, checksums and
+  anchors. It cannot verify ownership. On refusal, review the diagnostic and
+  flush again if needed. Commit the index without restaging the exports.
+  CI runs `br sync --check HEAD` against the committed pair.
 
 ### What can I try?
 

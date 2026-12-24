@@ -214,10 +214,9 @@ or run destructive Git/filesystem commands without explicit instruction.
   disposal; logs must not expose sensitive payloads.
 - Additional development dependencies require a demonstrated gap and explicit
   approval. Never vendor a dependency or utility for convenience.
-- Before an authorized commit, run `br sync --flush-only`. Inspect
-  `git status --short`, account for unrelated paths, and stage only named paths
-  you changed; Beads records via `scripts/stage-beads-records`. No
-  `git add .`/`-A`.
+- Before authorized commits, run `br sync --flush-only` and inspect
+  `git status --short`. Stage only your named paths. For Beads use
+  `br sync --stage <id>...`, then `br sync --check`. No `git add .`/`-A`.
 
 If it passes tests but violates an invariant, it is still wrong. If correct but
 needlessly complicated, simplify before handoff.

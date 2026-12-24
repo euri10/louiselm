@@ -709,13 +709,13 @@ discovery inventory with `scripts/fetch-stock-codex-chain`, then verify them
 offline with `scripts/fetch-stock-codex-chain --check DIRECTORY`. Their hashes
 and immutable modes must match Node 24.16.0, Codex/Code Mode 0.156.1 and
 codex-acp 1.10.0. Build the broker's native `br` as CI does, from a clean
-`1dce41f71a1605140cab31d8e34190d7e02911e4` checkout with nightly-2026-08-31.
+`72611339ae89495b7ac387e21e11d7a50c80d25f` checkout with nightly-2026-08-31.
 The upstream size optimization can exhaust the 20-second private import
 deadline on a full tracker (louiselm-ws0gt).
 
 ```sh
 CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release --locked --bin br
-target/release/br version --json | jq -e '.commit == "1dce41f71a1605140cab31d8e34190d7e02911e4"'
+target/release/br version --json | jq -e '.commit == "72611339ae89495b7ac387e21e11d7a50c80d25f"'
 sha256sum target/release/br
 ```
 

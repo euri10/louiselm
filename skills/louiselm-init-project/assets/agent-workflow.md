@@ -112,9 +112,9 @@ br sync --flush-only --actor "$PROJECT_ACTOR" --json
 br sync --status --json
 ```
 
-Export before handoff and any authorized commit. Sync does not run Git.
-Inspect `git status --short` and the diff, preserve unrelated work, and stage
-only named task-owned paths and relevant Beads changes. If the export includes
-other sessions' edits, use an existing supported selective staging workflow or
-resolve the scope before committing it whole. Never use blanket staging.
+Export before handoff and any authorized commit. Inspect `git status --short`
+and the index first. Stage only named task-owned paths. For Beads, use
+`br sync --stage <id>... --actor "$PROJECT_ACTOR"`, then `br sync --check`.
+Review the staged changes. Earlier selections remain in the index. Never
+stage another session's records or use blanket staging.
 Commit and push only when authorized by the session.

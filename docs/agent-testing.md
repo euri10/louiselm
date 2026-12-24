@@ -373,21 +373,19 @@ validation against offline fixtures; it does not certify external project
 claims or make Agent research immune to hostile source text. CI runs the same
 gate without network access from the test command.
 
-Beads staging changes run `python3 scripts/test-stage-beads-records.py` and
-`scripts/stage-beads-records --check` after staging. CI runs the suite and checks
-the committed issue/history pair. Two br main builds report 0.7.6 and export
-v1 history. `5830c1e4` uses 11 columns for `gate_result_history`. `7f193a26`
-appends `assignee_at_report` and `override_reason` in that order. Staging keeps
-the 11-column layout when all contributing checkpoints use it. Mixed inputs
-use 13 columns with nulls for the two absent values on older rows. Reject
-other layouts before changing the index.
+For Beads staging changes, run `br sync --check` after staging and
+`br sync --check HEAD` after committing. Run
+`LOUISELM_TEST_BR_ACTOR="$actor" python3 scripts/test-beads-sync.py` with
+your verified Session actor. Set `LOUISELM_TEST_BR` to an absolute path to
+test a candidate instead of the default `br`. CI checks the pinned revision
+and runs both the committed check and the disposable fixture. It requires
+atomic refusal of a missing ID, unchanged working exports and fresh-clone
+replay of only the selected edits, audit, gates and closure.
 
-For companion contract changes, run the suite once per build with
-`LOUISELM_TEST_BR` naming that executable and `LOUISELM_TEST_BR_ACTOR` set to
-the verified Session actor. The native fresh-clone fixture checks audit, gate
-history and closure replay and excludes the unselected Session's edits.
-A skip gives no native evidence. Use only disposable trackers for replay.
-This check does not upgrade the shared tracker.
+Qualify a new pin by full commit and build profile. Several incompatible
+builds report 0.7.6. Use disposable trackers for replay and rehearse rollback
+with a verified backup of the binary and complete tracker together. A CI pin
+change never authorizes a shared upgrade (louiselm-9pllj, louiselm-92hwj).
 
 The curated qualification preview uses the Python standard-library gate
 `python3 scripts/test-qualification-preview.py`. It checks manifest refusal,
