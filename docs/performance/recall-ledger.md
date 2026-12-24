@@ -655,3 +655,123 @@ See the [campaign record and raw aggregates](recall-qtzlp.14/README.md).
 The operator snapshot remains keyword-only. Its E5 sidecar was absent.
 Operator catch-up and measurements on that snapshot are tracked in
 louiselm-recall-qtzlp.21 pending authorization for the additional file.
+
+## 2026-12-24 · Native history reference (louiselm-recall-qtzlp.20)
+
+**Importing 10.44 GB took ctx 3 min 35 s and Recall 24 min 49 s.**
+ctx used 12.45× the peak memory and 14.65% fewer index bytes. This is one
+pair of full runs with different record policies. It cannot isolate the cost
+of Tantivy versus FTS5 or estimate run-to-run variance. Recall here predates
+the 4,096-byte trigram cutoff in `bebf764f`.
+
+| Keyword measurement | ctx 2.7.1 | Recall edd4245e |
+| --- | ---: | ---: |
+| Full import, ms | 215,040.376 | 1,488,905.112 |
+| Lexical index, bytes | 9,561,103,474 | 11,202,818,048 |
+| Import peak RSS, bytes | 4,577,210,368 | 367,521,792 |
+| Indexed Sessions | 2,495 | 2,495 |
+| Documents / events | 981,907 | 985,066 |
+| Search median across 20 calls, ms | 65.11 | 147.55 |
+| Search p95, nearest rank, ms | 135.87 | 282.69 |
+
+Each cell below gives the median and all four CLI samples in milliseconds.
+Q1–Q5 follow the [built-in order](#how-to-compare-runs). A fresh process
+served each first page, including sandbox startup, opening the index and
+rendering JSON. Four ordered passes, no discarded warmup or cache flush.
+
+| Query | ctx median (passes 1–4) | Recall median (passes 1–4) |
+| --- | --- | --- |
+| Q1 | 67.9315 (228.762, 70.480, 64.794, 65.383) | 92.864 (169.645, 88.766, 92.612, 93.116) |
+| Q2 | 81.6745 (135.872, 82.691, 80.117, 80.658) | 119.394 (175.448, 119.597, 117.668, 119.191) |
+| Q3 | 59.721 (86.640, 60.602, 56.579, 58.840) | 281.113 (371.089, 282.687, 277.295, 279.539) |
+| Q4 | 51.6425 (74.683, 51.304, 48.431, 51.981) | 222.2145 (237.466, 218.427, 221.876, 222.553) |
+| Q5 | 63.085 (83.273, 60.595, 64.838, 61.332) | 92.147 (125.458, 92.317, 90.485, 91.977) |
+
+### What the indexes contain
+
+- ctx exited 0 with 1,624,219 ignored records. It rejected 8,947
+  records across 699 sources. Its lexical projection includes messages,
+  Codex reasoning summaries, calls and tool output. A Codex terminal result
+  can combine invocation and output. Encrypted reasoning without readable
+  text and private Claude thinking are skipped. See the pinned ctx
+  `docs/search.md`, Codex `nativepath/rows.rs` and Claude
+  `nativepath/record.rs`. ctx preserves transcript content without
+  Recall's redaction. Its entire data root occupied 9,561,158,470 file
+  bytes, including the `search/lexical` tree reported above.
+- Recall exited 4 with malformed records in seven Codex files. Its redacted
+  events comprised 83,350 user and 66,820 Agent messages, 250,275 thoughts
+  (including Claude thinking and Codex summaries), 295,253 calls and
+  289,368 outputs. See `usage-cli/src/recall/native.rs`. Both word and
+  trigram indexes covered all event lengths. The measured database had no usage
+  attachment or proxy mirrors. The rejection and gap counts use
+  different definitions.
+
+### Keyword retrieval quality
+
+| Private set | ctx recall@10 | Recall recall@10 | ctx MRR@200 | Recall MRR@200 |
+| --- | ---: | ---: | ---: | ---: |
+| Keyword | 12/13 | 13/13 | 0.685814 | 0.657051 |
+| Natural language (.22) | 0/12 | 0/12 | 0 | 0.003255 |
+
+Each question had one expected Session. All 25 IDs were already native.
+A read-only immutable lookup of operator generation 1 confirmed each
+`events.session` and `events.native` pair. Joining `mirrors.canonical`
+to its proxy confirmed the same native ID for all 13 keyword and eight
+natural questions. The four without proxy mirrors stayed in the sample.
+`ctx locate session` and Recall SQL confirmed all targets in both indexes.
+
+For each set, take the first matching rank through 200, scoring a miss
+as zero. Run both keyword searches with `--limit 200`, matching
+ctx `provider` plus `provider_session_id` and Recall `--fields session_id`.
+ctx caps the CLI at 200. It reached its lexical work limit on
+natural questions 7, 8 and 12. These scores describe returned results.
+Recall's separate `eval --queries FILE --k 10` over the full ranking
+gave MRR 0.657051 and 0.003838 respectively, with the same recall@10
+and corpus SHA-256
+`49b3fac4e100ac74d5c51faeee162c06e692a3828ba369e4ab3627c6f6a1d2c1`.
+
+| Set in file order | First matching ranks (0 means absent through 200) |
+| --- | --- |
+| ctx keyword | 8, 5, 4, 1, 3, 1, 1, 1, 1, 1, 1, 138, 1 |
+| Recall keyword | 8, 4, 2, 1, 1, 2, 2, 2, 1, 1, 1, 6, 1 |
+| ctx natural | All 12 absent |
+| Recall natural | 96, 188, 0, 0, 0, 0, 0, 0, 183, 0, 56, 0 |
+
+### Reproduction and exclusions
+
+- Debian 13 x86_64, Ryzen AI 7 PRO 350, 16 CPUs, SQLite 3.46.1. Freeze only regular
+  JSONL files under `.codex/sessions` (2,429 files, 10,291,083,995 bytes)
+  then `.claude/projects` (70 files, 147,950,175 bytes). Within each tree
+  use Python path order. Hash each home-relative UTF-8 path, NUL, unsigned
+  64-bit big-endian size and bytes into one SHA-256 stream.
+  `e173026c493f15f3a346611f5ad5bfde64e7d6614679ab352492dc4e0c153306`.
+  ctx certified and Recall checkpoints summed to 10,439,034,170 bytes each.
+- Clone `https://github.com/ctxrs/ctx.git` at
+  `ba0052855d72cfc4b4496ad3c39ca0767c2ab98b` in empty private scratch.
+  Build inside Bubblewrap with Rust 1.97.1 and private Cargo home using
+  `cargo build --release --locked -p ctx --bin ctx -j 3`. Run with
+  `CTX_DATA_ROOT=/private/ctx-data`, manual indexing, Blame disabled,
+  automatic upgrades off. Use `ctx import --all --no-blame --format json`
+  and `ctx search --format json --backend lexical --refresh off --include-current-session --limit 20 -- QUERY`.
+  The manual import starts a finite worker. Semantic indexing requires
+  a separate opt-in and was disabled. Neither tool built vectors.
+- From the clean `edd4245e` archive in `usage-cli`, Rust 1.99.0,
+  `cargo build --release --locked --bin louiselm-recall -j 2`.
+  Use `--db /private/index.sqlite3 --usage-db /private/absent` with
+  `index --source codex=/private/.codex/sessions --source claude=/private/.claude/projects`
+  and `search --mode keyword --include-self --limit 20 -- QUERY`.
+  Both binaries first retrieved both providers in a two-Session fixture.
+- Use `scripts/with-scratch` and run each CLI in offline Bubblewrap with
+  a fresh private home at `/private`, clear environment, private XDG
+  directories and read-only input mounts. Remove ctx data before Recall.
+  Measure process lifetime on the monotonic clock and largest single-process
+  peak RSS using Linux wait4 and descendant VmHWM, including the ctx worker.
+  Check `ps` before, every 200 ms during and after each sample for other
+  Recall, ctx, cass, benchmark or embedding jobs. Host load otherwise varied.
+- The 2026-12-23 18:05–20:52 CET suspension overlapped **zero** .20 samples.
+  Both measured runs started after midnight CET. Reject a change above 1 ms
+  in boottime minus monotonic time. Discarded four ctx imports flagged by
+  the process guard, stopped a fifth partial retry and rebuilt from empty.
+  A trace caught an exited ctx worker during teardown. Excluding zombies
+  retained the check for active jobs. No detected overlap or suspension
+  in retained samples. Reference only, zero optimization passes.
