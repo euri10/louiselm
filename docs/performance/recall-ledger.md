@@ -775,3 +775,138 @@ and corpus SHA-256
   A trace caught an exited ctx worker during teardown. Excluding zombies
   retained the check for active jobs. No detected overlap or suspension
   in retained samples. Reference only, zero optimization passes.
+
+## 2026-12-24 · cass on the frozen native histories (louiselm-recall-qtzlp.23)
+
+**cass built its keyword index in 5 min 3 s. Its median first page took
+471 ms**, slower than both other CLIs. MiniLM added **9 h 38 min 18 s**
+and found two natural-language targets in the first ten hits. This run
+cannot isolate model cost. cass embedded passages from the message archive,
+including tool output. Recall embeds selected turns, and the same-input
+Recall and ctx runs above used keywords only.
+
+### Indexing the same 10,439,034,170 bytes
+
+| Measurement | cass 0.12.0 | ctx 2.7.1 | Recall edd4245e |
+| --- | ---: | ---: | ---: |
+| Full keyword import, ms | 302,687.038 | 215,040.376 | 1,488,905.112 |
+| Import peak RSS, bytes | 9,035,018,240 | 4,577,210,368 | 367,521,792 |
+| Lexical index, bytes | 4,218,576,991 | 9,561,103,474 | 11,202,818,048 |
+| Whole keyword data directory, bytes | 11,497,002,448 | 9,561,158,470 | 11,202,818,048 |
+| Indexed Sessions | 2,495 | 2,495 | 2,495 |
+| Messages / documents / events | 887,558 | 981,907 | 985,066 |
+| Separate MiniLM backfill, ms | 34,697,777.338 | — | — |
+| Backfill peak RSS, bytes | 3,365,441,536 | — | — |
+| Vector directory, bytes | 3,550,121,041 | — | — |
+
+The cass Quill directory alone excludes the 4,260,347,904-byte archive,
+3,017,178,894-byte raw mirror and bookkeeping. Recall stores events and
+both FTS indexes in one database. Compare whole stores for disk planning.
+A second clean cass import for the embedding repeat took 418,863.553 ms
+with 5,762,260,992 bytes peak RSS. The same Session and message counts
+recurred. Its final data root occupied 15,138,472,648 bytes including
+91,336,108 model bytes. The vector directory includes the 1,639,610,688-byte
+published file, serving data and replay cache. Sizes sum regular file lengths.
+
+Both cass archives contain 2,425 Codex and 70 Claude source paths. Four
+Codex files produced no conversation. Seven partially indexed files reported
+malformed JSON lines. A synthetic marker check of the archive found Codex
+calls, tool output and plaintext reasoning events, but no summary-only or
+encrypted reasoning payloads. Claude tool use and results survived, private
+thinking did not. The archive had 554,712 Agent, 20,685 user, 16,293 developer
+and 295,868 tool messages. For messages over 2,000 characters, cass samples
+up to eight 510-character windows including both ends before canonicalization
+(`src/search/canonicalize.rs` in cass). The final manifest covered 887,558
+parents with 1,840,446 passages of 384 dimensions.
+
+### First page in a fresh process
+
+Follow .20 above for Q1–Q5, four ordered passes per mode, no warmup,
+20 hits, process wall time including sandbox startup and JSON. Each cell
+is a median in ms except the last column, which uses nearest rank.
+
+| CLI and mode | Q1 | Q2 | Q3 | Q4 | Q5 | All 20 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ctx lexical | 67.9315 | 81.6745 | 59.721 | 51.6425 | 63.085 | 65.11 | 135.87 |
+| Recall keyword | 92.864 | 119.394 | 281.113 | 222.2145 | 92.147 | 147.55 | 282.69 |
+| cass lexical | 520.6585 | 483.8345 | 459.556 | 446.047 | 430.3065 | 470.8215 | 524.905 |
+| cass semantic | 1753.4835 | 1693.9145 | 1685.332 | 1708.5355 | 1716.9385 | 1701.9325 | 1829.131 |
+| cass hybrid | 2277.683 | 2242.071 | 2219.4595 | 2226.1905 | 2178.1455 | 2225.324 | 2283.506 |
+
+Raw cass samples in ms, Q1–Q5 in each row.
+
+| Pass | Lexical | Semantic | Hybrid |
+| --- | --- | --- | --- |
+| 1 | 525.97, 477.797, 455.266, 444.801, 429.148 | 1990.521, 1708.746, 1673.603, 1692.737, 1733.969 | 2308.699, 2263.771, 2214.408, 2249.545, 2181.606 |
+| 2 | 505.625, 489.404, 495.997, 486.258, 436.335 | 1800.749, 1688.738, 1678.893, 1725.243, 1829.131 | 2271.86, 2258.005, 2211.434, 2228.537, 2161.572 |
+| 3 | 524.905, 481.991, 463.846, 426.084, 430.671 | 1703.957, 1699.091, 1691.771, 1713.061, 1697.614 | 2266.44, 2215.61, 2240.56, 2223.791, 2180.225 |
+| 4 | 516.412, 485.678, 446.11, 447.293, 429.942 | 1706.218, 1687.793, 1692.068, 1704.01, 1699.908 | 2283.506, 2226.137, 2224.511, 2223.844, 2176.066 |
+
+### Retrieval against the private judgments
+
+| Mode | Keyword recall@10 | MRR@200 | Natural recall@10 | MRR@200 |
+| --- | ---: | ---: | ---: | ---: |
+| ctx lexical | 12/13 | 0.685814 | 0/12 | 0 |
+| Recall keyword | 13/13 | 0.657051 | 0/12 | 0.003255 |
+| cass lexical | 12/13 | 0.588874 | 0/12 | 0 |
+| cass semantic | 4/13 | 0.175931 | 2/12 | 0.142639 |
+| cass hybrid | 12/13 | 0.589234 | 2/12 | 0.078536 |
+
+Use .20's 25 native IDs, including the four without proxy mirrors. Each
+provider and ID suffix selected exactly one frozen file present in both
+archives. Match the first hit with that provider and source path in returned
+order, retaining repeated hits. Zero means absent through 200 or an error.
+Natural case 3 exceeded Quill's glob expansion limit in lexical and hybrid
+search (exit 9). Count both as misses with the original question unchanged.
+A repeat with `--robot-meta` reproduced every rank and both errors. All
+successful replies reported the requested mode and no timeout.
+
+| Mode | Keyword ranks in file order | Natural ranks in file order |
+| --- | --- | --- |
+| lexical | 16, 4, 2, 1, 5, 6, 7, 1, 1, 1, 1, 3, 1 | 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 |
+| semantic | 21, 95, 0, 19, 0, 175, 67, 4, 1, 3, 15, 2, 176 | 17, 2, 149, 37, 0, 1, 0, 27, 94, 0, 14, 0 |
+| hybrid | 31, 9, 4, 3, 10, 1, 2, 1, 1, 1, 1, 3, 1 | 18, 4, 0, 37, 0, 2, 0, 27, 97, 0, 16, 0 |
+
+### Reproduction and rejected runs
+
+- Reference only, zero optimization passes. Use the same host as .20.
+  Copy the frozen trees into a separate `scripts/with-scratch` root.
+  Confirm the 2,429 and 70 files and the path, length and content SHA-256
+  `e173026c493f15f3a346611f5ad5bfde64e7d6614679ab352492dc4e0c153306`.
+- Shallow clone `https://github.com/Dicklesworthstone/coding_agent_session_search.git`
+  at `a53c2b821342e160d1432a9a097cb019d3ecc54c`. Use Bubblewrap, private
+  Cargo home, Rust nightly-2026-08-31 and default features. Run
+  `cargo fetch --locked --target x86_64-unknown-linux-gnu`, then offline
+  `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --offline --locked --release --bin cass -j 4`.
+  Network access covered only clone, dependency fetch and downloading the
+  five pinned MiniLM files from `sentence-transformers/all-MiniLM-L6-v2`
+  revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`. Check all five hashes.
+- Run each CLI with Bubblewrap `--unshare-all --new-session --die-with-parent --clearenv`,
+  private HOME and XDG directories under `/private`, read-only history mounts
+  in their native locations and `--data-dir /private/data`. Disable refresh
+  and updates with `CASS_AUTO_REFRESH=0 CASS_SKIP_UPDATE=1`. No daemon or watcher.
+  Discard the default import (exit 9, one 175,493,002-byte Codex file over
+  100 MiB). Set `CASS_CODEX_MAX_SOURCE_BYTES=209715200` and rerun
+  `cass index --full --json --no-progress-events` from empty. Discard one
+  successful attempt that measured only the wrapper's memory and repeat.
+- Run `cass search --no-maintenance --mode MODE --fields minimal --json --limit N -- QUERY`
+  with N=20 for timing and 200 for quality. Run lexical before model install.
+  Use `cass models install --yes --model minilm --from-file /model` and
+  `cass models verify --model minilm --json`. Discard the first embedding
+  run after the process guard flagged three other PIDs during the second
+  invocation. Their activity could not be verified after exit.
+- Rebuild from empty and repeat `cass models backfill --tier quality --embedder minilm --max-batches 12 --json`
+  to publication. Sum ten foreground calls including model reloads and
+  checkpoint writes, excluding backup copies between calls. Nine calls
+  completed 12 batches each and the last completed six. Raw ms in order
+  2973216.435, 2820715.236, 2261834.996, 4137664.033, 4265930.068,
+  4229022.191, 4268850.815, 4209073.034, 3785829.424, 1745641.106.
+- Start only after .20 finished at 01:10 CET on December 24. The December 23
+  18:05–20:52 CET suspension intersected **zero cass samples**. Check
+  `ps` before, during (160 ms sleeps between scans) and after each sample.
+  Reject competing Recall, ctx, cass or embedding work and changes above
+  1 ms in boottime minus monotonic time. The retained import had 1,751
+  checks and the ten embedding calls had 182,268, all clear. Use monotonic
+  elapsed time and the highest observed single-process Linux VmHWM or
+  wait4 RSS. Short peaks between polls may be missed. Other host activity
+  and filesystem caches varied.
