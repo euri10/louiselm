@@ -3,6 +3,7 @@ mod embedding;
 mod forget;
 mod identity;
 mod index;
+mod inverted;
 mod keyword;
 mod log;
 mod measure;
@@ -26,6 +27,39 @@ const COMMANDS: &[&str] = &[
     "index", "forget", "sources", "search", "show", "schema", "bench", "eval", "models",
 ];
 const SCHEMA: &str = include_str!("schema.sql");
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Engine {
+    Fts5,
+    Tantivy,
+}
+
+impl Engine {
+    fn schema(self) -> &'static str {
+        match self {
+            Self::Fts5 => SCHEMA,
+            Self::Tantivy => concat!(include_str!("schema.sql"), include_str!("tantivy.sql")),
+        }
+    }
+
+    fn open(self, path: &Path, write: bool) -> Result<Connection> {
+        if !write && !path.try_exists()? {
+            let db = Connection::open_in_memory()?;
+            db.execute_batch(self.schema())?;
+            Ok(db)
+        } else {
+            store::open_index(path, write, self.schema(), 3, self.application())
+        }
+    }
+
+    fn application(self) -> i64 {
+        match self {
+            Self::Fts5 => 1_280_136_530,
+            Self::Tantivy => 1_280_136_531,
+        }
+    }
+}
+
 const SEARCH: &[&str] = &[
     "event_id",
     "session_id",
@@ -44,6 +78,9 @@ const SOURCES: &[&str] = &["id", "format", "path", "state", "newest", "diagnosti
 #[derive(Parser)]
 #[command(version, about = "Search a private local transcript index")]
 pub(crate) struct Cli {
+    /// Keyword engine. Use a separate database for each engine.
+    #[arg(long, global = true, value_enum, default_value = "fts5")]
+    engine: Engine,
     /// Private Recall file.
     #[arg(long, global = true)]
     db: Option<PathBuf>,
@@ -279,7 +316,7 @@ fn metadata(db: &Connection, attached: bool) -> Result<Value> {
         }
     };
     Ok(json!({
-        "schema_version":1,"generation":generation,"newest":newest,"mode":"keyword",
+        "schema_version":1,"generation":generation,"newest":newest,"mode":"keyword","engine":if inverted::enabled(db)? { Engine::Tantivy } else { Engine::Fts5 },
         "coverage":{
             "state":state,"sources":total,"mirrors":mirrors,"gaps":partial,"retained":retained,
             "usage":if attached{"attached"}else{"missing"},"usage_generation":usage
@@ -297,7 +334,7 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
             .db
             .as_deref()
             .ok_or_else(|| Failure::query("bench requires a new private --db path"))?;
-        return measure::bench(options, path, &usage_path);
+        return measure::bench(options, path, &usage_path, cli.engine);
     }
     let path = cli.db.map_or_else(
         || sources::state_root().map(|p| p.with_file_name("recall").join("index.sqlite3")),
@@ -310,13 +347,7 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
         cli.command,
         Command::Index { dry_run: false, .. } | Command::Forget { dry_run: false, .. }
     );
-    let db = if !write && !path.try_exists()? {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(SCHEMA)?;
-        db
-    } else {
-        store::open_index(&path, write, SCHEMA, 3, 1_280_136_530)?
-    };
+    let db = cli.engine.open(&path, write)?;
     let usage = attach(&db, &usage_path)?;
     db.execute_batch(if write {
         "PRAGMA secure_delete=ON; BEGIN IMMEDIATE"
@@ -373,6 +404,9 @@ pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
     }
     if let Some((key, value)) = report {
         output[key] = value;
+    }
+    if write && cli.engine == Engine::Tantivy {
+        inverted::refresh(&db)?;
     }
     db.execute_batch("COMMIT")?;
     let exit = if matches!(cli.command, Command::Index { dry_run: false, .. })
@@ -434,7 +468,7 @@ fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
         "score":"keyword coverage + BM25, semantic cosine, hybrid weighted RRF K=60",
         "ranking":"best event per Session, then one per root per round",
         "explain_variety":["best_per_session","root_rotation"],
-        "modes":["keyword","semantic","hybrid"],"semantic_weight":SEMANTIC_WEIGHT,
+        "engines":["fts5","tantivy"],"modes":["keyword","semantic","hybrid"],"semantic_weight":SEMANTIC_WEIGHT,
         "fallback":["model_unavailable","partial_coverage"],
         "commands":COMMANDS,
         "queries":"JSON array of {query, session_ids} or {query, event_ids} with nonempty ID arrays",

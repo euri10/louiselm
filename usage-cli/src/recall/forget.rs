@@ -78,6 +78,10 @@ pub(super) fn run(
 }
 
 pub(super) fn purge(db: &Connection) -> Result<()> {
+    if super::inverted::enabled(db)? {
+        db.execute("UPDATE tantivy SET rebuild=1", [])?;
+        return Ok(());
+    }
     // FTS5 delete markers alone leave old terms in segment pages.
     db.execute_batch(
         "INSERT INTO words(words) VALUES('rebuild'); INSERT INTO grams(grams) VALUES('rebuild');",

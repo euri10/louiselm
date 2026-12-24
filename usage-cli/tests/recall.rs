@@ -703,3 +703,134 @@ fn codex_fork_headers_keep_the_rollout_owner_across_refreshes() {
             .any(|r| r["diagnostics"]["overlapping_session"] == 1)
     );
 }
+
+#[test]
+fn keyword_engines_share_the_event_contract() {
+    for engine in ["fts5", "tantivy"] {
+        let f = Fixture::new();
+        let run = |args: &[&str]| {
+            let mut command = vec!["--engine", engine];
+            command.extend_from_slice(args);
+            f.recall(&command, 0)
+        };
+        assert_eq!(run(&["schema"])["engine"], engine);
+        assert_eq!(f.recall(&["schema"], 0)["engine"], "fts5");
+        let proxy = f.proxy();
+        let source=f.log("claude","other.jsonl",&[json!({"sessionId":"other","type":"user","message":{"content":"violet sk-fakeSecretTerm123"}})]);
+        let index = ["index", "--source", &proxy, "--source", &source];
+        run(&index);
+        let page = run(&["search", "violet found", "--explain"]);
+        assert_eq!(page["rows"].as_array().unwrap().len(), 2);
+        let first = &page["rows"][0];
+        assert_eq!(first["event_id"], "acp:demo:6");
+        assert_eq!(
+            first["explain"]["matched_words"],
+            json!(["violet", "found"])
+        );
+        assert_eq!(first["citation"]["line"], 7);
+        assert_eq!(run(&["search", "fakeSecretTerm123"])["rows"], json!([]));
+        assert_eq!(
+            run(&["search", "iol", "--session", "other"])["rows"][0]["session_id"],
+            "claude:other"
+        );
+        assert_eq!(
+            run(&["search", "violet", "--project", "/demo"])["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let path = f.0.join("other.jsonl");
+        let write = |body: &str| {
+            fs::write(
+                &path,
+                format!(
+                    "{}\n",
+                    json!({"sessionId":"other","type":"user","message":{"content":body}})
+                ),
+            )
+            .unwrap();
+        };
+        let suffix = "Éclair_suffix";
+        let short = format!("{} {suffix}", "a".repeat(4095 - suffix.len()));
+        write(&short);
+        run(&index);
+        let hits = run(&["search", "LAIR_suf"]);
+        assert!(
+            hits["rows"][0]["snippet"]
+                .as_str()
+                .unwrap()
+                .contains(suffix)
+        );
+        assert_eq!(
+            run(&["search", "violet", "--session", "other"])["rows"],
+            json!([])
+        );
+        write(&format!(" {short}"));
+        run(&index);
+        assert_eq!(
+            run(&["search", suffix])["rows"][0]["session_id"],
+            "claude:other"
+        );
+        if engine == "tantivy" {
+            assert_eq!(run(&["search", "lair_suf"])["rows"], json!([]));
+            assert!(
+                f.recall(&["search", "violet"], 3)["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--db")
+            );
+        }
+        run(&["forget", "--session", "other", "--dry-run"]);
+        assert_eq!(
+            run(&["search", suffix])["rows"][0]["session_id"],
+            "claude:other"
+        );
+        run(&["forget", "--session", "other"]);
+        run(&index);
+        assert_eq!(run(&["search", suffix])["rows"], json!([]));
+        assert_eq!(
+            run(&["search", "violet"])["rows"][0]["event_id"],
+            "acp:demo:1"
+        );
+    }
+}
+
+#[test]
+fn tantivy_rejects_stale_or_public_files_and_reindexes_surviving_events() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let index = ["--engine", "tantivy", "index", "--source", &src];
+    let search = ["--engine", "tantivy", "search", "found"];
+    f.recall(&index, 0);
+    let private = f.0.join("private");
+    let dir = fs::read_dir(&private)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "tantivy"))
+        .unwrap();
+    assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o700);
+    for file in fs::read_dir(&dir).unwrap() {
+        assert_eq!(file.unwrap().metadata().unwrap().mode() & 0o777, 0o600);
+    }
+    let meta = dir.join("meta.json");
+    fs::set_permissions(&meta, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        f.recall(&search, 3)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("private")
+    );
+    fs::set_permissions(&meta, fs::Permissions::from_mode(0o600)).unwrap();
+    let db = rusqlite::Connection::open(private.join("recall.db")).unwrap();
+    db.execute("UPDATE tantivy SET stamp='earlier-commit'", [])
+        .unwrap();
+    assert!(
+        f.recall(&search, 3)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("out of sync")
+    );
+    f.recall(&index, 0);
+    assert_eq!(f.recall(&search, 0)["rows"][0]["event_id"], "acp:demo:6");
+}

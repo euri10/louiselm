@@ -155,6 +155,7 @@ fn usage_sql(filters: &Filters, page: &Page, usage: bool) -> (&'static str, &'st
 // Filters run between candidate generation and ordering. A single leg
 // already has the final event order, so only fusion needs extra sorts.
 fn candidates(
+    db: &Connection,
     query: &str,
     mode: Mode,
     weight: f64,
@@ -169,7 +170,7 @@ fn candidates(
         )
     };
     if mode == Mode::Semantic {
-        keyword::ranked(query, &mut Vec::new())?;
+        keyword::terms(query)?;
         args.push(search.scores(query)?.into());
         return Ok((
             format!(
@@ -181,7 +182,7 @@ fn candidates(
             single("similarity"),
         ));
     }
-    let keyword = keyword::ranked(query, args)?;
+    let keyword = keyword::ranked(db, query, args)?;
     if mode == Mode::Keyword || search.reason().is_some() {
         return Ok((
             format!("{keyword}, candidates_by_event AS (SELECT *,NULL AS similarity FROM ranked)"),
@@ -231,7 +232,7 @@ pub(super) fn selection(
             page,
             ..
         } => {
-            let (candidates, ordering) = candidates(query, *mode, *weight, args, search)?;
+            let (candidates, ordering) = candidates(db, query, *mode, *weight, args, search)?;
             let conditions = predicates(filters, usage, caller, args)?;
             let (facts, metadata) = usage_sql(filters, page, usage);
             let (sessions, links, sid, parent) = if usage {

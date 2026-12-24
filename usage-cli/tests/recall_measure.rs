@@ -206,3 +206,37 @@ fn eval_counts_rotated_sessions_beyond_cutoff() {
     assert_eq!(score("2"), json!({"recall_at_k":0.0,"mrr":1.0/3.0}));
     assert_eq!(score("3"), json!({"recall_at_k":1.0,"mrr":1.0/3.0}));
 }
+
+#[test]
+fn tantivy_bench_counts_all_files_and_eval_uses_the_selected_engine() {
+    let f = Fixture::new();
+    let result = run(
+        &f,
+        &[
+            "--engine",
+            "tantivy",
+            "bench",
+            "--source",
+            SOURCE,
+            "--queries",
+            QUERIES,
+            "--repeat",
+            "1",
+        ],
+        0,
+    );
+    provenance(&result);
+    assert_eq!(result["engine"], "tantivy");
+    assert!(result["new_line_ms"].as_f64().unwrap() > 0.0);
+    assert!(
+        result["index_bytes"].as_u64().unwrap()
+            > fs::metadata(f.0.join("private/bench.db")).unwrap().len()
+    );
+    let eval = run(
+        &f,
+        &["--engine", "tantivy", "eval", "--queries", QUERIES],
+        0,
+    );
+    assert_eq!(eval["scores"]["keyword"]["recall_at_k"], 0.375);
+    assert_eq!(eval["scores"]["keyword"]["mrr"], 0.5);
+}

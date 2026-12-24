@@ -1,6 +1,6 @@
 //! Aggregate measurements only. Query text, judgments and hits stay local.
 use super::{
-    Cli, Command, Mode, SCHEMA, attach,
+    Cli, Command, Engine, Mode, attach,
     embedding::{self, Model},
     index, keyword, metadata, query,
     vectors::{self, Search},
@@ -81,7 +81,7 @@ fn read_cases(path: &Path) -> Result<Vec<Case>> {
         {
             return Err(invalid());
         }
-        keyword::ranked(text, &mut Vec::new())?;
+        keyword::terms(text)?;
     }
     Ok(cases)
 }
@@ -265,6 +265,9 @@ fn import(
     db.execute_batch("BEGIN IMMEDIATE")?;
     index::import(db, all, sources)?;
     vectors::refresh(db, path, model)?;
+    if super::inverted::enabled(db)? {
+        super::inverted::refresh(db)?;
+    }
     db.execute_batch("COMMIT")?;
     Ok(())
 }
@@ -337,7 +340,12 @@ fn freshness(
     result
 }
 
-pub(super) fn bench(options: &Bench, path: &Path, usage_path: &Path) -> Result<(Value, u8)> {
+pub(super) fn bench(
+    options: &Bench,
+    path: &Path,
+    usage_path: &Path,
+    keyword_engine: Engine,
+) -> Result<(Value, u8)> {
     if path.try_exists()? || std::path::absolute(path)? == std::path::absolute(usage_path)? {
         return Err(Failure::query("Use a new private --db path for bench"));
     }
@@ -358,7 +366,7 @@ pub(super) fn bench(options: &Bench, path: &Path, usage_path: &Path) -> Result<(
         .into()
     };
     let start = Instant::now();
-    let db = store::create_index(path, SCHEMA)?;
+    let db = store::create_index(path, keyword_engine.schema())?;
     let usage = attach(&db, usage_path)?;
     let mut model = embedding::load(path)?;
     import(&db, options.all, &options.source, path, model.as_mut())?;
@@ -368,7 +376,12 @@ pub(super) fn bench(options: &Bench, path: &Path, usage_path: &Path) -> Result<(
     out["workload"] = json!({"repeat":options.repeat,
         "source":if options.queries.is_some() {"query_set"} else {"builtin"}});
     out["full_index_ms"] = json!(full_index_ms);
-    out["index_bytes"] = json!(fs::metadata(path)?.len());
+    let extra = if keyword_engine == Engine::Tantivy {
+        super::inverted::size(&db)?
+    } else {
+        0
+    };
+    out["index_bytes"] = json!(fs::metadata(path)?.len() + extra);
     let mut engine = Search::new(&db, path, model.as_mut())?;
     engine.describe(&mut out);
     for (name, mode) in MODES {

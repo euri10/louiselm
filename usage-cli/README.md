@@ -226,17 +226,27 @@ private 0600 SQLite database in a 0700 directory. Before writing, Recall
 masks common API keys (`sk-`,
 `sk-svcacct-`, `ghp_`, AWS access keys), bearer tokens, private key blocks
 and environment assignments. Other secrets may remain. Treat the database
-and results as sensitive. Schema 2 requires a fresh `--db` if you have an
-older index. The default file is
+and results as sensitive. Schema 3 requires a fresh `--db` for older
+indexes. Run `louiselm-recall --db PATH index --all` and use that path
+for searches. The default file is
 `$XDG_STATE_HOME/louiselm/recall/index.sqlite3`, with the usual
 `~/.local/state` fallback. The usage index remains text-free. Recall retains
 its copy after log rotation. Use `forget` below to remove a Session.
 
-New databases store each event body once. Both FTS5 indexes read it from
-the event for snippets and rebuilds. Existing schema 2 databases keep their
-layout even with `index --rebuild`. To get the space savings, index into
-a fresh private `--db`. Check coverage before retiring the old database.
-Pruned sources and `forget` exclusions from the old database do not carry over.
+SQLite stores each event body once. FTS5 is the default keyword engine.
+To try Tantivy, use a separate fresh `--db` and pass `--engine tantivy`
+on every command for that database. The engine is reported in `engine`.
+A mismatched engine or older schema is refused even with `index --rebuild`.
+Check coverage before retiring the old database. Keep it if it holds events
+from pruned logs. A fresh index starts without the old database’s forget
+exclusions. See the [engine comparison](../docs/performance/recall-qtzlp.19/README.md).
+
+Tantivy stores postings beside the database in a private
+`<database>.<id>.tantivy` directory. Protect and dispose of both together.
+SQLite remains authoritative. If a write is interrupted and search reports
+an out-of-sync index, run `index --rebuild` with the same engine and path.
+`forget` regenerates postings from surviving events. `bench` includes the
+directory in `index_bytes`.
 
 ### Try a disposable example
 
@@ -396,10 +406,12 @@ also match via `trigram` when the entire redacted event is at most 4,096 UTF-8
 bytes. In longer output, search for a whole identifier such as
 `prefix_mismatch`. A fragment like `fix_mism` will miss it.
 
-Schema 3 requires a fresh `--db` path for older indexes. Run
-`louiselm-recall --db PATH index --all` and use that path for searches.
-Keep the old database if it holds events from pruned logs. A fresh index
-also starts without the old database’s forget exclusions.
+Tantivy uses lowercased alphanumeric tokens and positional trigrams
+with the same 4,096-byte cutoff. It keeps accents. Punctuation between
+word tokens acts as a separator. For each query word the stronger of
+the word and substring matches contributes once. Tantivy multiplies
+BM25 by the event weight and shows up to 160 characters around the first
+matched query word. Ranking can differ between engines.
 
 Distinct word count ranks first, then weighted BM25. Messages and thoughts
 weigh 1.0, plans 0.9, tool calls 0.6 and tool output 0.4. `--explain` includes the
@@ -429,7 +441,7 @@ up or down across roots. An empty array means neither step moved it.
 event judgment for that Session.
 
 Default hits include `time_ms` (Unix milliseconds) and `project` (workspace
-path). Either can be null when unknown. Word snippets cover up to 24 tokens
+path). Either can be null when unknown. FTS5 word snippets cover up to 24 tokens
 and substring hits include up to 160 characters of context. Both share the
 page's `--max-tokens` byte budget.
 

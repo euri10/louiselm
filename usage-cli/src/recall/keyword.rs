@@ -26,10 +26,14 @@ fn phrase(word: &str) -> String {
 // FTS5 counts overlapping trigrams, so even a 64-token fragment spans
 // only 66 characters. Locate that exact fragment in the redacted body.
 fn context(body: &str, fragment: &str) -> Result<String> {
-    const WINDOW: usize = 160;
     let at = body
         .find(fragment)
         .ok_or_else(|| Failure::storage("Missing trigram fragment"))?;
+    Ok(window(body, at))
+}
+
+fn window(body: &str, at: usize) -> String {
+    const WINDOW: usize = 160;
     // Shift the window back when the match is near the end of the event.
     let following = body[at..].chars().take(WINDOW - 48).count();
     let start = body[..at]
@@ -44,12 +48,21 @@ fn context(body: &str, fragment: &str) -> Result<String> {
     if start > 0 {
         text.insert(0, '…');
     }
-    Ok(text)
+    text
 }
 
 // Only the page needs text. Replay the winning MATCH by rowid, keeping the
 // same lexical minimum across terms as the original FTS aggregation.
 pub(super) fn snippet(db: &Connection, event: i64, matches: &[(String, String)]) -> Result<String> {
+    if let Some((word, tokenizer)) = matches.first()
+        && tokenizer.starts_with("tantivy_")
+    {
+        let body: String = db.query_row("SELECT body FROM events WHERE rowid=?", [event], |r| {
+            r.get(0)
+        })?;
+        let start = super::inverted::offset(&body, word, tokenizer)?;
+        return Ok(window(&body, start));
+    }
     let mut best = None;
     for (word, tokenizer) in matches {
         let sql = match tokenizer.as_str() {
@@ -87,9 +100,9 @@ pub(super) fn snippet(db: &Connection, event: i64, matches: &[(String, String)])
     }
 }
 
-pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
+pub(super) fn terms(query: &str) -> Result<Vec<&str>> {
     let mut seen = BTreeSet::new();
-    let mut legs = Vec::new();
+    let mut words = Vec::new();
     for word in query.split_whitespace() {
         if !seen.insert(word.to_lowercase()) {
             continue;
@@ -97,6 +110,17 @@ pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
         if seen.len() > 32 || word.len() > 256 || word.contains('\0') {
             return Err(Failure::query("Use up to 32 words of 256 bytes each"));
         }
+        words.push(word);
+    }
+    if words.is_empty() {
+        return Err(Failure::query("Provide a nonempty search query"));
+    }
+    Ok(words)
+}
+
+fn fts(words: &[&str], args: &mut Vec<Value>) -> String {
+    let mut legs = Vec::new();
+    for &word in words {
         args.push(word.to_owned().into());
         let label = args.len();
         args.push(phrase(word).into());
@@ -113,16 +137,22 @@ pub(super) fn ranked(query: &str, args: &mut Vec<Value>) -> Result<String> {
             ));
         }
     }
-    if legs.is_empty() {
-        return Err(Failure::query("Provide a nonempty search query"));
-    }
+    legs.join(" UNION ALL ")
+}
+
+pub(super) fn ranked(db: &Connection, query: &str, args: &mut Vec<Value>) -> Result<String> {
+    let words = terms(query)?;
+    let legs = if super::inverted::enabled(db)? {
+        super::inverted::candidates(db, &words, args)?
+    } else {
+        fts(&words, args)
+    };
     // Saturate the weighted BM25 tie-breaker below one whole word.
     Ok(format!(
-        "WITH candidates AS MATERIALIZED ({}),
+        "WITH candidates AS MATERIALIZED ({legs}),
  matches AS (SELECT event,term,max(relevance) AS best,tokenizer
  FROM candidates GROUP BY event,term ORDER BY event,position),
  ranked AS (SELECT event,count(*)+sum(best)/(1+sum(best)) AS score,
- json_group_array(json_array(term,tokenizer)) AS matched FROM matches GROUP BY event)",
-        legs.join(" UNION ALL ")
+ json_group_array(json_array(term,tokenizer)) AS matched FROM matches GROUP BY event)"
     ))
 }
