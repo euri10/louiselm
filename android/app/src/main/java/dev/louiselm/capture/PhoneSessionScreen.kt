@@ -358,9 +358,11 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val message = if (live && entry.seq == page.answerSeq && page.hasIntactAnswer()) LiveAnswer(page)
             else TextView(activity)
         message.apply {
-            text = entry.text
-            contentDescription = activity.getString(if (user) R.string.phone_user_message else R.string.phone_agent_message, entry.text)
             label(18)
+            val displayed = if (user || entry.truncated) entry.text else formatAnswer(entry.text, textSize.toInt())
+            text = displayed
+            val speaker = if (user) R.string.phone_user_message else R.string.phone_agent_message
+            contentDescription = activity.getString(speaker, displayed.toString())
             setTextIsSelectable(true)
         }
         section.addView(row)

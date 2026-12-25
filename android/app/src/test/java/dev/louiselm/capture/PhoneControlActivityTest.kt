@@ -6846,11 +6846,11 @@ class PhoneControlActivityTest {
         agentMessage("older").single().draw(android.graphics.Canvas())
         assertNull(activity.sessionScreen.drawnAnswer())
         PhoneScreenFixture.revision++
-        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "partial", true))
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "**partial** and *cut", true))
         button(R.string.phone_refresh).performClick()
         repeat(4) { drainBackground() }
         layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
-        agentMessage("partial").single().draw(android.graphics.Canvas())
+        agentMessage("**partial** and *cut").single().draw(android.graphics.Canvas())
         assertNull(activity.sessionScreen.drawnAnswer())
         PhoneScreenFixture.staleRead = true
         button(R.string.phone_refresh).performClick()
@@ -8422,9 +8422,10 @@ class PhoneControlActivityTest {
         val user = shownText("Which maps?")
         assertTrue(user.isTextSelectable && user.background != null)
         assertEquals("You: Which maps?", user.contentDescription)
-        val message = shownText(answer)
+        val rendered = "First paragraph.\n\n" + "unbroken".repeat(120)
+        val message = shownText(rendered)
         assertTrue(message.isTextSelectable)
-        assertEquals("Agent: $answer", message.contentDescription)
+        assertEquals("Agent: $rendered", message.contentDescription)
         assertTrue(shownText("mock").typeface.isBold)
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
         fun bounds(view: View) = Rect().apply {
@@ -8539,5 +8540,136 @@ class PhoneControlActivityTest {
         answer.draw(android.graphics.Canvas())
         finishReceipts()
         assertEquals(1, PhoneScreenFixture.receipts.size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h912dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun markdownLiveAndSavedKeepOneSelectableAnswerAndOnlyLiveDrawCanAcknowledge() {
+        val raw = "## Maps\n- **Download** the *north trail*\n  - Use `offline` mode\n1. Open [Guide](https://example.org)\n2. Go"
+        val rendered = "Maps\n• Download the north trail\n  • Use offline mode\n1. Open Guide (https://example.org)\n2. Go"
+        PhoneScreenFixture.latest = listOf(
+            PhoneControlEntry.Message(1, "user", "How do I **start**?", false),
+            PhoneControlEntry.Message(2, "assistant", raw, false),
+        )
+        PhoneScreenFixture.answerSeq = 2
+        openRotationSession()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        fun checkAnswer(): TextView {
+            val user = shownText("How do I **start**?")
+            assertEquals("You: How do I **start**?", user.contentDescription)
+            val message = agentMessage(rendered).single()
+            assertTrue(message.isTextSelectable)
+            assertTrue(message.text is android.text.Spannable)
+            assertTrue(message.urls.isEmpty())
+            val labels = visibleLabels(activity.conversation)
+            assertTrue(labels.indexOf(user.text.toString()) < labels.indexOf(rendered))
+            return message
+        }
+        val answer = checkAnswer()
+        assertNull(activity.sessionScreen.drawnAnswer())
+        assertSame(answer, drawLiveAnswer())
+        finishReceipts()
+        assertSame(activity.sessionScreen.sessionPage, PhoneScreenFixture.receipts.single())
+        android.text.Selection.selectAll(answer.text as android.text.Spannable)
+        assertTrue(answer.onTextContextMenuItem(android.R.id.copy))
+        val clipboard = requireNotNull(activity.getSystemService(ClipboardManager::class.java))
+        assertEquals(rendered, clipboard.primaryClip?.getItemAt(0)?.text.toString())
+
+        val key = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
+        val copy = activity.offlineStore.readPage(recentCopy().source, 0, key)
+        assertEquals(raw, (copy.entries.last() as PhoneControlEntry.Message).text)
+        button(R.string.phone_tools_more).performClick()
+        button(R.string.phone_saved).performClick()
+        repeat(4) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.contains("Saved:") }.performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(activity.offline.showingOffline)
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        checkAnswer().draw(android.graphics.Canvas())
+        assertNull(activity.sessionScreen.drawnAnswer())
+        finishReceipts()
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+    }
+
+    @Test
+    fun markdownLeavesToolsAndDraftContextLiteral() {
+        val raw = "Keep **this** and `that`"
+        PhoneScreenFixture.latest = listOf(
+            PhoneControlEntry.Tool(1, "map", "Fetch", "completed", "**literal**", false),
+            PhoneControlEntry.Message(2, "assistant", raw, false),
+        )
+        openRotationSession()
+        button(R.string.phone_earlier).performClick()
+        assertTrue(visibleLabels(activity.conversation).any { it.contains("**literal**") })
+        agentMessage("Keep this and that").single()
+        replyInput().setText("review")
+        views(activity.conversation).filterIsInstance<Button>()
+            .last { it.isShown && it.text.toString() == "Add to draft" }.performClick()
+        repeat(3) { drainBackground() }
+        button(R.string.phone_send).performClick()
+        val review = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(shadowOf(review).message.toString().contains(raw))
+        review.dismiss()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun markdownStreamKeepsScrollAndLargeTextWhileAnUnclosedFenceFinishes() {
+        RuntimeEnvironment.setFontScale(1.6f)
+        val lines = "Read **both** maps.\n".repeat(40)
+        val code = "echo '**unchanged**'"
+        val partial = lines + "```\n" + code
+        PhoneScreenFixture.sessionStatus = "running"
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", partial, false))
+        openRotationSession()
+        val visible = lines.replace("**", "")
+        agentMessage(visible + "```\n" + code).single()
+        val scroll = layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        scroll.scrollTo(0, 350)
+        assertEquals(350, scroll.scrollY)
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", partial + "\n```", false))
+        PhoneScreenFixture.revision++
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        repeat(4) { drainBackground() }
+        assertEquals(350, layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT).scrollY)
+        val message = agentMessage(visible + code).single()
+        assertTrue(message.textSize > 18f)
+        assertEquals(message.length(), message.layout.getLineEnd(message.lineCount - 1))
+        assertNull(activity.sessionScreen.drawnAnswer())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun markdownMaximumPageWithDeepUnclosedAndDenseMarkupFallsBackWithoutDroppingText() {
+        val patterns = listOf("[", "*a ", "_a **b ", "`", "!", "*a* ", "[a](", "**", "x")
+        val entries = (1..50).joinToString(",") { seq ->
+            val size = if (seq <= 30) 8192 else 560
+            val text = patterns[seq % patterns.size].repeat(size).take(size)
+            """{"kind":"message","seq":$seq,"role":"assistant","text":"$text","truncated":false}"""
+        }
+        val id = "01".repeat(16)
+        val json = """{"v":3,"type":"session_page","controller_id":"$id","subject_id":"$id","operation_id":"$id",
+            "revision":1,"status":"running","entries":[$entries],"next_before":0,"complete":true,
+            "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val bytes = json.padEnd(262_144).toByteArray()
+        assertEquals(262_144, bytes.size)
+        val page = parsePhoneControlReply(bytes) as PhoneControlReply.SessionPage
+        assertEquals(50, page.entries.size)
+        val expected = page.entries.map { (it as PhoneControlEntry.Message).text }
+        PhoneScreenFixture.latest = page.entries
+        openRotationSession()
+        button(R.string.phone_earlier).performClick()
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        val answers = views(activity.conversation).filterIsInstance<TextView>()
+            .filter { it.isShown && it.contentDescription?.startsWith("Agent: ") == true }.toList()
+        assertEquals(50, answers.size)
+        for ((i, answer) in answers.withIndex()) {
+            assertEquals(expected[i], answer.text.toString())
+            assertEquals(answer.length(), answer.layout.getLineEnd(answer.lineCount - 1))
+        }
     }
 }

@@ -229,9 +229,12 @@ Open a row or tap its notification to read the current request or newest
 answer. Back or **Sessions** returns to the list without answering. A
 disconnected or replaced controller or an ended Session never redirects you
 to another Session. Short exchanges appear together. Your messages are on
-the right. The Agent’s name appears above its replies. Markdown appears as
-selectable plain text. Expand **Earlier messages** when present to read the
-rest of the page.
+the right. The Agent’s name appears above its replies. Live and saved
+answers show headings, emphasis, lists and code. Links show their address
+as text. You can select and copy what you see. **Add to draft** keeps the
+original Markdown. Truncated answers and unsupported or unfinished markup
+stay plain. Expand **Earlier messages** when present to read the rest of
+the page.
 **Load older messages** fetches more history when available. The phone keeps
 up to 500 entries and reports any gaps after a refresh.
 
