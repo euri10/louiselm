@@ -116,7 +116,6 @@ open class PhoneControlActivity : Activity() {
     internal lateinit var scroll: ScrollView
         private set
     @Volatile private var screenSuspended = false
-    private class ScrollPosition(val offset: Int)
     private data class RetainedWorkspace(
         val executor: ExecutorService,
         val sealedDraftSaveFailed: AtomicBoolean,
@@ -125,7 +124,7 @@ open class PhoneControlActivity : Activity() {
     )
     private var retainingWorkspace = false
     private var lockedScroll: ScrollPosition? = null
-    private var pausedScroll: Int? = null
+    private var pausedScroll: ScrollPosition? = null
     private var pendingNetworkAction: (() -> Unit)? = null
     internal var busy = false
     @Volatile internal var foreground = false
@@ -446,7 +445,7 @@ open class PhoneControlActivity : Activity() {
     }
 
     override fun onPause() {
-        if (!screenSuspended) pausedScroll = scroll.scrollY
+        if (!screenSuspended) pausedScroll = sessionScreen.readingPosition()
         closeMenu()
         settings.visibility = View.GONE
         dismissReview()
@@ -487,7 +486,7 @@ open class PhoneControlActivity : Activity() {
         retainingWorkspace = true
         val history = if (screenSuspended && !sessionScreen.restoringHistory) null else sessionScreen.positionForRecreation()
         return RetainedWorkspace(networkExecutor, sealedDraftSaveFailed, history,
-            history?.let { lockedScroll ?: ScrollPosition(pausedScroll ?: scroll.scrollY) })
+            history?.let { lockedScroll ?: pausedScroll ?: sessionScreen.readingPosition() })
     }
 
     override fun onDestroy() {
@@ -656,8 +655,15 @@ open class PhoneControlActivity : Activity() {
         content.addView(column)
         actionHistory.addPreviousSendView(content)
         return object : ScrollView(this) {
+            private var widthBeforeLayout = 0
+
             override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+                // A recreated window can first lay out at its old width.
+                val reflow = if (widthBeforeLayout != 0 && widthBeforeLayout != width &&
+                    sessionScreen.sessionPage != null && !sessionScreen.replying) sessionScreen.readingPosition() else null
+                widthBeforeLayout = width
                 super.onLayout(changed, left, top, right, bottom)
+                if (reflow != null) sessionScreen.restorePosition(reflow)
                 composer.revealEditor(this, changed)
             }
 
@@ -1000,7 +1006,7 @@ open class PhoneControlActivity : Activity() {
         offline.rememberForUnlock()
         composer.rememberForUnlock()
         if (lockedScroll == null && (sessionScreen.restoringHistory || offline.awaitingUnlock || composer.awaitingUnlock)) {
-            lockedScroll = ScrollPosition(pausedScroll ?: scroll.scrollY)
+            lockedScroll = pausedScroll ?: sessionScreen.readingPosition()
         }
         composer.sealPendingDrafts()
         lockWorkspace(reopenLocal = false, screenOff = true)
@@ -1010,7 +1016,7 @@ open class PhoneControlActivity : Activity() {
         val position = lockedScroll ?: return
         scroll.doOnNextLayout {
             if (!isDestroyed && foreground && deviceUsable() && lockedScroll === position) {
-                scroll.scrollTo(0, position.offset)
+                sessionScreen.restorePosition(position)
                 lockedScroll = null
             }
         }
@@ -1031,7 +1037,7 @@ open class PhoneControlActivity : Activity() {
     internal fun rememberSessionHistory() {
         sessionScreen.rememberHistoryForUnlock()
         if (lockedScroll == null && sessionScreen.restoringHistory) {
-            lockedScroll = ScrollPosition(pausedScroll ?: scroll.scrollY)
+            lockedScroll = pausedScroll ?: sessionScreen.readingPosition()
         }
     }
 

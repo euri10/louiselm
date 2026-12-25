@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.RotateDrawable
 import android.graphics.drawable.StateListDrawable
 import android.graphics.Rect
 import android.text.SpannableString
@@ -15,6 +16,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.isEmpty
 import kotlin.math.roundToInt
 
 internal const val INK = 0x17202A
@@ -127,4 +129,46 @@ internal fun String.agentLabel() = when (this) {
     "codex" -> "Codex"
     "claude" -> "Claude"
     else -> this
+}
+
+/** Build long output only on first expansion. The caller owns the expansion state. */
+internal fun LinearLayout.disclosure(
+    title: String, expanded: Boolean, changed: (Boolean) -> Unit, populate: (LinearLayout) -> Unit,
+): Button {
+    val details = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        pad(16, 0, 0, 4)
+    }
+    val toggle = Button(context).apply {
+        label(16, ink = MUTED)
+        isAllCaps = false
+        minHeight = dp(48)
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        background = RippleDrawable(ColorStateList.valueOf(0x2017202A), null, shape(PAPER, 12))
+        pad(4, 8)
+        text = title
+    }
+    fun show(open: Boolean) {
+        if (open && details.isEmpty()) populate(details)
+        details.visibility = if (open) View.VISIBLE else View.GONE
+        toggle.contentDescription = context.getString(if (open) R.string.phone_hide_row else R.string.phone_show_row, title)
+        toggle.stateDescription = context.getString(if (open) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
+        val arrow = RotateDrawable().apply {
+            drawable = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_disclosure)
+            fromDegrees = 0f
+            toDegrees = 90f
+            level = if (open) 10000 else 0
+        }
+        toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(arrow, null, null, null)
+        toggle.compoundDrawablePadding = dp(8)
+    }
+    addView(toggle)
+    addView(details)
+    show(expanded)
+    toggle.setOnClickListener {
+        val opening = details.visibility != View.VISIBLE
+        show(opening)
+        changed(opening)
+    }
+    return toggle
 }

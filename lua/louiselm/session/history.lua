@@ -30,6 +30,12 @@ local MAX_BYTES = 245760
 ---@field text string
 ---@field truncated boolean
 
+---@class louiselm.session.HistoryThinking
+---@field kind "thinking"
+---@field seq integer
+---@field text string
+---@field truncated boolean
+
 ---@class louiselm.session.HistoryTool
 ---@field kind "tool"
 ---@field seq integer
@@ -61,7 +67,7 @@ local MAX_BYTES = 245760
 ---@field text string
 ---@field truncated boolean
 
----@alias louiselm.session.HistoryEntry louiselm.session.HistoryMessage|louiselm.session.HistoryTool|louiselm.session.HistoryQuestion|louiselm.session.HistoryPlan
+---@alias louiselm.session.HistoryEntry louiselm.session.HistoryMessage|louiselm.session.HistoryThinking|louiselm.session.HistoryTool|louiselm.session.HistoryQuestion|louiselm.session.HistoryPlan
 
 ---@class louiselm.session.CurrentPermission
 ---@field title string Bounded tool title, or empty when unavailable.
@@ -79,6 +85,7 @@ local MAX_BYTES = 245760
 ---@field current_permission? louiselm.session.CurrentPermission Active request at this revision, never response authority.
 ---@field current_interactions? louiselm.session.CurrentInteractions Pending questions and plans at this revision, never response authority.
 ---@field entries louiselm.session.HistoryEntry[] Closed variants, ascending by sequence.
+---@field exchange_user? louiselm.session.HistoryMessage Latest prompt outside the newest phone page.
 ---@field next_before integer Exclusive cursor, or zero when no older entries remain.
 ---@field complete boolean Whether the projected snapshot and this page have no known gaps.
 ---@field source louiselm.session.HistorySource Source and projection limitations.
@@ -90,13 +97,15 @@ local MAX_BYTES = 245760
 ---@field transcript louiselm.session.Transcript
 ---@field entries table[] References to owned transcript entries or bounded interaction projections.
 ---@field transcript_entries table<louiselm.session.TranscriptEntry, table> Timeline entries keyed by their owner-held transcript entry.
+---@field last_user? integer
+---@field has_thinking? boolean
 ---@field recorded integer
 ---@field revision integer
 ---@field missing boolean
 ---@field answer_gap? boolean Unshown answer content arrived before its text entry.
 ---@field redacted boolean
 ---@field record fun(self: louiselm.session.History, event: louiselm.session.Event)
----@field read fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: louiselm.session.HistoryCallback): fun()
+---@field read fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: louiselm.session.HistoryCallback, phone?: boolean): fun()
 ---@field current_question fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer, kind?: string): louiselm.session.InteractionEntry?
 
 local relevant = {
@@ -164,7 +173,7 @@ function History:record(event)
   local transcript = self.transcript.entries
   for index = self.recorded + 1, #transcript do
     local entry = transcript[index]
-    if entry.kind == "user" or entry.kind == "assistant" or entry.kind == "tool_call" then
+    if entry.kind == "user" or entry.kind == "assistant" or entry.kind == "tool_call" or entry.kind == "reasoning" then
       local hidden = false
       if event.type == "prompt_dispatched" and event.data.display_text == nil then
         local prompt = event.data.prompt
@@ -179,7 +188,12 @@ function History:record(event)
       end
       self.entries[#self.entries + 1] = item
       self.transcript_entries[entry] = item
-    elseif entry.kind == "reasoning" or entry.kind == "compaction" then
+      if entry.kind == "user" then
+        self.last_user = #self.entries
+      elseif entry.kind == "reasoning" then
+        self.has_thinking = true
+      end
+    elseif entry.kind == "compaction" then
       self.redacted = true
     end
   end
@@ -192,7 +206,7 @@ function History:record(event)
     if type(id) ~= "string" or id == "" then
       self.missing = true
     end
-  elseif event.type == "chunk" or event.type == "user_chunk" then
+  elseif event.type == "chunk" or event.type == "user_chunk" or event.type == "thought_chunk" then
     local data = event.data
     local content = type(data) == "table" and data.content or nil
     local text = type(data) == "table" and (data.text or (type(content) == "table" and content.text)) or nil
@@ -238,13 +252,19 @@ local function valid(request)
     and integer(request.revision, 0, MAX_INTEGER)
 end
 
-local function entry_for(item, sequence)
+local function entry_for(item, sequence, phone)
   if item.projection ~= nil then
     local entry = nvim.deepcopy(item.projection)
     entry.seq = sequence
     return entry, false, false
   end
   local entry = item.transcript
+  if entry.kind == "reasoning" then
+    if not phone or item.hidden then
+      return nil, true, true
+    end
+    return Projection.thinking(sequence, entry.text), false, false
+  end
   local redacted = item.hidden
   if entry.kind == "user" and type(entry.text) == "string" and entry.text:sub(1, 8192):find("[resource]", 1, true) then
     redacted = true
@@ -333,7 +353,7 @@ local function current_interactions(self)
   return current
 end
 
-local function page(self, request)
+local function page(self, request, phone)
   local session = self.session
   local subject = session.option_observer_id
   if session.state.status == "disposed" or session.owner.sessions[session.state.id] ~= session or subject == "" then
@@ -358,11 +378,26 @@ local function page(self, request)
   local entries, bytes = {}, 0
   local first = last + 1
   local redacted, missing, truncated = self.redacted, self.missing, false
+  redacted = redacted or (not phone and self.has_thinking == true)
+  -- Reserve a slot and bytes for the prompt before considering intervening tool
+  -- output. The cursor always covers a contiguous suffix, even across a long turn.
+  local prompt, prompt_bytes = nil, 0
+  if phone and request.before == 0 and request.limit > 1 and self.last_user and self.last_user < last then
+    local entry, hidden = entry_for(self.entries[self.last_user], self.last_user)
+    prompt = entry
+    prompt_bytes = #nvim.json.encode(prompt) + 1
+    redacted = redacted or hidden
+  end
   for index = last, math.max(1, last - request.limit + 1), -1 do
-    local entry, hidden, absent = entry_for(self.entries[index], index)
+    if prompt and index == prompt.seq then
+      prompt, prompt_bytes = nil, 0
+    elseif prompt and #entries >= request.limit - 1 then
+      break
+    end
+    local entry, hidden, absent = entry_for(self.entries[index], index, phone)
     if entry ~= nil then
       local size = #nvim.json.encode(entry) + 1
-      if bytes + size + reserved > MAX_BYTES then
+      if bytes + size + reserved + prompt_bytes > MAX_BYTES then
         break
       end
       bytes = bytes + size
@@ -376,6 +411,9 @@ local function page(self, request)
   if first > last and last > 0 then
     return nil, "unavailable"
   end
+  if prompt and prompt.truncated then
+    truncated = true
+  end
   local replay = session.state.source == "loaded" and "unverified" or "not_applicable"
   return {
     subject = subject,
@@ -384,6 +422,7 @@ local function page(self, request)
     current_permission = permission,
     current_interactions = current,
     entries = entries,
+    exchange_user = prompt,
     next_before = first > 1 and first or 0,
     complete = replay == "not_applicable"
       and not redacted
@@ -460,7 +499,7 @@ end
 ---@param request louiselm.session.HistoryRequest
 ---@param callback louiselm.session.HistoryCallback
 ---@return fun() cancel
-function History:read(request, callback)
+function History:read(request, callback, phone)
   if type(callback) ~= "function" then
     error("history callback must be a function")
   end
@@ -476,7 +515,7 @@ function History:read(request, callback)
   local cancelled = false
   nvim.schedule(function()
     if not cancelled then
-      local result, err = page(self, input)
+      local result, err = page(self, input, phone)
       callback(result, err)
     end
   end)

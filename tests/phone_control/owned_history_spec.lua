@@ -75,7 +75,7 @@ T["reads replay that predates phone observation and rejects stale pages"] = func
 
   local page = read(0, 0)
   MiniTest.expect.equality(page.type, "session_page")
-  MiniTest.expect.equality(page.v, 3)
+  MiniTest.expect.equality(page.v, 4)
   MiniTest.expect.equality(page.source, {
     replay = "unverified",
     archive = "unavailable",
@@ -113,9 +113,64 @@ T["reads replay that predates phone observation and rejects stale pages"] = func
     session_id = session:inspect().id,
     data = { content = { type = "text", text = "private reasoning" } },
   })
-  local withheld = read(0, 0)
-  MiniTest.expect.equality(withheld.source.redaction, "present")
-  MiniTest.expect.equality(nvim.json.encode(withheld):find("private reasoning", 1, true), nil)
+  local thinking = read(0, 0)
+  local last = thinking.entries[#thinking.entries]
+  MiniTest.expect.equality(last.kind, "thinking")
+  MiniTest.expect.equality(last.text, "private reasoning")
+  MiniTest.expect.equality(thinking.answer_seq, nil)
+  local ordinary
+  session:read_history({ before = 0, limit = 50, revision = 0 }, function(result)
+    ordinary = result
+  end)
+  assert(nvim.wait(1000, function()
+    return ordinary ~= nil
+  end))
+  MiniTest.expect.equality(ordinary.source.redaction, "present")
+  MiniTest.expect.equality(nvim.json.encode(ordinary):find("private reasoning", 1, true), nil)
+  request.grant.agents = { "other" }
+  MiniTest.expect.equality(read(0, 0).code, "out_of_scope")
+  request.grant.agents = { "mock" }
+
+  -- Synthetic order to exercise the page limits and cursor across one very long turn.
+  local function emit(kind, data)
+    session.emitter:emit({ type = kind, data = data, session_id = session:inspect().id })
+  end
+  emit("user_chunk", { text = "last question" })
+  for index = 1, 250 do
+    emit("tool_call_started", {
+      toolCallId = tostring(index),
+      title = "Read notes",
+      status = "completed",
+      rawOutput = string.rep("x", 9000),
+    })
+    if index % 10 == 0 then
+      emit("thought_chunk", { text = string.rep("地", 4000) })
+      emit("thought_chunk", { text = "more" })
+    end
+  end
+  emit("chunk", { text = "final answer" })
+  local newest = read(0, 0)
+  MiniTest.expect.equality(newest.exchange_user.text, "last question")
+  MiniTest.expect.equality(newest.entries[#newest.entries].text, "final answer")
+  MiniTest.expect.equality(newest.entries[#newest.entries - 1].text, string.rep("地", 2730))
+  MiniTest.expect.equality(newest.source.truncated, true)
+  MiniTest.expect.equality(newest.complete, false)
+  assert(#newest.entries < 50 and #nvim.json.encode(newest) < 262144)
+  local cursor = newest.next_before
+  local count = #newest.entries
+  while cursor > newest.exchange_user.seq do
+    local older = read(cursor, newest.revision)
+    assert(older.exchange_user == nil and older.next_before < cursor)
+    for _, entry in ipairs(older.entries) do
+      if entry.seq > newest.exchange_user.seq then
+        count = count + 1
+      elseif entry.seq == newest.exchange_user.seq then
+        MiniTest.expect.equality(entry, newest.exchange_user)
+      end
+    end
+    cursor = older.next_before
+  end
+  MiniTest.expect.equality(count, 276)
 
   session.emitter:emit({
     type = "tool_call_started",

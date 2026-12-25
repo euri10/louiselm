@@ -64,7 +64,7 @@ local function read(controller, request)
   return result
 end
 
-T["v3 reports the shared failure and unread cases without guessing a sequence"] = function()
+T["v4 reports the shared failure and unread cases without guessing a sequence"] = function()
   local cases = nvim.json.decode(table.concat(nvim.fn.readfile("tests/fixtures/session_status.json"), "\n"))
   local controller, session, frame = fixture()
   for _, case in ipairs(cases) do
@@ -79,7 +79,7 @@ T["v3 reports the shared failure and unread cases without guessing a sequence"] 
     if case.colour == "absent" then
       MiniTest.expect.equality(page.code, "stale_subject")
     else
-      MiniTest.expect.equality(page.v, 3)
+      MiniTest.expect.equality(page.v, 4)
       MiniTest.expect.equality(page.failure, case.failure)
       MiniTest.expect.equality(page.unread_turn_id, case.unread_turn_id)
       MiniTest.expect.equality(page.answer_seq, nil)
@@ -98,9 +98,9 @@ T["read-only receipts bind the projected entry and recheck the owner after verif
   controller.sessions[session].projection.revision = 12
   local entry = { kind = "message", role = "assistant", text = "A", seq = 1, truncated = false }
   local source = { replay = "not_applicable", missing = false }
-  function session:read_history(_, callback)
+  function session.history:read(_, callback)
     nvim.schedule(function()
-      callback({ subject = "live", revision = self.history.revision, entries = { entry }, source = source })
+      callback({ subject = "live", revision = self.revision, entries = { entry }, source = source })
     end)
     return function() end
   end
@@ -390,7 +390,7 @@ T["fences an owner page after a revision change or Session removal"] = function(
   for _, change in ipairs({ "revision", "untrack" }) do
     local controller, session, request = fixture()
     local reply
-    function session:read_history(_, callback)
+    function session.history:read(_, callback)
       reply = callback
       return function() end
     end
@@ -414,7 +414,7 @@ end
 T["cancels owner reads and suppresses late pages after reconnect"] = function()
   local controller, session, request = fixture()
   local reply, cancelled
-  function session:read_history(_, callback)
+  function session.history:read(_, callback)
     reply = callback
     return function()
       cancelled = true

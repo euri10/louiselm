@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30])
 class PhonePermissionReplyTest {
-    private val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"waiting_permission","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false},"current_permission":{"title":"Edit file","options":["Allow once","Reject"],"incomplete":false}}"""
+    private val page = """{"v":4,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"waiting_permission","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false},"current_permission":{"title":"Edit file","options":["Allow once","Reject"],"incomplete":false}}"""
     private fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
 
     @Test

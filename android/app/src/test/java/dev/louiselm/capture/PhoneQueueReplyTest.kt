@@ -15,7 +15,7 @@ class PhoneQueueReplyTest {
     fun queueIsClosedBoundedAndNeverSavedAsCurrent() {
         val item = """{"id":"${"11".repeat(16)}","text":"waiting","truncated":false}"""
         val queue = """{"revision":4,"paused":true,"uncertain":false,"entries":[$item],"active":{"entry":{"id":"${"22".repeat(16)}","text":"active","truncated":false},"status":"dispatched"},"replacement":{"entry":{"id":"${"33".repeat(16)}","text":"reserved","truncated":false},"status":"unsent","cancellation":"unknown"}}"""
-        val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"prompting","queue":$queue,"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val page = """{"v":4,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"prompting","queue":$queue,"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
         val live = parse(page)
         assertTrue(live is PhoneControlReply.SessionPage)

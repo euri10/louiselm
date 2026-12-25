@@ -98,7 +98,7 @@ class PhoneInteractionEndToEndTest {
             button(activity.getString(R.string.phone_refresh)).performClick()
             repeat(3) { drain() }
             assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
-            button(activity.getString(R.string.phone_earlier)).performClick()
+            // The resolved question belongs to this exchange and stays visible without a tap.
             assertTrue(visible(question))
             assertTrue(visible("Blue QA blue QA preview: blue"))
             assertFalse(canTap("QA blue"))

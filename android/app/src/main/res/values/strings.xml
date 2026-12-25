@@ -260,7 +260,26 @@
     <string name="phone_missing">Some conversation content is missing or unsupported.</string>
     <string name="phone_user_message">You: %1$s</string>
     <string name="phone_agent_message">Agent: %1$s</string>
-    <string name="phone_tool">Tool: %1$s (%2$s)\n%3$s</string>
+    <string name="phone_thinking">Thinking</string>
+    <string name="phone_show_row">Show %1$s</string>
+    <string name="phone_hide_row">Hide %1$s</string>
+    <plurals name="phone_tool_count">
+        <item quantity="one">%1$d tool</item>
+        <item quantity="other">%1$d tools</item>
+    </plurals>
+    <plurals name="phone_tools_failed">
+        <item quantity="one">%1$s · %2$d failed</item>
+        <item quantity="other">%1$s · %2$d failed</item>
+    </plurals>
+    <string name="phone_tool_status">%1$s · %2$s</string>
+    <string name="phone_tool">Tool</string>
+    <string name="phone_tool_pending">Pending</string>
+    <string name="phone_tool_failed">Failed</string>
+    <string name="phone_tool_completed">Completed</string>
+    <string name="phone_tool_cancelled">Cancelled</string>
+    <string name="phone_tool_unknown">Unknown</string>
+    <string name="phone_tool_empty">No output</string>
+    <string name="phone_exchange_gap">Load older messages to see the rest of this exchange.</string>
     <string name="phone_question">Question #%1$d: %2$s</string>
     <string name="phone_option">%1$s %2$s %3$s</string>
     <string name="phone_plan">Plan #%1$d: %2$s</string>

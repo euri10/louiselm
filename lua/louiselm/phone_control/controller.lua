@@ -1689,7 +1689,7 @@ function Controller:read(line, callback)
               action:send(identity, send_text, completed)
             end
           else
-            self.cancel_history = subject.session:read_history({
+            self.cancel_history = subject.session.history:read({
               subject = (before ~= 0 or expected ~= 0) and subject.history_subject or nil,
               before = before,
               limit = limit,
@@ -1743,7 +1743,7 @@ function Controller:read(line, callback)
                     page.complete = page.complete and not queue.replacement.entry.truncated
                   end
                 end
-                page.v, page.type = 3, "session_page"
+                page.v, page.type = 4, "session_page"
                 page.failure = Discovery.failure_kind(state_now.session_failure)
                 page.unread_turn_id = state_now.unread_turn_id
                 page.answer_seq = answer_sequence(subject.session, state_now, page, before)
@@ -1758,7 +1758,7 @@ function Controller:read(line, callback)
                   finish(page)
                 end
               end
-            end)
+            end, true)
           end
         end)
       end)

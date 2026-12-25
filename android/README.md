@@ -228,8 +228,14 @@ Session never redirects you to a replacement.
 Open a row or tap its notification to read the current request or newest
 answer. Back or **Sessions** returns to the list without answering. A
 disconnected or replaced controller or an ended Session never redirects you
-to another Session. Short exchanges appear together. Your messages are on
-the right. The Agent’s name appears above its replies. Live and saved
+to another Session. Scroll up from the answer to see your last message on
+the right. Tap a tool count to see the calls, then tap a call for its output.
+The count flags failures and shows active work. Tap **Thinking** to read
+the Agent’s thinking when available. It stays out of **Add to draft**.
+Encrypted Saved copies keep the same collapsed rows. Opening these rows
+does not acknowledge an answer.
+
+The Agent’s name appears above its replies. Live and saved
 answers show headings, emphasis, lists and code. Links show their address
 as text. You can select and copy what you see. **Add to draft** keeps the
 original Markdown. Truncated answers and unsupported or unfinished markup

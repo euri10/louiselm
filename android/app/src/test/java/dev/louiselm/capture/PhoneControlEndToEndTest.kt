@@ -169,6 +169,11 @@ class PhoneControlEndToEndTest {
             // Keep the other same-name Session unread, including when returning to the list.
             val unread = requireNotNull(phoneActivity.sessionScreen.sessionPage)
             assertTrue(unread.hasIntactAnswer())
+            val thinking = unread.entries.filterIsInstance<PhoneControlEntry.Thinking>().single()
+            assertEquals("Compare trail reports", thinking.text)
+            assertTrue(thinking.seq < requireNotNull(unread.answerSeq))
+            assertFalse(views(phoneActivity.conversation).filterIsInstance<TextView>()
+                .any { it.isShown && it.text.toString().contains(thinking.text) })
             // Use the Activity window size. A taller artificial layout places a bottom-aligned
             // answer outside the actual window even when the scroll view reports it in bounds.
             val content = phoneActivity.window.decorView
@@ -210,7 +215,9 @@ class PhoneControlEndToEndTest {
             val copy = store.listAll(offlineKey).copies.single()
             assertTrue(store.readPage(copy.source, 0, offlineKey).entries
                 .any { it is PhoneControlEntry.Message && it.text == "fixture request" })
-            assertEquals("unavailable", store.readPage(copy.source, 0, offlineKey).source.archive)
+            val stored = store.readPage(copy.source, 0, offlineKey)
+            assertEquals("unavailable", stored.source.archive)
+            assertTrue(thinking in stored.entries && stored.answerSeq == null)
             phoneActivity.returnHomeIfNeeded { repeat(6) { drain(phoneExecutor) } }
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.isShown && it.text.toString() == phoneActivity.getString(R.string.phone_tools_more) }.performClick()

@@ -4,7 +4,7 @@ local nvim = vim
 -- Controller tests use the same asynchronous callback and cancellation shape as the Session owner.
 return function(session, controller)
   session.history = { revision = 1 }
-  function session:read_history(request, callback)
+  function session.history:read(request, callback)
     local cancelled = false
     nvim.schedule(function()
       if cancelled then

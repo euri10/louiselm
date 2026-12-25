@@ -71,5 +71,6 @@ internal fun rebuildPhoneSessionRange(
         }
     }
     val missing = (entries.firstOrNull()?.seq ?: Long.MAX_VALUE) > oldest
-    return PhoneControlResult.Value(PhoneSessionRefresh(newest.copy(entries = entries, nextBefore = cursor, complete = complete, source = source), missing))
+    return PhoneControlResult.Value(PhoneSessionRefresh(newest.copy(entries = entries, nextBefore = cursor,
+        exchangeUser = newest.exchangeUser?.takeIf { it.seq < cursor }, complete = complete, source = source), missing))
 }

@@ -479,6 +479,13 @@ fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.Record
 - `text: string`
 - `truncated: boolean`
 
+### louiselm.session.HistoryThinking
+
+- `kind: "thinking"`
+- `seq: integer`
+- `text: string`
+- `truncated: boolean`
+
 ### louiselm.session.HistoryTool
 
 - `content: string`
@@ -517,7 +524,7 @@ fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.Record
 ### louiselm.session.HistoryEntry
 
 ```lua
-louiselm.session.HistoryMessage|louiselm.session.HistoryPlan|louiselm.session.HistoryQuestion|louiselm.session.HistoryTool
+louiselm.session.HistoryMessage|louiselm.session.HistoryPlan|louiselm.session.HistoryQuestion|louiselm.session.HistoryThinking|louiselm.session.HistoryTool
 ```
 
 ### louiselm.session.CurrentPermission
@@ -536,7 +543,8 @@ louiselm.session.HistoryMessage|louiselm.session.HistoryPlan|louiselm.session.Hi
 - `complete: boolean` -- Whether the projected snapshot and this page have no known gaps.
 - `current_interactions: (louiselm.session.CurrentInteractions)?` -- Pending questions and plans at this revision, never response authority.
 - `current_permission: (louiselm.session.CurrentPermission)?` -- Active request at this revision, never response authority.
-- `entries: louiselm.session.HistoryMessage|louiselm.session.HistoryPlan|louiselm.session.HistoryQuestion|louiselm.session.HistoryTool[]` -- Closed variants, ascending by sequence.
+- `entries: louiselm.session.HistoryMessage|louiselm.session.HistoryPlan|louiselm.session.HistoryQuestion|louiselm.session.HistoryThinking|louiselm.session.HistoryTool[]` -- Closed variants, ascending by sequence.
+- `exchange_user: (louiselm.session.HistoryMessage)?` -- Latest prompt outside the newest phone page.
 - `next_before: integer` -- Exclusive cursor, or zero when no older entries remain.
 - `revision: integer` -- Snapshot revision, invalidated by a projected update.
 - `source: louiselm.session.HistorySource` -- Source and projection limitations.
@@ -554,8 +562,10 @@ fun(page?: louiselm.session.HistoryPage, error_code?: string)
 - `answer_gap: boolean?` -- Unshown answer content arrived before its text entry.
 - `current_question: fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer, kind?: string):(louiselm.session.InteractionEntry)?`
 - `entries: table[]` -- References to owned transcript entries or bounded interaction projections.
+- `has_thinking: boolean?`
+- `last_user: integer?`
 - `missing: boolean`
-- `read: fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: fun(page?: louiselm.session.HistoryPage, error_code?: string)):fun()`
+- `read: fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: fun(page?: louiselm.session.HistoryPage, error_code?: string), phone?: boolean):fun()`
 - `record: fun(self: louiselm.session.History, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))`
 - `recorded: integer`
 - `redacted: boolean`

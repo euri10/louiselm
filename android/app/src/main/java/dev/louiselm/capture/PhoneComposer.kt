@@ -1055,6 +1055,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     }
 
     fun addDraftContext(source: PhoneOfflineSource, page: PhoneControlReply.SessionPage, entry: PhoneControlEntry) {
+        if (entry is PhoneControlEntry.Thinking) return
         val receiver = draftReceiver ?: return
         val target = draftTarget ?: return
         val draft = draftSource ?: return
@@ -1067,7 +1068,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         draftSources[key] = draft
         drafts.putIfAbsent(key, "")
-        val selectedPage = page.offlineCopy().copy(entries = listOf(entry), nextBefore = 0)
+        val selectedPage = page.offlineCopy().copy(entries = listOf(entry), nextBefore = 0, exchangeUser = null)
         draftContexts[key] = draftContexts[key].orEmpty() + PhoneDraftSelection(source, selectedPage)
         draftContextOffset = ((draftContexts[key].orEmpty().size - 1) / DRAFT_CONTEXT_PAGE_SIZE) * DRAFT_CONTEXT_PAGE_SIZE
         queueDraftSave(key)
@@ -1125,6 +1126,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private fun draftContextText(selected: PhoneDraftSelection): String {
         val entry = selected.page.entries.single()
         val content = when (entry) {
+            is PhoneControlEntry.Thinking -> error("Thinking cannot be draft context")
             is PhoneControlEntry.Message -> entry.text
             is PhoneControlEntry.Tool -> "${entry.title}\n${entry.status}\n${entry.content}"
             is PhoneControlEntry.Plan -> entry.text

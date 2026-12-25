@@ -16,7 +16,7 @@ All network traffic uses the existing paired-device bearer and receiver-key-pinn
 HTTPS. A bearer is necessary but insufficient for protected access. All messages
 below are UTF-8 JSON objects, including nested objects. `v` is integer `1`
 unless the object below specifies another version. The live Session page
-uses version 3. `type` is the exact string shown.
+uses version 4. `type` is the exact string shown.
 Objects have exactly the listed fields; no duplicates, unknown fields, implicit
 defaults, coercions, or trailing values are accepted. The two-key grant encoding
 replaces the pre-release one-key encoding; no one-key grants or frames are
@@ -862,7 +862,7 @@ the verifier never creates one. The controller still checks its own live
 controller, subject, project, Agent and state, and the receiver must check
 current grant, lease and replay state before delivery or admission.
 
-Success for `read_session` is the version-3 object `{v:3,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
+Success for `read_session` is the version-4 object `{v:4,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,exchange_user?:Entry,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
 The receiver validates the local object and rechecks authority before delivery.
 The closed HTTPS reply adds `operate_sessions:boolean` with the same meaning as
 in `selection_list`. It can change independently of the Session revision.
@@ -887,8 +887,27 @@ to the history entry and checks the full text. A replayed answer, streaming
 output and omitted or partial answers cannot supply this sequence. The page's
 `source` flags describe the whole Session and stay set after a resume. They
 do not block an intact live answer.
-Stored pages and draft context keep the existing version-2 offline subset
-without these three fields. Never accept a stored page as a live reply.
+
+On a newest read with room for at least two entries the owner reserves
+space for the last user message alongside the newest output. When it falls
+outside the contiguous page, `exchange_user` carries that same bounded user
+message. Its sequence must precede the nonzero `next_before`. The entries
+then contain no user message. The extra message counts against the requested
+limit, byte budget and truncation flags. It leaves the cursor unchanged.
+Show the intervening gap until older pages reach the original message,
+then show the original once. Never send this field on a continuation.
+
+Encrypted copies with thinking or an out-of-page prompt use the local
+`saved_session_page` v1 type. Other copies and draft selections retain the
+existing `session_page` v2 subset. Both exclude live controls, unread IDs,
+answer sequences and failure flags. Only the local decoder reads either
+format. Draft selections exclude thinking and the extra prompt field.
+
+For deployment, pause phone reads, update the receiver first, then the
+plugin and restart Neovim, then update the phone before resuming reads.
+Deploy all three from the same build. A v3/v4 mismatch refuses the page
+even on Agents without thinking. Roll back all three together. Older apps
+cannot read the new encrypted page variant.
 
 For action 89 the receiver forwards the same signed frame as for action 1
 with `type:"mark_answer_seen"`. The controller verifies it, resolves scope
@@ -992,6 +1011,11 @@ Every `Entry` contains exactly the fields of one variant:
 
 - `{kind:"message",seq:integer,role:string,text:string,truncated:boolean}`;
   role is `user` or `assistant`.
+- `{kind:"thinking",seq:integer,text:string,truncated:boolean}` carries
+  contiguous Agent thought text in transcript order under the same signed
+  action 1 and exact Session read checks as a message. It has no role and
+  cannot supply an answer sequence, receipt, Attention item, notification,
+  log, list preview or draft selection.
 - `{kind:"tool",seq:integer,id:string,title:string,status:string,content:string,truncated:boolean}`;
   status is `pending`, `in_progress`, `completed`, `failed`, `cancelled`, or `unknown`.
   When a prompt ends cancelled, the Session marks its remaining open tools

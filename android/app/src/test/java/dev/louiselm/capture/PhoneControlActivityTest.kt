@@ -102,6 +102,7 @@ internal object PhoneScreenFixture {
     val actionHistoryCursors = mutableListOf<String?>()
     var revision = 1L
     var liveSettings = PhoneSessionSettings()
+    var exchangeUser: PhoneControlEntry.Message? = null
     var latest = listOf<PhoneControlEntry>(PhoneControlEntry.Message(1, "assistant", "private session text", false))
     var currentInteractions: PhoneCurrentInteractions? = null
     var permission: PhoneCurrentPermission? = null
@@ -188,6 +189,7 @@ internal object PhoneScreenFixture {
         dismissalFailure = null
         attentionRecordedReads.clear(); attentionSeen.clear()
         actionHistoryReads = 0; moreActionHistory = false; replacementCancellationHistory = false; actionHistoryCursors.clear()
+        exchangeUser = null
         revision = 1; liveSettings = PhoneSessionSettings(); latest = listOf(PhoneControlEntry.Message(1, "assistant", "private session text", false))
         currentInteractions = null; sessionStatus = "ready"; sessionQueue = null; stopTurnId = null; stoppedTurnId = null; stopCalls = 0; stopOnMain = false; sendSupported = null
         queueCalls = 0; queueRevision = null; queueOnMain = false; queueFailure = null
@@ -346,6 +348,7 @@ class PhoneScreenClientFixture {
             stopTurnId = PhoneScreenFixture.stopTurnId, operateSessions = PhoneScreenFixture.operateSessions,
             currentPermission = PhoneScreenFixture.permission, failure = PhoneScreenFixture.failure,
             unreadTurnId = PhoneScreenFixture.answerSeq?.let { PhoneScreenFixture.unreadTurn },
+            exchangeUser = PhoneScreenFixture.exchangeUser.takeIf { before == 0L },
             answerSeq = PhoneScreenFixture.answerSeq.takeIf { before == 0L }))
     }
 
@@ -6890,9 +6893,11 @@ class PhoneControlActivityTest {
         val full = "Opening line\n" + "more lines\n".repeat(100) + "last line"
         PhoneScreenFixture.latest = listOf(
             PhoneControlEntry.Message(1, "user", "earlier\n".repeat(100), false),
-            PhoneControlEntry.Message(2, "assistant", full, false),
+            PhoneControlEntry.Message(2, "assistant", "Previous answer", false),
+            PhoneControlEntry.Message(3, "user", "Last prompt\n".repeat(100), false),
+            PhoneControlEntry.Message(4, "assistant", full, false),
         )
-        PhoneScreenFixture.answerSeq = 2
+        PhoneScreenFixture.answerSeq = 4
         PhoneScreenFixture.liveSettings = PhoneSessionSettings(mode = "auto-approve")
         PhoneScreenFixture.failure = "usage_limit"
         openRotationSession()
@@ -6903,6 +6908,7 @@ class PhoneControlActivityTest {
         controller.windowFocusChanged(true)
         answer.draw(android.graphics.Canvas())
         assertSame(activity.sessionScreen.sessionPage, activity.sessionScreen.drawnAnswer())
+        assertTrue(shownText("Last prompt\n".repeat(100)).background != null)
         assertFalse(visibleLabels(scroll).any { it.contains("earlier\n") })
         shownButtonText("Earlier messages").performClick()
         assertTrue(visibleLabels(scroll).any { it.contains("earlier\n") })
@@ -8655,7 +8661,8 @@ class PhoneControlActivityTest {
             PhoneControlEntry.Message(2, "assistant", raw, false),
         )
         openRotationSession()
-        button(R.string.phone_earlier).performClick()
+        shownButtonText("1 tool").performClick()
+        shownButtonText("Fetch · Completed").performClick()
         assertTrue(visibleLabels(activity.conversation).any { it.contains("**literal**") })
         agentMessage("Keep this and that").single()
         replyInput().setText("review")
@@ -8706,7 +8713,7 @@ class PhoneControlActivityTest {
             """{"kind":"message","seq":$seq,"role":"assistant","text":"$text","truncated":false}"""
         }
         val id = "01".repeat(16)
-        val json = """{"v":3,"type":"session_page","controller_id":"$id","subject_id":"$id","operation_id":"$id",
+        val json = """{"v":4,"type":"session_page","controller_id":"$id","subject_id":"$id","operation_id":"$id",
             "revision":1,"status":"running","entries":[$entries],"next_before":0,"complete":true,
             "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         val bytes = json.padEnd(262_144).toByteArray()
@@ -8726,4 +8733,134 @@ class PhoneControlActivityTest {
             assertEquals(answer.length(), answer.layout.getLineEnd(answer.lineCount - 1))
         }
     }
+
+    @Test
+    fun lastExchangeKeepsTheBubbleAboveGroupedTools() {
+        PhoneScreenFixture.latest = listOf(
+            PhoneControlEntry.Message(1, "user", "Check the trail", false),
+            PhoneControlEntry.Tool(2, "one", "Read notes", "completed", "Trail notes", false),
+            PhoneControlEntry.Tool(3, "two", "Read map", "failed", "No map", false),
+            PhoneControlEntry.Message(4, "assistant", "Trail is open", false),
+        )
+        openRotationSession()
+        assertTrue(shownText("Check the trail").background != null)
+        assertFalse(visibleText("No map"))
+        assertFalse(visibleText("Thinking"))
+        val group = shownButtonText("2 tools · 1 failed")
+        assertEquals("Show 2 tools · 1 failed", group.contentDescription)
+        group.performClick()
+        assertFalse(visibleText("No map"))
+        shownButtonText("Read map · Failed").performClick()
+        assertTrue(shownText("No map").isTextSelectable)
+        group.performClick()
+        assertFalse(visibleText("No map"))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun longExchangeRetainsExpandedRowsWithoutReadingThinking() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        val output = "Pine Ridge on the north east side\n".repeat(90)
+        val thought = "Look at the **map**"
+        val answer = "Last answer\n".repeat(100)
+        PhoneScreenFixture.latest = buildList {
+            add(PhoneControlEntry.Message(1, "user", "Previous", false))
+            add(PhoneControlEntry.Message(2, "assistant", "Earlier reply", false))
+            add(PhoneControlEntry.Message(3, "user", "Latest question", false))
+            repeat(12) {
+                add(PhoneControlEntry.Tool(4L + it, "t$it", "Trail $it", "completed", output, false))
+            }
+            add(PhoneControlEntry.Thinking(16, thought, false))
+            add(PhoneControlEntry.Tool(17, "weather", "Forecast", "in_progress", "", false))
+            add(PhoneControlEntry.Message(18, "assistant", answer, false))
+        }
+        val pending = openRotationSession()
+        val scroll = layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        val bounds = Rect()
+        assertTrue(agentMessage(answer).single().getLocalVisibleRect(bounds) && bounds.top == 0)
+        assertFalse(visibleText("Previous"))
+        val group = shownButtonText("12 tools")
+        val thinking = shownButtonText("Thinking")
+        assertTrue(group.height >= 48 && thinking.height >= 48)
+        assertTrue(shownButtonText("1 tool · Running · Forecast").isShown)
+        assertFalse(visibleText(thought))
+        thinking.performClick()
+        group.performClick()
+        shownButtonText("Trail 0 · Completed").performClick()
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        fun top(view: View): Int {
+            view.getDrawingRect(bounds)
+            scroll.offsetDescendantRectToMyCoords(view, bounds)
+            return bounds.top
+        }
+        val note = shownText(thought)
+        assertTrue(top(shownText(output)) < top(note) && top(note) < top(agentMessage(answer).single()))
+        scroll.scrollTo(0, top(note) + 4)
+        note.draw(android.graphics.Canvas())
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        assertNull(activity.sessionScreen.drawnAnswer())
+        val longer = output.repeat(2)
+        PhoneScreenFixture.latest = PhoneScreenFixture.latest.map {
+            if (it is PhoneControlEntry.Tool && it.seq == 4L) it.copy(content = longer) else it
+        }
+        PhoneScreenFixture.revision++
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        repeat(5) { drainBackground() }
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        assertTrue(shownText(longer).isShown)
+        assertEquals(-4, top(shownText(thought)) - scroll.scrollY)
+        val saved = rotateSession(Configuration.ORIENTATION_LANDSCAPE, pending)
+        assertNoSavedContent(saved, thought, output)
+        repeat(12) { drainBackground() }
+        layoutSessionScroll(Configuration.ORIENTATION_LANDSCAPE)
+        assertTrue(shownText(longer).isShown && shownText(thought).isShown)
+        val rotated = activity.scroll
+        val visible = Rect()
+        shownText(thought).getDrawingRect(visible)
+        rotated.offsetDescendantRectToMyCoords(shownText(thought), visible)
+        assertEquals(-4, visible.top - rotated.scrollY)
+        replyInput()
+        assertEquals(3, views(activity.conversation).filterIsInstance<Button>()
+            .count { it.isShown && it.text.toString() == "Add to draft" })
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun newestPageShowsPromptOnceAndOnlyDrawingItsAnswerCanAcknowledge() {
+        val prompt = PhoneControlEntry.Message(2, "user", "Outside this page", false)
+        val thought = "Study route\n".repeat(80)
+        val answer = "Pine Ridge\n".repeat(80)
+        PhoneScreenFixture.latest = listOf(
+            PhoneControlEntry.Thinking(252, thought, false),
+            PhoneControlEntry.Message(253, "assistant", answer, false),
+        )
+        PhoneScreenFixture.nextBefore = 252
+        PhoneScreenFixture.exchangeUser = prompt
+        PhoneScreenFixture.answerSeq = 253
+        openRotationSession()
+        val scroll = layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        assertTrue(shownText(prompt.text).background != null)
+        assertTrue(visibleText(activity.getString(R.string.phone_exchange_gap)))
+        shownButtonText("Thinking").performClick()
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        scroll.scrollTo(0, 0)
+        controller.windowFocusChanged(true)
+        shownText(thought).draw(android.graphics.Canvas())
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        assertNull(activity.sessionScreen.drawnAnswer())
+        shownButtonText("Thinking").performClick()
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        drawLiveAnswer()
+        finishReceipts()
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+        PhoneScreenFixture.older = listOf(prompt, PhoneControlEntry.Tool(3, "one", "Read", "completed", "OK", false))
+        button(R.string.phone_load_older).performClick()
+        repeat(5) { drainBackground() }
+        assertTrue(shownText(prompt.text).background != null)
+        assertFalse(visibleText(activity.getString(R.string.phone_exchange_gap)))
+    }
+
 }

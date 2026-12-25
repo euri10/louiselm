@@ -265,6 +265,7 @@ internal class PhoneControlClient(
         }
         val first = reply.entries.firstOrNull()?.seq
         if ((expectedRevision != 0L && reply.revision != expectedRevision) || reply.entries.size > limit ||
+            (reply.exchangeUser != null && (before != 0L || reply.entries.size >= limit)) ||
             (before != 0L && (reply.answerSeq != null || reply.entries.any { it.seq >= before })) ||
             (reply.nextBefore != 0L && ((before != 0L && reply.nextBefore >= before) ||
                 (first != null && reply.nextBefore > first) || (!reply.source.missing && reply.nextBefore != first)))) {

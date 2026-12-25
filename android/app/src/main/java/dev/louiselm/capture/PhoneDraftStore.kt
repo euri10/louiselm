@@ -19,6 +19,9 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
+private fun PhoneControlReply.SessionPage.isDraftContext() =
+    exchangeUser == null && entries.size == 1 && entries.single() !is PhoneControlEntry.Thinking
+
 internal data class PhoneDraftSelection(val source: PhoneOfflineSource, val page: PhoneControlReply.SessionPage)
 internal enum class PhoneDraftInput(val action: Int, val textLimit: Int) { QUEUE(7, 4095), PLAN(4, 500), QUESTION(4, 4000) }
 
@@ -535,7 +538,7 @@ internal class PhoneDraftStore(private val root: File) {
         for (selection in draft.context) {
             validateSource(selection.source)
             require(selection.page.controllerId == selection.source.target.controllerId && selection.page.subjectId == selection.source.target.subjectId)
-            require(selection.page.entries.size == 1)
+            require(selection.page.isDraftContext())
             val page = encodePhoneOfflinePage(selection.page)
             estimatedBytes += page.size
             if (estimatedBytes > MAX_DRAFT_BYTES) return null
@@ -569,7 +572,7 @@ internal class PhoneDraftStore(private val root: File) {
             val selectedSource = parseSource(item.getJSONObject("source"))
             val page = parsePhoneOfflinePage(item.getString("page").toByteArray(Charsets.UTF_8))
                 ?: throw IOException("invalid selected context")
-            require(page.controllerId == selectedSource.target.controllerId && page.subjectId == selectedSource.target.subjectId && page.entries.size == 1)
+            require(page.controllerId == selectedSource.target.controllerId && page.subjectId == selectedSource.target.subjectId && page.isDraftContext())
             PhoneDraftSelection(selectedSource, page)
         }
         val editor = if (json.has("editor")) {

@@ -19,7 +19,7 @@ class PhoneAnswerSeenTest {
     private val controller = "11".repeat(16)
     private val subject = "22".repeat(16)
     private val turn = "af".repeat(16)
-    private val wire = """{"v":3,"type":"session_page","controller_id":"$controller","subject_id":"$subject",
+    private val wire = """{"v":4,"type":"session_page","controller_id":"$controller","subject_id":"$subject",
         "operation_id":"${"03".repeat(16)}","revision":12,"status":"ready","operate_sessions":false,
         "failure":"usage_limit","unread_turn_id":"$turn","answer_seq":4,
         "entries":[{"kind":"message","seq":4,"role":"assistant","text":"A","truncated":false}],
@@ -31,7 +31,7 @@ class PhoneAnswerSeenTest {
         val page = parsePhoneControlReply(wire.toByteArray())
         assertTrue(page is PhoneControlReply.SessionPage)
         for (invalid in listOf(
-            wire.replace("\"v\":3", "\"v\":2"), wire.replace(turn, "00".repeat(16)),
+            wire.replace("\"v\":4", "\"v\":2"), wire.replace(turn, "00".repeat(16)),
             wire.replace("usage_limit", "limit"), wire.replace("assistant", "user"),
             wire.replace("\"A\"", "\"\""), wire.replaceFirst("false}", "true}"),
             wire.replace("\"answer_seq\":4", "\"answer_seq\":3"), wire.replace("\"unread_turn_id\":\"$turn\",", ""),
@@ -124,4 +124,25 @@ class PhoneAnswerSeenTest {
         assertEquals(8, operations.size)
         assertEquals(299990L, period.remainingMs(10))
     }
+
+    @Test
+    fun thinkingIsBoundedClosedAndNeverAnAnswer() {
+        val thought = """{"kind":"thinking","seq":3,"text":"notes","truncated":false}"""
+        val question = """{"kind":"message","seq":1,"role":"user","text":"ask","truncated":false}"""
+        val body = wire.replace("\"entries\":[", "\"exchange_user\":$question,\"entries\":[$thought,")
+            .replace("\"next_before\":0", "\"next_before\":3")
+        val page = parsePhoneControlReply(body.toByteArray())
+        assertTrue(page is PhoneControlReply.SessionPage)
+        for (invalid in listOf(
+            body.replace("\"v\":4", "\"v\":3"), body.replace("notes", "x".repeat(8193)),
+            body.replace("\"answer_seq\":4", "\"answer_seq\":3"),
+            body.replace("\"user\"", "\"assistant\""), body.replace("\"seq\":1", "\"seq\":3"),
+            body.replace("\"notes\"", "\"notes\",\"role\":\"assistant\""),
+            body.replace("\"notes\",\"truncated\":false", "\"notes\",\"truncated\":true"),
+        )) assertTrue(parsePhoneControlReply(invalid.toByteArray()) is PhoneControlReply.Failure)
+        val saved = encodePhoneOfflinePage(page as PhoneControlReply.SessionPage)
+        assertEquals(page.offlineCopy(), parsePhoneOfflinePage(saved))
+        assertTrue(parsePhoneControlReply(saved) is PhoneControlReply.Failure)
+    }
+
 }

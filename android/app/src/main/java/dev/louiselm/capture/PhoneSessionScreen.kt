@@ -29,7 +29,12 @@ internal data class PhoneHistoryPosition(
     val recreationGrant: PhoneControlGrant? = null, val replying: Boolean = false,
     val earlierOpen: Boolean = false,
     val attemptedTurns: MutableSet<String>,
+    val openRows: Set<Long>, val openGroups: Set<Long>,
 )
+
+/** Opaque navigation only. No View or decrypted text crosses recreation. */
+internal data class ConversationRow(val seq: Long, val group: Boolean = false, val content: Boolean = false)
+internal data class ScrollPosition(val scrollY: Int, val row: ConversationRow? = null, val offset: Int = 0)
 
 private const val SCAN_TIMEOUT_MS = 30_000L
 private const val LIST_LIFETIME_MS = 15_000L
@@ -54,6 +59,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         private set
     private val contextButtons = mutableListOf<Button>()
     private var earlierOpen = false
+    private val openRows = mutableSetOf<Long>()
+    private val openGroups = mutableSetOf<Long>()
     private var detailsOpen = false
     // A view survives a fresh page or rotation. Only an opaque turn ID crosses that boundary.
     private var attemptedTurns: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -64,6 +71,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 replying = false
                 contextButtons.clear()
                 earlierOpen = false
+                openRows.clear()
+                openGroups.clear()
                 detailsOpen = false
             }
             field = value
@@ -120,7 +129,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             voice.showingVoice || sessionSelection.showingSelection) return null
         return lockedHistory?.takeIf { it.target == selected }
             ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq, replying = replying,
-                earlierOpen = earlierOpen, attemptedTurns = attemptedTurns)
+                earlierOpen = earlierOpen, attemptedTurns = attemptedTurns,
+                openRows = openRows.toSet(), openGroups = openGroups.toSet())
     }
 
     fun positionForRecreation(): PhoneHistoryPosition? {
@@ -141,6 +151,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         attemptedTurns = position.attemptedTurns
         replying = position.replying
         earlierOpen = position.earlierOpen
+        openRows.addAll(position.openRows)
+        openGroups.addAll(position.openGroups)
         lockedHistory = position
     }
 
@@ -382,6 +394,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             if (contextButton != null) row.addView(contextButton)
             message.setLineSpacing(0f, 1.18f)
             message.pad(0, 0, 0, 10)
+            if (message !is LiveAnswer) message.tag = ConversationRow(entry.seq, content = true)
             section.addView(message)
         }
         return row
@@ -449,6 +462,57 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         activity.conversation.addView(panel)
     }
 
+    private fun toolTitle(tool: PhoneControlEntry.Tool): String {
+        val status = when (tool.status) {
+            "pending" -> R.string.phone_tool_pending
+            "in_progress" -> R.string.phone_state_running
+            "completed" -> R.string.phone_tool_completed
+            "failed" -> R.string.phone_tool_failed
+            "cancelled" -> R.string.phone_tool_cancelled
+            else -> R.string.phone_tool_unknown
+        }
+        val name = tool.title.ifBlank { activity.getString(R.string.phone_tool) }
+        return activity.getString(R.string.phone_tool_status, name, activity.getString(status))
+    }
+
+    private fun groupTitle(tools: List<PhoneControlEntry.Tool>): String {
+        var title = activity.resources.getQuantityString(R.plurals.phone_tool_count, tools.size, tools.size)
+        val failed = tools.count { it.status == "failed" }
+        if (failed > 0) title = activity.resources.getQuantityString(R.plurals.phone_tools_failed, failed, title, failed)
+        for (tool in tools) {
+            if (tool.status == "in_progress" || tool.status == "pending") {
+                val status = if (tool.status == "pending") R.string.phone_tool_pending else R.string.phone_state_running
+                val active = activity.getString(R.string.phone_tool_status, activity.getString(status), tool.title)
+                title = activity.getString(R.string.phone_tool_status, title, active)
+            }
+        }
+        return title
+    }
+
+    fun readingPosition(): ScrollPosition {
+        val y = activity.scroll.scrollY
+        if (y == 0 || sessionPage == null || offline.showingOffline) return ScrollPosition(y)
+        fun visible(parent: LinearLayout): ScrollPosition? {
+            for (view in parent.children) {
+                if (!view.isShown || !view.getLocalVisibleRect(Rect())) continue
+                val row = if (view is LiveAnswer) view.page.answerSeq?.let { ConversationRow(it, content = true) }
+                    else view.tag as? ConversationRow
+                if (row != null) return ScrollPosition(y, row, viewTop(view) - y)
+                if (view is LinearLayout) visible(view)?.let { return it }
+            }
+            return null
+        }
+        return visible(activity.conversation) ?: ScrollPosition(y)
+    }
+
+    fun restorePosition(position: ScrollPosition) {
+        val row = position.row
+        val tag = if (row != null && row.content && row.seq == sessionPage?.answerSeq) R.string.phone_agent_message else row
+        val view = tag?.let { activity.conversation.findViewWithTag<View>(it) }
+        val y = if (view != null && view.isShown) viewTop(view) - position.offset else position.scrollY
+        activity.scroll.scrollTo(0, y)
+    }
+
     fun displayPage(page: PhoneControlReply.SessionPage): View {
         val body = activity.conversation
         body.removeAllViews()
@@ -471,43 +535,82 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (live) addSessionMenu(page)
         else line(activity.getString(R.string.phone_saved_session_state, sessionState(page.status)))
         if (live && page.currentInteractions != null) line(activity.getString(R.string.phone_history_heading))
-        // Keep two recent exchanges together. A long preceding message must not displace
-        // the start of the active answer or make a collapsed history inaccessible.
-        val current = page.entries.indexOfFirst { it.seq == page.answerSeq }.takeIf { it >= 0 }
-            ?: page.entries.lastIndex
-        var start = if (live && !newerOmitted) current.coerceAtLeast(0) else 0
-        while (start > 0 && current - start < 3) {
-            val previous = page.entries[start - 1] as? PhoneControlEntry.Message ?: break
-            if (previous.text.length > 600 || previous.text.count { it == '\n' } > 6) break
-            start--
+        val entries = page.entries
+        val prompt = page.exchangeUser
+        val current = entries.indexOfFirst { it.seq == page.answerSeq }.takeIf { it >= 0 }
+            ?: entries.lastIndex
+        val lastUser = entries.indexOfLast { it is PhoneControlEntry.Message && it.role == "user" }
+        val start = when {
+            !live || newerOmitted || prompt != null -> 0
+            lastUser >= 0 -> lastUser
+            entries.any { it is PhoneControlEntry.Tool || it is PhoneControlEntry.Thinking } -> 0
+            else -> current.coerceAtLeast(0)
         }
         val earlier = if (start > 0) activity.addDetails(body, earlierOpen, R.string.phone_earlier) { earlierOpen = it } else null
-        var anchor: View = body
-        for ((index, entry) in page.entries.withIndex()) {
-            val section = if (index < start && earlier != null) earlier else body
-            val add = if (source != null && composer.draftSource != null && composer.draftsReady && composer.draftKey?.isAvailable() == true) {
-                Button(activity).apply {
-                    if (live && page.operateSessions) {
-                        visibility = if (replying) View.VISIBLE else View.GONE
-                        contextButtons.add(this)
-                    }
-                    tool(R.string.phone_draft_add_context, R.drawable.ic_plus)
-                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-                    setOnClickListener { composer.addDraftContext(source, page, entry) }
+        val rows = if (live) openRows else mutableSetOf()
+        val groups = if (live) openGroups else mutableSetOf()
+        fun contextButton(entry: PhoneControlEntry): Button? {
+            if (source == null || composer.draftSource == null || !composer.draftsReady ||
+                composer.draftKey?.isAvailable() != true) return null
+            return Button(activity).apply {
+                if (live && page.operateSessions) {
+                    visibility = if (replying) View.VISIBLE else View.GONE
+                    contextButtons.add(this)
                 }
-            } else null
-            val first = section.childCount
-            when (entry) {
-                is PhoneControlEntry.Message -> addMessage(section, page, entry, source, add, live)
-                is PhoneControlEntry.Tool -> line(activity.getString(R.string.phone_tool, entry.title, entry.status, entry.content), section).apply {
-                    background = shape(PALE, 16)
-                    pad(14, 12)
-                }
-                is PhoneControlEntry.Question, is PhoneControlEntry.Plan -> answers.addInteraction(page, entry) { line(it, section) }
+                tool(R.string.phone_draft_add_context, R.drawable.ic_plus)
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+                setOnClickListener { composer.addDraftContext(source, page, entry) }
             }
-            if (index == current && section === body) anchor = section.getChildAt(first)
-            if (entry.truncated) line(activity.getString(R.string.phone_truncated), section)
-            if (entry !is PhoneControlEntry.Message && add != null) section.addView(add)
+        }
+        fun output(parent: LinearLayout, entry: PhoneControlEntry, title: String, text: String) {
+            parent.disclosure(title, entry.seq in rows, { open ->
+                if (open) rows.add(entry.seq) else rows.remove(entry.seq)
+            }) { details ->
+                line(text, details).tag = ConversationRow(entry.seq, content = true)
+                if (entry.truncated) line(activity.getString(R.string.phone_truncated), details)
+                if (entry is PhoneControlEntry.Tool) contextButton(entry)?.let { details.addView(it) }
+            }.tag = ConversationRow(entry.seq)
+        }
+        if (prompt != null) {
+            addMessage(body, page, prompt, source, contextButton(prompt), live).tag = ConversationRow(prompt.seq)
+            if (prompt.truncated) line(activity.getString(R.string.phone_truncated))
+            line(activity.getString(R.string.phone_exchange_gap))
+        }
+        var anchor: View = body
+        var index = 0
+        while (index < entries.size) {
+            val section = if (index < start && earlier != null) earlier else body
+            val first = section.childCount
+            val entry = entries[index++]
+            when (entry) {
+                is PhoneControlEntry.Tool -> {
+                    val tools = mutableListOf(entry)
+                    while (index < entries.size) {
+                        val next = entries[index] as? PhoneControlEntry.Tool ?: break
+                        tools.add(next)
+                        index++
+                    }
+                    val ids = tools.map { it.seq }
+                    section.disclosure(groupTitle(tools), ids.any { it in groups }, { open ->
+                        if (open) groups.addAll(ids) else groups.removeAll(ids.toSet())
+                    }) { list ->
+                        for (tool in tools) {
+                            output(list, tool, toolTitle(tool), tool.content.ifEmpty { activity.getString(R.string.phone_tool_empty) })
+                        }
+                    }.tag = ConversationRow(entry.seq, group = true)
+                }
+                is PhoneControlEntry.Thinking -> output(section, entry, activity.getString(R.string.phone_thinking), entry.text)
+                is PhoneControlEntry.Message -> {
+                    addMessage(section, page, entry, source, contextButton(entry), live).tag = ConversationRow(entry.seq)
+                    if (entry.truncated) line(activity.getString(R.string.phone_truncated), section)
+                }
+                is PhoneControlEntry.Question, is PhoneControlEntry.Plan -> {
+                    answers.addInteraction(page, entry) { line(it, section) }
+                    if (entry.truncated) line(activity.getString(R.string.phone_truncated), section)
+                    contextButton(entry)?.let { section.addView(it) }
+                }
+            }
+            if (index - 1 == current && section === body) anchor = section.getChildAt(first)
         }
         if (live) queueControls.addQueue(page)
         if (historyChanged) line(activity.getString(R.string.phone_history_changed))
@@ -758,14 +861,14 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             if (browsePage !== page || !activity.foreground) return@doOnNextLayout
             val cards = activity.conversation.children.filterIsInstance<PhoneSessionCard>()
             val card = cards.firstOrNull { it.target == anchor.target }
-            scroll.scrollTo(0, if (card == null) anchor.scrollY else cardTop(card) - anchor.offset)
+            scroll.scrollTo(0, if (card == null) anchor.scrollY else viewTop(card) - anchor.offset)
         }
     }
 
-    private fun cardTop(card: PhoneSessionCard): Int {
+    private fun viewTop(view: View): Int {
         val bounds = Rect()
-        card.getDrawingRect(bounds)
-        activity.scroll.offsetDescendantRectToMyCoords(card, bounds)
+        view.getDrawingRect(bounds)
+        activity.scroll.offsetDescendantRectToMyCoords(view, bounds)
         return bounds.top
     }
 
@@ -773,7 +876,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val scroll = activity.scroll
         var first: ListPosition? = null
         for (card in cards) {
-            val offset = cardTop(card) - scroll.scrollY
+            val offset = viewTop(card) - scroll.scrollY
             if (offset >= scroll.height) break
             if (offset + card.height <= 0) continue
             val position = ListPosition(current.grant, card.target, offset, scroll.scrollY)
@@ -965,7 +1068,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 }
                 earlierOpen = true
                 newerOmitted = newerOmitted || combined.size > HISTORY_WINDOW
-                sessionPage = page.copy(entries = combined.take(HISTORY_WINDOW), complete = page.complete && previous.complete, source = source)
+                sessionPage = page.copy(entries = combined.take(HISTORY_WINDOW),
+                    exchangeUser = previous.exchangeUser?.takeIf { it.seq < page.nextBefore }, complete = page.complete && previous.complete, source = source)
                 historyChanged = false
             } else if (!unchanged) {
                 historyChanged = if (interaction) false else refresh.missingOlder
@@ -984,11 +1088,15 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
             authority.scheduleExpiry()
             if (!reconciliation.reconciliationLoaded || reconciliation.pendingActions.isNotEmpty()) reconciliation.scheduleReconciliation(0)
+            val position = if (!unchanged && previous != null && !older) readingPosition() else null
             activity.render(result.saveMessage)
             activity.conversation.visibility = View.VISIBLE
             if (!unchanged) {
                 val anchor = displayPage(requireNotNull(sessionPage))
                 if (previous == null && restoring == null) activity.showConversationStart(anchor)
+                if (position != null) activity.scroll.doOnNextLayout {
+                    if (activity.foreground && sessionPage === page) restorePosition(position)
+                }
             }
             if (restoring != null && lockedHistory === restoring) {
                 lockedHistory = null

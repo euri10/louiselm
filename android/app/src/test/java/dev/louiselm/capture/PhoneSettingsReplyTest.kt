@@ -13,7 +13,7 @@ class PhoneSettingsReplyTest {
     @Test
     fun onlyClosedBoundedSettingsAreAccepted() {
         val settings = """{"model":"Model A","effort":"High","mode":"Full access"}"""
-        val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","settings":$settings,"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val page = """{"v":4,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","settings":$settings,"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         fun parse(text: String) = parsePhoneControlReply(text.toByteArray(Charsets.UTF_8))
         val parsed = parse(page)
         assertTrue(parsed is PhoneControlReply.SessionPage)

@@ -39,6 +39,7 @@ internal sealed class PhoneControlReply {
         val unreadTurnId: String? = null,
         val answerSeq: Long? = null,
         val failure: String? = null,
+        val exchangeUser: PhoneControlEntry.Message? = null,
     ) : PhoneControlReply()
     data class AnswerSeen(val controllerId: String, val subjectId: String, val operationId: String,
         val turnId: String, val revision: Long) : PhoneControlReply()
@@ -124,6 +125,7 @@ internal data class PhoneSessionQueue(val revision: Long, val paused: Boolean, v
 
 internal sealed class PhoneControlEntry(open val seq: Long, open val truncated: Boolean) {
     data class Message(override val seq: Long, val role: String, val text: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
+    data class Thinking(override val seq: Long, val text: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
     data class Tool(override val seq: Long, val id: String, val title: String, val status: String, val content: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
     data class Question(override val seq: Long, val requestId: String, val question: String, val options: List<PhoneControlOption>, val multiSelect: Boolean, override val truncated: Boolean, val mode: String) : PhoneControlEntry(seq, truncated)
     data class Plan(override val seq: Long, val requestId: String, val text: String, override val truncated: Boolean) : PhoneControlEntry(seq, truncated)
@@ -293,6 +295,10 @@ private fun parseEntry(value: Any): PhoneControlEntry {
     require(seq > 0)
     val truncated = entry.wireBoolean("truncated")
     return when (entry.wireString("kind")) {
+        "thinking" -> {
+            entry.wireKeys("kind", "seq", "text", "truncated")
+            PhoneControlEntry.Thinking(seq, entry.wireString("text"), truncated)
+        }
         "message" -> {
             entry.wireKeys("kind", "seq", "role", "text", "truncated")
             val role = entry.wireString("role")
@@ -385,7 +391,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         fun keys(vararg names: String) = require(fields.keys == names.toSet() + setOf("v", "type")) { "invalid fields" }
         val type = string("type")
         val version = when (type) {
-            "session_page" -> if (offline) 2L else 3L
+            "session_page" -> if (offline) 2L else 4L
             "session_list" -> 3L
             "controller_list", "action_history", "action_history_page" -> 2L
             else -> 1L
@@ -540,9 +546,12 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.AnswerSeen(id("controller_id"), id("subject_id"), id("operation_id"),
                     id("turn_id"), number("revision").also { require(it > 0) })
             }
-            "session_page" -> {
+            "session_page", "saved_session_page" -> {
+                require(offline || type == "session_page")
+                val legacy = offline && type == "session_page"
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
-                val optional = if (offline) emptySet() else setOf("operate_sessions", "settings", "current_permission",
+                val optional = if (legacy) emptySet() else if (offline) setOf("exchange_user")
+                    else setOf("exchange_user", "operate_sessions", "settings", "current_permission",
                     "current_interactions", "queue", "stop_turn_id", "unread_turn_id", "answer_seq", "failure")
                 require(fields.keys.containsAll(required) && optional.containsAll(fields.keys - required))
                 val unread = if ("unread_turn_id" in fields) hex("unread_turn_id", 16).also {
@@ -600,6 +609,12 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 if (replay !in setOf("unverified", "not_applicable") || archive != "unavailable" ||
                     redaction !in setOf("present", "unknown")) throw UnsupportedReply()
                 val details = PhoneHistorySource(replay, archive, redaction, source.wireBoolean("missing"), source.wireBoolean("truncated"))
+                val prompt = fields["exchange_user"]?.let { parseEntry(it) }
+                require(prompt == null || prompt is PhoneControlEntry.Message && prompt.role == "user" &&
+                    prompt.seq < nextBefore && entries.size < 50 &&
+                    entries.none { it is PhoneControlEntry.Message && it.role == "user" })
+                require(!legacy || entries.none { it is PhoneControlEntry.Thinking })
+                require(details.truncated || prompt?.truncated != true && entries.none { it.truncated })
                 require(nextBefore == 0L || details.missing || entries.firstOrNull()?.seq == nextBefore)
                 val complete = fields.wireBoolean("complete")
                 require(!complete || replay == "not_applicable" && redaction == "unknown" && !details.missing && !details.truncated)
@@ -611,7 +626,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.SessionPage(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16), revision,
                     status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
                     queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"),
-                    unread, answer, failure).also { require(answer == null || it.hasIntactAnswer()) }
+                    unread, answer, failure, prompt).also { require(answer == null || it.hasIntactAnswer()) }
             }
             "controller_list" -> {
                 keys("operation_id", "controllers", "next_after", "editor_state", "roster_stamp")

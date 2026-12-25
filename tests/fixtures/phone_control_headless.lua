@@ -36,6 +36,17 @@ assert(nvim.wait(10000, function()
     and Louise.phone_control_subject(session) ~= nil
     and Louise.phone_control_subject(other) ~= nil
 end))
+-- Synthetic ordering between the mock prompt and its real answer. Exercise the
+-- full signed read and receipt with thought text in only the selected Session.
+local unsubscribe = session:on(function(event)
+  if event.type == "prompt_dispatched" then
+    session.emitter:emit({
+      type = "thought_chunk",
+      session_id = event.session_id,
+      data = { content = { type = "text", text = "Compare trail reports" } },
+    })
+  end
+end)
 local finished = false
 assert(session:prompt("fixture request", function(_, err)
   assert(err == nil, err)
@@ -44,6 +55,7 @@ end))
 assert(nvim.wait(10000, function()
   return finished
 end))
+unsubscribe()
 finished = false
 assert(other:prompt("other fixture request", function(_, err)
   assert(err == nil, err)

@@ -344,6 +344,8 @@ enum ReadResponse {
         current_interactions: Option<Box<ReadCurrentInteractions>>,
         #[serde(default, deserialize_with = "deserialize_present")]
         queue: Option<Box<ReadQueue>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        exchange_user: Option<Box<ReadEntry>>,
         entries: Vec<ReadEntry>,
         next_before: u64,
         complete: bool,
@@ -646,6 +648,11 @@ enum QuestionMode {
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ReadEntry {
+    Thinking {
+        seq: u64,
+        text: String,
+        truncated: bool,
+    },
     Message {
         seq: u64,
         role: String,
@@ -694,7 +701,8 @@ impl ReadEntry {
 
     fn truncated(&self) -> bool {
         match self {
-            Self::Message { truncated, .. }
+            Self::Thinking { truncated, .. }
+            | Self::Message { truncated, .. }
             | Self::Tool { truncated, .. }
             | Self::Question { truncated, .. }
             | Self::Plan { truncated, .. } => *truncated,
@@ -703,6 +711,7 @@ impl ReadEntry {
 
     fn valid_sequence(&self) -> Option<u64> {
         let (seq, valid) = match self {
+            Self::Thinking { seq, text, .. } => (*seq, valid_string(text)),
             Self::Message {
                 seq, role, text, ..
             } => (
@@ -821,7 +830,8 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
             serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
         }
         ReadResponse::SessionPage {
-            v: 3,
+            v: 4,
+            exchange_user,
             unread_turn_id,
             answer_seq,
             failure,
@@ -896,6 +906,14 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                     .is_some_and(|current| !current.valid(&entries, complete))
                 || (request.expected_revision != 0 && revision != request.expected_revision)
                 || !valid_page_entries(&entries, before, limit)
+                || exchange_user.as_deref().is_some_and(|user| {
+                    before != 0
+                        || entries.len() >= limit
+                        || !matches!(user, ReadEntry::Message { role, .. } if role == "user")
+                        || user.valid_sequence().is_none_or(|seq| seq >= next_before)
+                        || entries.iter().any(|entry| matches!(entry, ReadEntry::Message { role, .. } if role == "user"))
+                })
+                || (!source.truncated && entries.iter().chain(exchange_user.as_deref()).any(ReadEntry::truncated))
                 || (complete
                     && (source.replay != ReplaySource::NotApplicable
                         || source.redaction != RedactionSource::Unknown
@@ -2904,7 +2922,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let mut page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
+        let mut page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"running",
             "stop_turn_id":"aa".repeat(16),"entries":[],"next_before":0,"complete":true,
             "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -2939,7 +2957,7 @@ mod tests {
             "active":{"entry":{"id":"22".repeat(16),"text":"active","truncated":false},"status":"dispatched"},
             "replacement":{"entry":{"id":"33".repeat(16),"text":"replacement","truncated":false},
                 "status":"unsent","cancellation":"unknown","target_turn_id":"44".repeat(16),"phone_operation_id":"55".repeat(16)}});
-        let mut page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
+        let mut page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
                 "archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -2977,7 +2995,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"waiting_permission",
             "entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable",
                 "redaction":"unknown","missing":false,"truncated":false},
@@ -3031,7 +3049,7 @@ mod tests {
         })).unwrap();
         let question = json!({"kind":"question","seq":1,"request_id":"7","question":"Choose?",
             "options":[{"label":"Yes","description":"Proceed","preview":"preview"}],"mode":"plan","multi_select":true,"truncated":false});
-        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[question.clone()],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
                 "archive":"unavailable","redaction":"unknown","missing":false,"truncated":false},
@@ -3070,7 +3088,7 @@ mod tests {
             "operation_id":"03".repeat(16), "expected_revision":12, "interaction":0, "signature":"3006020101020101"
         })).unwrap();
         let turn = "af".repeat(16);
-        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":12,"status":"ready",
             "failure":"usage_limit","unread_turn_id":turn,"answer_seq":4,
             "entries":[{"kind":"message","seq":4,"role":"assistant","text":"A","truncated":false}],
@@ -3080,8 +3098,37 @@ mod tests {
             super::validate_read_response(&serde_json::to_vec(value).unwrap(), req)
         };
         assert_eq!(validate(&page, &request), Ok(page.clone()));
+        let mut exchange = page.clone();
+        exchange["next_before"] = json!(3);
+        exchange["exchange_user"] =
+            json!({"kind":"message","seq":1,"role":"user","text":"check","truncated":false});
+        exchange["entries"].as_array_mut().unwrap().insert(
+            0,
+            json!({"kind":"thinking","seq":3,"text":"notes","truncated":false}),
+        );
+        assert_eq!(validate(&exchange, &request), Ok(exchange.clone()));
+        for (path, value) in [
+            ("/v", json!(3)),
+            ("/answer_seq", json!(3)),
+            ("/exchange_user/role", json!("assistant")),
+            ("/exchange_user/seq", json!(3)),
+            ("/entries/0/text", json!("a".repeat(8193))),
+            ("/entries/0/truncated", json!(true)),
+        ] {
+            let mut bad = exchange.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert_eq!(
+                validate(&bad, &request),
+                Err(Refusal::Unavailable),
+                "{path}"
+            );
+        }
+        exchange["entries"][0]["role"] = json!("assistant");
+        assert_eq!(validate(&exchange, &request), Err(Refusal::Unavailable));
+
         for (path, value) in [
             ("/v", json!(2)),
+            ("/v", json!(3)),
             ("/unread_turn_id", json!(null)),
             ("/unread_turn_id", json!("00".repeat(16))),
             ("/failure", json!("limit")),
@@ -3142,7 +3189,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":operation, "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":4,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"ready",
             "entries":[{"kind":"message","seq":1,"role":"assistant","text":"hello","truncated":false}],
             "next_before":0,"complete":false,"source":{"replay":"unverified","archive":"unavailable",

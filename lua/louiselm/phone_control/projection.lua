@@ -51,6 +51,15 @@ local function bounded(value)
   return value:sub(1, index - 1), index <= #value
 end
 
+---Project an accumulated transcript thought for a scoped phone read.
+---@param seq integer History sequence.
+---@param value unknown Transcript text. Invalid text is marked truncated.
+---@return louiselm.session.HistoryThinking
+function M.thinking(seq, value)
+  local text, truncated = bounded(value)
+  return { kind = "thinking", seq = seq, text = text, truncated = truncated }
+end
+
 ---Project only committed queue display text and owner-reported state.
 ---@param state louiselm.session.QueueState Native Session queue snapshot.
 ---@return table queue Bounded current-only fields; unacknowledged proposals are excluded.
