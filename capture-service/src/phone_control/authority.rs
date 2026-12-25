@@ -1047,6 +1047,7 @@ impl Authority {
                 super::attention_dismiss_query(request).map_err(refusal)?;
             }
             87 => super::validate_attention_read(request).map_err(refusal)?,
+            90 => super::validate_notification(request).map_err(refusal)?,
             88 => {
                 super::attention_seen_query(request).map_err(refusal)?;
             }
@@ -1096,6 +1097,7 @@ impl Authority {
                 86 => "dismiss_stopped_attention",
                 87 => "read_recorded_attention",
                 88 => "mark_recorded_attention_seen",
+                90 => "resolve_notification",
                 _ => return Err(Refusal::Unsupported),
             }
             .into(),

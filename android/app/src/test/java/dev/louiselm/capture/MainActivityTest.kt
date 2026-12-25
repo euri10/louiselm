@@ -148,7 +148,7 @@ class MainActivityTest {
         refresh.performClick()
         assertFalse(refresh.isEnabled)
         assertEquals("Refreshing inbox…", refresh.text.toString())
-        controller.newIntent(Intent(activity, MainActivity::class.java).setAction(ATTENTION_INBOX_ACTION))
+        controller.pause().resume()
         executor.runAll()
         assertEquals(fetches + 1, options.getInt("fetches", 0))
         assertFalse(refresh.isEnabled) // The background result has not reached the screen yet.
@@ -385,15 +385,15 @@ class MainActivityTest {
     }
 
     @Test
-    fun notificationTapRefreshesInboxAndIgnoresLateCompletionAfterDestruction() {
+    fun resumeRefreshesInboxAndIgnoresLateCompletionAfterDestruction() {
         val inbox = views(activity.window.decorView).filterIsInstance<TextView>()
             .single { it.text.toString() == activity.getString(R.string.attention_unpaired) }
         inbox.text = "stale screen"
-        controller.newIntent(Intent(activity, MainActivity::class.java).setAction(ATTENTION_INBOX_ACTION))
+        controller.pause().resume()
         drainStatus()
         assertEquals(activity.getString(R.string.attention_unpaired), inbox.text.toString())
         assertFalse(button(R.string.attention_retry).isEnabled)
-        controller.newIntent(Intent(activity, MainActivity::class.java).setAction(ATTENTION_INBOX_ACTION))
+        controller.pause().resume()
         controller.close()
         inbox.text = "destroyed screen"
         drainStatus()

@@ -50,7 +50,6 @@ class MainActivity : Activity() {
     private lateinit var attentionCards: LinearLayout
     private lateinit var attentionRetryButton: Button
     private lateinit var notificationStatusView: TextView
-    private lateinit var page: ScrollView
     private lateinit var captureButton: Button
     private lateinit var pairButton: Button
     private val networkExecutor = Executors.newSingleThreadExecutor()
@@ -72,7 +71,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         captureStore = CaptureStore(applicationContext)
         pairingStore = PairingStore(applicationContext)
-        page = contentView()
+        val page = contentView()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(page) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -80,7 +79,6 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(page)
-        if (intent.action == ATTENTION_INBOX_ACTION) focusAttentionInbox()
         refreshStatus(reconcileUploads = true)
         refreshAttention()
     }
@@ -104,21 +102,6 @@ class MainActivity : Activity() {
     override fun onPause() {
         inboxVisible = false
         super.onPause()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent.action == ATTENTION_INBOX_ACTION) {
-            focusAttentionInbox()
-            refreshAttention()
-        }
-    }
-
-    private fun focusAttentionInbox() {
-        page.post {
-            if (!isDestroyed && !isFinishing) page.smoothScrollTo(0, attentionStatusView.top)
-        }
     }
 
     override fun onStart() {
@@ -427,6 +410,7 @@ class MainActivity : Activity() {
                         revokePhoneOffline(applicationContext, existing.receiverIdentitySha256.lowercase())
                     }
                 }
+                cancelObsoleteNotifications(applicationContext)
                 AttentionWorker.enqueue(applicationContext, replaceExisting = true)
             }
             runOnUiThread {

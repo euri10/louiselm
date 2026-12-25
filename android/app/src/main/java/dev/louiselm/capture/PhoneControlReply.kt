@@ -47,6 +47,7 @@ internal sealed class PhoneControlReply {
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
     data class AttentionDismissed(val requestId: String, val generation: Long, val dismissed: Long) : PhoneControlReply()
+    data class NotificationTarget(val requestId: String, val target: PhoneControlTarget) : PhoneControlReply()
     data class AttentionRecorded(val requestId: String, val generation: Long, val items: List<PhoneRecordedAttention>) : PhoneControlReply()
     data class AttentionSeen(val requestId: String, val generation: Long, val cleared: Long) : PhoneControlReply()
     data class ActionHistory(val requestId: String, val record: PhoneActionRecord) : PhoneControlReply()
@@ -315,18 +316,23 @@ private fun parseEntry(value: Any): PhoneControlEntry {
     }
 }
 
+/** Strict UTF-8 and closed JSON structure shared by the read and wake endpoints. */
+internal fun readWireObject(bytes: ByteArray): Map<String, Any> {
+    val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    val text = decoder.decode(ByteBuffer.wrap(bytes)).toString()
+    return JsonReader(StringReader(text)).use { reader ->
+        reader.isLenient = false
+        val value = readWireValue(reader, 0).wireObject()
+        require(reader.peek() == JsonToken.END_DOCUMENT) { "trailing value" }
+        value
+    }
+}
+
 internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
     if (bytes.size > 262_144) return PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
     return try {
-        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val text = decoder.decode(ByteBuffer.wrap(bytes)).toString()
-        val fields = JsonReader(StringReader(text)).use { reader ->
-            reader.isLenient = false
-            val value = readWireValue(reader, 0).wireObject()
-            require(reader.peek() == JsonToken.END_DOCUMENT) { "trailing value" }
-            value
-        }
+        val fields = readWireObject(bytes)
         fun string(name: String): String = fields.wireString(name)
         fun number(name: String): Long = fields[name] as? Long ?: throw IllegalArgumentException("invalid $name")
         fun hex(name: String, size: Int): String = string(name).also { phoneControlHex(it, size) }
@@ -334,6 +340,12 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
         val type = string("type")
         if (number("v") != if (type in setOf("controller_list", "session_page", "action_history", "action_history_page")) 2L else 1L) throw UnsupportedReply()
         when (type) {
+            "notification_target" -> {
+                keys("request_id", "controller_id", "subject_id")
+                val target = PhoneControlTarget(hex("controller_id", 16), hex("subject_id", 16))
+                require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
+                PhoneControlReply.NotificationTarget(hex("request_id", 16), target)
+            }
             "attention_recorded_results" -> {
                 keys("request_id", "generation", "items")
                 val items = fields.wireArray("items").map { raw ->

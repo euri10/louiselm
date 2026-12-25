@@ -3,6 +3,11 @@
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
+#[path = "notification_wakes.rs"]
+mod wakes;
+use wakes::WakeLog;
+pub(crate) use wakes::WakeReference;
+
 use super::{PairingError, PairingRegistry, RegistryState, hash};
 
 /// Closed push-delivery condition; no provider text or secrets are retained.
@@ -74,6 +79,8 @@ pub(super) struct NotificationState {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NotificationRegistration {
+    #[serde(default)]
+    log: WakeLog,
     // None retains delivery progress after retiring a pre-FID registration.
     fid: Option<String>,
     enabled: bool,
@@ -103,6 +110,7 @@ pub(super) fn validate_state(state: &RegistryState) -> Result<(), PairingError> 
             .is_some_and(|fid| !valid_fid(fid) || !installations.insert(fid))
             || (registration.fid.is_none() && registration.enabled)
             || registration.submitted_generation == Some(0)
+            || !registration.log.valid()
             || (registration.attempts == 0) != (registration.retry_at_ms == 0)
         {
             return Err(PairingError::Rejected(
@@ -169,6 +177,7 @@ impl PairingRegistry {
                 .as_ref()
                 .and_then(|registration| registration.submitted_generation);
             *current = Some(NotificationRegistration {
+                log: WakeLog::default(),
                 fid: Some(fid.to_owned()),
                 enabled: true,
                 submitted_generation,
@@ -254,7 +263,7 @@ impl PairingRegistry {
     /// Returns persistence failures before any further submissions are attempted.
     pub fn deliver_notifications(
         &self,
-        mut latest: impl FnMut() -> Result<Option<u64>, PairingError>,
+        mut latest: impl FnMut() -> Result<Option<crate::AttentionSnapshot>, PairingError>,
         now_ms: u64,
         mut send: impl FnMut(&str, u64) -> Result<(), NotificationFailure>,
     ) -> Result<usize, PairingError> {
@@ -270,9 +279,10 @@ impl PairingRegistry {
                 if state.notifications.health != NotificationHealth::Ready {
                     return Ok(false);
                 }
-                let Some(generation) = latest()? else {
+                let Some(snapshot) = latest()? else {
                     return Ok(false);
                 };
+                let generation = snapshot.generation;
                 if generation == 0 {
                     return Err(PairingError::Rejected(
                         "notification generation must be positive".to_owned(),
@@ -294,6 +304,7 @@ impl PairingRegistry {
                 {
                     return Ok(false);
                 }
+                registration.log.bind(&snapshot, now_ms);
                 registration.attempts = registration.attempts.saturating_add(1);
                 let delay =
                     60_000_u64.saturating_mul(1 << registration.attempts.saturating_sub(1).min(6));

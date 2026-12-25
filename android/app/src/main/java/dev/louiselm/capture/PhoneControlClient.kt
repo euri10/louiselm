@@ -320,6 +320,25 @@ internal class PhoneControlClient(
             { phoneControlCreatePayload(projectId, agent) }, 51, pendingStore, nowMs, null, maySend)
     }
 
+    /** A tap can race the worker. Fetch the exact generation without reading Session content. */
+    fun notificationReferences(generation: Long): PhoneControlResult<List<WakeReference>> = guarded {
+        val pairing = pairingStore.load() ?: return@guarded unavailable()
+        PinnedHttps.wakeReferences(pairing, generation)
+    }
+
+    /** Resolve routing keys only. The caller must still read the exact Session under current scope. */
+    fun resolveNotification(period: PhoneControlPeriod, reference: String, generation: Long, nowMs: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlTarget> = guarded {
+        if (!period.readOnly) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.OUT_OF_SCOPE)
+        val payload = byteArrayOf(1) + phoneControlHex(reference, 16)
+        val result = ownerRead(period, nowMs, "00".repeat(16), payload, generation, 90, true, maySend)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, operationId) = result.value
+        if (reply !is PhoneControlReply.NotificationTarget) return@guarded refusal(reply)
+        if (reply.requestId != operationId) return@guarded malformed()
+        PhoneControlResult.Value(reply.target)
+    }
+
     /** Dismiss verified-stopped Attention in the current approved project and Agent scope. */
     fun dismissStoppedAttention(period: PhoneControlPeriod, generation: Long, operationId: String?, nowMs: Long,
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionDismissed> = guarded {

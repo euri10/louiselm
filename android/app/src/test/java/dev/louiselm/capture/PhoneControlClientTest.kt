@@ -61,6 +61,52 @@ class PhoneControlPairingFixture {
 @Config(sdk = [34], shadows = [PhoneControlPairingFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
 class PhoneControlClientTest {
     @Test
+    fun signedNotificationResolutionRejectsWrongOperationAndLockedPeriods() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
+        val enrolled = phoneControlWorkingKey()
+        val working = phoneControlWorkingKey()
+        val keys = object : TestPhoneControlKeyAccess() {
+            override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
+            override fun publicKey() = phoneControlPublicKey(enrolled.public)
+            override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
+        }
+        val config = PairingStore(context).load()!!
+        val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
+        PhoneControlStore(context).saveGrant(grant)
+        val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0, readOnly = true)
+        val reference = "cc".repeat(16)
+        var mismatch = false
+        val client = PhoneControlClient(context, keys) { _, path, body, _ ->
+            assertEquals("request", path)
+            val wire = body.getJSONObject("request")
+            assertEquals(90, wire.getInt("action"))
+            assertEquals(17, wire.getLong("expected_revision"))
+            assertEquals("01$reference", wire.getString("payload"))
+            val operation = wire.getString("operation_id")
+            val request = PhoneControlRequest(grant.grantId, grant.revision, period.periodId, grant.receiverIdentity,
+                wire.getString("controller_id"), wire.getString("subject_id"), phoneControlHex(wire.getString("payload")),
+                operation, 17, true, action = 90)
+            assertTrue(Signature.getInstance("SHA256withECDSA").run {
+                initVerify(working.public)
+                update(request.transcript())
+                verify(phoneControlHex(wire.getString("signature")))
+            })
+            val id = if (mismatch) "00".repeat(16) else operation
+            parsePhoneControlReply("""{"v":1,"type":"notification_target","request_id":"$id",
+                "controller_id":"${"aa".repeat(16)}","subject_id":"${"bb".repeat(16)}"}""".toByteArray())
+        }
+        fun read() = client.resolveNotification(period, reference, 17, 1) { true }
+        assertEquals(PhoneControlResult.Value(PhoneControlTarget("aa".repeat(16), "bb".repeat(16))), read())
+        mismatch = true
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), read())
+        period.lock()
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED), read())
+    }
+
+    @Test
     fun signedReadTargetsExactSessionAndRejectsLateOrMismatchedReplies() {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()

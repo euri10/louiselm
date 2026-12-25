@@ -180,6 +180,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun showSessions(forDraft: PhoneOfflineSource? = null) {
+        activity.notification.leave()
         forgetHistoryPosition()
         composer.destinationDraft = forDraft
         sessionSelection.clearSelection()

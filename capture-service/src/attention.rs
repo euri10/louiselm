@@ -331,6 +331,8 @@ impl AttentionStore {
                 state.items.iter_mut().find(|current| current.key() == key)
             {
                 item.stopped = current.stopped;
+                // A rename or replay must not attach a different Session to this operation.
+                item.phone_control.clone_from(&current.phone_control);
                 if same_content(current, &item) {
                     false
                 } else {

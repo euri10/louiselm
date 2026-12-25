@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.util.UUID
 
 /** Firebase Installations uses 22 URL-safe base64 characters; reject tokens and malformed IDs. */
 internal fun validAttentionInstallation(fid: String): Boolean =
@@ -26,7 +27,8 @@ internal class AttentionState(
     context: Context,
     private val binding: () -> String? = PairingStore(context)::binding,
 ) {
-    private val preferences = context.applicationContext.getSharedPreferences("attention-push", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val preferences = app.getSharedPreferences("attention-push", Context.MODE_PRIVATE)
 
     private fun currentBinding(): String? {
         val current = binding() ?: return null
@@ -54,11 +56,15 @@ internal class AttentionState(
         true
     }
 
-    fun block(expected: String): Boolean = synchronized(preferences) {
-        if (currentBinding() != expected) return false
-        persist(preferences.edit().putBoolean("blocked", true))
-        true
+    fun block(expected: String): Boolean {
+        synchronized(preferences) {
+            if (currentBinding() != expected) return false
+            persist(preferences.edit().putBoolean("blocked", true))
+        }
+        cancelObsoleteNotifications(app)
+        return true
     }
+
     fun installationPrepared(expected: String): Boolean = update(expected) { putBoolean("installation_prepared", true) }
     fun needsInstallationReset(expected: String): Boolean = synchronized(preferences) {
         owner() == expected && !preferences.getBoolean("installation_prepared", false)
@@ -67,6 +73,34 @@ internal class AttentionState(
     fun registered(expected: String): Boolean = update(expected) { putBoolean("installation_registered", true) }
     fun readyOwner(): String? = synchronized(preferences) {
         owner()?.takeIf { preferences.getBoolean("installation_registered", false) }
+    }
+
+    /** A random local installation marker prevents an old intent following a new pairing. */
+    fun notificationNonce(expected: String): String? {
+        val nonce = synchronized(preferences) {
+            if (readyOwner() != expected) return@synchronized null
+            preferences.getString("nonce", null)
+                ?: UUID.randomUUID().toString().also { persist(preferences.edit().putString("nonce", it)) }
+        }
+        if (nonce == null && readyOwner() == null) cancelObsoleteNotifications(app)
+        return nonce
+    }
+
+    /** Work replacement or process death must leave the latest unexpanded wake recoverable. */
+    fun pendingWake(expected: String): Long? = synchronized(preferences) {
+        if (readyOwner() != expected) return null
+        preferences.getLong("notified", 0).takeIf { it > preferences.getLong("expanded", 0) }
+    }
+
+    fun expandedThrough(expected: String): Long = synchronized(preferences) {
+        if (readyOwner() != expected) return Long.MAX_VALUE
+        preferences.getLong("expanded", 0)
+    }
+
+    fun expanded(expected: String, generation: Long): Boolean = synchronized(preferences) {
+        if (readyOwner() != expected || generation > preferences.getLong("notified", 0)) return false
+        persist(preferences.edit().putLong("expanded", maxOf(generation, preferences.getLong("expanded", 0))))
+        true
     }
 
     fun seen(expected: String, generation: Long): Boolean = synchronized(preferences) {

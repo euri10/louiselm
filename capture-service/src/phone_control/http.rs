@@ -489,11 +489,37 @@ fn begin_http(
         }
         if matches!(
             signed.request.action,
-            1 | 12 | 48 | 49 | 50 | 81 | 82 | 84 | 85 | 86 | 87 | 88
+            1 | 12 | 48 | 49 | 50 | 81 | 82 | 84 | 85 | 86 | 87 | 88 | 90
         ) {
             let permit = state
                 .authority
                 .begin_read(&device, &signed.request, Instant::now())?;
+            if signed.request.action == 90 {
+                // begin_read validated the signed version byte, generation and reference.
+                // Release the registry before finish_read_delivery takes authority then pairing.
+                let request = &signed.request;
+                let target = state.pairing.notification_target(
+                    &device,
+                    request.expected_revision,
+                    &request.payload[2..],
+                    now_ms(),
+                );
+                state.authority.finish_read_delivery(
+                    &permit,
+                    matches!(target, Ok(Some(_))),
+                    &state.pairing,
+                    credential,
+                    || !matches!(target, Ok(None)),
+                )?;
+                let target = target
+                    .map_err(|_| Refusal::Unavailable)?
+                    .ok_or(Refusal::StaleSubject)?;
+                return Ok(Started::Response(
+                    json!({"v":1,"type":"notification_target",
+                    "request_id":request.operation_id,"controller_id":target.controller_id,
+                    "subject_id":target.subject_id}),
+                ));
+            }
             return Ok(Started::Read {
                 permit: Box::new(permit),
                 request: Box::new(signed.request),

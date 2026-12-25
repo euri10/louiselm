@@ -572,6 +572,39 @@ Actions `52`–`57` and `80` are retired. Requests from an older phone for
 prepared Runs, Run details, linked conversations or saved reviews receive
 HTTP 400 with the closed `unsupported` error. No controller is contacted.
 
+### Notification navigation
+
+The FCM data message contains only the decimal `generation`. Before attempting
+delivery, Capture records the eligible source operations and their original
+routing keys in the paired device's private registration. A reference is a
+random nonzero hex16. It can recur for another event on the same controller
+and subject. It can never move to another incarnation. The receiver stores
+at most 50 recent events and 50 wake generations per device. References
+expire after 15 minutes. The next delivery prunes expired records.
+Retries of a generation keep the original binding. Rotation or removal of
+the registration invalidates its references.
+
+A paired installation may POST `{"v":1,"generation":N}` to
+`/v1/attention/wake` over pinned HTTPS with its pairing bearer. The closed
+reply is `{v:1,generation:N,references:[{generation:G,reference:hex16}]}`.
+The receiver includes earlier unexpired events through N in generation order
+to cover collapsed deliveries. An unknown or expired N returns no references.
+No Session metadata or routing keys are returned here. This operation neither
+opens a read period nor changes Attention.
+
+Action `90` (`resolve_notification`) is a receiver-only signed read. A tap uses
+the unlocked read key, a fresh operation ID, zero controller and subject,
+`expected_revision=G`, `interaction=1` and payload `01` followed by the 16
+reference bytes. Require the exact pairing, approved read grant, active read
+period and matching generation. Return
+`{v:1,type:"notification_target",request_id:hex16,controller_id:hex16,subject_id:hex16}`
+or `stale_subject` for a missing binding. These opaque keys only route the
+subsequent signed `read_session`. The editor checks the exact live incarnation,
+project and Agent before returning content. Neither resolution nor delivery
+acknowledges an answer or decides a request.
+
+### Recorded Attention and dismissal
+
 Actions `86`–`88` operate on a current Attention generation. All require a
 fresh signed operation, `interaction=1`, zero controller and subject IDs,
 current pairing, grant and read or Act period. The expected revision is the

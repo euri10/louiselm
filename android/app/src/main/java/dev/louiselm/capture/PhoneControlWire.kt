@@ -347,6 +347,12 @@ internal class PhoneControlRequest(
             84, 85 -> require(this.payload.size == (if (action == 84) 16 else 32) && expectedRevision == 0L &&
                 controllerId != "00".repeat(16) && subjectId != "00".repeat(16) &&
                 operationId != "00".repeat(16) && (action != 85 || this.payload.drop(16).any { it != 0.toByte() })) { "invalid voice job mutation" }
+            90 -> require(interaction && expectedRevision in 1..MAX_WIRE_INTEGER &&
+                controllerId == "00".repeat(16) && subjectId == "00".repeat(16) &&
+                operationId != "00".repeat(16) && this.payload.size == 17 &&
+                this.payload[0].toInt() == 1 && this.payload.drop(1).any { it != 0.toByte() }) {
+                "invalid notification reference"
+            }
             86 -> require(interaction && controllerId == "00".repeat(16) && subjectId == "00".repeat(16) &&
                 operationId != "00".repeat(16) &&
                 (this.payload.contentEquals(byteArrayOf(2)) || this.payload.size == 17 &&

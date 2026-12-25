@@ -19,7 +19,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-/** Durable, network-constrained installation registration and private inbox refresh. */
+/** Durable, network-constrained installation registration and opaque wake lookup. */
 class AttentionWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
     override fun doWork(): Result {
         if (!BuildConfig.FIREBASE_ENABLED) return Result.success()
@@ -33,9 +33,12 @@ class AttentionWorker(context: Context, parameters: WorkerParameters) : Worker(c
                 currentReceiverInstallation(reset, inputData.getString(REGISTERED_FID))
             }, { fid ->
                 if (isStopped) UploadAttempt.Retry("work was cancelled") else PinnedHttps.registerAttentionInstallation(pairing, fid)
-            }, {
-                if (isStopped) AttentionFetch.Retry("work was cancelled") else PinnedHttps.fetchAttention(pairing)
-            })
+            }, { generation ->
+                if (isStopped) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                else PinnedHttps.wakeReferences(pairing, generation)
+            }) { generation, references ->
+                !isStopped && publishWake(applicationContext, state, expected, generation, references)
+            }
             if (PairingStore(applicationContext).binding() == expected) {
                 // Only a successful paired registration authorizes SDK background maintenance.
                 FirebaseMessaging.getInstance().isAutoInitEnabled = state.readyOwner() == expected
@@ -117,7 +120,8 @@ internal fun syncAttention(
     expected: String,
     installation: (Boolean) -> String,
     register: (String) -> UploadAttempt,
-    fetch: () -> AttentionFetch,
+    fetch: (Long) -> PhoneControlResult<List<WakeReference>>,
+    publish: (Long, List<WakeReference>) -> Boolean,
 ): UploadAttempt {
     if (state.owner() != expected) return UploadAttempt.Success
     val fid = installation(state.needsInstallationReset(expected))
@@ -130,15 +134,18 @@ internal fun syncAttention(
         }
         UploadAttempt.Success -> if (!state.registered(expected)) return UploadAttempt.Success
     }
-    return when (val inbox = fetch()) {
-        is AttentionFetch.Success -> {
-            state.cache(expected, inbox.snapshot)
-            UploadAttempt.Success
+    val generation = state.pendingWake(expected) ?: return UploadAttempt.Success
+    return when (val result = fetch(generation)) {
+        is PhoneControlResult.Value -> {
+            if (state.readyOwner() != expected || publish(generation, result.value)) UploadAttempt.Success
+            else UploadAttempt.Retry("notification delivery interrupted")
         }
-        is AttentionFetch.Retry -> UploadAttempt.Retry(inbox.message)
-        is AttentionFetch.OperatorAction -> {
-            state.block(expected)
-            UploadAttempt.OperatorAction(inbox.message)
+        is PhoneControlResult.Failure -> when (result.outcome) {
+            PhoneControlOutcome.UNAVAILABLE -> UploadAttempt.Retry("receiver unavailable")
+            else -> {
+                if (result.outcome == PhoneControlOutcome.REVOKED) state.block(expected)
+                UploadAttempt.OperatorAction("notification lookup refused")
+            }
         }
     }
 }

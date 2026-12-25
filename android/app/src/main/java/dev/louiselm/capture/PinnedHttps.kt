@@ -195,6 +195,43 @@ internal object PinnedHttps {
         }
     }
 
+    /** Fetch opaque delivery references only. Never fetch an inbox or open a read period here. */
+    fun wakeReferences(config: PairingConfig, generation: Long): PhoneControlResult<List<WakeReference>> {
+        return try {
+            val body = JSONObject().put("v", 1).put("generation", generation).toString().toByteArray()
+            val connection = connection("${config.receiverUrl}/v1/attention/wake", config.receiverIdentitySha256)
+            try {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Authorization", "Bearer ${config.credential}")
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.outputStream.use { it.write(body) }
+                when (connection.responseCode) {
+                    200 -> {
+                        val rows = parseWakeReferences(readBoundedBytes(connection.inputStream, 8192), generation)
+                            ?: return PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
+                        PhoneControlResult.Value(rows)
+                    }
+                    401, 403 -> PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+                    408, 429, in 500..599 -> PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                    else -> PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
+                }
+            } finally {
+                connection.disconnect()
+            }
+        } catch (error: SSLHandshakeException) {
+            PhoneControlResult.Failure(if (hasCertificateCause(error)) PhoneControlOutcome.UNAUTHENTICATED
+                else PhoneControlOutcome.UNAVAILABLE)
+        } catch (_: IllegalArgumentException) {
+            PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
+        } catch (_: IOException) {
+            PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        } catch (_: SecurityException) {
+            PhoneControlResult.Failure(PhoneControlOutcome.UNAUTHENTICATED)
+        }
+    }
+
     fun fetchAttention(config: PairingConfig): AttentionFetch = try {
         val connection = connection(
             "${config.receiverUrl}/v1/attention",

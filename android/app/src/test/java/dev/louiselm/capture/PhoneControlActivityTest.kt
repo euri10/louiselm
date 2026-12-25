@@ -118,6 +118,8 @@ private object PhoneScreenFixture {
     var staleOlder = false
     var olderOutcome: PhoneControlOutcome? = null
     val readRequests = mutableListOf<Triple<Long, Long, Boolean>>()
+    var notificationBatch: PhoneControlResult<List<WakeReference>> =
+        PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
     var pairingBinding: String? = "fixture"
     var sendCalls = 0
     var answerCalls = 0
@@ -157,6 +159,7 @@ private object PhoneScreenFixture {
         sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
         evidenceOperationIds.clear(); evidenceRequests.clear(); evidenceFailures.clear()
         evidenceStates.clear(); evidenceUpdatedAt.clear(); previouslyDispatched.clear()
+        notificationBatch = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         historyFailure = null; attentionDismissals.clear()
         dismissed = 1L
         dismissalFailure = null
@@ -183,6 +186,22 @@ class PhoneScreenPairingFixture {
 
 @Implements(PhoneControlClient::class, isInAndroidSdk = false)
 class PhoneScreenClientFixture {
+    @Implementation(methodName = "notificationReferences")
+    internal fun notificationReferences(generation: Long): PhoneControlResult<List<WakeReference>> {
+        assertEquals(42L, generation)
+        return PhoneScreenFixture.notificationBatch
+    }
+
+    @Implementation(methodName = "resolveNotification")
+    internal fun resolveNotification(period: PhoneControlPeriod, reference: String, generation: Long, now: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlTarget> {
+        assertTrue(period.readOnly)
+        assertTrue(maySend() && period.isActive(now))
+        assertEquals(42L, generation)
+        assertEquals("12".repeat(16), reference)
+        return PhoneControlResult.Value(PhoneControlTarget("ab".repeat(16), "cd".repeat(16)))
+    }
+
     @Implementation(methodName = "readRecordedAttention")
     internal fun readRecordedAttention(period: PhoneControlPeriod, generation: Long, now: Long,
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionRecorded> {
@@ -1188,6 +1207,74 @@ class PhoneControlActivityTest {
         assertEquals(listOf(42L to null), PhoneScreenFixture.attentionDismissals)
         assertTrue(activity.isFinishing)
         assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
+    }
+
+    private fun notificationIntent(): Intent {
+        val state = AttentionState(activity)
+        assertTrue(state.enable())
+        assertTrue(state.registered("fixture"))
+        val nonce = requireNotNull(state.notificationNonce("fixture"))
+        return notificationIntent(activity, NotificationTap(nonce, 42, "12".repeat(16)))
+    }
+
+    @Test
+    fun notificationOpensOnlyTheSignedTargetWhileUnlockedAndNeverActs() {
+        val tap = notificationIntent()
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        controller.close()
+        val keyguard = shadowOf(activity.getSystemService(KeyguardManager::class.java))
+        keyguard.setIsDeviceLocked(true)
+        create(tap)
+        repeat(5) { drainBackground() }
+        assertEquals(0, PhoneScreenFixture.reads)
+        keyguard.setIsDeviceLocked(false)
+        controller.pause().resume()
+        openFixtureAccess(act = false)
+        assertEquals(PhoneControlTarget("ab".repeat(16), "cd".repeat(16)), PhoneScreenFixture.lastTarget)
+        assertEquals(0, PhoneScreenFixture.sends)
+        assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
+        PhoneScreenFixture.staleRead = true
+        button(R.string.phone_refresh).performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(hasText(R.string.notification_session_ended))
+    }
+
+    @Test
+    fun notificationRetryWaitsForAccessAndNeverPicksFromCoalescedOrigins() {
+        val pending = requireNotNull(notificationTap(notificationIntent())).copy(reference = null)
+        controller.close()
+        create(notificationIntent(activity, pending))
+        repeat(5) { drainBackground() }
+        assertEquals(0, PhoneScreenFixture.reads)
+        assertTrue(hasText(R.string.phone_disabled))
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        controller.close()
+        create(notificationIntent(activity, pending))
+        openFixtureAccess(act = false)
+        assertTrue(hasText(R.string.notification_offline))
+        assertEquals(0, PhoneScreenFixture.reads)
+        val current = WakeReference(42, "12".repeat(16))
+        PhoneScreenFixture.notificationBatch = PhoneControlResult.Value(listOf(WakeReference(41, "34".repeat(16)), current))
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(hasText(R.string.notification_multiple))
+        assertEquals(0, PhoneScreenFixture.reads)
+        PhoneScreenFixture.notificationBatch = PhoneControlResult.Value(listOf(current))
+        button(R.string.phone_refresh).performClick()
+        repeat(4) { drainBackground() }
+        assertEquals(PhoneControlTarget("ab".repeat(16), "cd".repeat(16)), PhoneScreenFixture.lastTarget)
+    }
+
+    @Test
+    fun notificationCannotFollowAReplacementPairing() {
+        val tap = notificationIntent()
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        controller.close()
+        PhoneScreenFixture.pairingBinding = "different"
+        create(tap)
+        openFixtureAccess(act = false)
+        assertEquals(0, PhoneScreenFixture.reads)
+        assertTrue(hasText(R.string.notification_expired))
     }
 
     @Test

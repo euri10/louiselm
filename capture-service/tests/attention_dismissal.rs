@@ -141,7 +141,7 @@ fn dismissed_replays_never_resubmit_an_alert() {
                         .items
                         .iter()
                         .any(|item| item.eligible)
-                        .then_some(current.generation))
+                        .then_some(current))
                 },
                 now,
                 |_, generation| {

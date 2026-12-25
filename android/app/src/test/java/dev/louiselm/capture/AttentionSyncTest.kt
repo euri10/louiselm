@@ -20,35 +20,43 @@ class AttentionSyncTest {
         syncAttention(state, binding, { "old-token" }, {
             binding = "register-new"
             UploadAttempt.Success
-        }, { error("obsolete fetch after late registration") })
+        }, { error("obsolete fetch after late registration") }) { _, _ -> error("obsolete publication") }
         assertNull(state.readyOwner())
+        state.deliver(binding, 9) { true }
         syncAttention(state, binding, { "new-token" }, { UploadAttempt.Success }, {
             binding = "fetch-new"
-            AttentionFetch.Success(AttentionSnapshot(9, emptyList()))
-        })
+            PhoneControlResult.Value(listOf(WakeReference(9, "ab".repeat(16))))
+        }) { _, _ -> error("obsolete publication") }
         assertNull(state.cached(binding))
         assertNull(state.readyOwner())
     }
 
     @Test
-    fun offlineFetchRetriesWithoutRotatingAgainAndCachesOnlyAuthoritativeSnapshot() {
+    fun offlineFetchRetriesWithoutRotatingAgainAndPublishesOnlyExactReferences() {
         val state = AttentionState(RuntimeEnvironment.getApplication()) { "pair" }
         state.enable()
         val rotations = mutableListOf<Boolean>()
         var attempts = 0
+        assertTrue(state.deliver("pair", 8) { true })
+        val rows = listOf(WakeReference(8, "ab".repeat(16)))
         fun sync() = syncAttention(state, "pair", { reset -> rotations += reset; "current-token" }, {
             assertEquals("current-token", it)
             UploadAttempt.Success
         }, {
             attempts++
-            if (attempts == 1) AttentionFetch.Retry("offline") else AttentionFetch.Success(AttentionSnapshot(8, emptyList()))
-        })
+            assertEquals(8L, it)
+            if (attempts == 1) PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE) else PhoneControlResult.Value(rows)
+        }) { generation, refs ->
+            assertEquals(rows, refs)
+            state.expanded("pair", generation)
+        }
         assertTrue(sync() is UploadAttempt.Retry)
         assertEquals("pair", state.readyOwner())
         assertEquals(UploadAttempt.Success, sync())
         assertEquals(listOf(true, false), rotations)
-        assertEquals(8L, state.cached("pair")?.generation)
-        assertTrue(state.deliver("pair", 8) { true }) // A background fetch never marks the inbox seen.
+        assertNull(state.cached("pair"))
+        assertNull(state.pendingWake("pair"))
+        assertEquals(8L, state.expandedThrough("pair"))
     }
 
     @Test
@@ -59,7 +67,7 @@ class AttentionSyncTest {
         assertEquals(UploadAttempt.Success, syncAttention(state, "old", {
             binding = "new"
             "obsolete-token"
-        }, { error("obsolete registration") }, { error("obsolete fetch") }))
+        }, { error("obsolete registration") }, { error("obsolete fetch") }) { _, _ -> error("obsolete publication") })
         assertNull(state.readyOwner())
         assertTrue(state.needsInstallationReset("new"))
     }
@@ -70,10 +78,10 @@ class AttentionSyncTest {
         state.enable()
         assertTrue(syncAttention(state, "pair", { "token" }, {
             UploadAttempt.OperatorAction("revoked")
-        }, { error("revoked fetch") }) is UploadAttempt.OperatorAction)
+        }, { error("revoked fetch") }) { _, _ -> error("revoked publication") } is UploadAttempt.OperatorAction)
         assertNull(state.owner())
         assertEquals(UploadAttempt.Success, syncAttention(state, "pair", {
             error("revoked token lookup")
-        }, { error("revoked registration") }, { error("revoked fetch") }))
+        }, { error("revoked registration") }, { error("revoked fetch") }) { _, _ -> error("revoked publication") })
     }
 }

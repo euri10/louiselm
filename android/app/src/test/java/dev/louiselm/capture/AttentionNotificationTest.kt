@@ -98,32 +98,32 @@ class AttentionNotificationTest {
     fun deniedRuntimePermissionNeverDisplaysANotification() {
         val context = RuntimeEnvironment.getApplication()
         shadowOf(context).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        assertFalse(showAttentionNotification(context))
+        assertFalse(showAttentionNotification(context, NotificationTap(java.util.UUID.randomUUID().toString(), 1)))
         assertEquals(0, shadowOf(context.getSystemService(NotificationManager::class.java)).size())
         shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        assertTrue(showAttentionNotification(context))
+        assertTrue(showAttentionNotification(context, NotificationTap(java.util.UUID.randomUUID().toString(), 1)))
     }
 
     @Test
-    fun fixedPrivateNotificationRoutesToInboxAndChannelRespectsDenial() {
+    fun fixedPrivateNotificationRoutesToExactTapAndChannelRespectsDenial() {
         val context = RuntimeEnvironment.getApplication()
         shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val manager = context.getSystemService(NotificationManager::class.java)
-        assertTrue(showAttentionNotification(context))
+        assertTrue(showAttentionNotification(context, NotificationTap(java.util.UUID.randomUUID().toString(), 1)))
         val notification = shadowOf(manager).allNotifications.single()
         assertEquals("LouiseLM needs your attention", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Open the private inbox to see what needs attention.", notification.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("Open LouiseLM to see what needs attention.", notification.extras.getString(Notification.EXTRA_TEXT))
         assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
         val intent = shadowOf(notification.contentIntent).savedIntent
-        assertEquals(MainActivity::class.java.name, intent.component?.className)
-        assertEquals(ATTENTION_INBOX_ACTION, intent.action)
+        assertEquals(PhoneControlActivity::class.java.name, intent.component?.className)
+        assertTrue(intent.identifier != null)
         assertEquals(null, intent.extras)
         assertTrue(shadowOf(notification.contentIntent).isImmutable)
         manager.getNotificationChannel(ATTENTION_CHANNEL).also {
             it.importance = NotificationManager.IMPORTANCE_NONE
             manager.createNotificationChannel(it)
         }
-        assertFalse(showAttentionNotification(context))
+        assertFalse(showAttentionNotification(context, NotificationTap(java.util.UUID.randomUUID().toString(), 1)))
     }
 
     @Test
@@ -152,12 +152,16 @@ class AttentionNotificationTest {
             assertEquals(0, shadowOf(manager).size())
             wake("generation" to "4")
             assertEquals(1, shadowOf(manager).size())
+            val earlier = shadowOf(manager).allNotifications.single().contentIntent
             manager.cancelAll()
             wake("generation" to "4")
             wake("generation" to "3")
             assertEquals(0, shadowOf(manager).size())
             wake("generation" to "5")
             assertEquals(1, shadowOf(manager).size())
+            val later = shadowOf(manager).allNotifications.single().contentIntent
+            assertFalse(earlier == later)
+            assertTrue(shadowOf(earlier).isImmutable)
             state.block(owner)
             manager.cancelAll()
             wake("generation" to "6")
@@ -197,7 +201,7 @@ class AttentionNotificationTest {
         wake("generation" to "9")
         val notification = shadowOf(manager).allNotifications.single()
         assertEquals("LouiseLM needs your attention", notification.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Open the private inbox to see what needs attention.", notification.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("Open LouiseLM to see what needs attention.", notification.extras.getString(Notification.EXTRA_TEXT))
         assertNull(notification.actions)
         assertEquals(null, shadowOf(notification.contentIntent).savedIntent.extras)
         manager.cancelAll()

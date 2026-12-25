@@ -19,6 +19,13 @@ use louiselm_capture::{
 use serde_json::json;
 use tower::ServiceExt;
 
+fn snapshot(generation: u64) -> louiselm_capture::AttentionSnapshot {
+    louiselm_capture::AttentionSnapshot {
+        generation,
+        items: Vec::new(),
+    }
+}
+
 fn pair(registry: &PairingRegistry, name: &str) -> DeviceCredential {
     let offer = registry
         .issue("https://192.0.2.1:7391", &"a".repeat(64), 1_000, 60_000)
@@ -133,7 +140,7 @@ fn interrupted_submission_keeps_a_durable_delay_and_retries_only_latest_state() 
         .unwrap();
     let interrupted = std::panic::catch_unwind(|| {
         registry.deliver_notifications(
-            || Ok(Some(2)),
+            || Ok(Some(snapshot(2))),
             3_000,
             |_, _| panic!("simulated interruption after remote effect"),
         )
@@ -141,12 +148,16 @@ fn interrupted_submission_keeps_a_durable_delay_and_retries_only_latest_state() 
     assert!(interrupted.is_err());
     let restarted = PairingRegistry::open(root.path()).unwrap();
     restarted
-        .deliver_notifications(|| Ok(Some(3)), 4_000, |_, _| panic!("retry too soon"))
+        .deliver_notifications(
+            || Ok(Some(snapshot(3))),
+            4_000,
+            |_, _| panic!("retry too soon"),
+        )
         .unwrap();
     assert_eq!(
         restarted
             .deliver_notifications(
-                || Ok(Some(5)),
+                || Ok(Some(snapshot(5))),
                 100_000,
                 |_, generation| {
                     assert_eq!(generation, 5);
@@ -175,7 +186,7 @@ fn revocation_waits_for_current_submission_and_removes_all_future_authority() {
     let sender_registry = registry.clone();
     let delivery = thread::spawn(move || {
         sender_registry.deliver_notifications(
-            || Ok(Some(1)),
+            || Ok(Some(snapshot(1))),
             3_000,
             |_, _| {
                 entered.send(()).unwrap();
@@ -208,7 +219,7 @@ fn revocation_waits_for_current_submission_and_removes_all_future_authority() {
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
     registry
-        .deliver_notifications(|| Ok(Some(2)), 4_000, |_, _| panic!("revoked"))
+        .deliver_notifications(|| Ok(Some(snapshot(2))), 4_000, |_, _| panic!("revoked"))
         .unwrap();
     assert!(
         registry
@@ -272,8 +283,8 @@ fn status_refuses_a_live_delivery_lock_then_reports_the_completed_submission() {
             resume.recv_timeout(bound).unwrap();
             Ok(())
         };
-        let delivery =
-            scope.spawn(|| registry.deliver_notifications(|| Ok(Some(7)), 3_000, deliver));
+        let delivery = scope
+            .spawn(|| registry.deliver_notifications(|| Ok(Some(snapshot(7))), 3_000, deliver));
         started.recv_timeout(bound).unwrap();
         let cli = scope.spawn(status);
         let read = registry.notification_status();
@@ -342,7 +353,7 @@ fn each_device_refreshes_generation_and_observes_clears_before_submission() {
     let mut generations = Vec::new();
     registry
         .deliver_notifications(
-            || Ok(latest.get()),
+            || Ok(latest.get().map(snapshot)),
             3_000,
             |_, generation| {
                 generations.push(generation);
@@ -356,7 +367,7 @@ fn each_device_refreshes_generation_and_observes_clears_before_submission() {
     generations.clear();
     registry
         .deliver_notifications(
-            || Ok(latest.get()),
+            || Ok(latest.get().map(snapshot)),
             4_000,
             |_, generation| {
                 generations.push(generation);
@@ -382,7 +393,11 @@ fn delivery_survives_restart_collapses_pending_generations_and_does_not_remind()
         .unwrap();
     assert_eq!(
         registry
-            .deliver_notifications(|| Ok(Some(2)), 3_000, |_, _| panic!("unconfigured"))
+            .deliver_notifications(
+                || Ok(Some(snapshot(2))),
+                3_000,
+                |_, _| panic!("unconfigured")
+            )
             .unwrap(),
         0
     );
@@ -392,7 +407,7 @@ fn delivery_survives_restart_collapses_pending_generations_and_does_not_remind()
     let mut sent = Vec::new();
     registry
         .deliver_notifications(
-            || Ok(Some(2)),
+            || Ok(Some(snapshot(2))),
             3_000,
             |token, generation| {
                 sent.push((token.to_owned(), generation));
@@ -412,7 +427,11 @@ fn delivery_survives_restart_collapses_pending_generations_and_does_not_remind()
         .configure_notifications(NotificationHealth::Ready)
         .unwrap();
     restarted
-        .deliver_notifications(|| Ok(Some(2)), 4_000, |_, _| panic!("sent or backing off"))
+        .deliver_notifications(
+            || Ok(Some(snapshot(2))),
+            4_000,
+            |_, _| panic!("sent or backing off"),
+        )
         .unwrap();
     restarted
         .deliver_notifications(
@@ -424,7 +443,7 @@ fn delivery_survives_restart_collapses_pending_generations_and_does_not_remind()
     sent.clear();
     restarted
         .deliver_notifications(
-            || Ok(Some(8)),
+            || Ok(Some(snapshot(8))),
             200_000,
             |token, generation| {
                 sent.push((token.to_owned(), generation));
@@ -439,7 +458,7 @@ fn delivery_survives_restart_collapses_pending_generations_and_does_not_remind()
         .unwrap();
     restarted
         .deliver_notifications(
-            || Ok(Some(8)),
+            || Ok(Some(snapshot(8))),
             300_000,
             |_, _| panic!("rotation must not remind"),
         )
@@ -448,7 +467,7 @@ fn delivery_survives_restart_collapses_pending_generations_and_does_not_remind()
     sent.clear();
     restarted
         .deliver_notifications(
-            || Ok(Some(9)),
+            || Ok(Some(snapshot(9))),
             300_000,
             |token, generation| {
                 sent.push((token.to_owned(), generation));
@@ -485,7 +504,7 @@ fn invalid_installations_disable_only_their_device_and_permanent_failures_stop_a
     assert_eq!(
         registry
             .deliver_notifications(
-                || Ok(Some(2)),
+                || Ok(Some(snapshot(2))),
                 3_000,
                 |token, _| {
                     if token == "cphonetoken00000000000" {
@@ -500,7 +519,7 @@ fn invalid_installations_disable_only_their_device_and_permanent_failures_stop_a
     );
     registry
         .deliver_notifications(
-            || Ok(Some(3)),
+            || Ok(Some(snapshot(3))),
             90_000,
             |token, _| {
                 assert_eq!(token, "ctablettoken0000000000");
@@ -518,7 +537,7 @@ fn invalid_installations_disable_only_their_device_and_permanent_failures_stop_a
     );
     restarted
         .deliver_notifications(
-            || Ok(Some(8)),
+            || Ok(Some(snapshot(8))),
             500_000,
             |_, _| panic!("permanent failure survived restart"),
         )
@@ -529,7 +548,7 @@ fn invalid_installations_disable_only_their_device_and_permanent_failures_stop_a
         .unwrap();
     assert_eq!(
         restarted
-            .deliver_notifications(|| Ok(Some(8)), 500_000, |_, _| Ok(()))
+            .deliver_notifications(|| Ok(Some(snapshot(8))), 500_000, |_, _| Ok(()))
             .unwrap(),
         2
     );
@@ -548,11 +567,11 @@ fn renewed_same_fid_reenables_delivery_without_reminding_confirmed_generations()
         .configure_notifications(NotificationHealth::Ready)
         .unwrap();
     registry
-        .deliver_notifications(|| Ok(Some(2)), 3_000, |_, _| Ok(()))
+        .deliver_notifications(|| Ok(Some(snapshot(2))), 3_000, |_, _| Ok(()))
         .unwrap();
     registry
         .deliver_notifications(
-            || Ok(Some(3)),
+            || Ok(Some(snapshot(3))),
             4_000,
             |_, _| Err(NotificationFailure::InvalidInstallation),
         )
@@ -564,14 +583,14 @@ fn renewed_same_fid_reenables_delivery_without_reminding_confirmed_generations()
     assert!(registry.notification_status().unwrap().devices[0].enabled);
     assert_eq!(
         registry
-            .deliver_notifications(|| Ok(Some(2)), 5_000, |_, _| panic!("reminder"))
+            .deliver_notifications(|| Ok(Some(snapshot(2))), 5_000, |_, _| panic!("reminder"))
             .unwrap(),
         0
     );
     assert_eq!(
         registry
             .deliver_notifications(
-                || Ok(Some(3)),
+                || Ok(Some(snapshot(3))),
                 5_000,
                 |target, _| {
                     assert_eq!(target, fid);
@@ -607,7 +626,11 @@ fn token_registry_upgrade_preserves_pairing_and_progress_but_never_sends_tokens(
     );
     assert_eq!(
         upgraded
-            .deliver_notifications(|| Ok(Some(8)), 5_000, |_, _| panic!("legacy token sent"))
+            .deliver_notifications(
+                || Ok(Some(snapshot(8))),
+                5_000,
+                |_, _| panic!("legacy token sent")
+            )
             .unwrap(),
         0
     );
@@ -623,14 +646,18 @@ fn token_registry_upgrade_preserves_pairing_and_progress_but_never_sends_tokens(
     let restarted = PairingRegistry::open(root.path()).unwrap();
     assert_eq!(
         restarted
-            .deliver_notifications(|| Ok(Some(7)), 6_000, |_, _| panic!("upgrade reminder"))
+            .deliver_notifications(
+                || Ok(Some(snapshot(7))),
+                6_000,
+                |_, _| panic!("upgrade reminder")
+            )
             .unwrap(),
         0
     );
     assert_eq!(
         restarted
             .deliver_notifications(
-                || Ok(Some(8)),
+                || Ok(Some(snapshot(8))),
                 6_000,
                 |fid, _| {
                     assert_eq!(fid, "c123456789012345678901");
@@ -652,5 +679,163 @@ fn malformed_legacy_registry_is_rejected_without_rewrite_or_panic() {
         std::fs::write(&path, &bytes).unwrap();
         assert!(PairingRegistry::open(root.path()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+    }
+}
+
+fn emit_wake(store: &AttentionStore, id: u8) -> u64 {
+    use louiselm_capture::{
+        AttentionDraft, AttentionKey, AttentionKind, AttentionPhoneControl, AttentionSubjectKind,
+    };
+    let key = AttentionKey {
+        subject_kind: AttentionSubjectKind::Session,
+        subject_id: format!("private-{id}"),
+        kind: AttentionKind::TurnReady,
+        source_operation_id: uuid::Uuid::new_v4().to_string(),
+    };
+    store
+        .upsert(AttentionDraft {
+            subject_kind: key.subject_kind,
+            subject_id: key.subject_id.clone(),
+            session_name: Some("private".into()),
+            kind: key.kind,
+            source_operation_id: key.source_operation_id.clone(),
+            created_at_ms: 123,
+            phone_control: Some(Box::new(AttentionPhoneControl {
+                controller_id: "ab".repeat(16),
+                subject_id: format!("{id:032x}"),
+            })),
+        })
+        .unwrap();
+    store.set_eligible(&key, true).unwrap().generation
+}
+
+#[tokio::test]
+async fn wake_references_are_private_exact_and_survive_coalescing() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+    let device = pair(&registry, "phone");
+    let other = pair(&registry, "other");
+    registry
+        .register_notification_installation(&device.credential, "cphonetoken00000000000")
+        .unwrap();
+    registry
+        .configure_notifications(NotificationHealth::Ready)
+        .unwrap();
+    let store = AttentionStore::new(root.path().join("attention")).unwrap();
+    let app = Receiver::with_attention(
+        Store::new(root.path().join("captures")).unwrap(),
+        store.clone(),
+        registry.clone(),
+        root.path().join("uploads"),
+        &"a".repeat(64),
+    )
+    .unwrap()
+    .router();
+    let get = async |credential: &str, generation: u64| {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/attention/wake")
+                    .header("authorization", format!("Bearer {credential}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"v":1,"generation":generation}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 16384).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["generation"], generation);
+        assert_eq!(data["v"], 1);
+        assert_eq!(data.as_object().unwrap().len(), 3);
+        data["references"].as_array().unwrap().clone()
+    };
+    let first = emit_wake(&store, 1);
+    assert_eq!(get(&device.credential, first).await.len(), 0);
+    let send = |generation| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            .try_into()
+            .unwrap();
+        registry
+            .deliver_notifications(
+                || Ok(Some(store.snapshot()?)),
+                now,
+                |_, sent| {
+                    assert_eq!(sent, generation);
+                    Ok(())
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(send(first), 1);
+    let a = get(&device.credential, first).await;
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].as_object().unwrap().len(), 2);
+    assert_eq!(a[0]["generation"], first);
+    assert_eq!(a[0]["reference"].as_str().unwrap().len(), 32);
+    assert_eq!(get(&other.credential, first).await.len(), 0);
+    emit_wake(&store, 2);
+    let last = emit_wake(&store, 3);
+    assert_eq!(send(last), 1);
+    let all = get(&device.credential, last).await;
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0], a[0]);
+    assert_ne!(all[1]["reference"], all[2]["reference"]);
+    assert_eq!(get(&device.credential, first).await, a);
+    assert_eq!(get(&device.credential, last + 1).await.len(), 0);
+    assert_eq!(store.snapshot().unwrap().generation, last);
+    registry
+        .register_notification_installation(&device.credential, "crotatedtoken000000000")
+        .unwrap();
+    assert_eq!(get(&device.credential, first).await.len(), 0);
+}
+
+#[test]
+fn wake_origin_cannot_change_when_an_eligible_item_is_renamed() {
+    use louiselm_capture::{
+        AttentionDraft, AttentionKey, AttentionKind, AttentionPhoneControl, AttentionSubjectKind,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = AttentionStore::new(root.path().join("attention")).unwrap();
+    for original in [
+        None,
+        Some(Box::new(AttentionPhoneControl {
+            controller_id: "aa".repeat(16),
+            subject_id: "bb".repeat(16),
+        })),
+    ] {
+        let key = AttentionKey {
+            subject_kind: AttentionSubjectKind::Session,
+            subject_id: "private".into(),
+            kind: AttentionKind::TurnReady,
+            source_operation_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let mut item = AttentionDraft {
+            subject_kind: key.subject_kind,
+            subject_id: key.subject_id.clone(),
+            kind: key.kind,
+            source_operation_id: key.source_operation_id.clone(),
+            created_at_ms: 123,
+            session_name: None,
+            phone_control: original.clone(),
+        };
+        store.upsert(item.clone()).unwrap();
+        store.set_eligible(&key, true).unwrap();
+        item.session_name = Some("renamed".into());
+        item.phone_control = Some(Box::new(AttentionPhoneControl {
+            controller_id: "aa".repeat(16),
+            subject_id: "cc".repeat(16),
+        }));
+        let updated = store.upsert(item).unwrap();
+        assert_eq!(updated.items[0].phone_control, original);
+        assert!(updated.items[0].eligible);
+        assert_eq!(updated.items[0].session_name.as_deref(), Some("renamed"));
+        store.clear(&key).unwrap();
     }
 }

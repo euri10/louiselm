@@ -52,6 +52,7 @@ class PhoneControlActivity : Activity() {
     internal val queueControls = PhoneQueueControls(this)
     internal val settingControls = PhoneSettingControls(this)
     internal val stopControls = PhoneStopControls(this)
+    internal val notification = NotificationNavigation(this)
     internal val attention = PhoneAttentionNavigation(this)
     internal val sessionSelection = PhoneSessionSelection(this)
     internal val sessionScreen = PhoneSessionScreen(this)
@@ -169,6 +170,8 @@ class PhoneControlActivity : Activity() {
         if (retained?.history != null) {
             sessionScreen.restoreHistoryPosition(retained.history)
             lockedScroll = retained.scroll
+        } else if (intent.action == NOTIFICATION_ACTION) {
+            notification.readIntent(intent)
         } else attention.readIntent(intent)
         client = PhoneControlClient(applicationContext)
         voiceJobs = PhoneVoiceJobClient(applicationContext, client)
@@ -285,7 +288,7 @@ class PhoneControlActivity : Activity() {
         }
         conversation.visibility = View.GONE
         authority.recheckOnResume(current) {
-            if (attention.resumeRecordedOrDismiss(current)) return@recheckOnResume
+            if (notification.open() || attention.resumeRecordedOrDismiss(current)) return@recheckOnResume
             reconciliation.scheduleReconciliation(0)
             if (sessionSelection.showingSelection && hasReceiverNetworkAccess(this)) {
                 sessionSelection.refreshSelection(interaction = false)
@@ -407,6 +410,7 @@ class PhoneControlActivity : Activity() {
                 }
                 withNetwork {
                     if (authority.period == null) authority.openReadIfNeeded()
+                    else if (notification.waiting) notification.open()
                     else if (sessionSelection.showingSelection) sessionSelection.refreshSelection()
                     else if (actionHistory.showingActionHistory) actionHistory.readActionHistory()
                     else if (sessionScreen.target == null) sessionScreen.readSessions() else sessionScreen.readTarget()
@@ -497,7 +501,7 @@ class PhoneControlActivity : Activity() {
         offline.renderOfflineControls(unlocked, offlineAvailable)
         authority.renderLockControl()
         val returnFromLocal = canOpenSessions() && (offline.showingOffline || composer.showingDrafts)
-        sessionsButton.visibility = if (returnFromLocal || unlocked && (sessionScreen.target != null || sessionSelection.showingSelection ||
+        sessionsButton.visibility = if (returnFromLocal || unlocked && (notification.waiting || sessionScreen.target != null || sessionSelection.showingSelection ||
                 actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts || voice.showingVoice)) View.VISIBLE else View.GONE
         sessionsButton.isEnabled = !busy
         actionHistory.renderHistoryTool(unlocked)
@@ -596,8 +600,8 @@ class PhoneControlActivity : Activity() {
             PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_out_of_scope
             PhoneControlOutcome.UNSUPPORTED -> R.string.phone_unsupported
             PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.MALFORMED -> R.string.phone_invalid
-            PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_stale
-            PhoneControlOutcome.UNAVAILABLE -> R.string.phone_unavailable
+            PhoneControlOutcome.STALE_SUBJECT -> if (notification.viewingOrigin()) R.string.notification_session_ended else R.string.phone_stale
+            PhoneControlOutcome.UNAVAILABLE -> if (notification.waiting || notification.viewingOrigin()) R.string.notification_offline else R.string.phone_unavailable
         })
     }
 

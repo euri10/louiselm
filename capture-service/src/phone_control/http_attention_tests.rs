@@ -656,3 +656,104 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
     .await;
     assert_ne!(replay["type"], "attention_dismissed");
 }
+
+#[tokio::test]
+async fn notification_resolution_requires_fresh_signed_read_and_exact_generation() {
+    use crate::{AttentionKey, AttentionPhoneControl, NotificationHealth};
+    let root = tempfile::tempdir().unwrap();
+    let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+    let receiver = "01".repeat(32);
+    let offer = pairing
+        .issue("https://192.168.1.2:7391", &receiver, 1_000, 10_000)
+        .unwrap();
+    let phone = pairing.consume(&offer.token, "phone", 1_001).unwrap();
+    pairing
+        .register_notification_installation(&phone.credential, "cphonetoken00000000000")
+        .unwrap();
+    pairing
+        .configure_notifications(NotificationHealth::Ready)
+        .unwrap();
+    let service = Service::open(
+        &root.path().join("phone/grants"),
+        &receiver,
+        pairing.clone(),
+    )
+    .unwrap();
+    let app = service.router();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../android/app/src/test/resources/phone-control-v1.json"
+    ))
+    .unwrap();
+    let (grant, period) = read_grant(&service, &app, &phone, &fixture, root.path()).await;
+    let store = AttentionStore::new(root.path().join("attention")).unwrap();
+    let key = AttentionKey {
+        subject_kind: AttentionSubjectKind::Session,
+        subject_id: "private".into(),
+        kind: AttentionKind::TurnReady,
+        source_operation_id: uuid::Uuid::new_v4().to_string(),
+    };
+    store
+        .upsert(AttentionDraft {
+            subject_kind: key.subject_kind,
+            subject_id: key.subject_id.clone(),
+            session_name: None,
+            kind: key.kind,
+            phone_control: Some(Box::new(AttentionPhoneControl {
+                controller_id: "ab".repeat(16),
+                subject_id: "cd".repeat(16),
+            })),
+            source_operation_id: key.source_operation_id.clone(),
+            created_at_ms: 123,
+        })
+        .unwrap();
+    let generation = store.set_eligible(&key, true).unwrap().generation;
+    let now = crate::time::now_ms();
+    pairing
+        .deliver_notifications(|| Ok(Some(store.snapshot()?)), now, |_, _| Ok(()))
+        .unwrap();
+    let references = pairing
+        .wake_references(&phone.device_id, generation, now)
+        .unwrap();
+    let reference = &references[0].reference;
+    assert!(
+        pairing
+            .wake_references(&phone.device_id, generation, now + 900_001)
+            .unwrap()
+            .is_empty()
+    );
+    store.clear(&key).unwrap();
+    let payload = [&[1_u8][..], &unhex(reference)].concat();
+    let resolve = async |period: &str, revision, operation, payload: &[u8]| {
+        let request = signed_action(&fixture, &grant, period, revision, operation, 90, payload);
+        post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &request.to_string(),
+        )
+        .await
+        .1
+    };
+    assert_eq!(
+        resolve(&period, generation, 10, &[1; 16]).await["code"],
+        "malformed"
+    );
+    assert_eq!(
+        resolve(&period, generation + 1, 11, &payload).await["code"],
+        "stale_subject"
+    );
+    let reply = resolve(&period, generation, 12, &payload).await;
+    assert_eq!(
+        reply,
+        json!({"v":1,"type":"notification_target","request_id":format!("{:032x}",12),
+        "controller_id":"ab".repeat(16),"subject_id":"cd".repeat(16)})
+    );
+    assert_eq!(
+        resolve(&period, generation, 12, &payload).await["code"],
+        "unauthenticated"
+    );
+    assert_eq!(store.snapshot().unwrap().items.len(), 0);
+    let acting_period = super::tests::history_period(&app, &phone, &fixture, &grant).await;
+    let refused = resolve(&acting_period, generation, 13, &payload).await;
+    assert_eq!(refused["code"], "out_of_scope");
+}

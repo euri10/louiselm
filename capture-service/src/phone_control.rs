@@ -428,6 +428,7 @@ pub fn verify_phone_control_frame(
             | "voice_retry"
             | "dismiss_stopped_attention"
             | "read_recorded_attention"
+            | "resolve_notification"
             | "mark_recorded_attention_seen",
         ) => {}
         Some(_) => return Err(Unsupported),
@@ -464,6 +465,7 @@ pub fn verify_phone_control_frame(
                 | ("dismiss_stopped_attention", 86)
                 | ("read_recorded_attention", 87)
                 | ("mark_recorded_attention_seen", 88)
+                | ("resolve_notification", 90)
         )
     {
         return Err(Unsupported);
@@ -504,6 +506,7 @@ impl Frame {
             88 => {
                 attention_seen_query(request)?;
             }
+            90 => validate_notification(request)?,
             _ => return Err(Unsupported),
         }
         validate_resolved_create_project(request, self.create_project.as_ref())?;
@@ -518,16 +521,7 @@ impl Frame {
         {
             return Err(Malformed);
         }
-        validate_list(&grant.projects)?;
-        validate_list(&grant.agents)?;
-        validate_list(&grant.groups)?;
-        if grant
-            .groups
-            .iter()
-            .any(|group| !matches!(group.as_str(), "read" | "operate_sessions"))
-        {
-            return Err(Unsupported);
-        }
+        validate_grant_scope(grant)?;
         let grant_id = fixed::<16>(&grant.grant_id)?;
         let expected_receiver = fixed::<32>(receiver_identity)?;
         let proof_receiver = fixed::<32>(&proof.receiver_identity)?;
@@ -569,11 +563,27 @@ impl Frame {
         request_bytes.extend(request.expected_revision.to_be_bytes());
         request_bytes.push(u8::try_from(request.interaction).map_err(|_| Malformed)?);
         check_signature(&working_key, &request_bytes, &request_signature)?;
-        if role == KeyRole::Read && !read_action(request.action) {
+        if (role == KeyRole::Read && !read_action(request.action))
+            || (request.action == 90 && role != KeyRole::Read)
+        {
             return Err(PhoneControlError::OutOfScope);
         }
         Ok(())
     }
+}
+
+fn validate_grant_scope(grant: &GrantRecord) -> Result<(), PhoneControlError> {
+    validate_list(&grant.projects)?;
+    validate_list(&grant.agents)?;
+    validate_list(&grant.groups)?;
+    if grant
+        .groups
+        .iter()
+        .any(|group| !matches!(group.as_str(), "read" | "operate_sessions"))
+    {
+        return Err(PhoneControlError::Unsupported);
+    }
+    Ok(())
 }
 
 fn validate_resolved_create_project(
@@ -933,6 +943,19 @@ struct AttentionSeenProof {
     evidence_digest: String,
 }
 
+fn validate_notification(request: &Request) -> Result<(), PhoneControlError> {
+    validate_attention_base(request, 90)?;
+    let payload = decode_hex(&request.payload)?;
+    if request.expected_revision == 0
+        || payload.len() != 17
+        || payload[0] != 1
+        || payload[1..] == [0; 16]
+    {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
+}
+
 fn validate_attention_base(request: &Request, action: u64) -> Result<(), PhoneControlError> {
     validate_common_request_shape(request)?;
     if request.action != action
@@ -1038,7 +1061,7 @@ enum KeyRole {
 
 fn read_action(action: u64) -> bool {
     // Closed allowlist: a future acting operation must never inherit read authority.
-    matches!(action, 1 | 2 | 12 | 48..=50 | 81..=88)
+    matches!(action, 1 | 2 | 12 | 48..=50 | 81..=88 | 90)
 }
 
 fn enrolled_keys(act: &str, read: &str) -> Result<([u8; 65], [u8; 65]), PhoneControlError> {

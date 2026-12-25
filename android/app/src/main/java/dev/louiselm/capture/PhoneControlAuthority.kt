@@ -267,7 +267,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 offline.schedulePinRefresh()
                 if (!activity.acceptRestoredHistory(opened.grant)) return@deliverPeriod
                 activity.render()
-                if (!attention.openRecordedOrDismiss()) {
+                if (!activity.notification.open() && !attention.openRecordedOrDismiss()) {
                     reconciliation.scheduleReconciliation(0)
                     if (activity.actionHistory.showingActionHistory) activity.actionHistory.readActionHistory()
                     else if (sessionScreen.target != null && sessionScreen.restoringHistory) {

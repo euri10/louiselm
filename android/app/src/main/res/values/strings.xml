@@ -312,7 +312,11 @@
     <string name="attention_title">Attention inbox</string>
     <string name="attention_channel">LouiseLM Attention</string>
     <string name="attention_notification_title">LouiseLM needs your attention</string>
-    <string name="attention_notification_body">Open the private inbox to see what needs attention.</string>
+    <string name="notification_session_ended">This Session has ended.</string>
+    <string name="notification_expired">This notification is no longer available. Open Sessions to see current work.</string>
+    <string name="notification_multiple">Several Sessions need attention. Open one of their separate notifications.</string>
+    <string name="notification_offline">Can’t reach your laptop. Check the connection and tap Refresh.</string>
+    <string name="attention_notification_body">Open LouiseLM to see what needs attention.</string>
     <string name="attention_enable">Enable notifications</string>
     <string name="attention_not_configured">Notifications are not configured in this build. The private inbox still works.</string>
     <string name="attention_notification_denied">Notifications are disabled. Allow them in app settings and try again. Recording and the inbox still work.</string>

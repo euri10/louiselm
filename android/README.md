@@ -628,7 +628,7 @@ does not match the package. Keep the ordinary no-configuration gate above in CI.
 Install only after checking the package ID and preserving existing data as
 described under side-by-side QA. A device with Google Play services and internet
 access is required for FCM; Tailscale/private receiver access is separately
-required for registration and inbox details.
+required to register and resolve notification taps.
 
 1. Pair the app to the private receiver, with its notification endpoints enabled.
 2. Tap **Enable notifications**, allow Android notification permission (API 33+),
@@ -637,13 +637,20 @@ required for registration and inbox details.
    also needs its configured FCM sender credential; the APK contains no sender key.
 4. Trigger a real eligible Attention transition, then background the app. Expect
    only **LouiseLM needs your attention** and fixed generic text. Tap it to open
-   and refresh **Attention inbox** over the existing pinned HTTPS connection.
+   the originating Session. The phone must be unlocked with approved Read content
+   access to that project and Agent. Reading never authorizes acting.
 
 Firebase auto-registration is initially off. Only a successful in-app opt-in and
 paired installation registration enable SDK background maintenance. A registration refresh updates
 that paired device via authenticated `PUT /v1/attention/installation` with `{"fid":"..."}`; pairing changes
 unregister messaging, delete the old Firebase Installation ID (FID), and discard old generation/cache state. WorkManager performs
-network-constrained, backoff-based registration and inbox retries, not polling.
+network-constrained registration and wake retries with backoff. It fetches
+only opaque references from the paired receiver. It never fetches Session
+content or marks an answer seen. A generic alert appears even before this
+lookup finishes. Once resolved, simultaneous Sessions have separate alerts.
+An early tap on a combined wake asks you to choose a separate alert. An
+expired reference cannot open a replacement. Open Sessions to find current
+work if the 15-minute notification reference has expired.
 Revoked or rejected pairing stops background registration/fetch until pairing is
 repaired. Credentials remain Keystore-owned; work requests carry only an opaque
 pairing revision and, for SDK callbacks, the FID to compare with the current installation.
@@ -790,17 +797,20 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   without logging the FID. On API 30 verify the notification channel can also
   be disabled without breaking capture.
 - Trigger a new eligible Attention generation with the app backgrounded. Verify
-  only the fixed generic copy; tap to fetch the matching private inbox. Repeat
-  the same/older generation, then a newer one: no duplicate alert, then a new
-  alert. Reopen/restart the app and repeat to check durable deduplication.
-- Disconnect Tailscale but leave internet available. Trigger a wake-up: generic
-  notification still appears; tapping shows a retryable unavailable inbox, with
-  no action resolved. Restore Tailscale and refresh/reopen to consume the
-  WorkManager-refreshed private snapshot.
+  only the fixed generic copy. Trigger a second Session while the first streams.
+  Tap both alerts in reverse order, once from cold start and once with the app
+  open. Confirm each exact Session. Try an ended Session, a locked phone and a
+  read-only grant. Check the editor still shows pending permission requests. Repeat
+  the same or an older generation and check there is no duplicate alert.
+  Trigger a new eligible event and check for a new alert. Reopen/restart the app and repeat to check durable deduplication.
+- Disconnect Tailscale but leave internet available. Trigger a wake-up and
+  confirm the generic notification still appears. Tap and verify the connection error. Restore
+  Tailscale and retry before expiry. The original Session must open without
+  any implicit action.
 - Revoke pairing and refresh: background registration/fetch must stop. Renew
   pairing and enable again; verify notification delivery resumes for the new
   paired device. Replace the receiver and verify old queued work cannot publish
-  an old inbox into the new pairing.
+  an old notification into the new pairing. Check unrelated alerts survive.
 - With a long inbox and large text, scroll to each control and the last card:
   nothing should hide behind the status/navigation bars or a display cutout.
   Press Refresh: **Refreshing inbox…** must appear immediately and stay disabled

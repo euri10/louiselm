@@ -63,7 +63,7 @@ async fn run_with_wait(
                             .items
                             .iter()
                             .any(|item| item.eligible)
-                            .then_some(snapshot.generation))
+                            .then_some(snapshot))
                     },
                     now_ms(),
                     |token, generation| provider.send(token, generation, now_ms()),

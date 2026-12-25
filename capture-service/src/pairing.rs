@@ -20,6 +20,7 @@ use crate::phone_lock::{FileIdentity, PHONE_LOCKS, PhoneLock};
 
 #[path = "notifications.rs"]
 mod notifications;
+pub(crate) use notifications::WakeReference;
 pub use notifications::{
     NotificationFailure, NotificationHealth, NotificationStatus, NotificationTargetStatus,
 };

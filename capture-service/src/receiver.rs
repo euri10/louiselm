@@ -122,6 +122,7 @@ impl Receiver {
         let router = if self.state.attention.is_some() {
             router
                 .route("/v1/attention", get(attention))
+                .route("/v1/attention/wake", post(wake_references))
                 .route("/v1/attention/installation", put(register_installation))
         } else {
             router
@@ -152,6 +153,44 @@ async fn health(State(state): State<ReceiverState>) -> Json<HealthResponse> {
         status: "ok",
         receiver_identity_sha256: state.receiver_identity_sha256,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WakeRequest {
+    v: u8,
+    generation: u64,
+}
+
+#[derive(Serialize)]
+struct WakeResponse {
+    v: u8,
+    generation: u64,
+    references: Vec<crate::pairing::WakeReference>,
+}
+
+async fn wake_references(
+    State(state): State<ReceiverState>,
+    headers: HeaderMap,
+    request: Result<Json<WakeRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<WakeResponse>, ApiError> {
+    let device = authenticate(&state, &headers).await?;
+    let Json(WakeRequest { v, generation }) =
+        request.map_err(|_| ApiError::bad_request("invalid wake"))?;
+    if v != 1 || !(1..=9_007_199_254_740_991).contains(&generation) {
+        return Err(ApiError::bad_request("invalid wake"));
+    }
+    let references = tokio::task::spawn_blocking(move || {
+        state.pairing.wake_references(&device, generation, now_ms())
+    })
+    .await
+    .map_err(|_| ApiError::internal("wake unavailable"))?
+    .map_err(|_| ApiError::internal("wake unavailable"))?;
+    Ok(Json(WakeResponse {
+        v,
+        generation,
+        references,
+    }))
 }
 
 async fn attention(
