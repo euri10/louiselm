@@ -7,6 +7,7 @@ import android.text.InputType
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.IOException
 import java.text.DateFormat
@@ -30,7 +31,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     private val sessionScreen get() = activity.sessionScreen
     private val voice get() = activity.voice
 
-    private lateinit var offlineKeepButton: Button
     private lateinit var offlineOlderButton: Button
     private lateinit var offlineNewerButton: Button
     private lateinit var offlineUnpinButton: Button
@@ -120,12 +120,22 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         pinWarningView.visibility = if (warning.message == null) View.GONE else View.VISIBLE
     }
 
-    fun addOfflineControls(add: (View) -> Unit) {
-        offlineKeepButton = Button(activity).apply {
+    fun addKeepControl(menu: LinearLayout) {
+        menu.addView(Button(activity).apply {
+            tag = R.string.phone_offline_keep
             text = activity.getString(R.string.phone_offline_keep)
             setOnClickListener { activity.withNetwork { keepOffline() } }
-        }
-        add(offlineKeepButton)
+        })
+        renderKeepControl(offlineKey?.isAvailable() == true)
+    }
+
+    private fun renderKeepControl(available: Boolean) {
+        val button = activity.conversation.findViewWithTag<Button>(R.string.phone_offline_keep) ?: return
+        button.visibility = if (available) View.VISIBLE else View.GONE
+        button.isEnabled = !activity.busy
+    }
+
+    fun addOfflineControls(add: (View) -> Unit) {
         offlineOlderButton = Button(activity).apply {
             text = activity.getString(R.string.phone_offline_next)
             setOnClickListener { openOfflinePage(offlinePageIndex + 1, false) }
@@ -154,9 +164,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     fun renderOfflineControls(unlocked: Boolean, offlineAvailable: Boolean) {
-        offlineKeepButton.visibility = if (unlocked && offlineAvailable &&
-            sessionScreen.target != null && !showingOffline && !actionHistory.showingActionHistory) View.VISIBLE else View.GONE
-        offlineKeepButton.isEnabled = !activity.busy
+        renderKeepControl(unlocked && offlineAvailable && sessionScreen.sessionPage != null && !showingOffline)
         offlineOlderButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null &&
             offlinePageIndex + 1 < (selectedOffline?.pages ?: 0)) View.VISIBLE else View.GONE
         offlineOlderButton.isEnabled = !activity.busy

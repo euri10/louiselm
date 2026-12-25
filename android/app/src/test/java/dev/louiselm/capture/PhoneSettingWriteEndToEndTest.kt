@@ -86,6 +86,8 @@ class PhoneSettingWriteEndToEndTest {
             drain()
 
             drain()
+            button(R.string.phone_session_menu).performClick()
+            button(R.string.phone_session_details).performClick()
             assertTrue(text().contains("Model: Model A"))
             button(R.string.phone_setting_change).performClick()
             drain()

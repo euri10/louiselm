@@ -256,6 +256,7 @@ class PhoneVoiceActivityTest {
         screen.setup()
         ReflectionHelpers.setField(activity, "voiceStore", PhoneVoiceStore(activity) { SecretKeySpec(VoiceScreenFixture.material, "AES") })
         drain()
+        if (target != null) button("Reply").performClick()
     }
 
     @After fun close() {
@@ -452,6 +453,7 @@ class PhoneVoiceActivityTest {
         drain()
         views().filterIsInstance<Button>().single { it.isShown && it.text.toString().contains("named session") }.performClick()
         drain()
+        button("Reply").performClick()
         val input = views().filterIsInstance<EditText>().single()
         input.setText("retained draft")
         drain()
@@ -520,8 +522,7 @@ class PhoneVoiceActivityTest {
         } else shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         drain()
         layout()
-        val identity = activity.getString(R.string.phone_session_identity, VoiceScreenFixture.target.controllerId,
-            VoiceScreenFixture.target.subjectId)
+        val identity = "named session"
         assertTrue("same Session must return silently, status: ${activity.statusView.text}",
             views().filterIsInstance<TextView>().any { it.isShown && it.text.toString() == identity })
         assertEquals(50, scroll.scrollY)
@@ -657,6 +658,7 @@ class PhoneVoiceActivityTest {
         drain()
         views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
         drain()
+        button("Reply").performClick()
         assertEquals(VoiceScreenFixture.target, recordings().single { it.id == id }.source.target)
         assertTrue(views().filterIsInstance<TextView>().none { it.isShown && it.text.toString().contains("Original saved locally") })
         assertEquals(0, VoiceScreenFixture.sends)
@@ -670,6 +672,7 @@ class PhoneVoiceActivityTest {
         drain()
         views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
         drain()
+        button("Reply").performClick()
         val id = beginWithDummyAudio()
         button("Stop voice recording").performClick()
         drain()
@@ -1199,6 +1202,7 @@ class PhoneVoiceActivityTest {
         drain()
         views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
         drain()
+        button("Reply").performClick()
         val input = views().filterIsInstance<android.widget.EditText>().single()
         input.setText("temporary")
         input.setText("")

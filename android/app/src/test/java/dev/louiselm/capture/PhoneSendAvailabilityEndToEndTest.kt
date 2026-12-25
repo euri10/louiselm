@@ -107,8 +107,21 @@ class PhoneSendAvailabilityEndToEndTest {
             }
         }
 
+        fun editLocalCopy(activity: PhoneControlActivity, executor: PausedExecutorService): EditText {
+            fun buttons() = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }
+            assertFalse(buttons().any { it.text == activity.getString(R.string.phone_reply) || it.text == activity.getString(R.string.phone_send) })
+            assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
+                .any { it.isShown && it.text == activity.getString(R.string.phone_session_read_only) })
+            buttons().single { it.text == activity.getString(R.string.phone_tools_more) }.performClick()
+            buttons().single { it.text == activity.getString(R.string.phone_saved) }.performClick()
+            repeat(6) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
+            buttons().single { it.text.contains("Offline copy") }.performClick()
+            repeat(6) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
+            return views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }
+        }
+
         fun checkReadOnly(activity: PhoneControlActivity, executor: PausedExecutorService, denyNetwork: Boolean = false) {
-            val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+            val input = editLocalCopy(activity, executor)
             input.setText(reviewedDraft)
             repeat(3) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
             val button = views(activity.window.decorView).filterIsInstance<Button>()
@@ -121,11 +134,9 @@ class PhoneSendAvailabilityEndToEndTest {
                     ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 37)
                 }
                 activity.render()
-                assertFalse(button.isShown)
+                assertFalse(button.isEnabled)
                 repeat(3) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
                 assertEquals(reviewedDraft, input.text.toString())
-                assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-                    .any { it.text.toString() == activity.getString(R.string.phone_session_read_only) })
                 assertEquals(null, ReflectionHelpers.getField<Any?>(activity, "pendingNetworkAction"))
             } finally {
                 if (denyNetwork) ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
@@ -164,7 +175,7 @@ class PhoneSendAvailabilityEndToEndTest {
         assertEquals(PendingReservation.NEW, store.reserve(related))
         val all = store.pending()
         runScreen { activity, executor ->
-            val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+            val input = editLocalCopy(activity, executor)
             input.setText("another reviewed instruction")
             repeat(3) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
             val send = views(activity.window.decorView).filterIsInstance<Button>()

@@ -313,6 +313,7 @@ class PhoneQueueEndToEndTest {
                 .single { it.isShown && it.contentDescription?.toString().orEmpty().contains(stopTarget.subjectId) }.performClick()
             settle()
             settle()
+            buttons(R.string.phone_reply).single().performClick()
             views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }.setText("private replacement instruction")
             settle()
             assertTrue(buttons(R.string.phone_send).single().isEnabled)

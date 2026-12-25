@@ -200,16 +200,19 @@ Pairing alone allows capture. It grants no Session access.
 Agent scope, even without Attention. The Session list appears first. **More tools**
 opens **Saved** and **Action history**. **Refresh**
 remains at the top, alongside **Lock actions** while an Act period is open. Each row shows the Session name,
-Agent, project and current state. Open a Session to see its full controller and
-Session IDs; screen readers can also read the IDs from the row. Use **More Sessions**
-to continue a large list and **Refresh** to start again. Select a row to open that Session,
-or enable Attention and tap its Session card. **Sessions** returns to the list.
-Disconnected or replaced controllers and disposed Sessions are unavailable;
-they never redirect to another Session. The conversation follows current
-state and offers **Load older messages** for available history. Updates refresh
-the snapshot and recover the visible range when possible; the screen reports
-when older messages must be loaded again. It keeps at most 500 entries at once
-and offers Refresh to return to the newest messages.
+Agent, project and current state. Use **More Sessions** to continue a large
+list and **Refresh** to start again.
+
+Open a row or tap its notification to read the current request or newest
+answer. Back or **Sessions** returns to the list without answering. A
+disconnected or replaced controller or an ended Session never redirects you
+to another Session. Expand **Earlier messages** for the rest of the page.
+**Load older messages** fetches more history when available. The phone keeps
+up to 500 entries and reports any gaps after a refresh.
+
+Open **Session menu** for **Details and settings**, **Keep offline** and,
+when available, **Stop Session**. Confirm Stop to request cancellation.
+Changes already made stay in place. Details shows the controller and Session IDs.
 Rotating the phone silently reopens the same authorized live Session and
 restores its loaded history and scroll where possible. Draft text and Submitted
 instruction cards reload from encrypted local storage; rotation never resends
@@ -418,8 +421,11 @@ Use **Retry loading saved data** to try again. Ordinary voice notes and upload
 status stay on the capture screen.
 
 The composer keeps a separate phone draft for each receiver and exact
-controller/Session. The composer is visible when a Session is selected; its
-independent local key needs only an unlocked device, including in airplane mode.
+controller/Session. Tap **Reply** to open the saved draft, keyboard and
+Session voice input. Typing or dictating leaves the instruction unsent.
+In a read-only Session, use **Saved** to edit a local draft or work from a
+saved copy. Its independent local key needs only an unlocked device, including
+in airplane mode.
 Edits save in the background. Screen-off encrypts any outstanding composer
 edits before clearing the editor; their ciphertext is saved before the next
 local-data load. Wait for saving to finish before leaving the app.

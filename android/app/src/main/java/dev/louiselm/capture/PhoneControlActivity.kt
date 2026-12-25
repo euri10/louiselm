@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
@@ -9,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -138,10 +141,13 @@ class PhoneControlActivity : Activity() {
     }
 
     /** A disclosure keeps its contents next in the reading order when opened. */
-    internal fun addDetails(parent: LinearLayout, expanded: Boolean = false): LinearLayout {
+    internal fun addDetails(
+        parent: LinearLayout, expanded: Boolean = false, label: Int = R.string.phone_details,
+        changed: (Boolean) -> Unit = {},
+    ): LinearLayout {
         val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val toggle = Button(this).apply {
-            setText(R.string.phone_details)
+            setText(label)
             isAllCaps = false
             minHeight = (48 * resources.displayMetrics.density).toInt()
         }
@@ -150,7 +156,11 @@ class PhoneControlActivity : Activity() {
             toggle.stateDescription = getString(if (open) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
         }
         show(expanded)
-        toggle.setOnClickListener { show(details.visibility != View.VISIBLE) }
+        toggle.setOnClickListener {
+            val opening = details.visibility != View.VISIBLE
+            show(opening)
+            changed(opening)
+        }
         parent.addView(toggle)
         parent.addView(details)
         return details
@@ -199,6 +209,11 @@ class PhoneControlActivity : Activity() {
             insets
         }
         setContentView(safeArea)
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                if (!leaveSession()) finish()
+            }
+        }
         val lockEvents = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
@@ -207,6 +222,31 @@ class PhoneControlActivity : Activity() {
         }
         ContextCompat.registerReceiver(this, screenOff, lockEvents, ContextCompat.RECEIVER_NOT_EXPORTED)
         authority.initializeStatus()
+    }
+
+    // Platform Activity needs this fallback through API 32. API 33+ uses the dispatcher above.
+    @SuppressLint("GestureBackNavigation")
+    @Deprecated("Platform entry point on Android 12 and earlier")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!leaveSession()) super.onBackPressed()
+    }
+
+    private fun leaveSession(): Boolean {
+        if (sessionScreen.historyPosition() == null) return false
+        if (!busy) withNetwork { sessionScreen.showSessions() }
+        return true
+    }
+
+    internal fun showConversationStart() {
+        scroll.doOnNextLayout {
+            if (foreground && conversation.isShown && sessionScreen.sessionPage != null && !sessionScreen.replying) {
+                val bounds = android.graphics.Rect()
+                conversation.getDrawingRect(bounds)
+                scroll.offsetDescendantRectToMyCoords(conversation, bounds)
+                scroll.scrollTo(0, bounds.top)
+            }
+        }
     }
 
     override fun onResume() {

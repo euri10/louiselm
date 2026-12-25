@@ -81,39 +81,47 @@ class PhoneControlBrowseEndToEndTest {
                 .single { it == "You: fixture request" || it == "You: other fixture request" }
             val firstMessage = message()
             assertEquals("You: other fixture request", firstMessage)
-            val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+            fun buttons() = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }
+            fun openRow(description: String) {
+                buttons().single { it.text == activity.getString(R.string.phone_sessions) }.performClick()
+                repeat(6) { drain() }
+                buttons().single { it.contentDescription == description }.performClick()
+                repeat(6) { drain() }
+            }
+            // Read-only Sessions offer no Reply. Edit only from the matching saved copy.
+            fun openNewCopy(): EditText {
+                assertTrue(buttons().none { it.text == activity.getString(R.string.phone_reply) })
+                buttons().single { it.text == activity.getString(R.string.phone_tools_more) }.performClick()
+                buttons().single { it.text == activity.getString(R.string.phone_saved) }.performClick()
+                repeat(5) { drain() }
+                buttons().single { row ->
+                    row.text.contains("Offline copy") && views(row.parent as ViewGroup).filterIsInstance<Button>()
+                        .none { it.text.startsWith("Draft ·") }
+                }.performClick()
+                repeat(5) { drain() }
+                return views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }
+            }
+            val input = openNewCopy()
+            assertEquals(firstMessage, message())
             input.setText("other phone draft")
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == activity.getString(R.string.phone_refresh) }.performClick()
-            repeat(2) { drain() }
+            repeat(4) { drain() }
+            openRow(firstRow)
+            buttons().single { it.text == activity.getString(R.string.phone_refresh) }.performClick()
+            repeat(4) { drain() }
             assertEquals("other phone draft", input.text.toString())
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == activity.getString(R.string.phone_sessions) }.performClick()
-            repeat(2) { drain() }
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty() == secondRow }.performClick()
-            repeat(2) { drain() }
+            openRow(secondRow)
             assertEquals("", input.text.toString())
             assertNotEquals(firstMessage, message())
-            input.setText("first phone draft")
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == activity.getString(R.string.phone_sessions) }.performClick()
-            repeat(2) { drain() }
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty() == firstRow }.performClick()
-            repeat(2) { drain() }
+            val second = openNewCopy()
+            assertNotEquals(firstMessage, message())
+            second.setText("first phone draft")
+            buttons().first { it.text == activity.getString(R.string.phone_draft_add_context) }.performClick()
+            repeat(5) { drain() }
+            openRow(firstRow)
             assertEquals("other phone draft", input.text.toString())
             assertEquals(firstMessage, message())
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == activity.getString(R.string.phone_sessions) }.performClick()
-            repeat(2) { drain() }
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty() == secondRow }.performClick()
-            repeat(2) { drain() }
+            openRow(secondRow)
             assertEquals("first phone draft", input.text.toString())
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .first { it.text.toString() == activity.getString(R.string.phone_draft_add_context) }.performClick()
-            repeat(3) { drain() }
             screen.close()
             screenClosed = true
             drain()

@@ -101,7 +101,12 @@ class PhoneVoiceArchiveEndToEndTest {
             sessionButton(subject).performClick()
             drain()
             drain()
-            val input = views().filterIsInstance<EditText>().single()
+            button("More tools").performClick()
+            button("Saved").performClick()
+            drain()
+            views().filterIsInstance<Button>().single { it.isShown && it.text.contains("Offline copy") }.performClick()
+            drain()
+            val input = views().filterIsInstance<EditText>().single { it.isShown }
             input.setText("temporary")
             input.setText("")
             drain()

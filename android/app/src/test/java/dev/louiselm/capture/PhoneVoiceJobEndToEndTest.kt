@@ -91,6 +91,7 @@ class PhoneVoiceJobEndToEndTest {
             views().filterIsInstance<Button>().single { it.isShown && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
             drain()
             drain()
+            button("Reply").performClick()
             button("Record voice instruction").performClick()
             drain()
             val directory = File(app.filesDir, "voice-captures-v1")

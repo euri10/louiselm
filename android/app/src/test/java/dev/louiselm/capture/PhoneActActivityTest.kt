@@ -239,6 +239,7 @@ class PhoneActActivityTest {
     private fun select() {
         button("Act target", prefix = true).performClick()
         drain()
+        button("Reply").performClick()
     }
 
     private fun drain() = repeat(12) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }

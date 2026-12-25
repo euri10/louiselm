@@ -3,6 +3,7 @@ package dev.louiselm.capture
 import android.app.AlertDialog
 import android.os.SystemClock
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 
 private data class PhoneSettingCard(
@@ -28,7 +29,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         settingValues = emptyList()
     }
 
-    fun addSettings(page: PhoneControlReply.SessionPage, line: (String) -> TextView) {
+    fun addSettings(page: PhoneControlReply.SessionPage, parent: LinearLayout, line: (String) -> TextView) {
         fun value(text: String) = text.ifEmpty { activity.getString(R.string.phone_setting_unavailable) }
         val selected = sessionScreen.target
         val model = line(activity.getString(R.string.phone_setting_model, value(page.settings.model)))
@@ -38,15 +39,15 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         if (selected != null) {
             val turnSettings = Button(activity).apply { setText(R.string.phone_setting_turn) }
             turnSettings.setOnClickListener { activity.withNetwork { readTurnSettings(selected, page.revision, page.stopTurnId) } }
-            activity.conversation.addView(turnSettings)
+            parent.addView(turnSettings)
             if (!page.operateSessions) return
             val button = Button(activity).apply { setText(R.string.phone_setting_change) }
             val status = TextView(activity)
             val card = PhoneSettingCard(selected, page.revision, button, status)
             settingCard = card
             button.setOnClickListener { activity.withNetwork { readSettingChoices(card) } }
-            activity.conversation.addView(button)
-            activity.conversation.addView(status)
+            parent.addView(button)
+            parent.addView(status)
         }
     }
 

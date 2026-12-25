@@ -173,6 +173,11 @@ class PhoneAnswerEndToEndTest {
         fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == text }
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == text }
+        fun expandHistory(screen: PhoneControlActivity) {
+            views(screen.window.decorView).filterIsInstance<Button>().singleOrNull {
+                it.isShown && it.text == screen.getString(R.string.phone_earlier)
+            }?.performClick()
+        }
         var screenClosed = false
         try {
             screen.setup()
@@ -290,6 +295,7 @@ class PhoneAnswerEndToEndTest {
                 button(activity.getString(R.string.phone_refresh)).performClick()
                 repeat(3) { drain() }
                 assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
+                expandHistory(activity)
                 assertTrue(visible(question))
                 return
             }
@@ -332,6 +338,7 @@ class PhoneAnswerEndToEndTest {
                         views(reopenedActivity.window.decorView).filterIsInstance<Button>()
                             .single { it.isShown && it.text.toString().lineSequence().firstOrNull() == "Answer fixture" }.performClick()
                         repeat(3) { reopenDrain() }
+                        expandHistory(reopenedActivity)
                         val text = views(reopenedActivity.window.decorView).filterIsInstance<TextView>()
                             .filter { it.isShown }.map { it.text.toString() }.toList()
                         assertFalse(text.contains(reopenedActivity.getString(R.string.phone_current_interactions)))
@@ -348,6 +355,7 @@ class PhoneAnswerEndToEndTest {
             button(activity.getString(R.string.phone_refresh)).performClick()
             repeat(12) { drain() }
             assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
+            expandHistory(activity)
             val finalDisplay = views(activity.window.decorView).filterIsInstance<TextView>()
                 .filter { it.isShown }.joinToString(" | ") { it.text.toString() }
             assertTrue("Retired question missing from history; answer=$answerReply; failures=$failures; displayed: $finalDisplay", visible(question))

@@ -62,6 +62,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
 
     private lateinit var draftDiscardButton: Button
     private lateinit var draftDestinationButton: Button
+    private lateinit var editorHeading: TextView
     private lateinit var composerPanel: LinearLayout
     private lateinit var draftContextView: LinearLayout
     private lateinit var sendInput: EditText
@@ -258,11 +259,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         add(submittedPanel)
         replacementStatus = TextView(activity)
         add(replacementStatus)
-        add(TextView(activity).apply {
+        editorHeading = TextView(activity).apply {
             setText(R.string.phone_send_hint)
             setTypeface(typeface, Typeface.BOLD)
             isAccessibilityHeading = true
-        })
+        }
+        add(editorHeading)
         draftContextView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         add(draftContextView)
         draftDestinationButton = Button(activity).apply {
@@ -333,11 +335,21 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         addToColumn(composerPanel)
     }
 
+    fun focusReply() {
+        if (!sendInput.isShown || !sendInput.isEnabled) return
+        sendInput.requestFocus()
+        sendInput.setSelection(sendInput.length())
+        activity.window.insetsController?.show(android.view.WindowInsets.Type.ime())
+    }
+
     fun renderComposer(unlocked: Boolean, draftAvailable: Boolean): Boolean {
-        val showComposer = activity.foreground && activity.deviceUsable() && !sessionSelection.showingSelection && draftSource != null
         // Private drafts and previous-send recovery remain local even without action access.
         val readOnly = sessionScreen.sessionPage?.operateSessions == false
-        composerPanel.visibility = if (showComposer) View.VISIBLE else View.GONE
+        val local = showingDrafts || offline.showingOffline
+        val selected = activity.foreground && activity.deviceUsable() && !sessionSelection.showingSelection && draftSource != null
+        val showComposer = selected && (local || sessionScreen.replying && !readOnly)
+        if (!showComposer && sendInput.hasFocus()) sendInput.clearFocus()
+        editorHeading.visibility = if (showComposer) View.VISIBLE else View.GONE
         sendInput.visibility = if (showComposer) View.VISIBLE else View.GONE
         val currentDraftKey = if (draftReceiver != null && draftTarget != null) requireNotNull(draftReceiver) to requireNotNull(draftTarget) else null
         sendInput.isEnabled = draftAvailable && !voice.voicePreparing && !voiceArchive.voiceApplying && (currentDraftKey == null || currentDraftKey != discardingDraft)
@@ -401,9 +413,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             hasNextText && saved && !activity.busy && (reconciliation.reconciliationLoaded || !unlocked)
         }
         val recovery = evidenceBlock != null
-        checkPreviousSendButton.visibility = if (showComposer && recovery) View.VISIBLE else View.GONE
+        val reading = selected && unlocked && sessionScreen.sessionPage != null
+        checkPreviousSendButton.visibility = if ((reading || showComposer) && recovery) View.VISIBLE else View.GONE
         checkPreviousSendButton.isEnabled = unlocked && !activity.busy && reconciliation.reconciliationLoaded
-        renderSubmittedCards(showComposer && draftAvailable, related, currentDraftKey)
+        renderSubmittedCards((reading || showComposer) && draftAvailable, related, currentDraftKey)
+        composerPanel.visibility = if (showComposer || reading && (recovery || submittedViews.isNotEmpty())) View.VISIBLE else View.GONE
         val reason = when {
             !choices.enabled && choices.requiresChoice && choices.ordinaryBlocked != choices.interruptionBlocked ->
                 activity.getString(R.string.phone_send_both_blocked,
@@ -430,9 +444,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val localText = localMessage?.let(activity::getString).orEmpty()
         draftStatus.visibility = if (showComposer && localText.isNotEmpty() && localText != blockText) View.VISIBLE else View.GONE
         if (draftStatus.text.toString() != localText) draftStatus.text = localText
-        sendStatus.visibility = if (showComposer && (!readOnly || recovery) && blockText.isNotEmpty()) View.VISIBLE else View.GONE
+        sendStatus.visibility = if ((showComposer || reading && recovery) && blockText.isNotEmpty()) View.VISIBLE else View.GONE
         if (sendStatus.text.toString() != blockText) sendStatus.text = blockText
-        sendButton.isEnabled = choices.enabled
+        sendButton.isEnabled = showComposer && choices.enabled
         return showComposer
     }
 
@@ -726,6 +740,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             views.history.isEnabled = checkPreviousSendButton.isEnabled
             val message = activity.getString(submissionStatus(reference, related))
             if (views.status.text.toString() != message) views.status.text = message
+            views.copy.visibility = sendInput.visibility
             views.copy.isEnabled = empty && sendInput.isEnabled && !activity.busy && writesSettled
             views.copyNotice.visibility = if (empty) View.GONE else View.VISIBLE
             // If the identity is missing, this snapshot may itself be the only

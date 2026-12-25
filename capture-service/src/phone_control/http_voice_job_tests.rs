@@ -420,8 +420,18 @@ async fn pinned_android_recording_reaches_authorized_receiver_and_editable_draft
     let binary = std::env::var_os("LOUISELM_TEST_CAPTURE").unwrap();
     let project = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).unwrap();
     let root = tempfile::tempdir().unwrap();
-    let tls = crate::TlsIdentity::load_or_create(root.path().join("louiselm/capture/tls")).unwrap();
-    let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
+    // Reply requires a personal receiver with healthy action storage, even for dictation only.
+    let capture = root.path().join("louiselm/capture");
+    let tls = crate::TlsIdentity::load_or_create(capture.join("tls")).unwrap();
+    let pairing = Arc::new(PairingRegistry::open(capture.join("pairing")).unwrap());
+    pairing
+        .with_personal_receiver(|unbound| {
+            assert!(unbound);
+            Ok::<_, crate::PairingError>(((), Some(tls.public_key_sha256().to_owned())))
+        })
+        .unwrap();
+    crate::phone_control::personal_startup::prepare(&capture, tls.public_key_sha256(), &pairing)
+        .unwrap();
     let offer = pairing
         .issue(
             "https://127.0.0.1:7391",
@@ -435,7 +445,7 @@ async fn pinned_android_recording_reaches_authorized_receiver_and_editable_draft
         .unwrap();
     let voice_root = root.path().join("voice");
     let service = Service::open(
-        &root.path().join("phone/grants"),
+        &capture.join("phone-control/grants.json"),
         tls.public_key_sha256(),
         pairing.clone(),
     )

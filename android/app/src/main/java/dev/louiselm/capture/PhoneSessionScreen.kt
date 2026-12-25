@@ -1,9 +1,14 @@
 package dev.louiselm.capture
 
+import android.annotation.SuppressLint
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
+import java.math.BigInteger
 
 private data class PhoneTargetRead(
     val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?,
@@ -12,7 +17,8 @@ private data class PhoneTargetRead(
 /** Navigation only: never retain a page or its decrypted source across an Activity recreation. */
 internal data class PhoneHistoryPosition(
     val target: PhoneControlTarget, val oldest: Long?,
-    val recreationGrant: PhoneControlGrant? = null,
+    val recreationGrant: PhoneControlGrant? = null, val replying: Boolean = false,
+    val earlierOpen: Boolean = false,
 )
 
 private const val HISTORY_WINDOW = 500
@@ -32,7 +38,21 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     private val stopControls get() = activity.stopControls
     private val voice get() = activity.voice
 
+    var replying = false
+        private set
+    private var earlierOpen = false
+    private var menuOpen = false
+    private var detailsOpen = false
     var target: PhoneControlTarget? = null
+        set(value) {
+            if (value != field) {
+                replying = false
+                earlierOpen = false
+                menuOpen = false
+                detailsOpen = false
+            }
+            field = value
+        }
     var selectedSource: PhoneOfflineSource? = null
         private set
     private var openedPages = emptyList<PhoneControlReply.SessionPage>()
@@ -68,7 +88,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             actionHistory.showingActionHistory ||
             voice.showingVoice || sessionSelection.showingSelection) return null
         return lockedHistory?.takeIf { it.target == selected }
-            ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq)
+            ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq, replying = replying, earlierOpen = earlierOpen)
     }
 
     fun positionForRecreation(): PhoneHistoryPosition? {
@@ -86,6 +106,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     fun restoreHistoryPosition(position: PhoneHistoryPosition) {
         target = position.target
+        replying = position.replying
+        earlierOpen = position.earlierOpen
         lockedHistory = position
     }
 
@@ -130,25 +152,126 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         openedPages = emptyList()
     }
 
+    private fun addSessionHeader(page: PhoneControlReply.SessionPage, line: (String) -> TextView) {
+        val source = selectedSource
+        line(source?.name ?: activity.getString(R.string.phone_open_session)).apply {
+            isAccessibilityHeading = true
+            textSize = 21f
+        }
+        if (source != null) line(activity.getString(R.string.phone_session_project, source.project, source.agent))
+        line(activity.getString(R.string.phone_session_state, sessionState(page.status)))
+        val failure = when (page.failure) {
+            "usage_limit" -> R.string.phone_session_limit
+            "error" -> R.string.phone_session_failure
+            "warning" -> R.string.phone_session_warning
+            else -> null
+        }
+        if (failure != null) line(activity.getString(failure))
+        if (!page.operateSessions) {
+            line(activity.getString(R.string.phone_session_read_only))
+        } else {
+            activity.conversation.addView(Button(activity).apply {
+                setText(R.string.phone_reply)
+                setOnClickListener {
+                    if (!isShown || sessionPage !== page || !activity.foreground || !activity.deviceUsable() ||
+                        authority.period?.isActive(SystemClock.elapsedRealtime()) != true) return@setOnClickListener
+                    replying = true
+                    activity.render(preserveStatus = true)
+                    composer.focusReply()
+                }
+            })
+        }
+        val menu = activity.addDetails(activity.conversation, menuOpen, R.string.phone_session_menu) { menuOpen = it }
+        val details = activity.addDetails(menu, detailsOpen, R.string.phone_session_details) { detailsOpen = it }
+        fun detail(value: String) = TextView(activity).apply {
+            text = value
+            setTextIsSelectable(true)
+            details.addView(this)
+        }
+        detail(activity.getString(R.string.phone_session_identity, page.controllerId, page.subjectId))
+        settingControls.addSettings(page, details, ::detail)
+        offline.addKeepControl(menu)
+        if (page.operateSessions) stopControls.addStopCard(page, menu)
+    }
+
+    /** Main thread only. A fetched or laid-out page is insufficient evidence of display. */
+    fun drawnAnswer(): PhoneControlReply.SessionPage? {
+        val answer = activity.conversation.findViewWithTag<LiveAnswer>(R.string.phone_agent_message) ?: return null
+        return answer.page.takeIf {
+            answer.drawn && sessionPage === it && target == PhoneControlTarget(it.controllerId, it.subjectId) &&
+                activity.foreground && activity.deviceUsable() && answer.hasWindowFocus() &&
+                answer.isShown && answer.getLocalVisibleRect(Rect()) &&
+                authority.period?.isActive(SystemClock.elapsedRealtime()) == true
+        }
+    }
+
+    // This platform Activity uses framework TextViews throughout and has no AppCompat theme.
+    @SuppressLint("AppCompatCustomView")
+    private inner class LiveAnswer(val page: PhoneControlReply.SessionPage) : TextView(activity) {
+        var drawn = false
+            private set
+
+        init {
+            tag = R.string.phone_agent_message
+        }
+
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            drawn = false
+            if (hasWindowFocus) invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            drawn = isShown && hasWindowFocus() && activity.foreground && sessionPage === page
+        }
+    }
+
     fun displayPage(page: PhoneControlReply.SessionPage) {
         activity.conversation.removeAllViews()
         answers.clearCards()
         stopControls.clearStopCard()
         settingControls.clearSettingCards()
-        fun line(value: String): TextView {
-            val view = TextView(activity).apply { text = value; textSize = 16f; setTextIsSelectable(true) }
-            activity.conversation.addView(view)
+        fun line(value: String, parent: LinearLayout = activity.conversation, view: TextView = TextView(activity)): TextView {
+            view.text = value
+            view.textSize = 16f
+            view.setTextIsSelectable(true)
+            parent.addView(view)
             return view
         }
-        if (!offline.showingOffline) line(activity.getString(R.string.phone_session_identity, page.controllerId, page.subjectId))
-        line(activity.getString(if (offline.showingOffline) R.string.phone_saved_session_state else R.string.phone_session_state, sessionState(page.status)))
-        if (!offline.showingOffline) {
-            if (page.operateSessions) stopControls.addStopCard(page)
-            else line(activity.getString(R.string.phone_session_read_only))
-            settingControls.addSettings(page, ::line)
-            queueControls.addQueue(page)
-            answers.addCurrentInteractions(page, ::line)
+        val live = !offline.showingOffline
+        if (live) {
+            addSessionHeader(page) { line(it) }
+            answers.addCurrentInteractions(page) { line(it) }
+            if (page.currentInteractions != null) line(activity.getString(R.string.phone_history_heading))
+        } else line(activity.getString(R.string.phone_saved_session_state, sessionState(page.status)))
+        val start = if (live && !newerOmitted && page.entries.isNotEmpty()) {
+            page.entries.indexOfFirst { it.seq == page.answerSeq }.takeIf { it >= 0 } ?: page.entries.lastIndex
+        } else 0
+        val earlier = if (start > 0) {
+            activity.addDetails(activity.conversation, earlierOpen, R.string.phone_earlier) { earlierOpen = it }
+        } else null
+        for ((index, entry) in page.entries.withIndex()) {
+            val section = if (index < start && earlier != null) earlier else activity.conversation
+            when (entry) {
+                is PhoneControlEntry.Message -> {
+                    val text = activity.getString(if (entry.role == "user") R.string.phone_user_message else R.string.phone_agent_message, entry.text)
+                    if (live && entry.seq == page.answerSeq && page.hasIntactAnswer()) line(text, section, LiveAnswer(page))
+                    else line(text, section)
+                }
+                is PhoneControlEntry.Tool -> line(activity.getString(R.string.phone_tool, entry.title, entry.status, entry.content), section)
+                is PhoneControlEntry.Question, is PhoneControlEntry.Plan -> answers.addInteraction(page, entry) { line(it, section) }
+            }
+            if (entry.truncated) line(activity.getString(R.string.phone_truncated), section)
+            val source = if (offline.showingOffline) offline.selectedOffline?.source else selectedSource ?: composer.draftSource
+            if (source != null && composer.draftSource != null && composer.draftsReady && composer.draftKey?.isAvailable() == true) {
+                section.addView(Button(activity).apply {
+                    setText(R.string.phone_draft_add_context)
+                    setOnClickListener { composer.addDraftContext(source, page, entry) }
+                })
+            }
         }
+        if (live) queueControls.addQueue(page)
         if (historyChanged) line(activity.getString(R.string.phone_history_changed))
         if (newerOmitted) line(activity.getString(R.string.phone_newer_omitted))
         if (!page.complete) line(activity.getString(R.string.phone_incomplete))
@@ -157,22 +280,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (page.source.redaction == "present") line(activity.getString(R.string.phone_redacted))
         if (page.source.missing) line(activity.getString(R.string.phone_missing))
         if (page.source.truncated && page.entries.none { it.truncated }) line(activity.getString(R.string.phone_truncated))
-        if (page.currentInteractions != null && !offline.showingOffline) line(activity.getString(R.string.phone_history_heading))
-        for (entry in page.entries) {
-            when (entry) {
-                is PhoneControlEntry.Message -> line(activity.getString(if (entry.role == "user") R.string.phone_user_message else R.string.phone_agent_message, entry.text))
-                is PhoneControlEntry.Tool -> line(activity.getString(R.string.phone_tool, entry.title, entry.status, entry.content))
-                is PhoneControlEntry.Question, is PhoneControlEntry.Plan -> answers.addInteraction(page, entry, line = ::line)
-            }
-            if (entry.truncated) line(activity.getString(R.string.phone_truncated))
-            val source = if (offline.showingOffline) offline.selectedOffline?.source else selectedSource ?: composer.draftSource
-            if (source != null && composer.draftSource != null && composer.draftsReady && composer.draftKey?.isAvailable() == true) {
-                activity.conversation.addView(Button(activity).apply {
-                    text = activity.getString(R.string.phone_draft_add_context)
-                    setOnClickListener { composer.addDraftContext(source, page, entry) }
-                })
-            }
-        }
         answers.updateAnswerControls()
         stopControls.updateStopControl()
         settingControls.updateSettingControl()
@@ -271,6 +378,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val local = offline.offlineKey
         val receiver = current.grant.receiverIdentity
         val selected = selectedSource?.takeIf { it.target == requested && it.receiver == receiver }
+        val needsSummary = selected == null && (activity.notification.viewingOrigin() || restoringHistory)
         val fallback = PhoneOfflineSource(receiver, requested, activity.getString(R.string.phone_open_session), "", "")
         if (interaction && !older) sessionOpenedAtMs = System.currentTimeMillis()
         val openedAt = sessionOpenedAtMs
@@ -289,13 +397,25 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             return
         }
         authority.task({ maySend ->
+            fun permitted() = activity.foreground && maySend() && pairing.binding() == binding &&
+                current.isActive(SystemClock.elapsedRealtime())
+            // A notification carries only the target. Ask for the one row starting at
+            // this unsigned 128-bit subject, never a similarly named replacement.
+            val summary = if (needsSummary) {
+                val after = BigInteger(requested.subjectId, 16).subtract(BigInteger.ONE).toString(16).padStart(32, '0')
+                when (val result = activity.client.listSessions(current, SystemClock.elapsedRealtime(),
+                    requested.controllerId, after, limit = 1, interaction = false, maySend = ::permitted)) {
+                    is PhoneControlResult.Failure -> return@task result
+                    is PhoneControlResult.Value -> result.value.sessions.singleOrNull { it.subjectId == requested.subjectId }
+                }
+            } else null
             // Recreation keeps only navigation. Recover the exact row from encrypted
             // metadata without marking the copy opened or retaining a decrypted page.
             val saved = if (selected == null && previous == null && local != null) offlineResult {
                 val key = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                 PhoneControlResult.Value(activity.offlineStore.savedSource(fallback, key))
             } else null
-            val source = when (saved) {
+            val source = summary?.let { PhoneOfflineSource(receiver, requested, it.name, it.agent, it.project) } ?: when (saved) {
                 is PhoneControlResult.Value -> saved.value
                 is PhoneControlResult.Failure -> null // Keep the live read usable, but do not overwrite unreadable metadata.
                 null -> selected
@@ -305,9 +425,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 PhoneControlResult.Value(activity.offlineStore.sourceFence(storedSource))
             } else null
             fun read(cursor: Long, revision: Long, limit: Int, userInteraction: Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
-                val permitted = { activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) }
                 return activity.client.readSession(current, requested, SystemClock.elapsedRealtime(), before = cursor,
-                    limit = limit, expectedRevision = revision, interaction = userInteraction, maySend = permitted)
+                    limit = limit, expectedRevision = revision, interaction = userInteraction, maySend = ::permitted)
             }
             when (val first = read(before, if (older) previous?.revision ?: 0 else 0, 50, interaction)) {
                 is PhoneControlResult.Failure -> first
@@ -338,8 +457,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                                         }
                                         PhoneControlResult.Value(activity.offlineStore.save(storedSource, pages.asSequence(), false, openedAt,
                                             System.currentTimeMillis(), offline.offlineBudget(), key) {
-                                            activity.foreground && maySend() && pairing.binding() == binding &&
-                                                current.isActive(SystemClock.elapsedRealtime()) && local.isAvailable()
+                                            permitted() && local.isAvailable()
                                         })
                                     }
                                     message = when (save) {
@@ -400,6 +518,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                     activity.showFailure(PhoneControlOutcome.MALFORMED)
                     return@task
                 }
+                earlierOpen = true
                 newerOmitted = newerOmitted || combined.size > HISTORY_WINDOW
                 sessionPage = page.copy(entries = combined.take(HISTORY_WINDOW), complete = page.complete && previous.complete, source = source)
                 historyChanged = false
@@ -409,6 +528,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 newerOmitted = false
             }
             selectedSource = result.source
+            if (!page.operateSessions) replying = false
             if (interaction) openedPages = result.pages
             if (interaction) {
                 for (action in composer.relatedPendingActions() + answers.relatedAnswers() + settingControls.relatedSettings() + queueControls.relatedQueueActions()) {
@@ -422,6 +542,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             activity.render(result.saveMessage)
             activity.conversation.visibility = View.VISIBLE
             if (!unchanged) displayPage(requireNotNull(sessionPage))
+            if (previous == null && restoring == null) activity.showConversationStart()
             if (restoring != null && lockedHistory === restoring) {
                 lockedHistory = null
                 activity.restoreScrollAfterLayout()
@@ -441,6 +562,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             "prompting" -> R.string.phone_state_prompting
             "running" -> R.string.phone_state_running
             "waiting_permission" -> R.string.phone_state_waiting_permission
+            "disposing" -> R.string.phone_state_disposing
             "cancelling" -> R.string.phone_state_cancelling
             else -> R.string.phone_state_error
         }

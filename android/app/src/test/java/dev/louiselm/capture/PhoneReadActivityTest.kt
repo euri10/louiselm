@@ -160,11 +160,12 @@ class PhoneReadActivityTest {
             row.performClick()
             drain()
             assertTrue(requests.contains(1))
+            assertFalse(views(activity.window.decorView).any { it is android.widget.EditText && it.isShown })
             val visible = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }
             assertTrue(visible.any { it.text.toString() == "Read only. Reply in Neovim." })
             assertTrue(visible.any { it.text.toString().contains("Edit file") })
             assertTrue(visible.any { it.text.toString().contains("Allow once") })
-            assertFalse(visible.any { it.text.toString() in setOf("Send", "Answer", "Stop Session", "Change settings") })
+            assertFalse(visible.any { it.text.toString() in setOf("Reply", "Record voice instruction", "Send", "Answer", "Stop Session", "Change settings") })
             assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
                 .any { it.isShown && it.text.toString().contains("silent conversation") })
             views(activity.window.decorView).filterIsInstance<Button>()

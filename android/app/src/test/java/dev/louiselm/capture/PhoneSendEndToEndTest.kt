@@ -163,6 +163,9 @@ class PhoneSendEndToEndTest {
             fun lines(resource: Int) = controls().filterIsInstance<TextView>()
                 .count { it.text.toString() == activity.getString(resource, text) }
             fun transcript(expected: Int) {
+                controls().filterIsInstance<Button>().singleOrNull {
+                    it.text == activity.getString(R.string.phone_earlier)
+                }?.performClick()
                 assertEquals("reviewed prompt in phone transcript", expected, lines(R.string.phone_user_message))
                 assertEquals("real echo from the selected Agent", expected, lines(R.string.phone_agent_message))
             }
@@ -229,6 +232,7 @@ class PhoneSendEndToEndTest {
                     rows(selectedName).single().performClick()
                     drain()
                     drain()
+                    button(R.string.phone_reply).performClick()
                     controls().filterIsInstance<EditText>().single().setText(text)
                     drain()
                     val accepted = setOf(R.string.phone_submission_accepted, R.string.phone_submission_sent, R.string.phone_submission_queued,
@@ -244,6 +248,7 @@ class PhoneSendEndToEndTest {
                     chosenRow = other.contentDescription?.toString().orEmpty()
                     other.performClick()
                     drain()
+                    button(R.string.phone_reply).performClick()
                     val input = controls().filterIsInstance<EditText>().single()
                     input.setText("This instruction must be refused after Disable")
                     drain()
@@ -262,6 +267,7 @@ class PhoneSendEndToEndTest {
                 selected.performClick()
                 drain()
                 drain()
+                button(R.string.phone_reply).performClick()
                 val input = controls().filterIsInstance<EditText>().single()
                 input.setText(text)
                 drain()

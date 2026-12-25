@@ -53,6 +53,15 @@
     <string name="phone_selection_selected">Project: %1$s\nAgent: %2$s</string>
     <string name="phone_selection_empty">No available projects or Agents.</string>
     <string name="phone_selection_read_only">Session creation is unavailable. Check phone control in Neovim and Operate Sessions permission.</string>
+    <string name="phone_earlier">Earlier messages</string>
+    <string name="phone_state_disposing">Closing</string>
+    <string name="phone_reply">Reply</string>
+    <string name="phone_session_menu">Session menu</string>
+    <string name="phone_session_details">Details and settings</string>
+    <string name="phone_session_project">%1$s · %2$s</string>
+    <string name="phone_session_limit">Usage limit reached</string>
+    <string name="phone_session_failure">Session error</string>
+    <string name="phone_session_warning">Temporary warning</string>
     <string name="phone_session_read_only">Read only. Reply in Neovim.</string>
     <string name="phone_selection_create">Create Session</string>
     <string name="phone_selection_create_pending">Checking the previous creation. Refresh after a proven no-effect result before trying again.</string>

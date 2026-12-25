@@ -141,17 +141,28 @@ class PhoneSendUpgradeEndToEndTest {
         fun hasText(activity: PhoneControlActivity, controls: () -> Sequence<View>, resource: Int) =
             controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(resource) }
 
+        fun editCopy(activity: PhoneControlActivity, drain: () -> Unit, controls: () -> Sequence<View>, name: String): EditText {
+            assertTrue(hasText(activity, controls, R.string.phone_session_read_only))
+            assertFalse(hasText(activity, controls, R.string.phone_reply))
+            assertFalse(hasText(activity, controls, R.string.phone_send))
+            button(activity, controls, R.string.phone_tools_more).performClick()
+            button(activity, controls, R.string.phone_saved).performClick()
+            drain()
+            controls().filterIsInstance<Button>().single { it.text.startsWith(name) && it.text.contains("Offline copy") }.performClick()
+            drain()
+            return controls().filterIsInstance<EditText>().single()
+        }
+
         // The current client refuses before reservation or a Send POST.
         screen { activity, drain, controls ->
             arrangeFixtureAct(activity, drain); drain()
             assertEquals(false, support.last())
             select(controls, "Phone Send target"); drain()
-            val input = controls().filterIsInstance<EditText>().single()
+            val input = editCopy(activity, drain, controls, "Phone Send target")
             input.setText(text); drain()
-            assertFalse(controls().filterIsInstance<Button>().any { it.text == activity.getString(R.string.phone_send) })
+            assertFalse(button(activity, controls, R.string.phone_send).isEnabled)
             assertEquals(text, input.text.toString())
-            assertTrue("read-only access retains an editable instruction", input.isEnabled)
-            assertTrue(hasText(activity, controls, R.string.phone_session_read_only))
+            assertTrue("read-only access retains an editable local instruction", input.isEnabled)
             assertEquals(0, posted)
             assertFalse("preflight must not create a pending store", snapshot.exists())
 
@@ -160,9 +171,10 @@ class PhoneSendUpgradeEndToEndTest {
             // history or a claim that its unsupported reply proves no effect.
             button(activity, controls, R.string.phone_sessions).performClick(); drain()
             select(controls, "Second phone Session"); drain()
-            controls().filterIsInstance<EditText>().single().setText(oldText); drain()
             val period = requireNotNull(activity.authority.actPeriod)
             val revision = ReflectionHelpers.getField<PhoneControlReply.SessionPage>(activity.sessionScreen, "sessionPage").revision
+            editCopy(activity, drain, controls, "Second phone Session").setText(oldText)
+            drain()
             val worker = Executors.newSingleThreadExecutor()
             try {
                 worker.submit {
@@ -187,13 +199,13 @@ class PhoneSendUpgradeEndToEndTest {
         screen { activity, drain, controls ->
             arrangeFixtureAct(activity, drain); drain()
             select(controls, "Second phone Session"); drain()
-            val oldInput = controls().filterIsInstance<EditText>().single()
+            val oldInput = editCopy(activity, drain, controls, "Second phone Session")
             assertEquals(oldText, oldInput.text.toString())
             assertTrue("an unknown instruction remains editable", oldInput.isEnabled)
-            assertFalse(controls().filterIsInstance<Button>().any { it.text == activity.getString(R.string.phone_send) })
+            assertFalse(button(activity, controls, R.string.phone_send).isEnabled)
             button(activity, controls, R.string.phone_sessions).performClick(); drain()
             select(controls, "Phone Send target"); drain()
-            assertEquals(text, controls().filterIsInstance<EditText>().single().text.toString())
+            assertEquals(text, editCopy(activity, drain, controls, "Phone Send target").text.toString())
             assertEquals(originalBytes, snapshot.readBytes().toList())
             // The Act period survives Activity recreation and still advertises the old receiver's capabilities.
             button(activity, controls, R.string.phone_lock).performClick(); drain()
@@ -236,6 +248,7 @@ class PhoneSendUpgradeEndToEndTest {
             assertEquals(true, support.last())
             assertEquals(oldIds.toSet(), unavailableHistory)
             select(controls, "Phone Send target"); drain()
+            button(activity, controls, R.string.phone_reply).performClick()
             val input = controls().filterIsInstance<EditText>().single()
             input.setText(oldText); drain()
             assertFalse("missing old history is not a no-effect fence", button(activity, controls, R.string.phone_send).isEnabled)
@@ -284,6 +297,7 @@ class PhoneSendUpgradeEndToEndTest {
                 button(activity, controls, R.string.phone_refresh).performClick(); drain()
                 if (controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_agent_message, text) }) break
             }
+            button(activity, controls, R.string.phone_earlier).performClick()
             assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_user_message, text) })
             assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_agent_message, text) })
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11)); drain()

@@ -3,6 +3,7 @@ package dev.louiselm.capture
 import android.app.AlertDialog
 import android.os.SystemClock
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.security.MessageDigest
 
@@ -41,7 +42,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         stopCard = null
     }
 
-    fun addStopCard(page: PhoneControlReply.SessionPage) {
+    fun addStopCard(page: PhoneControlReply.SessionPage, menu: LinearLayout) {
         val selected = sessionScreen.target
         val turn = page.stopTurnId ?: page.queue?.replacement?.takeIf {
             it.status == "acknowledged" && it.cancellation == "acknowledged"
@@ -52,8 +53,8 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             val card = PhoneStopCard(selected, page.revision, turn, button, status)
             stopCard = card
             button.setOnClickListener { reviewStop(card) }
-            activity.conversation.addView(button)
-            activity.conversation.addView(status)
+            menu.addView(button)
+            menu.addView(status)
         }
     }
 

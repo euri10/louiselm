@@ -207,6 +207,8 @@ class PhoneSettingScreenTest {
             drain()
 
             drain()
+            button(R.string.phone_session_menu).performClick()
+            button(R.string.phone_session_details).performClick()
             button(R.string.phone_setting_change).performClick()
             drain()
             val options = ShadowAlertDialog.getLatestAlertDialog().listView
@@ -309,6 +311,10 @@ class PhoneSettingScreenTest {
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.isShown && it.text.toString().contains("Other Session") }.performClick()
             drain()
+            for (id in listOf(R.string.phone_session_menu, R.string.phone_session_details)) {
+                views(activity.window.decorView).filterIsInstance<Button>()
+                    .single { it.isShown && it.text == activity.getString(id) }.performClick()
+            }
             assertTrue(text(activity).contains("Model: Other"))
             val reads = SettingScreenState.sessionReads.count { it.first == SettingScreenState.other }
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
@@ -372,6 +378,8 @@ class PhoneSettingScreenTest {
             repeat(3) { drain() }
 
             repeat(10) { drain() }
+            button(R.string.phone_session_menu).performClick()
+            button(R.string.phone_session_details).performClick()
             val change = button(R.string.phone_setting_change)
             assertTrue(change.isEnabled)
             change.performClick()

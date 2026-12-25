@@ -74,6 +74,10 @@ class PhoneSettingsEndToEndTest {
             views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
             repeat(3) { drain() }
         }
+        fun openSettings() {
+            button(activity.getString(R.string.phone_session_menu)).performClick()
+            button(activity.getString(R.string.phone_session_details)).performClick()
+        }
         try {
             // An AnimatorSet can keep requesting frames after its target
             // is collected. Drive one frame per drain instead of auto-advancing through them.
@@ -89,6 +93,7 @@ class PhoneSettingsEndToEndTest {
 
             repeat(12) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")))
+            openSettings()
             assertTrue(visible("Model: Model A"))
             assertTrue(visible("Reasoning effort: High"))
             assertTrue(visible("Agent access mode: Full access"))
@@ -122,12 +127,14 @@ class PhoneSettingsEndToEndTest {
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")))
+            openSettings()
             assertTrue(visible("Model: Model B"))
             assertTrue(visible("Reasoning effort: Medium"))
             assertTrue(visible("Agent access mode: Ask first"))
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_OTHER_SUBJECT")))
+            openSettings()
             assertTrue(visible("Model: Other model"))
             assertTrue(visible("Reasoning effort: Unavailable"))
             assertTrue(visible("Agent access mode: Unavailable"))
