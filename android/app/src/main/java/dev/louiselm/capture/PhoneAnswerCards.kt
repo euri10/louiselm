@@ -111,7 +111,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         if (answerMessage != null) answerStatus.setText(answerMessage)
     }
 
-    fun addInteraction(page: PhoneControlReply.SessionPage, entry: PhoneControlEntry, current: PhoneCurrentInteractions? = null, line: (String) -> TextView) {
+    fun addInteraction(page: PhoneControlReply.SessionPage, entry: PhoneControlEntry, current: PhoneCurrentInteractions? = null, line: (String) -> Unit) {
         when (entry) {
             is PhoneControlEntry.Question -> {
                 line(activity.getString(R.string.phone_question, entry.seq, entry.question))
@@ -203,7 +203,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         activity.conversation.addView(panel)
     }
 
-    fun addCurrentInteractions(page: PhoneControlReply.SessionPage, line: (String) -> TextView) {
+    fun addCurrentInteractions(page: PhoneControlReply.SessionPage, line: (String) -> Unit) {
         fun value(text: String) = text.ifEmpty { activity.getString(R.string.phone_setting_unavailable) }
         page.currentPermission?.let { permission ->
             line(activity.getString(R.string.phone_current_permission, value(permission.title)))

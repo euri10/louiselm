@@ -174,12 +174,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         openedPages = emptyList()
     }
 
-    private fun addSessionHeader(page: PhoneControlReply.SessionPage, line: (String) -> TextView) {
+    private fun addSessionHeader(page: PhoneControlReply.SessionPage, heading: TextView, line: (String) -> Unit) {
         val source = selectedSource
-        line(source?.name ?: activity.getString(R.string.phone_open_session)).apply {
-            isAccessibilityHeading = true
-            textSize = 21f
-        }
+        heading.isAccessibilityHeading = true
+        heading.textSize = 21f
         if (source != null) line(activity.getString(R.string.phone_session_project, source.project, source.agent))
         line(activity.getString(R.string.phone_session_state, sessionState(page.status)))
         val failure = when (page.failure) {
@@ -263,7 +261,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
         val live = !offline.showingOffline
         if (live) {
-            addSessionHeader(page) { line(it) }
+            addSessionHeader(page, line(selectedSource?.name ?: activity.getString(R.string.phone_open_session))) { line(it) }
             answers.addCurrentInteractions(page) { line(it) }
             if (page.currentInteractions != null) line(activity.getString(R.string.phone_history_heading))
         } else line(activity.getString(R.string.phone_saved_session_state, sessionState(page.status)))

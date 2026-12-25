@@ -9,6 +9,7 @@ blog/_build/
 # bvr's static site export (`bvr --robot-*` / graph views), regenerated on demand
 /site/
 android/.gradle/
+android/.kotlin/
 android/.gradle-user/
 android/.gate-runs/
 android/local.properties
