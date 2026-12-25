@@ -153,13 +153,12 @@ end
 
 ---Choose one colour for the Session list, picker and current turn.
 ---@param state louiselm.session.State
----@param unread_turn? boolean Whether a completed response is unseen.
 ---@return string group
-local function session_group(state, unread_turn)
+local function session_group(state)
   if state.status == "error" or (state.session_failure and state.session_failure.severity == "error") then
     return STATUS_HIGHLIGHTS.error
   end
-  if unread_turn or state.session_failure then
+  if state.unread_turn_id or state.session_failure then
     return "LouiselmStatusWarning"
   end
   return STATUS_HIGHLIGHTS[state.status] or "LouiselmStatusWarning"
@@ -167,11 +166,10 @@ end
 
 ---Render aligned picker labels from one opening's snapshots; inputs are unchanged.
 ---@param states louiselm.session.State[]
----@param unread_turns? boolean[] Unseen completed responses, parallel to `states`.
 ---@return string[] labels Labels in snapshot order; empty for no Sessions.
 ---@return {[1]: string, [2]?: string}[][] chunks Per-label text/highlight chunks whose
 ---text concatenates to the label; only the status cell carries a group.
-function M.session_labels(states, unread_turns)
+function M.session_labels(states)
   local columns = { "id", "name", "status", "skills", "agent", "loaded" }
   local seen_options = {}
   local rows = {}
@@ -234,7 +232,7 @@ function M.session_labels(states, unread_turns)
     local label = table.concat(parts, " · ")
     labels[index] = label
     -- The status column is never empty ("unknown" fallback), so it always splits the label.
-    local group = session_group(states[index], unread_turns ~= nil and unread_turns[index] == true)
+    local group = session_group(states[index])
     chunks[index] = {
       { before },
       { status_cell, group },
@@ -564,17 +562,12 @@ end
 ---@field attention boolean
 ---@field overflow_glyph? string Glyph for a collapsible entry; absent for pinned permission/error entries.
 
----@class louiselm.ui.BackgroundStatus
----@field state louiselm.session.State Session snapshot.
----@field unread_turn boolean Whether a completed response is unseen.
-
----@param view louiselm.ui.BackgroundStatus
+---@param state louiselm.session.State
 ---@return louiselm.ui.WinbarEntry entry
-local function background_winbar_entry(view)
-  local state = view.state
+local function background_winbar_entry(state)
   local label = state.name ~= nil and state.name ~= "" and state.name or state.agent
   label = single_line(label)
-  local group = session_group(state, view.unread_turn)
+  local group = session_group(state)
   if group == STATUS_HIGHLIGHTS.error then
     local reason = failure_label(state)
     return {
@@ -587,7 +580,7 @@ local function background_winbar_entry(view)
   if state.status == "waiting_permission" then
     return { id = state.id, group = group, text = "! " .. label, attention = true }
   end
-  if view.unread_turn then
+  if state.unread_turn_id then
     return { id = state.id, group = group, text = "● " .. label, attention = true, overflow_glyph = "●" }
   end
   if state.status == "ready" then
@@ -779,7 +772,7 @@ function M.session_winbar(state, limits, available)
 end
 
 ---Return the minimum space needed for collapsed background summaries.
----@param backgrounds louiselm.ui.BackgroundStatus[]
+---@param backgrounds louiselm.session.State[]
 ---@return integer width
 function M.background_width(backgrounds)
   local entries = {}
@@ -792,7 +785,7 @@ end
 ---Lay out background summaries within the available width; inputs are unchanged.
 ---@param base string Active Session winbar segment.
 ---@param limits_agent string? Agent targeted by the base Limits segment.
----@param backgrounds louiselm.ui.BackgroundStatus[] Background Sessions in view order.
+---@param backgrounds louiselm.session.State[] Background Sessions in view order.
 ---@param available integer Display columns left after the base segment.
 ---@param options_session? string Active Session with a visible options block.
 ---@param resume_session? string Stopped Session with a visible resume action.

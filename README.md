@@ -325,6 +325,18 @@ a known reset shows local time. At reset the label changes to
 Dispatching a new prompt or receiving fresh Agent output clears the alert.
 Temporary warnings and unread answers are yellow.
 
+The live Session remembers a completed answer even when no chat is attached.
+Focusing a buffer that shows it marks that answer read across views. This
+leaves permission requests pending. A new dispatch or autonomous wake replaces
+the previous unread state. Replayed history, failed turns and cancellations
+do not create unread answers.
+
+`session:inspect().unread_turn_id` identifies the unseen answer. Its
+`unread_answer_index` points into `session.transcript:snapshot()`. A client
+that displayed that answer can call `session:mark_answer_seen(turn_id)`.
+It returns false for a stale or duplicate ID. A successful read emits
+`answer_seen` with `data.turn_id` and advances the history revision.
+
 The Session picker aligns fields in columns, leaving blank cells for missing
 names or metadata. Agent and options precede the full Agent/ACP Session ID.
 Effort aligns by its ACP category; model settings such as Fast mode align by

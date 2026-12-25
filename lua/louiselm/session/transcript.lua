@@ -52,8 +52,8 @@
 ---@field entries louiselm.session.TranscriptEntry[] Recorded blocks, in arrival order.
 ---@field open_tool_calls table<string, louiselm.session.TranscriptEntry> Tool calls awaiting a terminal status, by ACP tool call id.
 ---@field dispatched table<string|number, louiselm.session.TranscriptEntry> Dispatched prompts indexed for Handoff provenance.
----@field break_text boolean A structured interaction separates adjacent text blocks.
----@field record fun(self: louiselm.session.Transcript, event: louiselm.session.Event) Ingest one session event.
+---@field break_text boolean A structured interaction or answer boundary separates adjacent text blocks.
+---@field record fun(self: louiselm.session.Transcript, event: louiselm.session.Event): integer? Ingest an event and return the entry index for new assistant text.
 ---@field record_user fun(self: louiselm.session.Transcript, text: string) Record a live, client-submitted prompt.
 ---@field record_handoff fun(self: louiselm.session.Transcript, text: string, source_session_id: string) Record a Handoff prompt and its source Session.
 ---@field mark_handoff fun(self: louiselm.session.Transcript, turn_id: string|number, source_session_id: string) Attach Handoff provenance to an already-dispatched prompt.
@@ -138,6 +138,7 @@ end
 ---`tool_call_finished`); state/permission/usage events are silently ignored.
 ---@param self louiselm.session.Transcript
 ---@param event louiselm.session.Event
+---@return integer? assistant_index Entry extended by nonempty assistant text, otherwise nil.
 function Transcript:record(event)
   if event.type == "prompt_dispatched" then
     local text = event.data.display_text
@@ -199,6 +200,9 @@ function Transcript:record(event)
     local text = chunk_text(event.data)
     if text ~= nil then
       append_text(self, "assistant", text)
+      if text ~= "" then
+        return #self.entries
+      end
     end
   elseif event.type == "user_chunk" then
     local text = chunk_text(event.data)

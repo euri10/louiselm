@@ -125,6 +125,7 @@ end
 ---@field agent string Configured Agent name.
 ---@field acp_session_id? string Agent-side Session identifier, once initialized.
 ---@field recoverable boolean Whether the Agent advertises ACP session/load.
+---@field unread_turn_id? string Unseen answer at the exit boundary, before abandonment.
 ---@field turn_active boolean Whether a prompt or autonomous agent processing is still active.
 
 ---@param self louiselm.session.Registry
@@ -371,6 +372,7 @@ function M.exit_verdict()
       agent = state.agent,
       acp_session_id = session.acp_session_id,
       recoverable = capabilities.loadSession == true,
+      unread_turn_id = state.unread_turn_id,
       turn_active = state.status == "admitting"
         or state.status == "preparing"
         or state.status == "prompting"

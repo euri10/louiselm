@@ -101,6 +101,7 @@ local MAX_BYTES = 245760
 local relevant = {
   queue_changed = true,
   state_changed = true,
+  answer_seen = true,
   config_options_changed = true,
   prompt_dispatched = true,
   user_chunk = true,

@@ -10,7 +10,7 @@ local function await(predicate)
   assert(nvim.wait(6000, predicate, 10), "mock ACP did not settle")
 end
 
-T["a stopped background turn stays red across idle, another wake and focus until retry"] = function()
+local function fixture()
   local dir = nvim.fn.tempname()
   assert(nvim.fn.mkdir(dir, "p") == 1)
   local api = assert(Session.new({
@@ -37,6 +37,57 @@ T["a stopped background turn stays red across idle, another wake and focus until
   end)
   local current = assert(api:create_session("mock", { cwd = dir }))
   local other = assert(api:create_session("mock", { cwd = dir }))
+  return api, chat, current, other, dir
+end
+
+T["a late view restores an unread answer and only its actual display clears all views"] = function()
+  local api, chat, current, other = fixture()
+  assert(chat:attach(current))
+  await(function()
+    return current:inspect().status == "ready" and other:inspect().status == "ready"
+  end)
+  local first = assert(other:prompt("first"))
+  await(function()
+    return other:inspect().status == "ready"
+  end)
+  MiniTest.expect.equality(other:inspect().unread_turn_id, first)
+  assert(chat:attach(other, { background = true }))
+  local id = other:inspect().id
+  assert(nvim.tbl_contains(nvim.api.nvim_buf_get_lines(chat:buffer(id), 0, -1, false), "first answer"))
+  assert(chat:switch(current:inspect().id))
+  assert(nvim.wo.winbar:find("LouiselmStatusWarning#● ", 1, true))
+  local second = assert(Chat.new(api, { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    second:dispose()
+  end)
+  assert(second:attach(other))
+  MiniTest.expect.equality(other:inspect().unread_turn_id, nil)
+  local ready = false
+  other:on(function(event)
+    if event.type == "turn_done" then
+      ready = true
+    end
+  end)
+  assert(other:prompt("focused"))
+  await(function()
+    return ready
+      and other:inspect().unread_turn_id == nil
+      and nvim.tbl_contains(nvim.api.nvim_buf_get_lines(second:buffer(), 0, -1, false), "focused answer")
+  end)
+  second:dispose()
+  assert(chat:switch(current:inspect().id))
+  local last = assert(other:prompt("latest"))
+  await(function()
+    return other:inspect().unread_turn_id == last and nvim.wo.winbar:find("LouiselmStatusWarning#● ", 1, true)
+  end)
+  assert(not other:mark_answer_seen(first))
+  MiniTest.expect.equality(other:inspect().unread_turn_id, last)
+  nvim.api.nvim_set_current_buf(chat:buffer(id))
+  MiniTest.expect.equality(other:inspect().unread_turn_id, nil)
+end
+
+T["a stopped background turn stays red across idle, another wake and focus until retry"] = function()
+  local _, chat, current, other, dir = fixture()
   assert(chat:attach(current))
   assert(chat:attach(other, { background = true }))
   await(function()
@@ -58,6 +109,7 @@ T["a stopped background turn stays red across idle, another wake and focus until
     return idle == 2
   end)
   local state = other:inspect()
+  MiniTest.expect.equality(state.unread_turn_id, nil)
   local failure = assert(state.session_failure, "idle discarded the rejection: " .. bar())
   MiniTest.expect.equality(errors, 1)
   MiniTest.expect.equality(failure.category, "limit")
@@ -65,7 +117,7 @@ T["a stopped background turn stays red across idle, another wake and focus until
   await(function()
     return bar():find("LouiselmStatusError#✗ " .. state.name .. " · " .. reason, 1, true) ~= nil
   end)
-  local _, chunks = Status.session_labels({ state }, { true })
+  local _, chunks = Status.session_labels({ state })
   MiniTest.expect.equality(chunks[1][2], { reason, "LouiselmStatusError" })
   assert(chat:switch(state.id))
   local buf = chat:buffer()

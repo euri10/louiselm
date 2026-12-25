@@ -186,10 +186,13 @@ T["recovery replays queued conditions and clears then rearms warnings"] = functi
   f:reject(attention)
   attention:permission_required({ acp_session_id = "waiting", current_turn = 1 }, { request_id = 7 })
   attention:permission_resolved("waiting", 7)
-  attention:turn_done(
-    { agent = "mock", acp_session_id = "unseen", current_turn = 1, status = "ready", turn_id = string.rep("a", 32) },
-    false
-  )
+  attention:turn_done({
+    agent = "mock",
+    acp_session_id = "unseen",
+    current_turn = 1,
+    status = "ready",
+    unread_turn_id = string.rep("a", 32),
+  })
   f:reject(attention)
   MiniTest.expect.equality(#f.errors, 1)
   MiniTest.expect.equality(f.mutations, {})

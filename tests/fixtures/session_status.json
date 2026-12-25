@@ -1,0 +1,22 @@
+[
+  {"status":"starting","colour":"blue"},
+  {"status":"preparing","colour":"blue"},
+  {"status":"admitting","colour":"blue"},
+  {"status":"prompting","colour":"blue"},
+  {"status":"configuring","colour":"blue"},
+  {"status":"running","colour":"blue"},
+  {"status":"cancelling","colour":"yellow"},
+  {"status":"disposing","colour":"yellow"},
+  {"status":"waiting_permission","colour":"yellow"},
+  {"status":"ready","unread_turn_id":"11111111111111111111111111111111","colour":"yellow"},
+  {"status":"ready","failure":"warning","colour":"yellow"},
+  {"status":"running","failure":"warning","colour":"yellow"},
+  {"status":"error","colour":"red"},
+  {"status":"error","unread_turn_id":"11111111111111111111111111111111","colour":"red"},
+  {"status":"ready","failure":"error","colour":"red"},
+  {"status":"ready","failure":"error","unread_turn_id":"11111111111111111111111111111111","colour":"red"},
+  {"status":"ready","failure":"usage_limit","unread_turn_id":"11111111111111111111111111111111","colour":"red"},
+  {"status":"ready","failure":"usage_limit","colour":"red"},
+  {"status":"ready","colour":"green"},
+  {"status":"disposed","unread_turn_id":"11111111111111111111111111111111","colour":"absent"}
+]

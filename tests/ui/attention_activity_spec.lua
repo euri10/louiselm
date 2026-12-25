@@ -35,6 +35,10 @@ local function fixture()
     acknowledge(callback, { generation = 1, items = {} })
     return true
   end
+  function client:clear(_, callback)
+    acknowledge(callback, { generation = 1, items = {} })
+    return true
+  end
   function client:clear_session_kind(_, _, callback)
     acknowledge(callback, { generation = 1, items = {} })
     return true
@@ -88,8 +92,8 @@ local function fixture()
         agent = "codex",
         acp_session_id = id,
         current_turn = 1,
-        turn_id = nvim.fn.sha256(id):sub(1, 32),
-      }, false)
+        unread_turn_id = nvim.fn.sha256(id):sub(1, 32),
+      })
       settle()
     end,
     advance = function(ms)
@@ -255,7 +259,7 @@ T["seen resumed and disposed entries cannot notify through pending timers"] = fu
   local f = fixture()
   f.ready("seen")
   f.ready("resumed")
-  f.attention:seen("seen")
+  f.attention:seen("seen", nvim.fn.sha256("seen"):sub(1, 32))
   f.attention:prompt_started("resumed")
   f.advance(30000)
   MiniTest.expect.equality(f.eligible, {})

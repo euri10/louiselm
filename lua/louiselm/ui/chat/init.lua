@@ -62,7 +62,7 @@ local nvim = vim
 ---@field setup_shown boolean Whether the initial options overview was offered.
 ---@field options_revision? integer Invalidates pending option-history pickers.
 ---@field failure_timer? louiselm.ui.LimitsTimer Redraw this Session when retry becomes available.
----@field unread_turn boolean Whether a completed background response has not been focused.
+---@field rendered_turn_id? string Completion already rendered in this buffer, for exact focus acknowledgement.
 ---@field replay_active boolean Whether session/load history is still arriving.
 ---@field replay_user_open boolean Whether consecutive replayed user chunks belong to the current historical turn.
 ---@field replay_turn integer Number of historical user turns replayed into this view.
@@ -114,6 +114,8 @@ local nvim = vim
 ---@field winbar_hover_window? integer Non-focusable Session identity tooltip.
 ---@field winbar_hover_source? integer Window whose identity is shown.
 ---@field winbar_hover_namespace? integer Mouse observer removed on disposal.
+---@field focus_autocmd? integer Editor focus observer.
+---@field unfocused? boolean Editor has lost foreground focus.
 ---@field winbar_hover_autocmd? integer Tooltip dismissal observer.
 ---@field current_id string? Currently displayed session id.
 ---@field resume_discovery? {session?: louiselm.session.Session} Pending discovery/load owned by this chat.
@@ -390,6 +392,24 @@ local function discovery_error_summary(errors)
   return table.concat(messages, "; ")
 end
 
+-- Explicitly retained timeout drafts remain reachable for recovery (louiselm-plqid).
+---@param self louiselm.ui.Chat
+---@param exclude? string
+---@return louiselm.session.State[]
+local function listed_sessions(self, exclude)
+  local states = {}
+  for _, id in ipairs(self.view_order) do
+    local view = self.views[id]
+    if view and id ~= exclude then
+      local state = view.session:inspect()
+      if state.status ~= "disposed" or state.disposal_reason then
+        states[#states + 1] = state
+      end
+    end
+  end
+  return states
+end
+
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
 ---@param win integer
@@ -404,16 +424,7 @@ local function chat_winbar(self, view, win)
       limits = { text = text, group = group }
     end
   end
-  local backgrounds = {} ---@type louiselm.ui.BackgroundStatus[]
-  for _, id in ipairs(self.view_order) do
-    local background = self.views[id]
-    if id ~= state.id and background ~= nil then
-      backgrounds[#backgrounds + 1] = {
-        state = background.session:inspect(),
-        unread_turn = background.unread_turn,
-      }
-    end
-  end
+  local backgrounds = listed_sessions(self, state.id)
   local width = nvim.api.nvim_win_get_width(win)
   local base, limits_agent, options_visible, agent_span, resume_visible =
     Status.session_winbar(state, limits, width - Status.background_width(backgrounds))
@@ -1333,6 +1344,15 @@ end
 
 ---@param self louiselm.ui.Chat
 ---@param view louiselm.ui.ChatView
+local function acknowledge_display(self, view)
+  local id = view.rendered_turn_id
+  if id and not self.unfocused and nvim.api.nvim_get_current_buf() == view.renderer.buffer then
+    view.session:mark_answer_seen(id)
+  end
+end
+
+---@param self louiselm.ui.Chat
+---@param view louiselm.ui.ChatView
 ---@param event louiselm.session.Event
 ---@param completed_state? louiselm.session.State Immutable completion snapshot captured before queued UI work.
 local function handle_event(self, view, event, completed_state)
@@ -1342,9 +1362,6 @@ local function handle_event(self, view, event, completed_state)
 
   view.renderer:reconcile()
 
-  if event.type == "state_changed" and event.data.status == "running" then
-    view.unread_turn = false
-  end
   if event.type == "state_changed" and (event.data.status == "disposed" or event.data.status == "error") then
     self.decisions:retire(view.session)
     self.decisions:present_next()
@@ -1360,6 +1377,7 @@ local function handle_event(self, view, event, completed_state)
 
   if
     event.type == "state_changed"
+    or event.type == "answer_seen"
     or event.type == "classifier_changed"
     or event.type == "reader_changed"
     or event.type == "config_options_changed"
@@ -1368,22 +1386,25 @@ local function handle_event(self, view, event, completed_state)
   then
     local state = view.session:inspect()
     view.renderer:header(state)
-    if event.type == "state_changed" then
+    if event.type == "answer_seen" and self.attention and state.acp_session_id then
+      self.attention:seen(state.acp_session_id, event.data.turn_id)
+    elseif event.type == "state_changed" then
       schedule_failure_reset(self, view, state)
       local status = event.data.status
       local stopped = state.session_failure and state.session_failure.severity == "error"
       if self.attention and state.acp_session_id then
         if status == "disposed" then
           self.attention:session_disposed(state.acp_session_id)
-        elseif not stopped and (status == "prompting" or status == "running") then
+        elseif not stopped and status == state.status and (status == "prompting" or status == "running") then
           self.attention:prompt_started(state.acp_session_id)
         end
       end
-      if not stopped and status == "ready" and event.data.previous_status == "running" then
-        local seen = nvim.api.nvim_get_current_buf() == view.renderer.buffer
-        view.unread_turn = not seen
-        if self.attention then
-          self.attention:turn_done(state, seen, require("louiselm.ui.chat.command").phone_control_subject(view.session))
+      local completed = event.data.unread_turn_id
+      if completed and completed == state.unread_turn_id then
+        view.rendered_turn_id = completed
+        acknowledge_display(self, view)
+        if self.attention and view.session:inspect().unread_turn_id == completed then
+          self.attention:turn_done(state, require("louiselm.ui.chat.command").phone_control_subject(view.session))
         end
       end
     end
@@ -1487,13 +1508,6 @@ local function handle_event(self, view, event, completed_state)
   elseif event.type == "turn_done" then
     view.renderer:finish_turn()
     local state = completed_state or view.session:inspect()
-    if self.attention ~= nil then
-      self.attention:turn_done(
-        state,
-        nvim.api.nvim_get_current_buf() == view.renderer.buffer,
-        require("louiselm.ui.chat.command").phone_control_subject(view.session)
-      )
-    end
     local line = usage_line(state.usage)
     if line ~= nil then
       view.renderer:usage(line)
@@ -1518,7 +1532,6 @@ local function handle_event(self, view, event, completed_state)
       end)
     end
     view.renderer:reset_response()
-    view.unread_turn = state.status == "ready" and nvim.api.nvim_get_current_buf() ~= view.renderer.buffer
     render_winbars(self)
   end
   if event.type == "queue_changed" then
@@ -1858,6 +1871,15 @@ function M.new(api, options)
         end
       end,
     })
+  chat.focus_autocmd = nvim.api.nvim_create_autocmd({ "FocusLost", "FocusGained" }, {
+    callback = function(event)
+      chat.unfocused = event.event == "FocusLost"
+      local view = chat.current_id and chat.views[chat.current_id]
+      if view then
+        acknowledge_display(chat, view)
+      end
+    end,
+  })
   chat.winbar_resize_autocmd = nvim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
     callback = function()
       nvim.schedule(function()
@@ -1913,10 +1935,6 @@ local function enter_view(self, view)
     end
   end
   self.current_id = state.id
-  view.unread_turn = false
-  if self.attention ~= nil and state.acp_session_id ~= nil then
-    self.attention:seen(state.acp_session_id)
-  end
 end
 
 ---A Session opened from Chat inherits its source, never the transcript buffer.
@@ -1979,7 +1997,6 @@ local function attach_session(self, session, background)
     draft = Draft.new(),
     input_revision = 0,
     setup_shown = background == true,
-    unread_turn = false,
     replay_active = replay_active,
     replay_user_open = false,
     replay_turn = 0,
@@ -2002,12 +2019,24 @@ local function attach_session(self, session, background)
     on_enter = function()
       if not self.disposed and self.views[state.id] == view then
         enter_view(self, view)
+        acknowledge_display(self, view)
       end
     end,
     submit = function()
       self:submit()
     end,
   })
+  -- A late attachment missed the live chunks. Show the owned answer before
+  -- allowing focus to acknowledge it, including a stream joined mid-answer.
+  local index = state.unread_answer_index or session.answering_index
+  local answer = index and session.transcript.entries[index]
+  if answer and answer.kind == "assistant" and answer.text then
+    view.renderer:render({ type = "chunk", session_id = state.id, data = { text = answer.text } })
+    if state.unread_turn_id then
+      view.renderer:reset_response()
+      view.rendered_turn_id = state.unread_turn_id
+    end
+  end
   local queue = session:queue_inspect()
   if #queue.entries > 0 or queue.paused or queue.uncertain then
     view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
@@ -2274,6 +2303,7 @@ function Chat:switch(session_id)
   end
   restore_winbars(self)
   view.renderer:show(window, self.start_insert_on_switch)
+  acknowledge_display(self, view)
   render_winbars(self)
   self.decisions:present_next(suspension)
   return true
@@ -2342,20 +2372,11 @@ function Chat:switch_session()
   if self.session_picker_suspension ~= nil then
     return false, "a Session picker is already open"
   end
-  local states = {}
-  local unread_turns = {}
-  -- Retained views remain navigable after their Session leaves the live registry.
-  for _, id in ipairs(self.view_order) do
-    local view = self.views[id]
-    if view ~= nil then
-      states[#states + 1] = view.session:inspect()
-      unread_turns[#states] = view.unread_turn
-    end
-  end
+  local states = listed_sessions(self)
   if #states == 0 then
     return false, "no chat sessions are attached"
   end
-  local rows, chunks = Status.session_labels(states, unread_turns)
+  local rows, chunks = Status.session_labels(states)
   local choices = {}
   local snacks
   for index, state in ipairs(states) do
@@ -3876,6 +3897,10 @@ function Chat:dispose()
   end
   local SessionOverview = require("louiselm.ui.session_overview")
   SessionOverview.close(self)
+  if self.focus_autocmd then
+    nvim.api.nvim_del_autocmd(self.focus_autocmd)
+    self.focus_autocmd = nil
+  end
   if self.winbar_resize_autocmd ~= nil then
     nvim.api.nvim_del_autocmd(self.winbar_resize_autocmd)
     self.winbar_resize_autocmd = nil

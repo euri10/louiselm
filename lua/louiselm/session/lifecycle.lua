@@ -48,6 +48,8 @@ local nvim = vim
 ---@field current_turn integer Accepted prompt attempts in this local Session, including failed admission; not durable identity.
 ---@field turn_identity? louiselm.session.TurnIdentity Owned identity for the latest accepted attempt; later option changes never rewrite it.
 ---@field turn_options_changed boolean Whether the current/last attempt had confirmed value changes; unsuitable for fixed-option comparisons.
+---@field unread_turn_id? string Nonzero 16-byte lowercase hex ID of the unseen live answer.
+---@field unread_answer_index? integer One-based transcript entry of that answer, independent of history page sequence.
 ---@field turn_id? string Durable identity of the latest accepted prompt attempt; independent of local turn ordinal.
 ---@field recording_error? louiselm.session.RecordingError Storage failure or unresolved current Provider; subsequent dispatch requires recovery.
 ---@field recording_pending boolean Whether the registry has unacknowledged writes.
@@ -139,6 +141,9 @@ local nvim = vim
 ---@field attribution_error? louiselm.session.RecordingError Unresolved current Provider; cleared only by a confirmed correction.
 ---@field ready_callback? fun(session: louiselm.session.Session?, error?: string) Session startup callback.
 ---@field ready_callback_called boolean Whether startup callback ran.
+---@field answering_id? string Prompt or autonomous work eligible to produce a live answer.
+---@field answering_index? integer Last assistant entry produced by this work.
+---@field mark_answer_seen fun(self: louiselm.session.Session, turn_id: string): boolean Acknowledge only this still-unread answer.
 ---@field turn_done_turn integer? Turn for which the completion event was emitted.
 ---@field codex_turn_failed? boolean Active prompt received systemError before its terminal response.
 ---@field pending_limit? louiselm.session.SessionFailure Unconfirmed rejection for the current work only.
@@ -258,6 +263,9 @@ local function random_id()
   local bytes, err = nvim.uv.random(16)
   if bytes == nil then
     return nil, "could not allocate random identity: " .. tostring(err)
+  end
+  if bytes == string.rep("\0", 16) then
+    return nil, "could not allocate nonzero identity"
   end
   return (bytes:gsub(".", function(byte)
     return string.format("%02x", byte:byte())
@@ -407,10 +415,29 @@ local function set_status(self, status)
   end
   local previous_status = self.state.status
   self.state.status = status
+  local completed
+  if status == "ready" then
+    local failure = self.state.session_failure
+    if self.answering_id and self.answering_index and not (failure and failure.severity == "error") then
+      completed = self.answering_id
+      self.state.unread_turn_id = completed
+      self.state.unread_answer_index = self.answering_index
+      -- A later chunk cannot extend the already completed entry.
+      self.transcript.break_text = true
+    end
+    self.answering_id, self.answering_index = nil, nil
+  elseif status == "disposed" or status == "disposing" then
+    self.state.unread_turn_id, self.state.unread_answer_index = nil, nil
+  end
   if status == "disposed" or status == "disposing" or status == "error" or status == "cancelling" then
+    self.answering_id, self.answering_index = nil, nil
     BulkRead.stop(self)
   end
-  emit(self, "state_changed", { status = status, previous_status = previous_status, activity = self.state.activity })
+  emit(
+    self,
+    "state_changed",
+    { status = status, previous_status = previous_status, activity = self.state.activity, unread_turn_id = completed }
+  )
 end
 
 ---@type fun(self: louiselm.session.Session, result: "dispatched"|"not_sent"|"cancelled"|"uncertain", reason?: string)
@@ -593,6 +620,9 @@ local function complete_turn(self, result, turn_error)
   local callback = self.prompt_callback
   self.prompt_callback = nil
   if completing then
+    if turn_error or (type(result) == "table" and result.stopReason == "cancelled") then
+      self.answering_id, self.answering_index = nil, nil
+    end
     if turn_error ~= nil then
       emit(self, "error", {
         message = turn_error,
@@ -844,6 +874,18 @@ local function handle_session_info(self, meta)
   end
   local failure = Validation.session_failure(meta)
   if running ~= nil then
+    -- A native wake can produce another answer without a client prompt.
+    -- Keep its identity separate from the last recorded prompt attempt.
+    if running and not self.agent_running and not prompting and self.state.status == "ready" then
+      local id, err = random_id()
+      if not id then
+        fail_local(self, err or "could not identify autonomous work")
+        return
+      end
+      self.answering_id = id
+      self.transcript.break_text = true
+      self.state.unread_turn_id, self.state.unread_answer_index = nil, nil
+    end
     self.agent_running = running
     if running then
       Classifier.invalidate(self)
@@ -1934,7 +1976,10 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
   }, Session)
   session.history = History.new(session)
   session:on(function(event)
-    session.transcript:record(event)
+    local assistant_index = session.transcript:record(event)
+    if assistant_index and session.answering_id then
+      session.answering_index = assistant_index
+    end
     Classifier.observe(session, event)
     session.history:record(event)
     if session.queue ~= nil then
@@ -2039,6 +2084,19 @@ end
 ---@return fun() unsubscribe Idempotent listener removal function.
 function Session:on(callback)
   return self.emitter:on(callback)
+end
+
+---Acknowledge the exact live answer. Stale and duplicate reads have no effect.
+---@param self louiselm.session.Session
+---@param turn_id string ID from the displayed answer.
+---@return boolean changed False unless the ID still matches.
+function Session:mark_answer_seen(turn_id)
+  if not turn_id or self.state.unread_turn_id ~= turn_id then
+    return false
+  end
+  self.state.unread_turn_id, self.state.unread_answer_index = nil, nil
+  emit(self, "answer_seen", { turn_id = turn_id })
+  return true
 end
 
 ---Return a snapshot of inspectable session state.
@@ -2698,6 +2756,9 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         return
       end
       turn.dispatched = true
+      self.answering_id = turn_id
+      local superseded = self.state.unread_turn_id
+      self.state.unread_turn_id, self.state.unread_answer_index = nil, nil
       -- A refused admission did no work and must leave the stop visible.
       local cleared = clear_session_failure(self)
       self.turn_config_id = turn_id
@@ -2712,7 +2773,7 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         display_text = display_text,
         queue_entry = self.queue and self.queue:entry_for_turn(turn_id) or nil,
       })
-      if cleared then
+      if cleared or superseded then
         emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
       end
     end)

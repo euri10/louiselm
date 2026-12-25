@@ -160,7 +160,7 @@ T["options and limits targets never collide with background Sessions"] = functio
   state.config_options = { { id = "fast", name = "Fast", type = "boolean", current_value = false } }
   local backgrounds = {}
   for index = 1, 100 do
-    backgrounds[index] = { state = snapshot("background-" .. index, "codex"), unread_turn = false }
+    backgrounds[index] = snapshot("background-" .. index, "codex")
   end
   local base, agent, visible = Status.session_winbar(state, { text = "limits", group = "Normal" }, 200)
   local _, targets = Status.layout_winbar(base, agent, backgrounds, 10000, visible and state.id or nil)
@@ -179,7 +179,7 @@ T["whole-line budget preserves urgent attention before optional details"] = func
   }
   local urgent = snapshot("urgent", "claude")
   urgent.status = "waiting_permission"
-  local backgrounds = { { state = urgent, unread_turn = false } }
+  local backgrounds = { urgent }
   local width = 30
   local base, agent, visible = Status.session_winbar(state, nil, width - Status.background_width(backgrounds))
   local used = nvim.api.nvim_eval_statusline(base, { maxwidth = 200 }).width
@@ -246,11 +246,12 @@ end
 T["returns independent width-specific click targets and keeps urgent entries pinned"] = function()
   local current = snapshot("current", "codex")
   local backgrounds = {
-    { state = snapshot("界界", "codex"), unread_turn = false },
-    { state = snapshot("unseen", "claude"), unread_turn = true },
-    { state = snapshot("urgent", "claude"), unread_turn = false },
+    snapshot("界界", "codex"),
+    snapshot("unseen", "claude"),
+    snapshot("urgent", "claude"),
   }
-  backgrounds[3].state.status = "waiting_permission"
+  backgrounds[2].unread_turn_id = string.rep("a", 32)
+  backgrounds[3].status = "waiting_permission"
   local before = nvim.deepcopy(backgrounds)
   local limits = { text = "limits 20%/5h", group = "LouiselmStatusWarning" }
   local base, agent = Status.session_winbar(current, limits)
@@ -274,7 +275,7 @@ T["returns independent width-specific click targets and keeps urgent entries pin
 end
 
 T["measures Unicode entries in display columns at the exact overflow boundary"] = function()
-  local backgrounds = { { state = snapshot("界界", "codex"), unread_turn = false } }
+  local backgrounds = { snapshot("界界", "codex") }
   local _, fits = Status.layout_winbar("", nil, backgrounds, 6)
   local _, overflow = Status.layout_winbar("", nil, backgrounds, 5)
   MiniTest.expect.equality(fits, { "界界" })
@@ -365,7 +366,8 @@ T["colors the picker status cell with the winbar group for the same Session"] = 
   local failed = snapshot("failed", "claude")
   failed.status = "error"
   local states = { idle, unseen, working, failed }
-  local labels, chunks = Status.session_labels(states, { false, true, false, false })
+  unseen.unread_turn_id = string.rep("a", 32)
+  local labels, chunks = Status.session_labels(states)
   local groups = {}
   for index, row in ipairs(chunks) do
     local text = ""
@@ -385,24 +387,25 @@ T["colors the picker status cell with the winbar group for the same Session"] = 
     { "error", "LouiselmStatusError" },
   })
 
-  -- Callers without unread knowledge keep plain status colors.
+  unseen.unread_turn_id = nil
   local _, plain = Status.session_labels({ unseen })
   MiniTest.expect.equality(plain[1][2], { "ready", "LouiselmStatusReady" })
 end
 
 T["reported errors outrank unread and remain pinned, warnings are never red"] = function()
   local state = snapshot("peer", "mock")
+  state.unread_turn_id = string.rep("a", 32)
   local title = "Capacity 100% %{1+1}"
   state.session_failure = { id = "test", revision = 1, title = title, severity = "error" }
   for _, severity in ipairs({ "error", "warning" }) do
     state.session_failure.severity = severity
     local group = severity == "error" and "LouiselmStatusError" or "LouiselmStatusWarning"
-    local _, chunks = Status.session_labels({ state }, { true })
+    local _, chunks = Status.session_labels({ state })
     MiniTest.expect.equality(chunks[1][2], { title, group })
     local bar = Status.session_winbar(state)
     assert(bar:find(group, 1, true))
     assert(nvim.api.nvim_eval_statusline(bar, { maxwidth = 200 }).str:find(title, 1, true))
-    local background, targets = Status.layout_winbar("", nil, { { state = state, unread_turn = true } }, 0)
+    local background, targets = Status.layout_winbar("", nil, { state }, 0)
     assert(background:find(group, 1, true))
     if severity == "error" then
       MiniTest.expect.equality(targets[1], state.id)

@@ -107,6 +107,19 @@ local function fake_session(id, agent)
     end
   end
 
+  function session:mark_answer_seen(id)
+    if id ~= self.state.unread_turn_id then
+      return false
+    end
+    self.state.unread_turn_id = nil
+    self:emit({
+      type = "answer_seen",
+      session_id = self.state.id,
+      data = { turn_id = id },
+    })
+    return true
+  end
+
   function session:inspect()
     return self.state
   end
@@ -7819,6 +7832,56 @@ T["chat"]["keeps autonomous processing active and queues input until idle"] = fu
   MiniTest.expect.equality(session.prompts, { "next synthetic prompt" })
 end
 
+T["chat"]["shared Session colours reach both picker chunks and background window bars"] = function()
+  local session = fake_session("candidate", "mock")
+  local chat = assert(Chat.new(fake_api(), { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  session.state.name = "Candidate"
+  assert(chat:attach(session, { background = true }))
+  assert(chat:attach(fake_session("current", "mock")))
+  local groups = { red = "Error", yellow = "Warning", blue = "Active", green = "Ready" }
+  local row
+  nvim.ui.select = function(items, options, callback)
+    row = nil
+    for _, item in ipairs(items) do
+      if item.id == "candidate" then
+        row = options.format_item(item, true)[2]
+      end
+    end
+    callback(nil)
+  end
+  local cases = nvim.json.decode(table.concat(nvim.fn.readfile("tests/fixtures/session_status.json")))
+  for _, case in ipairs(cases) do
+    local state = session.state
+    state.status, state.unread_turn_id = case.status, case.unread_turn_id
+    state.session_failure = case.failure
+      and {
+        id = "test",
+        revision = 1,
+        title = case.failure,
+        severity = case.failure == "warning" and "warning" or "error",
+        category = case.failure == "usage_limit" and "limit" or nil,
+      }
+    assert(chat:switch("current"))
+    assert(chat:switch_session())
+    local bar = nvim.wo.winbar
+    if case.colour == "absent" then
+      MiniTest.expect.equality(row, nil)
+      assert(not bar:find("Candidate", 1, true))
+    else
+      local group = "LouiselmStatus" .. groups[case.colour]
+      MiniTest.expect.equality(row[2], group)
+      local symbol = group == "LouiselmStatusError" and "✗"
+        or case.status == "waiting_permission" and "!"
+        or case.status == "ready" and "●"
+        or "…"
+      assert(bar:find(group .. "#" .. symbol .. " Candidate", 1, true), bar)
+    end
+  end
+end
+
 T["chat"]["Session picker colors an unseen completed turn like the window bar"] = function()
   local first = fake_session("session-1", "one")
   local second = fake_session("session-2", "two")
@@ -7832,9 +7895,10 @@ T["chat"]["Session picker colors an unseen completed turn like the window bar"] 
   end)
   assert(chat:attach(first))
   assert(chat:attach(second))
+  first.state.unread_turn_id = string.rep("a", 32)
   first:emit({ type = "turn_done", session_id = "session-1", data = { stopReason = "end_turn" } })
   assert(nvim.wait(1000, function()
-    return chat.views["session-1"].unread_turn
+    return nvim.wo.winbar:find("LouiselmStatusWarning#● ", 1, true) ~= nil
   end))
   local rendered
   nvim.ui.select = function(items, options, callback)
@@ -7877,20 +7941,22 @@ T["chat"]["marks an autonomous background response unread only when processing s
   assert(nvim.wait(1000, function()
     return delivered
   end))
-  MiniTest.expect.equality(chat.views[session.state.id].unread_turn, false)
+  assert(nvim.wo.winbar:find("LouiselmStatusActive#… ", 1, true))
   session.state.status = "ready"
+  session.state.unread_turn_id = string.rep("a", 32)
   session:emit({
     type = "state_changed",
     session_id = session.state.id,
-    data = { status = "ready", previous_status = "running" },
+    data = { status = "ready", previous_status = "running", unread_turn_id = session.state.unread_turn_id },
   })
   MiniTest.expect.equality(
     nvim.wait(1000, function()
-      return chat.views[session.state.id].unread_turn
+      return nvim.wo.winbar:find("LouiselmStatusWarning#● ", 1, true) ~= nil
     end),
     true
   )
   session.state.status = "running"
+  session.state.unread_turn_id = nil
   session:emit({
     type = "state_changed",
     session_id = session.state.id,
@@ -7898,7 +7964,7 @@ T["chat"]["marks an autonomous background response unread only when processing s
   })
   MiniTest.expect.equality(
     nvim.wait(1000, function()
-      return not chat.views[session.state.id].unread_turn
+      return nvim.wo.winbar:find("LouiselmStatusActive#… ", 1, true) ~= nil
     end),
     true
   )
@@ -7956,7 +8022,12 @@ T["chat"]["groups overflow by working unseen and seen state"] = function()
     timer:start(0, 0, function()
       emitted = nvim.in_fast_event()
       session.state.status = "ready"
-      session:emit({ type = "state_changed", session_id = session.state.id, data = { status = "ready" } })
+      session.state.unread_turn_id = string.rep("a", 32)
+      session:emit({
+        type = "state_changed",
+        session_id = session.state.id,
+        data = { status = "ready", unread_turn_id = session.state.unread_turn_id },
+      })
       session:emit({ type = "turn_done", session_id = session.state.id, data = { stopReason = "end_turn" } })
       nvim.schedule(function()
         delivered = true
@@ -9076,15 +9147,38 @@ T["chat"]["marks a directly focused session buffer as seen"] = function()
   assert(chat:attach(session))
 
   local seen = {}
-  chat.attention.seen = function(_, session_id)
-    seen[#seen + 1] = session_id
+  chat.attention.seen = function(_, session_id, turn_id)
+    seen[#seen + 1] = { session_id, turn_id }
   end
+  chat.attention.turn_done = function() end
   local other = nvim.api.nvim_create_buf(false, true)
   nvim.api.nvim_set_current_buf(other)
-  seen = {}
+  local function finish(id)
+    session.state.unread_turn_id = id
+    session:emit({ type = "chunk", session_id = session.state.id, data = { text = "answer" } })
+    session:emit({
+      type = "state_changed",
+      session_id = session.state.id,
+      data = { status = "ready", unread_turn_id = id },
+    })
+  end
+  local a, b = string.rep("a", 32), string.rep("b", 32)
+  finish(a)
+  settle_decision_focus()
+  finish(b)
+  -- A is displayed. B is complete, but its rendering is still queued.
   nvim.api.nvim_set_current_buf(chat:buffer("session-1"))
-
-  MiniTest.expect.equality(seen, { "acp-session" })
+  nvim.api.nvim_set_current_buf(other)
+  settle_decision_focus()
+  MiniTest.expect.equality(session.state.unread_turn_id, b)
+  MiniTest.expect.equality(seen, {})
+  nvim.api.nvim_exec_autocmds("FocusLost", {})
+  nvim.api.nvim_set_current_buf(chat:buffer("session-1"))
+  MiniTest.expect.equality(session.state.unread_turn_id, b)
+  nvim.api.nvim_exec_autocmds("FocusGained", {})
+  settle_decision_focus()
+  MiniTest.expect.equality(seen, { { "acp-session", b } })
+  MiniTest.expect.equality(session.state.unread_turn_id, nil)
   chat:dispose()
   nvim.api.nvim_buf_delete(other, { force = true })
 end

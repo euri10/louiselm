@@ -87,12 +87,12 @@ T["first turns in separate Session incarnations have different Attention keys"] 
     working_dir = root,
     acp_session_id = "same-session",
     current_turn = 1,
-    turn_id = string.rep("a", 32),
+    unread_turn_id = string.rep("a", 32),
   }
   local second = nvim.deepcopy(first)
-  second.turn_id = string.rep("b", 32)
-  attention:turn_done(first, false)
-  attention:turn_done(second, false)
+  second.unread_turn_id = string.rep("b", 32)
+  attention:turn_done(first)
+  attention:turn_done(second)
   assert(nvim.wait(1000, function()
     return #upserts == 2 or #errors > 0
   end))
@@ -179,9 +179,9 @@ T["editor exit retains unread turns and records only successful stops"] = functi
     agent = "codex",
     working_dir = root,
     acp_session_id = "exit-session",
-    turn_id = string.rep("a", 32),
+    unread_turn_id = string.rep("a", 32),
   }
-  attention:turn_done(state, false)
+  attention:turn_done(state)
   assert(nvim.wait(1000, function()
     return #messages >= 3
   end))
@@ -202,25 +202,27 @@ T["editor exit retains unread turns and records only successful stops"] = functi
       return process_exited
     end,
   }
+  local verdicts = { { session = session, unread_turn_id = state.unread_turn_id } }
   attention:begin_exit()
   local directory = nvim.fs.joinpath(root, "louiselm", "workflow", "attention")
   local proof_path = nvim.fs.joinpath(directory, upsert.source_operation_id .. ".pending")
-  assert(not attention:end_exit({ { session = session } }, false))
+  assert(not attention:end_exit(verdicts, false))
   assert(nvim.uv.fs_lstat(proof_path) == nil)
-  assert(not attention:end_exit({ { session = session } }, true))
+  assert(not attention:end_exit(verdicts, true))
   assert(nvim.uv.fs_lstat(proof_path) == nil)
   state.status = "disposed"
+  state.unread_turn_id = nil
   attention:session_disposed(state.acp_session_id)
-  assert(not attention:end_exit({ { session = session } }, true))
+  assert(not attention:end_exit(verdicts, true))
   assert(nvim.uv.fs_lstat(proof_path) == nil)
   process_exited = true
   assert(nvim.fn.mkdir(directory, "p", 448) == 1)
   assert(nvim.uv.fs_chmod(directory, 493))
-  local saved, err = attention:end_exit({ { session = session } }, true)
+  local saved, err = attention:end_exit(verdicts, true)
   MiniTest.expect.equality({ saved, err }, { false, "Session stop directory is not private" })
   assert(nvim.uv.fs_lstat(proof_path) == nil)
   assert(nvim.uv.fs_chmod(directory, 448))
-  assert(attention:end_exit({ { session = session } }, true))
+  assert(attention:end_exit(verdicts, true))
   nvim.wait(20)
   local clears = 0
   for _, message in ipairs(messages) do
@@ -236,7 +238,7 @@ T["editor exit retains unread turns and records only successful stops"] = functi
   MiniTest.expect.equality(proof.agent, state.agent)
   MiniTest.expect.equality(proof.working_dir, root)
   state.agent = "replacement"
-  local replaced, failure = attention:end_exit({ { session = session } }, true)
+  local replaced, failure = attention:end_exit(verdicts, true)
   assert(not replaced and failure and failure:match("EEXIST"))
   MiniTest.expect.equality(nvim.json.decode(table.concat(nvim.fn.readfile(proof_path), "\n")), proof)
 end

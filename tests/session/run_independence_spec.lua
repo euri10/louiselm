@@ -29,7 +29,7 @@ T["ordinary Session consumers never load Run modules"] = function()
       end
       local options = { attention = true, attention_paste = paste }
       local chat = assert(require("louiselm.ui.chat").new(api, options))
-      chat.attention:seen("ordinary")
+      chat.attention:seen("ordinary", string.rep("a", 32))
       local inbox = assert(require("louiselm.ui.attention_view").open())
       local phone = assert(require("louiselm.phone_control").start({}, api))
       assert(phone.controller:attach(string.rep("1", 32)))

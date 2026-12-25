@@ -5793,6 +5793,99 @@ local function session_activity(process, state, session_id)
   })
 end
 
+T["new"]["only completed live answers have an exact unread identity even without a view"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local function answer(text)
+    notification(process, "session/update", {
+      sessionId = "agent-acp",
+      update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = text } },
+    })
+  end
+  local first = assert(submit(session, "first"))
+  answer("A")
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  respond(process, first, { stopReason = "end_turn" })
+  MiniTest.expect.equality(session:inspect().unread_turn_id, first)
+  local second = assert(submit(session, "second"))
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  session_activity(process, "running")
+  answer("B")
+  respond(process, second, { stopReason = "end_turn" })
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  session_activity(process, "idle")
+  MiniTest.expect.equality(session:inspect().unread_turn_id, second)
+  local revision = session.history.revision
+  local reads = {}
+  local unsubscribe = session:on(function(event)
+    reads[#reads + 1] = { event.type, event.data.turn_id }
+  end)
+  MiniTest.expect.equality(session:mark_answer_seen(first), false)
+  MiniTest.expect.equality(session:inspect().unread_turn_id, second)
+  MiniTest.expect.equality(session.history.revision, revision)
+  assert(session:mark_answer_seen(second))
+  assert(session.history.revision > revision)
+  MiniTest.expect.equality(session:mark_answer_seen(second), false)
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  unsubscribe()
+  MiniTest.expect.equality(reads, { { "answer_seen", second } })
+  local ids = { [first] = true, [second] = true }
+  for _, text in ipairs({ "C", "D" }) do
+    session_activity(process, "running")
+    answer(text)
+    MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+    session_activity(process, "idle")
+    local state = session:inspect()
+    local id = assert(state.unread_turn_id)
+    assert(#id == 32 and id:match("^[0-9a-f]+$") and id ~= string.rep("0", 32) and not ids[id])
+    ids[id] = true
+    MiniTest.expect.equality(state.turn_id, second)
+    MiniTest.expect.equality(session.transcript:snapshot()[state.unread_answer_index].text, text)
+    session_activity(process, "idle")
+    MiniTest.expect.equality(session:inspect().unread_turn_id, id)
+  end
+  session_activity(process, "running")
+  session_activity(process, "idle")
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  session_activity(process, "running")
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = { sessionUpdate = "agent_message_chunk", content = { type = "image", data = "AA==" } },
+  })
+  session_activity(process, "idle")
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  local cancelled = assert(submit(session, "stop"))
+  answer("partial")
+  assert(session:cancel())
+  respond(process, cancelled, { stopReason = "cancelled" })
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  local last = assert(submit(session, "last"))
+  answer("last")
+  respond(process, last, { stopReason = "end_turn" })
+  MiniTest.expect.equality(session:inspect().unread_turn_id, last)
+  assert(session:dispose())
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+  MiniTest.expect.equality(session:mark_answer_seen(last), false)
+end
+
+T["new"]["loaded assistant history cannot become a fresh answer on idle"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session = assert(api:load_session("agent", "agent-acp", { cwd = "/tmp/project" }))
+  local process = processes[1]
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "history" } },
+  })
+  respond(process, 2, {})
+  wait_ready(session)
+  session_activity(process, "running")
+  session_activity(process, "idle")
+  MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
+end
+
 -- Synthetic variants of the Claude background fixture, including unobserved prompt orderings.
 local function rate_limit(process, info)
   notification(process, "session/update", {
@@ -5893,6 +5986,10 @@ T["new"]["AIR errors beat fallback and idle, and settle exactly once with or wit
   for index, mode in ipairs({ "background", "notification", "both", "result" }) do
     local prompt = mode ~= "background" and assert(submit(session, "work"))
     session_activity(process, "running")
+    notification(process, "session/update", {
+      sessionId = "agent-acp",
+      update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "partial" } },
+    })
     rate_limit(process, { status = "rejected" })
     if mode ~= "result" then
       report()
@@ -5915,6 +6012,7 @@ T["new"]["AIR errors beat fallback and idle, and settle exactly once with or wit
     MiniTest.expect.equality(#errors, index)
     MiniTest.expect.equality(errors[index], "Limit reached")
     MiniTest.expect.equality(done, 0)
+    MiniTest.expect.equality(session:inspect().unread_turn_id, nil)
     MiniTest.expect.equality(session:inspect().session_failure.resets_at, 4102444800)
     notification(process, "session/update", {
       sessionId = "agent-acp",
@@ -6004,6 +6102,9 @@ T["new"]["tracks scheduled work separately from the completed client prompt"] = 
   session_activity(process, "requires_action")
   MiniTest.expect.equality(session:inspect().status, "running")
   permission_request(process, "agent-acp", 81, { "allow", "deny" })
+  local writes = #process.writes
+  MiniTest.expect.equality(session:mark_answer_seen(request_id), false)
+  MiniTest.expect.equality(#process.writes, writes)
   MiniTest.expect.equality(session:inspect().status, "waiting_permission")
   -- Cancellation answers pending permissions and waits for native idle.
   assert(session:cancel())

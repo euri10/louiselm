@@ -275,6 +275,8 @@ string|table
 - `turn_id: string?` -- Durable identity of the latest accepted prompt attempt; independent of local turn ordinal.
 - `turn_identity: (louiselm.session.TurnIdentity)?` -- Owned identity for the latest accepted attempt; later option changes never rewrite it.
 - `turn_options_changed: boolean` -- Whether the current/last attempt had confirmed value changes; unsuitable for fixed-option comparisons.
+- `unread_answer_index: integer?` -- One-based transcript entry of that answer, independent of history page sequence.
+- `unread_turn_id: string?` -- Nonzero 16-byte lowercase hex ID of the unseen live answer.
 - `usage: (louiselm.session.TurnUsage)?` -- Latest agent-reported completed-turn usage.
 - `working_dir: string` -- ACP working directory.
 
@@ -296,7 +298,7 @@ string|table
 - `disable_mcp: boolean?` -- Suppress LouiseLM-supplied MCP servers, for example during transcript replay. Does not control Agent-native configuration.
 - `env: table<string, string>?` -- Per-Session Agent process environment overrides. LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE are reserved.
 - `name: string?` -- Explicit persistent display name; loading without one restores the saved name.
-- `on_event: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))?` -- Initial event listener.
+- `on_event: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))?` -- Initial event listener.
 - `permission_policy: (louiselm.permission.Policy)?` -- Policy for agent-requested operations.
 - `permission_store: (louiselm.permission.Store)?` -- Remembered-permission owner.
 - `resume_mode: string?` -- Explicit replacement permission mode for a load only; the Agent must acknowledge it. Never inferred from defaults.
@@ -329,6 +331,8 @@ string|table
 - `admission: (louiselm.session.Admission)?` -- Admission ownership until a terminal settlement.
 - `agent_running: boolean?` -- Agent-reported processing, independent of the client prompt response; nil until observed.
 - `answer_phone: fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: string|integer, gate: table):string, string?` -- Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
+- `answering_id: string?` -- Prompt or autonomous work eligible to produce a live answer.
+- `answering_index: integer?` -- Last assistant entry produced by this work.
 - `attention_stop_verified: fun(self: louiselm.session.Session):boolean` -- Confirmed process exit.
 - `attribution_error: (louiselm.session.RecordingError)?` -- Unresolved current Provider; cleared only by a confirmed correction.
 - `cancel: fun(self: louiselm.session.Session):boolean, string?`
@@ -349,9 +353,10 @@ string|table
 - `inspect: fun(self: louiselm.session.Session):louiselm.session.State`
 - `interactions: louiselm.session.InteractionEntry[]` -- Pending vendor interactions, in arrival order.
 - `load_session_id: string?` -- Agent-side session identifier to load.
+- `mark_answer_seen: fun(self: louiselm.session.Session, turn_id: string):boolean` -- Acknowledge only this still-unread answer.
 - `mcp_servers: louiselm.mcp.WireServer[]` -- Owned ACP configuration; never included in inspectable state or recordings.
 - `name_read: fun()?` -- Cancel a pending custom name read.
-- `on: fun(self: louiselm.session.Session, callback: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))):fun()`
+- `on: fun(self: louiselm.session.Session, callback: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))):fun()`
 - `option_observer_id: string` -- Random identity of this live observation stream.
 - `option_sequence: integer` -- Number of confirmed value transitions observed outside replay.
 - `option_usage: fun(self: louiselm.session.Session, option_id: string, callback: fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.RecordingError))`
@@ -550,7 +555,7 @@ fun(page?: louiselm.session.HistoryPage, error_code?: string)
 - `entries: table[]` -- References to owned transcript entries or bounded interaction projections.
 - `missing: boolean`
 - `read: fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: fun(page?: louiselm.session.HistoryPage, error_code?: string)):fun()`
-- `record: fun(self: louiselm.session.History, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))`
+- `record: fun(self: louiselm.session.History, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))`
 - `recorded: integer`
 - `redacted: boolean`
 - `revision: integer`
@@ -587,12 +592,12 @@ louiselm.session.TranscriptEntryKind:
 
 ### louiselm.session.Transcript
 
-- `break_text: boolean` -- A structured interaction separates adjacent text blocks.
+- `break_text: boolean` -- A structured interaction or answer boundary separates adjacent text blocks.
 - `dispatched: table<string|number, louiselm.session.TranscriptEntry>` -- Dispatched prompts indexed for Handoff provenance.
 - `entries: louiselm.session.TranscriptEntry[]` -- Recorded blocks, in arrival order.
 - `mark_handoff: fun(self: louiselm.session.Transcript, turn_id: string|number, source_session_id: string)` -- Attach Handoff provenance to an already-dispatched prompt.
 - `open_tool_calls: table<string, louiselm.session.TranscriptEntry>` -- Tool calls awaiting a terminal status, by ACP tool call id.
-- `record: fun(self: louiselm.session.Transcript, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))` -- Ingest one session event.
+- `record: fun(self: louiselm.session.Transcript, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17)):integer?` -- Ingest an event and return the entry index for new assistant text.
 - `record_handoff: fun(self: louiselm.session.Transcript, text: string, source_session_id: string)` -- Record a Handoff prompt and its source Session.
 - `record_user: fun(self: louiselm.session.Transcript, text: string)` -- Record a live, client-submitted prompt.
 - `snapshot: fun(self: louiselm.session.Transcript):louiselm.session.TranscriptEntry[]` -- Copy of recorded entries in order.
@@ -671,6 +676,7 @@ fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.Dis
 - `recoverable: boolean` -- Whether the Agent advertises ACP session/load.
 - `session: louiselm.session.Session` -- Live Session represented by this verdict.
 - `turn_active: boolean` -- Whether a prompt or autonomous agent processing is still active.
+- `unread_turn_id: string?` -- Unseen answer at the exit boundary, before abandonment.
 
 ### louiselm.session.LimitsStatus
 
@@ -1190,6 +1196,7 @@ louiselm.session.EventType:
     | "admission_settled"
     | "queue_changed"
     | "state_changed"
+    | "answer_seen"
     | "turn_done"
     | "error"
 ```
@@ -1203,6 +1210,13 @@ louiselm.session.EventType:
 - `activity: string?` -- Current generic tool activity.
 - `previous_status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Previous state when the lifecycle changed, absent for refreshes.
 - `status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7)` -- Current lifecycle state.
+- `unread_turn_id: string?` -- Answer completed by this transition.
+
+### louiselm.session.AnswerSeenEvent
+
+- `data: { turn_id: string }` -- Exact completed answer acknowledged by this read.
+- `session_id: string` -- Local session identifier.
+- `type: "answer_seen"`
 
 ### louiselm.session.StateChangedEvent
 
@@ -1499,22 +1513,22 @@ louiselm.session.InteractionCancelled|louiselm.session.PlanReviewResponse|louise
 ### louiselm.session.Event
 
 ```lua
-louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16)
+louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17)
 ```
 
 ### louiselm.session.EventCallback
 
 ```lua
-fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))
+fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))
 ```
 
 ### louiselm.session.EventEmitter
 
 - `clear: fun(self: louiselm.session.EventEmitter)`
-- `emit: fun(self: louiselm.session.EventEmitter, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))`
-- `listeners: table<integer, fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))>`
+- `emit: fun(self: louiselm.session.EventEmitter, event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))`
+- `listeners: table<integer, fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))>`
 - `next_id: integer` -- Next listener identifier.
-- `on: fun(self: louiselm.session.EventEmitter, callback: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))):fun()` -- Remove the listener.
+- `on: fun(self: louiselm.session.EventEmitter, callback: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))):fun()` -- Remove the listener.
 - `order: integer[]` -- Listener registration order.
 
 ## Permission Policies

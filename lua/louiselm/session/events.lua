@@ -23,6 +23,7 @@
 ---| "admission_settled"
 ---| "queue_changed"
 ---| "state_changed"
+---| "answer_seen"
 ---| "turn_done"
 ---| "error"
 
@@ -33,6 +34,11 @@
 ---@field status louiselm.session.Status Current lifecycle state.
 ---@field previous_status? louiselm.session.Status Previous state when the lifecycle changed, absent for refreshes.
 ---@field activity? string Current generic tool activity.
+---@field unread_turn_id? string Answer completed by this transition.
+
+---@class louiselm.session.AnswerSeenEvent: louiselm.session.EventBase
+---@field type "answer_seen"
+---@field data { turn_id: string } Exact completed answer acknowledged by this read.
 
 ---@class louiselm.session.StateChangedEvent: louiselm.session.EventBase
 ---@field type "state_changed"
@@ -263,7 +269,7 @@
 ---`can_continue: boolean`: true permits separately authorized queued work to continue;
 ---false requires operator recovery of the Agent/Session. No failed prompt is replayed.
 
----@alias louiselm.session.Event louiselm.session.StateChangedEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
+---@alias louiselm.session.Event louiselm.session.AnswerSeenEvent|louiselm.session.StateChangedEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.ReaderChangedEvent|louiselm.session.ConfigOptionsChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.UsageUpdatedEvent|louiselm.session.CompactionUpdatedEvent|louiselm.session.RecordingChangedEvent|louiselm.session.PromptRejectedEvent|louiselm.session.PromptDispatchedEvent|louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.QueueChangedEvent|louiselm.session.PermissionEvent|louiselm.session.PermissionCancelledEvent|louiselm.session.PermissionResolvedEvent|louiselm.session.InteractionRequestedEvent|louiselm.session.InteractionCancelledEvent|louiselm.session.InteractionRetiredEvent|louiselm.session.ErrorEvent|louiselm.session.GenericEvent
 
 ---@alias louiselm.session.EventCallback fun(event: louiselm.session.Event)
 

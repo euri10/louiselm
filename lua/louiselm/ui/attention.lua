@@ -33,8 +33,8 @@ local PrivateFile = require("louiselm.private_file")
 ---@field key_namespace integer Input listener owned by this controller.
 ---@field paste_dispatcher louiselm.ui.AttentionPaste Shared paste dispatcher.
 ---@field disposed boolean
----@field turn_done fun(self: louiselm.ui.Attention, state: table, seen: boolean, phone_control?: table)
----@field seen fun(self: louiselm.ui.Attention, session_id: string)
+---@field turn_done fun(self: louiselm.ui.Attention, state: table, phone_control?: table)
+---@field seen fun(self: louiselm.ui.Attention, session_id: string, turn_id: string)
 ---@field prompt_started fun(self: louiselm.ui.Attention, session_id: string)
 ---@field permission_required fun(self: louiselm.ui.Attention, state: table, data: table, phone_control?: table)
 ---@field permission_resolved fun(self: louiselm.ui.Attention, session_id: string, request_id: string|number)
@@ -105,16 +105,12 @@ end
 
 local uuid_from_seed = AttentionKey.uuid_from_seed
 
-local function operation_id(state)
-  return uuid_from_seed("turn:" .. state.turn_id)
-end
-
-local function key_for(state)
+local function key_for(session_id, turn_id)
   return {
     subject_kind = "session",
-    subject_id = state.acp_session_id,
+    subject_id = session_id,
     kind = "turn_ready",
-    source_operation_id = operation_id(state),
+    source_operation_id = uuid_from_seed("turn:" .. turn_id),
   }
 end
 
@@ -366,9 +362,8 @@ end
 ---Record a completed, currently unseen ready turn.
 ---@param self louiselm.ui.Attention
 ---@param state table Session state.
----@param seen boolean Whether the source Session buffer is currently viewed.
 ---@param phone_control? table Exact controller and Session incarnation at this event.
-function Attention:turn_done(state, seen, phone_control)
+function Attention:turn_done(state, phone_control)
   if
     self.disposed
     or state.status ~= "ready"
@@ -377,20 +372,21 @@ function Attention:turn_done(state, seen, phone_control)
   then
     return
   end
-  if seen then
-    self:seen(state.acp_session_id)
+  local turn_id = state.unread_turn_id
+  if type(turn_id) ~= "string" or #turn_id ~= 32 or not turn_id:match("^[0-9a-f]+$") then
+    notify(self, "Could not record turn-ready Attention: turn identity is unavailable")
     return
   end
-  if type(state.turn_id) ~= "string" or #state.turn_id ~= 32 or not state.turn_id:match("^[0-9a-f]+$") then
-    notify(self, "Could not record turn-ready Attention: turn identity is unavailable")
+  local key = key_for(state.acp_session_id, turn_id)
+  if self.entries[entry_id(key)] then
     return
   end
   self:prompt_started(state.acp_session_id)
   local entry = {
     session_id = state.acp_session_id,
-    turn_id = state.turn_id,
+    turn_id = turn_id,
     origin = local_origin(state),
-    key = key_for(state),
+    key = key,
     kind = "turn_ready",
     draft = {
       subject_kind = "session",
@@ -398,7 +394,7 @@ function Attention:turn_done(state, seen, phone_control)
       session_name = session_name(state),
       phone_control = phone_control,
       kind = "turn_ready",
-      source_operation_id = operation_id(state),
+      source_operation_id = key.source_operation_id,
       created_at_ms = self.now_ms(),
     },
   }
@@ -425,18 +421,31 @@ local function clear_session_condition(self, session_id, kind)
   })
 end
 
----Mark a Session condition seen and clear it durably.
+---Clear only the displayed answer, including after local reattachment.
 ---@param self louiselm.ui.Attention
 ---@param session_id string Agent-side Session identifier.
-function Attention:seen(session_id)
-  clear_session_condition(self, session_id, "turn_ready")
+---@param turn_id string Exact acknowledged answer.
+function Attention:seen(session_id, turn_id)
+  if self.disposed then
+    return
+  end
+  local key = key_for(session_id, turn_id)
+  local entry = self.entries[entry_id(key)]
+  if entry then
+    forget_entry(self, entry)
+  end
+  enqueue(self, {
+    send = function(client, callback)
+      return client:clear(key, callback)
+    end,
+  })
 end
 
 ---Clear ready and failure conditions when a new prompt starts.
 ---@param self louiselm.ui.Attention
 ---@param session_id string Agent-side Session identifier.
 function Attention:prompt_started(session_id)
-  self:seen(session_id)
+  clear_session_condition(self, session_id, "turn_ready")
   self:session_resumed(session_id)
 end
 
@@ -561,7 +570,7 @@ function Attention:session_disposed(session_id)
     return
   end
   if not self.exiting then
-    self:seen(session_id)
+    clear_session_condition(self, session_id, "turn_ready")
   end
   clear_entries(self, function(entry)
     return entry.session_id == session_id and (entry.kind == "session_failed" or entry.kind == "permission_required")
@@ -603,13 +612,13 @@ function Attention:end_exit(sessions, stopped)
     local state = verdict.session:inspect()
     if
       type(state.acp_session_id) == "string"
-      and type(state.turn_id) == "string"
-      and #state.turn_id == 32
-      and state.turn_id:match("^[0-9a-f]+$")
+      and type(verdict.unread_turn_id) == "string"
+      and #verdict.unread_turn_id == 32
+      and verdict.unread_turn_id:match("^[0-9a-f]+$")
     then
-      local key = key_for(state)
+      local key = key_for(state.acp_session_id, verdict.unread_turn_id)
       local entry = self.entries[entry_id(key)]
-      if entry ~= nil and entry.kind == "turn_ready" and entry.turn_id == state.turn_id then
+      if entry ~= nil and entry.kind == "turn_ready" and entry.turn_id == verdict.unread_turn_id then
         if state.status ~= "disposed" then
           return false, "Session stop has not completed"
         end
