@@ -150,7 +150,7 @@ class VoiceScreenClient {
         limit: Int, expectedRevision: Long, interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "99".repeat(16), 1,
-            "ready", emptyList(), 0, true, PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false)))
+            "ready", emptyList(), 0, true, PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false), operateSessions = true))
     }
 
     @Implementation(methodName = "listControllers")

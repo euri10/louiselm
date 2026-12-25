@@ -289,7 +289,7 @@ class PhoneScreenClientFixture {
             PhoneScreenFixture.revision, PhoneScreenFixture.sessionStatus, if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
             if (before == 0L) PhoneScreenFixture.nextBefore else PhoneScreenFixture.olderNextBefore, complete, source,
             settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions, queue = PhoneScreenFixture.sessionQueue,
-            stopTurnId = PhoneScreenFixture.stopTurnId))
+            stopTurnId = PhoneScreenFixture.stopTurnId, operateSessions = true))
     }
 
     @Implementation(methodName = "listControllers")

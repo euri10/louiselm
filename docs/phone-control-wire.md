@@ -486,8 +486,9 @@ Success is the closed object
 Agent names and project paths are each at most 512 UTF-8 bytes. Projects are
 sorted by identity and `next_after` is the last returned identity only if a
 further authorized project exists. The Agent list is bounded by the 50-entry
-grant. `operate_sessions` reports whether the current grant includes
-`operate_sessions`; it conveys no construction authority. Pairing, grant,
+grant. The receiver reports `operate_sessions=true` only when the grant
+includes that group, this exact controller has a current write registration
+and the receiver's action evidence is available. This hint grants no authority. Pairing, grant,
 read or Act period and exact controller are rechecked before delivery. This read
 does not start an Agent, create a Session or send an instruction.
 
@@ -709,10 +710,13 @@ The Neovim client connects to `louiselm/workflow/phone-control.sock` beneath
 resolve a registry-owned Session with `require("louiselm").phone_control_subject(session)`;
 the returned controller and subject identities are valid only for the current
 connection and become unavailable on disconnect. Ordinary setup connects
-automatically; `phone_control.enabled = false` disables the editor attachment.
-The connection itself grants no phone access.
+automatically. With `phone_control.enabled = false`, every connection and
+retry uses `{v:1,type:"attach",capability:string}`. The editor refuses
+registration offers and Session writes on that connection. A retained Act
+period cannot authorize an unregistered target. The connection itself grants
+no phone access.
 
-On a personal desktop with healthy receiver-bound stores, a new controller asks
+On a personal desktop with healthy receiver-bound stores, an enabled controller asks
 for `{v:1,type:"attach_write",capability:string}`. The receiver offers
 `{v:1,type:"registration_offer",controller_id:hex16,generation:hex16,receiver_pid:integer,receiver_namespace:string}`.
 The controller opens a pinned identity for that process and a sleep-aware clock.
@@ -768,8 +772,12 @@ controller, subject, project, Agent and state, and the receiver must check
 current grant, lease and replay state before delivery or admission.
 
 Success is the version-2 object `{v:2,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
-The receiver returns this same closed object over HTTPS after the final authority
-recheck. `revision` is nonzero and increases on any projected state/content
+The receiver validates the local object and rechecks authority before delivery.
+The closed HTTPS reply adds `operate_sessions:boolean` with the same meaning as
+in `selection_list`. It can change independently of the Session revision.
+An unavailable write path leaves reads intact. Saved copies omit the field.
+Only a positive live result can offer actions. Each action still needs a
+current Act period and its own admission checks. `revision` is nonzero and increases on any projected state/content
 change within the subject. Status is one of `starting`, `ready`, `admitting`,
 `configuring`, `preparing`, `prompting`, `running`, `waiting_permission`,
 `cancelling`, `error`, `disposed`. A disposed subject returns `stale_subject`

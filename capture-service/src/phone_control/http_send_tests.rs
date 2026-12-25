@@ -385,6 +385,52 @@ pub(super) fn signed_send_to(
     .unwrap()
 }
 
+pub(super) fn signed_writes(
+    fixture: &Value,
+    grant: &StoredGrant,
+    period: &str,
+    controller: &str,
+    subject: &str,
+) -> Vec<Request> {
+    let mut requests = vec![
+        signed_send_to(fixture, grant, period, 1030, controller, subject),
+        signed_answer_to(fixture, grant, period, 1040, controller, subject),
+        signed_stop_to(fixture, grant, period, 1090, controller, subject),
+        signed_create_to(
+            fixture,
+            grant,
+            period,
+            1510,
+            controller,
+            subject,
+            &"44".repeat(16),
+        ),
+    ];
+    for action in [5, 6, 7, 8, 13] {
+        requests.push(signed_queue_or_setting_to(
+            fixture,
+            grant,
+            period,
+            action,
+            1000 + u128::from(action),
+            controller,
+            subject,
+        ));
+    }
+    for action in [10, 11] {
+        requests.push(signed_replacement_to(
+            fixture,
+            grant,
+            period,
+            1000 + u128::from(action),
+            controller,
+            subject,
+            action,
+        ));
+    }
+    requests
+}
+
 fn signed_answer_to(
     fixture: &Value,
     grant: &StoredGrant,
@@ -418,7 +464,7 @@ fn signed_answer_to(
     request
 }
 
-fn signed_queue_to(
+fn signed_queue_or_setting_to(
     fixture: &Value,
     grant: &StoredGrant,
     period: &str,
@@ -434,6 +480,7 @@ fn signed_queue_to(
         6 => format!("01{}0001", "44".repeat(16)),
         7 => format!("01{}{}", "44".repeat(16), lower_hex(b"replacement")),
         8 => "01".into(),
+        13 => "010102".into(),
         _ => panic!("invalid fixture action"),
     };
     request.payload_hash = lower_hex(&Sha256::digest(unhex(&request.payload)));
@@ -483,7 +530,7 @@ async fn signed_queue_actions_reach_the_owner_route() {
             vec!["operate_sessions".into()],
         )
         .await;
-        let request = signed_queue_to(
+        let request = signed_queue_or_setting_to(
             &fixture,
             &grant,
             &period,
@@ -664,7 +711,7 @@ async fn send_authority_requires_signed_prompt_and_operate_group() {
         )
         .await;
         let request = if (5..=8).contains(&action) {
-            signed_queue_to(
+            signed_queue_or_setting_to(
                 &fixture,
                 &grant,
                 &period,
@@ -1108,6 +1155,37 @@ async fn unlock_advertises_only_a_live_registered_controller_and_reconnects() {
     .await;
     assert_eq!(result["send_supported"], true);
     assert!(service.controllers.contains(&first_id));
+    let read = super::tests::history_period_for_key(&app, &phone, &fixture, &grant, true).await;
+    let request =
+        super::tests::signed_read(&fixture, &grant, &read, &first_id, &"22".repeat(16), 10);
+    let response = tokio::spawn({
+        let app = app.clone();
+        let credential = phone.credential.clone();
+        async move {
+            post(
+                app,
+                "/v1/phone-control/request",
+                &credential,
+                &request.to_string(),
+            )
+            .await
+        }
+    });
+    let mut line = String::new();
+    BufReader::new(&mut first)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    let frame: Value = serde_json::from_str(&line).unwrap();
+    let request = &frame["request"];
+    let page = json!({"v":2,"type":"session_page","controller_id":first_id,"subject_id":request["subject_id"],
+        "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,
+        "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
+    first
+        .write_all(format!("{page}\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(response.await.unwrap().1["operate_sessions"], true);
     let (_, replay) = post(
         app.clone(),
         "/v1/phone-control/unlock",
@@ -1618,7 +1696,7 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 &project_id,
             )
         } else if let Some(action) = queue_action {
-            signed_queue_to(
+            signed_queue_or_setting_to(
                 &fixture,
                 &grant,
                 &period,

@@ -143,7 +143,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (!offline.showingOffline) line(activity.getString(R.string.phone_session_identity, page.controllerId, page.subjectId))
         line(activity.getString(if (offline.showingOffline) R.string.phone_saved_session_state else R.string.phone_session_state, sessionState(page.status)))
         if (!offline.showingOffline) {
-            stopControls.addStopCard(page)
+            if (page.operateSessions) stopControls.addStopCard(page)
+            else line(activity.getString(R.string.phone_session_read_only))
             settingControls.addSettings(page, ::line)
             queueControls.addQueue(page)
             answers.addCurrentInteractions(page, ::line)
@@ -385,6 +386,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
             // A retained gap warning is not a new gap. Each authenticated read has its own operation ID.
             val unchanged = !older && !interaction && previous != null && page.revision == previous.revision &&
+                page.operateSessions == previous.operateSessions &&
                 (!refresh.missingOlder || historyChanged && page.copy(operationId = previous.operationId) == previous)
             if (older) {
                 if (previous == null || page.revision != previous.revision || page.status != previous.status ||

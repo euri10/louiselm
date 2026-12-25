@@ -5,6 +5,7 @@ nvim.opt.runtimepath:prepend(assert(nvim.env.LOUISELM_TEST_PROJECT))
 local controller = require("louiselm.phone_control.controller").new({ service = { "false" } })
 local transport = assert(require("louiselm.phone_control.transport").connect({
   controller = controller,
+  allow_write = false,
   socket_path = nvim.env.HOME .. "/controller.sock",
   capability_path = nvim.env.HOME .. "/capability",
   retry_ms = 50,

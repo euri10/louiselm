@@ -121,7 +121,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             is PhoneControlEntry.Plan -> {
                 line(activity.getString(R.string.phone_plan, entry.seq, entry.text))
                 val selected = sessionScreen.target
-                if (current != null && !current.incomplete && !entry.truncated && selected != null) {
+                if (page.operateSessions && current != null && !current.incomplete && !entry.truncated && selected != null) {
                     val choices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
                     for (label in listOf(R.string.phone_plan_approve, R.string.phone_plan_changes, R.string.phone_plan_abandon)) {
                         choices.addView(RadioButton(activity).apply { id = View.generateViewId(); setText(label) })
@@ -208,7 +208,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         page.currentPermission?.let { permission ->
             line(activity.getString(R.string.phone_current_permission, value(permission.title)))
             val selected = sessionScreen.target
-            if (selected != null && !permission.incomplete &&
+            if (page.operateSessions && selected != null && !permission.incomplete &&
                 permission.options.size in 1..50) {
                 val choices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
                 for (option in permission.options) choices.addView(RadioButton(activity).apply {
@@ -235,11 +235,11 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 } else if (seen.add(entry.requestId)) {
                     val questions = requireNotNull(groups[entry.requestId])
                     val selected = sessionScreen.target
-                    if (selected != null && answerableQuestions(questions, current)) {
+                    if (page.operateSessions && selected != null && answerableQuestions(questions, current)) {
                         addQuestionSet(page, questions, selected)
                     } else {
                         questions.forEach { addInteraction(page, it, line = line) }
-                        if (!current.incomplete) line(activity.getString(R.string.phone_question_unavailable))
+                        if (page.operateSessions && !current.incomplete) line(activity.getString(R.string.phone_question_unavailable))
                     }
                 }
             }

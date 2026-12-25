@@ -84,10 +84,11 @@ Attention, Beads, capture and skill invocation start disabled.
 See `:help louiselm-optional-capabilities` and
 `:checkhealth louiselm` for setup instructions.
 
-By default, Neovim tries to attach to the local phone-control service. Set
-`phone_control = { enabled = false }` in `setup` to skip this and the **Phone
-Send helper** check. The check only runs the helper's help command. A warning
-does not block local chat. A successful check grants no phone access.
+Neovim tries to connect to the local phone-control service after setup.
+Set `phone_control = { enabled = false }` to keep approved Session reads
+and disable phone actions in this editor. This also skips the **Phone Send
+helper** check. The check runs the helper's help command. A warning does
+not block local chat. Neither the connection nor the check grants phone access.
 
 Every Agent must declare its access/quota `provider`, independently of the Model
 manufacturer: a Model reached through GitHub Copilot has Provider `GitHub Copilot`.

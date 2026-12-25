@@ -206,7 +206,7 @@ async fn selection_uses_current_project_identities_and_the_exact_owner() {
         result["projects"],
         json!([{"id":approved_id,"path":approved.to_str().unwrap()}])
     );
-    assert_eq!(result["operate_sessions"], true);
+    assert_eq!(result["operate_sessions"], false);
 
     let second = root.path().join("second-approved");
     std::fs::create_dir(&second).unwrap();

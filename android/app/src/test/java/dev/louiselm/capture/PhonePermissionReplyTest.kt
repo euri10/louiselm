@@ -15,6 +15,14 @@ class PhonePermissionReplyTest {
     private fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
 
     @Test
+    fun liveActionAvailabilityIsBooleanAndNeverSaved() {
+        val available = page.replaceFirst("{", """{"operate_sessions":true,""")
+        val live = parse(available) as PhoneControlReply.SessionPage
+        assertFalse(encodePhoneOfflinePage(live).toString(Charsets.UTF_8).contains("operate_sessions"))
+        assertTrue(parse(available.replaceFirst("true", "1")) is PhoneControlReply.Failure)
+    }
+
+    @Test
     fun currentPermissionIsBoundedAndNeverSavedAsCurrent() {
         val live = parse(page) as PhoneControlReply.SessionPage
         assertEquals("Edit file", live.currentPermission?.title)

@@ -45,14 +45,14 @@ function Owner:dispose()
   return stopped and released, stop_error or release_error
 end
 
----Start the controller for ordinary setup unless explicitly disabled.
+---Attach a reader for every configured editor. Only enabled control may register writes.
 ---@param config? table Validated LouiseLM setup configuration.
 ---@param registry? louiselm.session.Api|fun(): louiselm.session.Api? The same registry used by the chat owner.
 ---@param on_created? fun(session: louiselm.session.Session): boolean, string? Optional presentation of a ready Session.
----@return table? owner Nil when disabled or unavailable.
----@return string? error_message Setup failure, if enabled.
+---@return table? owner Nil before setup or when unavailable.
+---@return string? error_message Setup failure.
 function M.start(config, registry, on_created)
-  if config == nil or not Config.enabled(config, "phone_control") then
+  if config == nil then
     return nil
   end
   local service = config.capture and config.capture.service or Config.schema.fields.capture.fields.service.default
@@ -72,6 +72,7 @@ function M.start(config, registry, on_created)
     or nvim.fs.joinpath(Paths.state(), "workflow")
   local transport, err = Transport.connect({
     controller = controller,
+    allow_write = Config.enabled(config, "phone_control"),
     socket_path = nvim.fs.joinpath(workflow, "phone-control.sock"),
     capability_path = nvim.fs.joinpath(workflow, "operator-capability"),
   })

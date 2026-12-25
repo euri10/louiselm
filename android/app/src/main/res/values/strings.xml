@@ -52,7 +52,8 @@
     <string name="phone_selection_agents">Choose an Agent</string>
     <string name="phone_selection_selected">Project: %1$s\nAgent: %2$s</string>
     <string name="phone_selection_empty">No available projects or Agents.</string>
-    <string name="phone_selection_read_only">Creating a Session requires Operate Sessions permission.</string>
+    <string name="phone_selection_read_only">Session creation is unavailable. Check phone control in Neovim and Operate Sessions permission.</string>
+    <string name="phone_session_read_only">Read only. Reply in Neovim.</string>
     <string name="phone_selection_create">Create Session</string>
     <string name="phone_selection_create_pending">Checking the previous creation. Refresh after a proven no-effect result before trying again.</string>
     <string name="phone_selection_open_created">Open created Session</string>

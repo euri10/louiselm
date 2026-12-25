@@ -335,13 +335,15 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
 
     fun renderComposer(unlocked: Boolean, draftAvailable: Boolean): Boolean {
         val showComposer = activity.foreground && activity.deviceUsable() && !sessionSelection.showingSelection && draftSource != null
+        // Private drafts and previous-send recovery remain local even without action access.
+        val readOnly = sessionScreen.sessionPage?.operateSessions == false
         composerPanel.visibility = if (showComposer) View.VISIBLE else View.GONE
         sendInput.visibility = if (showComposer) View.VISIBLE else View.GONE
         val currentDraftKey = if (draftReceiver != null && draftTarget != null) requireNotNull(draftReceiver) to requireNotNull(draftTarget) else null
         sendInput.isEnabled = draftAvailable && !voice.voicePreparing && !voiceArchive.voiceApplying && (currentDraftKey == null || currentDraftKey != discardingDraft)
         val saved = currentDraftKey != null && draftSource != null && savedDrafts[currentDraftKey] ==
             PhoneDraft(requireNotNull(draftSource), drafts[currentDraftKey].orEmpty(), draftContexts[currentDraftKey].orEmpty())
-        sendButton.visibility = if (showComposer) View.VISIBLE else View.GONE
+        sendButton.visibility = if (showComposer && !readOnly) View.VISIBLE else View.GONE
         draftContextView.visibility = if (showComposer) View.VISIBLE else View.GONE
         draftDiscardButton.visibility = if (showComposer && draftReceiver != null && draftTarget != null && (draftReceiver to draftTarget) in drafts) View.VISIBLE else View.GONE
         draftDiscardButton.isEnabled = !activity.busy && !voice.recording && !voice.voicePreparing && !voice.voiceSaving
@@ -428,7 +430,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val localText = localMessage?.let(activity::getString).orEmpty()
         draftStatus.visibility = if (showComposer && localText.isNotEmpty() && localText != blockText) View.VISIBLE else View.GONE
         if (draftStatus.text.toString() != localText) draftStatus.text = localText
-        sendStatus.visibility = if (showComposer && blockText.isNotEmpty()) View.VISIBLE else View.GONE
+        sendStatus.visibility = if (showComposer && (!readOnly || recovery) && blockText.isNotEmpty()) View.VISIBLE else View.GONE
         if (sendStatus.text.toString() != blockText) sendStatus.text = blockText
         sendButton.isEnabled = choices.enabled
         return showComposer
@@ -557,6 +559,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             draftSaveNotice != null -> requireNotNull(draftSaveNotice)
             currentDraftKey != null && currentDraftKey in drafts && !saved -> R.string.phone_draft_save_failed
             settingControls.settingBlocked() -> settingControls.settingStatus()
+            page?.operateSessions == false -> R.string.phone_session_read_only
             wrongTarget -> R.string.phone_send_other_session
             sendInput.text.isEmpty() && sourceId in failedDraftCleanup -> R.string.phone_draft_cleanup_failed
             !offline.showingOffline && page?.status == "error" -> R.string.phone_send_session_not_live
@@ -989,8 +992,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         draftSources[key] = draft
         drafts.putIfAbsent(key, "")
-        val selectedPage = page.copy(entries = listOf(entry), nextBefore = 0, settings = PhoneSessionSettings(),
-            currentPermission = null, currentInteractions = null, queue = null, stopTurnId = null)
+        val selectedPage = page.offlineCopy().copy(entries = listOf(entry), nextBefore = 0)
         draftContexts[key] = draftContexts[key].orEmpty() + PhoneDraftSelection(source, selectedPage)
         draftContextOffset = ((draftContexts[key].orEmpty().size - 1) / DRAFT_CONTEXT_PAGE_SIZE) * DRAFT_CONTEXT_PAGE_SIZE
         queueDraftSave(key)

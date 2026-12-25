@@ -107,24 +107,25 @@ class PhoneSendAvailabilityEndToEndTest {
             }
         }
 
-        fun trySend(activity: PhoneControlActivity, executor: PausedExecutorService, denyNetwork: Boolean = false) {
+        fun checkReadOnly(activity: PhoneControlActivity, executor: PausedExecutorService, denyNetwork: Boolean = false) {
             val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
             input.setText(reviewedDraft)
             repeat(3) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
             val button = views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == activity.getString(R.string.phone_send) }
-            assertTrue(button.isEnabled)
+            assertFalse(button.isEnabled)
             val sdk = Build.VERSION.SDK_INT
             try {
                 if (denyNetwork) {
                     shadowOf(app).denyPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
                     ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 37)
                 }
-                button.performClick()
+                activity.render()
+                assertFalse(button.isShown)
                 repeat(3) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
                 assertEquals(reviewedDraft, input.text.toString())
                 assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-                    .any { it.text.toString() == activity.getString(R.string.phone_unsupported) })
+                    .any { it.text.toString() == activity.getString(R.string.phone_session_read_only) })
                 assertEquals(null, ReflectionHelpers.getField<Any?>(activity, "pendingNetworkAction"))
             } finally {
                 if (denyNetwork) ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
@@ -132,7 +133,7 @@ class PhoneSendAvailabilityEndToEndTest {
         }
 
         runScreen { activity, executor ->
-            trySend(activity, executor, denyNetwork = true)
+            checkReadOnly(activity, executor, denyNetwork = true)
             assertFalse(snapshot.exists())
         }
         // Drafts have a separate local unlock and survive an Activity/process-style restart.
@@ -142,10 +143,10 @@ class PhoneSendAvailabilityEndToEndTest {
             assertEquals(reviewedDraft, input.text.toString())
             assertFalse(snapshot.exists())
         }
-        // The restarted Activity reads the real receiver again; the refused Send left no identity.
+        // The restarted Activity reads the real receiver again; read-only viewing left no identity.
         runScreen { activity, executor ->
             assertEquals(reviewedDraft, views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
-            trySend(activity, executor)
+            checkReadOnly(activity, executor)
             assertFalse(snapshot.exists())
         }
         val old = PhoneControlRequest(grant.grantId, grant.revision, "77".repeat(16), grant.receiverIdentity,
@@ -154,7 +155,7 @@ class PhoneSendAvailabilityEndToEndTest {
         val original = store.pending()
         val bytes = snapshot.readBytes().toList()
         runScreen { activity, executor ->
-            trySend(activity, executor)
+            checkReadOnly(activity, executor)
             assertEquals(bytes, snapshot.readBytes().toList())
             assertEquals(original, PendingPhoneActionStore(app, keyAccess).pending())
         }

@@ -30,15 +30,16 @@ T["ordinary setup observes Sessions without granting phone authority"] = functio
   MiniTest.expect.equality(Config.enabled({ phone_control = { enabled = true } }, "phone_control"), true)
 end
 
-T["capture-enabled stock setup connects unless phone control is explicitly disabled"] = function()
+T["capture-enabled setup still observes Sessions with actions off"] = function()
   local owner = assert(PhoneControl.start({ capture = { enabled = true } }))
   MiniTest.finally(function()
     owner:dispose()
   end)
-  MiniTest.expect.equality(
-    PhoneControl.start({ capture = { enabled = true }, phone_control = { enabled = false } }),
-    nil
-  )
+  local reader = assert(PhoneControl.start({ capture = { enabled = true }, phone_control = { enabled = false } }))
+  MiniTest.finally(function()
+    reader:dispose()
+  end)
+  MiniTest.expect.equality(reader.controller.registration, nil)
 end
 
 T["repeated owners dispose safely while the service is unavailable"] = function()

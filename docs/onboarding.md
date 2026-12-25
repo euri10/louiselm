@@ -71,9 +71,10 @@ to be configured. `:LouiselmChat` opens the actual chat after the health check
 shows that `codex-acp` is available.
 
 You can start a local chat even if health warns about the **Phone Send helper**.
-By default, Neovim tries to connect to the local phone-control service. This
-grants no phone access. To skip the connection and the helper check, add
-`phone_control = { enabled = false },` next to `agents` in `setup`.
+Neovim tries to connect to the local phone-control service after setup.
+This grants no phone access. To disable phone actions and skip the helper
+check, add `phone_control = { enabled = false },` next to `agents` in `setup`.
+An unlocked phone with Read content approval can still read Sessions in scope.
 See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop)
 if you want to use a phone.
 

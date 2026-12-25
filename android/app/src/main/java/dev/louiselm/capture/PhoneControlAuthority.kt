@@ -184,7 +184,8 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         activity.handler.removeCallbacks(actTick)
         val visible = currentStatus is PhoneControlStatus.Granted && activity.foreground && activity.deviceUsable()
         val remaining = actPeriod?.remainingMs(SystemClock.elapsedRealtime()) ?: 0
-        actStatusView.visibility = if (visible) View.VISIBLE else View.GONE
+        val showStatus = remaining > 0 || endUnconfirmed || sessionScreen.sessionPage?.operateSessions != false
+        actStatusView.visibility = if (visible && showStatus) View.VISIBLE else View.GONE
         actStatusView.text = when {
             remaining > 0 -> activity.getString(R.string.phone_act_remaining, (remaining + 59_999L) / 60_000L)
             endUnconfirmed -> activity.getString(R.string.phone_act_end_unconfirmed)
@@ -291,6 +292,10 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         if (!activity.foreground || !activity.deviceUsable() || read == null || period !== read ||
             !read.isActive(SystemClock.elapsedRealtime())) {
             refuseAct(R.string.phone_act_read_not_sent)
+            return
+        }
+        if (sessionScreen.sessionPage?.operateSessions == false) {
+            refuseAct(R.string.phone_session_read_only)
             return
         }
         actAdmissionNotice = null
@@ -405,7 +410,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         complete: (PhoneActionAttempt, Long) -> Unit,
     ) {
         withAct(period) { act ->
-            if (!reviewCurrent()) return@withAct
+            if (sessionScreen.sessionPage?.operateSessions == false || !reviewCurrent()) return@withAct
             before()
             task({ maySend -> operation(act) { maySend() && act.isActive(SystemClock.elapsedRealtime()) } },
                 { outcome ->

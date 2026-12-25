@@ -104,7 +104,7 @@ class SettingScreenClient {
             if (SettingScreenState.turnId == null) "ready" else "running", emptyList(), 0, true,
             PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
             settings = PhoneSessionSettings(if (target == SettingScreenState.other) "Other" else SettingScreenState.model, "", ""),
-            stopTurnId = SettingScreenState.turnId))
+            stopTurnId = SettingScreenState.turnId, operateSessions = true))
     }
 
     @Implementation(methodName = "listControllers") internal fun listControllers(period: PhoneControlPeriod, now: Long,

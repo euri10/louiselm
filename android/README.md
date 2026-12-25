@@ -187,9 +187,15 @@ reviewed again; it is never silently retargeted. **Refresh** reopens read
 authority without prompting. Disabling workspace access on the computer leaves
 capture pairing and recordings intact. Forgetting the phone also revokes pairing.
 
-Neovim tries to attach to the local phone-control service by default.
-If you set `phone_control = { enabled = false }`, remove that setting in
-the Neovim instance that owns the Session.
+Neovim connects to the local service after setup. With
+`phone_control = { enabled = false }` in the owning editor, you can still
+list and open approved Sessions on the unlocked phone. You can read a
+pending request and keep local drafts. When you see “Read only. Reply in
+Neovim.”, answer in the editor. An existing Act period cannot override
+this setting. To act from the phone, enable control in that editor, approve
+**Operate Sessions** on the computer and authenticate on the phone.
+Pairing alone allows capture. It grants no Session access.
+
 **Phone control** lists live Sessions in the approved project and
 Agent scope, even without Attention. The Session list appears first. **More tools**
 opens **Saved** and **Action history**. **Refresh**

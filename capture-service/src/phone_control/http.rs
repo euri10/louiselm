@@ -298,19 +298,40 @@ async fn process_http(
                 Err(error) => Err(error),
             };
             let success = response.is_ok();
-            let authority = state.authority.clone();
-            let pairing = state.pairing.clone();
             let controllers = state.controllers.clone();
             let controller_id = request.controller_id.clone();
+            let session_page = request.action == 1;
             let checked = tokio::task::spawn_blocking(move || {
-                authority.finish_read_delivery(&permit, success, &pairing, &credential, || {
-                    controllers.contains(&controller_id)
-                })
+                // Read authority never depends on write readiness. Advertise only
+                // this controller and grant, even when another editor can act.
+                let operate = success
+                    && session_page
+                    && permit.operate_sessions
+                    && ensure_send_ready(&state, &controller_id).is_ok();
+                state.authority.finish_read_delivery(
+                    &permit,
+                    success,
+                    &state.pairing,
+                    &credential,
+                    || controllers.contains(&controller_id),
+                )?;
+                Ok(operate)
             })
             .await
             .unwrap_or(Err(Refusal::Unavailable));
             match (checked, response) {
-                (Ok(()), result) => result,
+                (Ok(operate), Ok(mut page)) if session_page => {
+                    page["operate_sessions"] = json!(operate);
+                    if serde_json::to_vec(&page)
+                        .map_err(|_| Refusal::Unavailable)?
+                        .len()
+                        > MAX_FRAME
+                    {
+                        return Err(Refusal::Unavailable);
+                    }
+                    Ok(page)
+                }
+                (Ok(_), result) => result,
                 (Err(Refusal::Unavailable), Err(error)) | (Err(error), _) => Err(error),
             }
         }
@@ -328,12 +349,17 @@ async fn finish_selection(
         .controllers
         .dispatch(&request.controller_id, permit.frame.clone())
         .await;
+    let controller = request.controller_id.clone();
     tokio::task::spawn_blocking(move || {
+        let operate = response.is_ok()
+            && permit.operate_sessions
+            && ensure_send_ready(&state, &controller).is_ok();
         state.authority.finish_selection(
             &permit,
             &state.pairing,
             &credential,
             &state.controllers,
+            operate,
             response,
         )
     })
@@ -956,7 +982,7 @@ mod tests {
         }})
     }
 
-    fn signed_read(
+    pub(super) fn signed_read(
         fixture: &Value,
         grant: &StoredGrant,
         period: &str,
@@ -1221,12 +1247,16 @@ mod tests {
                 groups: vec!["read".into()],
             },
         );
-        let spawn_controller = || {
+        let spawn_controller = |actions: bool| {
             ChildGuard(
                 Command::new(&nvim)
                     .args(["--headless", "--noplugin", "-u", "NONE", "-l"])
                     .arg(project.join("tests/fixtures/phone_control_headless.lua"))
                     .env_clear()
+                    .env(
+                        "LOUISELM_TEST_PHONE_ACTIONS",
+                        if actions { "1" } else { "0" },
+                    )
                     .env("PATH", "/usr/bin:/bin")
                     .env("HOME", root.path())
                     .env("LANG", "C.UTF-8")
@@ -1241,7 +1271,7 @@ mod tests {
                     .unwrap(),
             )
         };
-        let mut child = spawn_controller();
+        let mut child = spawn_controller(true);
         let advertised = target(&mut child).await;
         let controller = advertised["controller_id"].as_str().unwrap();
         let subject = advertised["subject_id"].as_str().unwrap();
@@ -1343,7 +1373,7 @@ mod tests {
         assert!(status.success());
         // Finish the receiver-side cutoff before starting a genuinely new owner.
         service.controllers.cut_all().unwrap();
-        let mut replacement = spawn_controller();
+        let mut replacement = spawn_controller(false);
         let replacement_target = target(&mut replacement).await;
         let replacement_controller = replacement_target["controller_id"].as_str().unwrap();
         let replacement_subject = replacement_target["subject_id"].as_str().unwrap();
@@ -1441,10 +1471,26 @@ mod tests {
         )
         .await;
         assert_eq!(stale["code"], "stale_subject");
+        let read = history_period_for_key(&app, &phone, &fixture, &grant, true).await;
+        let list = signed_discovery(&fixture, &grant, &read, replacement_controller, 49, 105);
+        let (_, listed) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &list.to_string(),
+        )
+        .await;
+        assert!(
+            listed["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["subject_id"] == replacement_subject)
+        );
         let current = signed_read(
             &fixture,
             &grant,
-            &last_period,
+            &read,
             replacement_controller,
             replacement_subject,
             104,
@@ -1459,6 +1505,7 @@ mod tests {
         assert_eq!(page["type"], "session_page");
         assert_eq!(page["controller_id"], replacement_controller);
         assert_eq!(page["subject_id"], replacement_subject);
+        assert_eq!(page["operate_sessions"], false);
         replacement
             .0
             .stdin
@@ -1671,7 +1718,7 @@ mod tests {
         history_period_for_key(app, phone, fixture, grant, false).await
     }
 
-    async fn history_period_for_key(
+    pub(super) async fn history_period_for_key(
         app: &axum::Router,
         phone: &crate::DeviceCredential,
         fixture: &Value,
@@ -2561,19 +2608,25 @@ mod tests {
             assert_eq!(page["type"], "session_page");
             assert_eq!(page["controller_id"], controller);
             assert_eq!(page["subject_id"], subject);
+            assert_eq!(page["operate_sessions"], false);
 
-            let send = json!({"v":1,"type":"request","request":
-            super::send_tests::signed_send_to(
-                &fixture, &grant, &second_period, 105, controller, &subject,
-            )});
-            let (_, denied) = post(
-                app.clone(),
-                "/v1/phone-control/request",
-                &phone.credential,
-                &send.to_string(),
-            )
-            .await;
-            assert_eq!(denied["code"], "unsupported");
+            for request in super::send_tests::signed_writes(
+                &fixture,
+                &grant,
+                &second_period,
+                controller,
+                &subject,
+            ) {
+                let body = json!({"v":1,"type":"request","request":request});
+                let (_, denied) = post(
+                    app.clone(),
+                    "/v1/phone-control/request",
+                    &phone.credential,
+                    &body.to_string(),
+                )
+                .await;
+                assert_eq!(denied["code"], "unsupported", "action {}", request.action);
+            }
 
             service.controllers.cut_all().unwrap();
             let mut replacement = UnixStream::connect(&socket).await.unwrap();

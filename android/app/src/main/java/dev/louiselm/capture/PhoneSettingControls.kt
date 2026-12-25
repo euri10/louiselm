@@ -39,6 +39,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
             val turnSettings = Button(activity).apply { setText(R.string.phone_setting_turn) }
             turnSettings.setOnClickListener { activity.withNetwork { readTurnSettings(selected, page.revision, page.stopTurnId) } }
             activity.conversation.addView(turnSettings)
+            if (!page.operateSessions) return
             val button = Button(activity).apply { setText(R.string.phone_setting_change) }
             val status = TextView(activity)
             val card = PhoneSettingCard(selected, page.revision, button, status)

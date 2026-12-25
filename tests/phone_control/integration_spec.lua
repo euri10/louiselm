@@ -18,24 +18,31 @@ T["setup serves a real headless Session and fences disposed incarnations"] = fun
   local listener = assert(nvim.uv.new_pipe(false))
   assert(listener:bind(workflow .. "/phone-control.sock") == 0)
   local peer ---@type table?
-  local buffer, responses = "", {}
+  local responses, attaches, peers = {}, {}, {}
   assert(listener:listen(1, function(err)
     assert(not err)
-    peer = assert(nvim.uv.new_pipe(false))
-    assert(listener:accept(peer) == 0)
-    peer:read_start(function(read_err, data)
-      assert(not read_err)
+    local connection = assert(nvim.uv.new_pipe(false))
+    local buffer = ""
+    peer = connection
+    peers[#peers + 1] = connection
+    assert(listener:accept(connection) == 0)
+    connection:read_start(function(read_err, data)
       if data == nil then
+        connection:close()
         return
       end
+      assert(not read_err)
       buffer = buffer .. data
       while buffer:find("\n", 1, true) do
         local ending = buffer:find("\n", 1, true)
         local message = nvim.json.decode(buffer:sub(1, ending - 1))
         buffer = buffer:sub(ending + 1)
         if message.type == "attach" or message.type == "attach_write" then
+          attaches[#attaches + 1] = message.type
           assert(message.capability == capability)
-          peer:write(nvim.json.encode({ v = 1, type = "attached", controller_id = string.rep("1", 32) }) .. "\n")
+          connection:write(
+            nvim.json.encode({ v = 1, type = "attached", controller_id = string.format("%032x", #attaches) }) .. "\n"
+          )
         else
           responses[#responses + 1] = message
         end
@@ -81,8 +88,10 @@ T["setup serves a real headless Session and fences disposed incarnations"] = fun
       end))
     end
     assert(Louise.setup({}))
-    if peer ~= nil and not peer:is_closing() then
-      peer:close()
+    for _, connection in ipairs(peers) do
+      if not connection:is_closing() then
+        connection:close()
+      end
     end
     if not listener:is_closing() then
       listener:close()
@@ -90,11 +99,27 @@ T["setup serves a real headless Session and fences disposed incarnations"] = fun
     nvim.env.XDG_STATE_HOME = previous_state
     nvim.fn.delete(directory, "rf")
   end)
+  local function wait_for_attach(count)
+    assert(nvim.wait(4000, function()
+      return #attaches >= count
+    end))
+  end
+  assert(Louise.setup({}))
+  wait_for_attach(1)
+  assert(Louise.setup({ phone_control = { enabled = true } }))
+  wait_for_attach(2)
   assert(Louise.setup({
-    phone_control = { enabled = true },
+    phone_control = { enabled = false },
     capture = { service = { root .. "/tests/fixtures/phone_control_verify_stub.sh" } },
     agents = { mock = definition },
   }))
+  wait_for_attach(3)
+  assert(nvim.wait(2000, function()
+    return peers[1]:is_closing() and peers[2]:is_closing()
+  end))
+  assert(peer):close()
+  wait_for_attach(4)
+  MiniTest.expect.equality(attaches, { "attach_write", "attach_write", "attach", "attach" })
   api = assert(Session.new({ mock = definition }, nil, { usage_directory = directory .. "/usage" }))
   local session = assert(api:create_session("mock", { cwd = root }))
   assert(nvim.wait(6000, function()

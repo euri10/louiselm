@@ -6,7 +6,7 @@
 ---@field context? louiselm.ConfigContext Project-context injection settings.
 ---@field keymaps? boolean Install LouiseLM's global default keymaps; false disables them.
 ---@field mcp? louiselm.ConfigMcp MCP servers supplied to ACP Agents; the Agent owns server connections and tools.
----@field phone_control? louiselm.ConfigPhoneControl Local phone-control Session integration; phone access still requires an approved grant.
+---@field phone_control? louiselm.ConfigPhoneControl Phone Session actions. Reading requires separate Read content approval.
 ---@field skills? louiselm.ConfigSkills Agent Skill discovery and injection settings.
 
 ---@class louiselm.ConfigAgentsValue
@@ -132,7 +132,7 @@
 ---@field url? string Required for http: absolute HTTP(S) Streamable HTTP endpoint.
 
 ---@class louiselm.ConfigPhoneControl
----@field enabled? boolean Attach this Neovim to the local phone-control service unless false; a separately approved phone grant is still required.
+---@field enabled? boolean Allow phone actions by default. Set false to keep approved Session reads without allowing actions. Acting also requires Operate Sessions and authentication.
 
 ---@class louiselm.ConfigSkills
 ---@field paths? string[] Skill directories. Relative paths resolve in each Session workspace. Absolute paths are shared across workspaces.

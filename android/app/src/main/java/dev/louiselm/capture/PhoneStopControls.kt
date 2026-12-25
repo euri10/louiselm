@@ -197,7 +197,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
     fun maybeDispatchReplacement(page: PhoneControlReply.SessionPage) {
         val flight = replacementFlight ?: return
         val current = authority.period ?: return
-        if (!activity.foreground || authority.actPeriod !== flight.period || sessionScreen.target != flight.target || !flight.period.isActive(SystemClock.elapsedRealtime())) {
+        if (!page.operateSessions || !activity.foreground || authority.actPeriod !== flight.period || sessionScreen.target != flight.target || !flight.period.isActive(SystemClock.elapsedRealtime())) {
             replacementFlight = null
             return
         }

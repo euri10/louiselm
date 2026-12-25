@@ -98,6 +98,7 @@ class PhoneActActivityTest {
     private var actFailure: PhoneControlOutcome? = null
     private var afterReservation: (() -> Unit)? = null
     private var refuseBeforeBody = false
+    private var operate = true
     private var holdingTurn = false
     private val turn = "ef".repeat(16)
     private val waiting = listOf(PhoneQueueEntry("01".repeat(16), "first waiting", false),
@@ -174,7 +175,7 @@ class PhoneActActivityTest {
                                 PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
                                 queue = if (holdingTurn) PhoneSessionQueue(6, false, false, waiting,
                                     PhoneQueueActive(PhoneQueueEntry("03".repeat(16), "held original", false), "dispatched"), null) else null,
-                                stopTurnId = turn.takeIf { holdingTurn })
+                                stopTurnId = turn.takeIf { holdingTurn }, operateSessions = operate)
                         }
                         2 -> records[request.getString("payload").removePrefix("00")]?.let { PhoneControlReply.ActionHistory(operation, it) }
                             ?: PhoneControlReply.ActionHistoryPage(operation, emptyList(), "")
@@ -428,6 +429,22 @@ class PhoneActActivityTest {
         assertEquals(1, ActPrompt.count)
         assertEquals(1, actOpens)
         assertEquals(listOf(sentPeriods.first(), sentPeriods.first()), sentPeriods)
+    }
+
+    @Test
+    fun passiveReadRemovesActionsEvenWithAnOpenActPeriodAndUnchangedRevision() {
+        send("first explicit instruction")
+        authenticate()
+        operate = false
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        drain()
+        val texts = visible(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+        assertTrue("Read only. Reply in Neovim." in texts)
+        assertFalse(activity.getString(R.string.phone_send) in texts)
+        assertFalse(activity.getString(R.string.phone_setting_change) in texts)
+        assertTrue(activity.getString(R.string.phone_lock) in texts)
+        assertEquals(1, sentPeriods.size)
+        assertEquals(1, ActPrompt.count)
     }
 
     @Test

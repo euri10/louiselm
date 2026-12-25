@@ -34,6 +34,7 @@ internal sealed class PhoneControlReply {
         val currentInteractions: PhoneCurrentInteractions? = null,
         val queue: PhoneSessionQueue? = null,
         val stopTurnId: String? = null,
+        val operateSessions: Boolean = false,
     ) : PhoneControlReply()
     data class SessionSettings(val controllerId: String, val subjectId: String, val operationId: String,
         val revision: Long, val options: List<PhoneSettingChoice>, val turn: PhoneTurnSettings? = null) : PhoneControlReply()
@@ -471,7 +472,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
             }
             "session_page" -> {
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
-                require(fields.keys.containsAll(required) && (fields.keys - required).all { it in setOf("settings", "current_permission", "current_interactions", "queue", "stop_turn_id") })
+                require(fields.keys.containsAll(required) && (fields.keys - required).all { it in setOf("operate_sessions", "settings", "current_permission", "current_interactions", "queue", "stop_turn_id") })
                 val settings = if ("settings" in fields) {
                     parseSessionSettings(requireNotNull(fields["settings"]))
                 } else PhoneSessionSettings()
@@ -530,7 +531,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                     queue.active?.entry?.truncated != true && queue.replacement?.entry?.truncated != true))
                 PhoneControlReply.SessionPage(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16), revision,
                     status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
-                    queue, stopTurnId)
+                    queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"))
             }
             "controller_list" -> {
                 keys("operation_id", "controllers", "next_after", "editor_state", "roster_stamp")

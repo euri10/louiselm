@@ -213,8 +213,9 @@ that this help command exited successfully; it does not establish Send readiness
 The matching helper also supports the separate `phone-control verify-clock`
 command required at registration.
 If it fails, check the configured executable and arguments: the helper may be
-older, or the command may be invalid. Phone control attaches by default; set
-`phone_control = { enabled = false }` to disable the attachment and this check.
+older, or the command may be invalid. Set `phone_control = { enabled = false }`
+to disable actions and this check. Neovim still attaches for approved reads
+and uses the configured helper to verify requests.
 
 To update the default user-owned helper from this checkout, use
 `scripts/install-capture-service`. For a custom direct executable path, build
@@ -232,12 +233,14 @@ manual update; health does not install or restart anything.
 
 Set `LOUISELM_RECEIVER_ENABLED=true` and `LOUISELM_PHONE_CONTROL_ENABLED=true`
 for the receiver. Use the same capture state directory in Neovim and the
-receiver. If you disabled the default attachment, remove
-`phone_control = { enabled = false }` from the editors you want to connect.
+receiver. Each editor connects after setup. To keep an editor read-only,
+set `phone_control = { enabled = false }`. To allow actions, set it to true
+(the current default). Reconnecting preserves that choice.
 Pair the phone, then [enroll it for phone control](../android/README.md#phone-control-workspace).
-When you approve enrollment on the computer, include
-`--group read --group operate_sessions` and the projects and Agents you want
-the phone to use.
+Approve `--group read` on the computer with the project roots and Agents
+the phone may read. For actions, also approve `--group operate_sessions`.
+The phone must authenticate to act. Removing workspace access leaves capture
+pairing intact.
 
 Approve both keys once. With the phone unlocked, open **Phone control** to read
 authorized Sessions without a LouiseLM prompt. Choose a ready Session, review a

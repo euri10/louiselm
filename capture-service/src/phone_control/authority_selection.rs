@@ -119,6 +119,7 @@ impl Authority {
         pairing: &PairingRegistry,
         credential: &str,
         controllers: &ControllerRegistry,
+        operate: bool,
         response: Result<Vec<u8>, Refusal>,
     ) -> Result<Value, Refusal> {
         let now = Instant::now();
@@ -133,7 +134,8 @@ impl Authority {
                 return Err(Refusal::Unauthenticated);
             }
             verify_phone_control_frame(&permit.frame, &self.receiver_identity).map_err(refusal)?;
-            let frame: Frame = serde_json::from_slice(&permit.frame).map_err(|_| Refusal::Malformed)?;
+            let frame: Frame =
+                serde_json::from_slice(&permit.frame).map_err(|_| Refusal::Malformed)?;
             let request = &frame.request;
             if request.action != 50
                 || request.operation_id != permit.operation_id
@@ -142,7 +144,11 @@ impl Authority {
             {
                 return Err(Refusal::Unauthenticated);
             }
-            let grant = state.grants.get(&permit.device).cloned().ok_or(Refusal::Revoked)?;
+            let grant = state
+                .grants
+                .get(&permit.device)
+                .cloned()
+                .ok_or(Refusal::Revoked)?;
             grant.require_approved_scope()?;
             if grant.grant_id != permit.grant_id
                 || grant.grant_revision != request.grant_revision
@@ -165,9 +171,11 @@ impl Authority {
                 return Err(Refusal::StaleSubject);
             }
             self.finish_read_locked(&mut state, permit, true, now, wall_ms, started)?;
-            Ok(json!({"v":1,"type":"selection_list","controller_id":request.controller_id,
+            Ok(
+                json!({"v":1,"type":"selection_list","controller_id":request.controller_id,
                 "operation_id":request.operation_id,"agents":agents,"projects":projects,
-                "next_after":next_after,"operate_sessions":grant.scope.groups.iter().any(|group| group == "operate_sessions")}))
+                "next_after":next_after,"operate_sessions":operate}),
+            )
         });
         if !matches!(&result, Ok(Ok(_))) {
             state.pending_reads.remove(&permit.operation_id);

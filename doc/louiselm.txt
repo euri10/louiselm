@@ -1242,14 +1242,15 @@ mcp.servers.<name>.url                  *louiselm-config-mcp-servers-name-url*
 phone_control                                  *louiselm-config-phone-control*
     Type: table
     Default: {}
-    Description: Local phone-control Session integration; phone access still
-    requires an approved grant.
+    Description: Phone Session actions. Reading requires separate Read content
+    approval.
 
 ------------------------------------------------------------------------------
 phone_control.enabled                  *louiselm-config-phone-control-enabled*
     Type: boolean
-    Description: Attach this Neovim to the local phone-control service unless
-    false; a separately approved phone grant is still required.
+    Description: Allow phone actions by default. Set false to keep approved
+    Session reads without allowing actions. Acting also requires Operate
+    Sessions and authentication.
 
 ------------------------------------------------------------------------------
 skills                                                *louiselm-config-skills*

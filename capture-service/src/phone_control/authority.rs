@@ -386,6 +386,7 @@ pub(super) struct ReadPermit {
     sleep_started: sleep_clock::Sample,
     frame_sha256: [u8; 32],
     pub(super) frame: Vec<u8>,
+    pub(super) operate_sessions: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1143,6 +1144,11 @@ impl Authority {
             interaction_started: now,
             sleep_started,
             frame_sha256,
+            operate_sessions: grant
+                .scope
+                .groups
+                .iter()
+                .any(|group| group == "operate_sessions"),
             frame,
         })
     }

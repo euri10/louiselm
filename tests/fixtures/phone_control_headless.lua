@@ -22,7 +22,7 @@ local agent = {
   },
 }
 assert(Louise.setup({
-  phone_control = { enabled = true },
+  phone_control = { enabled = nvim.env.LOUISELM_TEST_PHONE_ACTIONS == "1" },
   capture = { service = { assert(nvim.env.LOUISELM_TEST_CAPTURE) } },
   agents = { codex = agent },
 }))

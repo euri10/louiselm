@@ -126,10 +126,12 @@ class PhoneReadActivityTest {
                             val before = range.long
                             val limit = range.short.toInt()
                             val entries = (1L..65L).filter { before == 0L || it < before }.takeLast(limit)
-                            PhoneControlReply.SessionPage(controllerId, subjectId, operationId, 1, "ready",
+                            PhoneControlReply.SessionPage(controllerId, subjectId, operationId, 1, "waiting_permission",
                                 entries.map { PhoneControlEntry.Message(it, "assistant", "$message $it", false) },
                                 entries.first().takeUnless { it == 1L } ?: 0L, true,
-                                PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+                                PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
+                                currentPermission = PhoneCurrentPermission("Edit file", listOf("Allow once", "Reject"), false),
+                                stopTurnId = "12".repeat(16), operateSessions = false)
                         }
                         2 -> PhoneControlReply.ActionHistoryPage(operationId, emptyList(), "")
                         else -> throw AssertionError("unexpected action $action")
@@ -158,6 +160,11 @@ class PhoneReadActivityTest {
             row.performClick()
             drain()
             assertTrue(requests.contains(1))
+            val visible = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }
+            assertTrue(visible.any { it.text.toString() == "Read only. Reply in Neovim." })
+            assertTrue(visible.any { it.text.toString().contains("Edit file") })
+            assertTrue(visible.any { it.text.toString().contains("Allow once") })
+            assertFalse(visible.any { it.text.toString() in setOf("Send", "Answer", "Stop Session", "Change settings") })
             assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
                 .any { it.isShown && it.text.toString().contains("silent conversation") })
             views(activity.window.decorView).filterIsInstance<Button>()

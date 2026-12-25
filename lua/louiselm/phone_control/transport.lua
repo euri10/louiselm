@@ -56,7 +56,7 @@ local function disconnect(self, pipe, read_only)
     self.candidate.clock:dispose()
     self.candidate = nil
   end
-  self.read_only = read_only == true
+  self.read_only = not self.allow_write or read_only == true
   self.phase = nil
   self.ready, self.awaiting, self.buffer, self.queued, self.invalid = false, false, "", 0, false
   local current = self.pipe
@@ -364,7 +364,7 @@ function Transport:dispose()
 end
 
 ---Start an asynchronous owner-only connection and retry after disconnect.
----@param options {controller: table, socket_path: string, capability_path: string, retry_ms?: integer}
+---@param options {controller: table, allow_write: boolean, socket_path: string, capability_path: string, retry_ms?: integer}
 ---@return table? transport Explicitly disposable owner of socket and retry timer.
 ---@return string? error_message Failure to allocate the retry timer or register local presence.
 function M.connect(options)
@@ -390,6 +390,8 @@ function M.connect(options)
   local self = setmetatable({
     presence = presence,
     controller = options.controller,
+    allow_write = options.allow_write == true,
+    read_only = options.allow_write ~= true,
     socket_path = options.socket_path,
     capability_path = options.capability_path,
     retry_ms = options.retry_ms or 1000,

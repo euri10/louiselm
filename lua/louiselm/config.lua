@@ -269,12 +269,12 @@ M.schema = assert(Schema.define({
   phone_control = {
     type = "table",
     default = {},
-    description = "Local phone-control Session integration; phone access still requires an approved grant.",
+    description = "Phone Session actions. Reading requires separate Read content approval.",
     fields = {
       enabled = {
         type = "boolean",
         optional = true,
-        description = "Attach this Neovim to the local phone-control service unless false; a separately approved phone grant is still required.",
+        description = "Allow phone actions by default. Set false to keep approved Session reads without allowing actions. Acting also requires Operate Sessions and authentication.",
       },
     },
   },
@@ -283,7 +283,7 @@ M.schema = assert(Schema.define({
 ---Read one explicit optional integration choice from validated configuration.
 ---@param config? table Validated user configuration; never mutated.
 ---@param name "attention"|"beads"|"capture"|"phone_control"
----@return boolean enabled Phone control attaches by default; other integrations require explicit enablement.
+---@return boolean enabled Phone actions are enabled by default; other integrations require explicit enablement.
 function M.enabled(config, name)
   if name == "phone_control" then
     return config ~= nil and (type(config.phone_control) ~= "table" or config.phone_control.enabled ~= false)

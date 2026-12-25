@@ -14,12 +14,17 @@ T["editor presence spans retries even before the first attachment"] = function()
   local controller = Controller.new({ service = { "false" } })
   local transport = assert(Transport.connect({
     controller = controller,
+    allow_write = false,
     socket_path = path,
     capability_path = path .. ".missing",
     retry_ms = 10,
   }))
-  local other =
-    assert(Transport.connect({ controller = controller, socket_path = path, capability_path = path .. ".missing" }))
+  local other = assert(Transport.connect({
+    controller = controller,
+    allow_write = false,
+    socket_path = path,
+    capability_path = path .. ".missing",
+  }))
   local name = assert(transport.presence:getsockname())
   local other_name = assert(other.presence:getsockname())
   local probe = assert(nvim.uv.new_pipe(false))
@@ -95,6 +100,7 @@ T["registers the original receiver connection after opening its process identity
     or { "python3", nvim.fn.getcwd() .. "/tests/fixtures/phone_clock_verifier.py", "healthy" }
   local controller = Controller.new({ service = verifier })
   local transport = assert(Transport.connect({
+    allow_write = true,
     controller = controller,
     socket_path = directory .. "/socket",
     capability_path = directory .. "/capability",
@@ -172,6 +178,7 @@ local function read_only_after_invalid_verifier(mode)
   owner.sessions[state.id] = session
   controller:track(session)
   local transport = assert(Transport.connect({
+    allow_write = true,
     controller = controller,
     socket_path = directory .. "/socket",
     capability_path = directory .. "/capability",
@@ -260,6 +267,7 @@ T["an older read-only receiver remains usable"] = function()
   end) == 0)
   local controller = Controller.new({ service = { "unused" } })
   local transport = assert(Transport.connect({
+    allow_write = true,
     controller = controller,
     socket_path = directory .. "/socket",
     capability_path = directory .. "/capability",
@@ -337,6 +345,7 @@ T["attaches over a private local socket and reattaches with fresh subjects"] = f
   owner.sessions[state.id] = session
   controller:track(session)
   local transport = assert(Transport.connect({
+    allow_write = true,
     controller = controller,
     socket_path = socket,
     capability_path = capability_path,
@@ -417,6 +426,7 @@ T["rejects whitespace inside an attached identity and retries"] = function()
   end) == 0)
   local controller = Controller.new({ service = { "unused" } })
   local transport = assert(Transport.connect({
+    allow_write = true,
     controller = controller,
     socket_path = directory .. "/socket",
     capability_path = directory .. "/capability",

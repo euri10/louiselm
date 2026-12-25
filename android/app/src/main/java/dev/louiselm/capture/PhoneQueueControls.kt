@@ -107,7 +107,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         val queueTarget = sessionScreen.target
         if (queue.paused) {
             heading(section, activity.getString(R.string.phone_queue_paused), 16f).setPadding(0, spacing, 0, 0)
-            if (queueTarget != null) section.addView(Button(activity).apply {
+            if (page.operateSessions && queueTarget != null) section.addView(Button(activity).apply {
                 isAllCaps = false
                 text = activity.getString(R.string.phone_queue_continue)
                 tag = R.string.phone_queue_manage
@@ -135,7 +135,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
                 tag = R.string.phone_queue_manage
                 setOnClickListener { if (queueTarget != null) manageQueueEntry(entry, index, queue.entries.size, queueTarget, queue.revision) }
             }
-            footer.addView(manage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (page.operateSessions) footer.addView(manage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             row.addView(footer)
         }
         queue.replacement?.let { replacement ->
