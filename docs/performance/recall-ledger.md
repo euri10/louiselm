@@ -992,3 +992,248 @@ or operator setting changed.
   installed CLI exactly. Check identical corpus, model, generation and
   coverage at every weight. Recompute both metrics from first ranks.
   After the initial sweep, add 0.01 steps around the 0.45–0.55 transition.
+
+## 2026-12-25 · Blinded keyword rewriting (louiselm-recall-qtzlp.25)
+
+**Recommend both a skill change and the embedding follow-up (.26).**
+Interactive search reached the 8/12 threshold on the original questions,
+but only 6/12 on the single held-out pass. One-shot reached 5/12 and
+7/12 respectively and cost much less. Teach one-shot rewriting for
+natural questions first, keep precise keywords intact, and reserve
+interactive investigation for cases needing context. Keep E5 optional
+while investigating the remaining misses. No skill or engine changed.
+
+Before scoring, we chose the higher original median (one-shot on a tie)
+and capped its recommendation at its held-out band. At least eight
+strict hits favors the skill alone, four through seven favors both,
+and up to three favors embedding work alone. Neither sample is large
+enough to establish which rewriting arm generalizes better. The maintainer
+confirmed the original 12 judgments (.25 comment 9324). The held-out
+judgments have Agent checks only.
+
+### Strict Session retrieval
+
+N denotes the 12 original natural questions, H the 12 held-out questions
+and K the 13 original keyword controls. Each question has one expected
+Session. Hits count its presence in the first ten. MRR@10 averages
+reciprocal ranks with zero for misses. Full MRR uses all returned ranks,
+whose depths differ by arm. Quality columns show trial medians and
+[min–max] where variable. Costs pool individual question runs and use
+the same convention. Seconds include startup, generation, CLI calls and
+ranking under up to two concurrent workers. Tokens are Codex's reported
+output tokens. Calls count CLI requests, including failed attempts.
+
+| Set | Arm | Hits@10 | MRR@10 | Full MRR | Calls | Output tokens | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| N | Raw | 0/12 | 0 | 0.0019 | 1 | 0 | 7.84 [3.42–14.37] |
+| N | One-shot | 5/12 [4–6] | 0.1458 [0.1069–0.2091] | 0.1600 [0.1157–0.2165] | 5 [3–5] | 62 [42–83] | 13.43 [6.85–24.23] |
+| N | Interactive | 8/12 [7–9] | 0.3708 [0.3591–0.5258] | 0.3708 [0.3591–0.5258] | 8 | 427.5 [333–481] | 36.30 [28.55–53.81] |
+| H | Raw | 1/12 | 0.0417 | 0.0450 | 1 | 0 | 11.11 [6.89–19.65] |
+| H | One-shot | 7/12 | 0.2897 | 0.2916 | 5 [4–5] | 63.5 [47–103] | 17.85 [10.98–30.27] |
+| H | Interactive | 6/12 | 0.3521 | 0.3521 | 8 | 445 [359–487] | 41.74 [29.18–47.38] |
+| K | Raw | 12/13 | 0.3949 | 0.4013 | 1 | 0 | 1.89 [0.36–3.90] |
+| K | One-shot | 12/13 | 0.3949 | 0.4013 | 1 | 23 [9–32] | 5.73 [4.63–8.70] |
+
+N hits in trial order were 6, 4, 5 for one-shot and 8, 9, 7 for
+interactive. All 39 K rewrites preserved the raw target rank. K12
+remained at rank 12. Raw N and K reproduce .22's top-ten counts.
+The CLI depth here limits comparison of full MRR with .22.
+
+### Where strict hits were lost
+
+Counts below are question runs. A target outside a returned page may
+still exist deeper in the index.
+
+| Set and arm | Missing from all returned lists | Present only below rank 10 in individual lists | Top-ten hit lost in fusion | Seen but omitted by agent |
+| --- | ---: | ---: | ---: | ---: |
+| N raw | 10 | 2 | — | — |
+| N one-shot | 4 | 10 | 7 | — |
+| N interactive | 10 | — | — | 2 |
+| H raw | 8 | 3 | — | — |
+| H one-shot | 1 | 2 | 2 | — |
+| H interactive | 4 | — | — | 2 |
+| K raw / one-shot | 0 / 0 | 1 / 3 | 0 / 0 | — |
+
+Neither agent arm hit N2, N5 or N12 in any trial. Both missed H6,
+H7 and H11. For one-shot, 17 of 21 original misses already had the
+target somewhere in a list. For interactive, most misses occurred
+before selection. Redaction and the eight-call limit constrain what
+the agent could see.
+
+**Alternative answers.** For N6 the Session that did the work is also
+a valid answer (.25 comment 9323). Interactive ranked it first and the
+expected status report second in all three trials. One-shot ranked that
+alternative 40th, 42nd and 38th. N7's cited commit summary needs its
+surrounding context. Neither observation changes the expected IDs.
+
+Separately, we screened other top-ten Sessions
+for an Agent response containing case-specific answer details. Requiring
+the same stronger set of details in the checked target event and the
+alternative yielded four alternative Session matches across N3 and N10
+and six across H1, H2, H10 and H12. These include two strict interactive
+misses (H1 and H10). This conservative text check can miss paraphrases
+and cannot establish equivalence on its own. None changed the scores.
+
+### Protocol and isolation
+
+- The retained .22 schema 2 copy predates the questions. Its database
+  SHA-256 starts with `22ebc0cf5904dfa3`. All retrieval used the installed
+  .22 CLI, explicit `--db`, absent `--usage-db`, generation 1, 30 gaps
+  and keyword mode. Before/after SHA-256 matched for both databases,
+  CLI, original inputs and installed and repository skills.
+- H has eight English and four French questions. Before scoring we checked
+  each against the assigned Session of a closed issue and an answering
+  Agent event by ordinal. All 37 targets are distinct. Raw ran once,
+  both N agent arms and K one-shot ran three times, and H ran once per
+  arm after the freeze. No tuning or discarded scored runs.
+- Each of 135 fresh Codex CLI 0.177.1 threads used `gpt-6.3-astra` at
+  high effort in an empty working directory. Ephemeral read-only runs
+  ignored user config and rules, skipped host skill discovery and disabled
+  project docs, shell, apps, plugins, memory, web and delegation. Only
+  the question and fixed instructions went to each thread. No previous
+  rewrites, answer keys, checkout or tracker access. Event audit found
+  only the permitted Recall calls.
+- One-shot received general Recall guidance, literal terms and spelling
+  variants, preservation of precise inputs and French/English options.
+  It returned one to five distinct queries without results. Raw and each
+  rewrite requested 200 rows with only `session_id`. Deduplicate in
+  encounter order per list, sum `1 / (60 + rank)` per Session with one-based
+  ranks and equal weights, then break ties by first encounter across lists.
+  An independent integer calculation reproduced the fusion order.
+- Interactive received the current skill through its prompt. A local
+  tool restricted it to CLI search, event context, Session tail and
+  sources. It returned at most ten observed Session handles in agent
+  order. The tool replaced IDs with opaque handles, omitted paths and
+  citations, and withheld tool content, thoughts and flagged excerpts.
+  All 48 runs used eight calls including a sources check. N6 trial 2
+  and N11 trial 3 each got one generic error while paging. Both attempts
+  counted. A synthetic interface check failed with Code Mode disabled
+  before the freeze and used no evaluation input.
+- Frozen SHA-256 prefixes in the pre-score Bead comment identify the
+  one-shot prompt `3ea34c6700b12aab`, interactive prompt `547646f346b6a751`,
+  runner `cdd4e8a393676f03`, tool `3964dd6d108b5879` and H file
+  `19a08609a222757b`. Private evidence stays outside the repository.
+
+<details>
+<summary>Per-question results and costs</summary>
+
+B is raw, O one-shot and I interactive. Hits show successes over trials.
+The other columns show the median and range across those trials.
+For a single question MRR@10 here denotes the median of its per-trial
+reciprocal ranks at ten. The set-level table averages within each trial
+before taking medians.
+
+#### Original questions
+
+| Case | Arm | Hits | MRR@10 | Calls | Output tokens | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| N1 | B | 0/1 | 0.000 | 1 | 0 | 6.9 |
+| N1 | O | 2/3 | 0.167 [0.000–0.167] | 4 | 57 [55–63] | 13.0 [12.0–13.0] |
+| N1 | I | 1/3 | 0.000 [0.000–0.500] | 8 | 419 [406–435] | 32.0 [29.2–34.2] |
+| N2 | B | 0/1 | 0.000 | 1 | 0 | 5.9 |
+| N2 | O | 0/3 | 0.000 | 5 | 60 [44–61] | 13.3 [12.0–17.3] |
+| N2 | I | 0/3 | 0.000 | 8 | 401 [387–452] | 34.1 [31.8–35.7] |
+| N3 | B | 0/1 | 0.000 | 1 | 0 | 7.7 |
+| N3 | O | 0/3 | 0.000 | 5 [4–5] | 59 [44–68] | 21.7 [19.8–24.2] |
+| N3 | I | 3/3 | 1.000 | 8 | 388 [382–397] | 42.4 [41.7–51.7] |
+| N4 | B | 0/1 | 0.000 | 1 | 0 | 9.5 |
+| N4 | O | 0/3 | 0.000 | 4 [4–5] | 68 [68–74] | 9.6 [9.5–15.7] |
+| N4 | I | 3/3 | 0.200 [0.143–0.500] | 8 | 462 [438–481] | 37.4 [36.5–40.3] |
+| N5 | B | 0/1 | 0.000 | 1 | 0 | 11.2 |
+| N5 | O | 0/3 | 0.000 | 5 | 51 [42–65] | 20.1 [19.9–23.5] |
+| N5 | I | 0/3 | 0.000 | 8 | 421 [411–452] | 50.3 [47.9–53.8] |
+| N6 | B | 0/1 | 0.000 | 1 | 0 | 7.9 |
+| N6 | O | 1/3 | 0.000 [0.000–0.500] | 4 [4–5] | 62 [58–66] | 14.3 [13.5–17.9] |
+| N6 | I | 3/3 | 0.500 | 8 | 437 [435–445] | 31.1 [30.8–34.2] |
+| N7 | B | 0/1 | 0.000 | 1 | 0 | 7.8 |
+| N7 | O | 3/3 | 0.200 [0.200–0.250] | 5 [4–5] | 63 [46–67] | 8.1 [6.8–9.5] |
+| N7 | I | 3/3 | 0.250 [0.167–1.000] | 8 | 410 [386–439] | 30.1 [29.8–35.5] |
+| N8 | B | 0/1 | 0.000 | 1 | 0 | 6.5 |
+| N8 | O | 0/3 | 0.000 | 5 | 81 [56–83] | 8.8 [8.1–15.7] |
+| N8 | I | 2/3 | 0.143 [0.000–0.167] | 8 | 420 [399–458] | 31.5 [28.6–32.8] |
+| N9 | B | 0/1 | 0.000 | 1 | 0 | 9.8 |
+| N9 | O | 3/3 | 0.333 [0.143–0.333] | 5 | 60 [52–62] | 11.2 [10.5–12.2] |
+| N9 | I | 3/3 | 1.000 [0.500–1.000] | 8 | 387 [333–442] | 38.9 [35.2–40.6] |
+| N10 | B | 0/1 | 0.000 | 1 | 0 | 14.4 |
+| N10 | O | 3/3 | 0.250 [0.167–0.500] | 5 | 68 [54–73] | 20.2 [18.4–23.1] |
+| N10 | I | 3/3 | 1.000 | 8 | 415 [393–456] | 40.4 [39.9–40.9] |
+| N11 | B | 0/1 | 0.000 | 1 | 0 | 10.8 |
+| N11 | O | 3/3 | 1.000 [0.333–1.000] | 5 [4–5] | 50 [47–74] | 14.2 [14.0–14.3] |
+| N11 | I | 3/3 | 0.500 [0.500–1.000] | 8 | 454 [424–469] | 36.1 [33.4–37.0] |
+| N12 | B | 0/1 | 0.000 | 1 | 0 | 3.4 |
+| N12 | O | 0/3 | 0.000 | 4 [3–4] | 72 [69–79] | 12.9 [10.9–13.3] |
+| N12 | I | 0/3 | 0.000 | 8 | 462 [431–471] | 37.0 [36.7–48.0] |
+
+#### Held-out questions
+
+| Case | Arm | Hits | MRR@10 | Calls | Output tokens | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| H1 | B | 1/1 | 0.500 | 1 | 0 | 10.6 |
+| H1 | O | 1/1 | 1.000 | 5 | 67 | 21.7 |
+| H1 | I | 0/1 | 0.000 | 8 | 359 | 46.7 |
+| H2 | B | 0/1 | 0.000 | 1 | 0 | 17.3 |
+| H2 | O | 1/1 | 0.143 | 4 | 72 | 12.8 |
+| H2 | I | 1/1 | 1.000 | 8 | 472 | 46.0 |
+| H3 | B | 0/1 | 0.000 | 1 | 0 | 8.9 |
+| H3 | O | 0/1 | 0.000 | 5 | 67 | 14.3 |
+| H3 | I | 1/1 | 0.100 | 8 | 475 | 42.0 |
+| H4 | B | 0/1 | 0.000 | 1 | 0 | 7.2 |
+| H4 | O | 1/1 | 0.500 | 5 | 72 | 17.5 |
+| H4 | I | 1/1 | 1.000 | 8 | 467 | 34.3 |
+| H5 | B | 0/1 | 0.000 | 1 | 0 | 10.3 |
+| H5 | O | 1/1 | 0.333 | 4 | 60 | 13.9 |
+| H5 | I | 1/1 | 1.000 | 8 | 441 | 41.5 |
+| H6 | B | 0/1 | 0.000 | 1 | 0 | 19.7 |
+| H6 | O | 0/1 | 0.000 | 4 | 57 | 28.3 |
+| H6 | I | 0/1 | 0.000 | 8 | 459 | 44.8 |
+| H7 | B | 0/1 | 0.000 | 1 | 0 | 7.2 |
+| H7 | O | 0/1 | 0.000 | 5 | 59 | 18.2 |
+| H7 | I | 0/1 | 0.000 | 8 | 373 | 44.2 |
+| H8 | B | 0/1 | 0.000 | 1 | 0 | 13.3 |
+| H8 | O | 1/1 | 0.167 | 4 | 60 | 23.1 |
+| H8 | I | 0/1 | 0.000 | 8 | 444 | 40.8 |
+| H9 | B | 0/1 | 0.000 | 1 | 0 | 12.1 |
+| H9 | O | 0/1 | 0.000 | 5 | 62 | 30.3 |
+| H9 | I | 1/1 | 0.125 | 8 | 446 | 47.4 |
+| H10 | B | 0/1 | 0.000 | 1 | 0 | 12.2 |
+| H10 | O | 1/1 | 0.333 | 4 | 47 | 11.5 |
+| H10 | I | 0/1 | 0.000 | 8 | 487 | 31.6 |
+| H11 | B | 0/1 | 0.000 | 1 | 0 | 11.6 |
+| H11 | O | 0/1 | 0.000 | 5 | 103 | 24.2 |
+| H11 | I | 0/1 | 0.000 | 8 | 399 | 35.7 |
+| H12 | B | 0/1 | 0.000 | 1 | 0 | 6.9 |
+| H12 | O | 1/1 | 1.000 | 5 | 65 | 11.0 |
+| H12 | I | 1/1 | 1.000 | 8 | 440 | 29.2 |
+
+#### Keyword controls
+
+| Case | Arm | Hits | MRR@10 | Calls | Output tokens | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| K1 | B | 1/1 | 0.100 | 1 | 0 | 2.0 |
+| K1 | O | 3/3 | 0.100 | 1 | 24 [24–25] | 5.9 [5.6–6.5] |
+| K2 | B | 1/1 | 0.200 | 1 | 0 | 1.3 |
+| K2 | O | 3/3 | 0.200 | 1 | 10 [10–21] | 5.7 [5.7–5.7] |
+| K3 | B | 1/1 | 0.500 | 1 | 0 | 1.4 |
+| K3 | O | 3/3 | 0.500 | 1 | 21 [10–24] | 5.4 [4.8–5.7] |
+| K4 | B | 1/1 | 1.000 | 1 | 0 | 2.1 |
+| K4 | O | 3/3 | 1.000 | 1 | 22 [9–23] | 6.2 [5.4–6.4] |
+| K5 | B | 1/1 | 0.500 | 1 | 0 | 3.1 |
+| K5 | O | 3/3 | 0.500 | 1 | 24 [24–32] | 7.2 [6.9–7.3] |
+| K6 | B | 1/1 | 0.333 | 1 | 0 | 3.3 |
+| K6 | O | 3/3 | 0.333 | 1 | 21 [10–23] | 7.3 [7.0–7.4] |
+| K7 | B | 1/1 | 0.167 | 1 | 0 | 1.4 |
+| K7 | O | 3/3 | 0.167 | 1 | 24 [23–24] | 5.6 [5.4–5.7] |
+| K8 | B | 1/1 | 0.333 | 1 | 0 | 1.9 |
+| K8 | O | 3/3 | 0.333 | 1 | 9 | 5.3 [5.2–7.9] |
+| K9 | B | 1/1 | 0.500 | 1 | 0 | 0.4 |
+| K9 | O | 3/3 | 0.500 | 1 | 23 [20–24] | 5.7 [4.6–6.9] |
+| K10 | B | 1/1 | 0.500 | 1 | 0 | 1.2 |
+| K10 | O | 3/3 | 0.500 | 1 | 26 [24–26] | 5.4 [5.1–5.4] |
+| K11 | B | 1/1 | 0.500 | 1 | 0 | 1.8 |
+| K11 | O | 3/3 | 0.500 | 1 | 11 [11–22] | 5.6 [5.1–5.8] |
+| K12 | B | 0/1 | 0.000 | 1 | 0 | 3.9 |
+| K12 | O | 0/3 | 0.000 | 1 | 24 | 8.5 [7.9–8.7] |
+| K13 | B | 1/1 | 0.500 | 1 | 0 | 3.2 |
+| K13 | O | 3/3 | 0.500 | 1 | 24 [11–25] | 7.3 [7.1–7.6] |
+
+</details>
