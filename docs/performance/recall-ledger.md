@@ -910,3 +910,85 @@ successful replies reported the requested mode and no timeout.
   elapsed time and the highest observed single-process Linux VmHWM or
   wait4 RSS. Short peaks between polls may be missed. Other host activity
   and filesystem caches varied.
+
+## 2026-12-25 · Natural-language questions and E5 weights (louiselm-recall-qtzlp.22)
+
+**Recommendation for .21 — keep the operator index keyword-only.**
+The default hybrid share of 0.15 found zero additional Sessions in the
+top ten and lowered keyword-set MRR. No tested share beat 12/25 combined
+hits. If hybrid is enabled separately, use **0.05** to preserve every
+keyword-set rank. Its improvement on natural questions was only 0.000034
+MRR, all below the cutoff. The strongest case for E5 here is an explicit
+semantic search for a paraphrase. It placed natural cases 1, 3 and 6 at
+ranks 8, 4 and 1. All four French cases remained outside the top ten.
+
+### Session retrieval
+
+Numeric rows give the semantic share of hybrid reciprocal rank fusion.
+Each question has one judged Session. Recall@10 counts hits and MRR uses
+the full ranking. The 13 issue-title queries and 12 new paraphrases cover
+disjoint Sessions. The new set has eight English and four French questions.
+Each target was checked against a Bead and an answering Agent event
+in Recall before scoring. The judgments await operator review.
+Other Sessions may also answer a question.
+
+| Mode or share | Keyword recall@10 | Keyword MRR | Natural recall@10 | Natural MRR |
+| --- | ---: | ---: | ---: | ---: |
+| Keyword | 12/13 | 0.401282 | 0/12 | 0.003167 |
+| 0.05 | 12/13 | 0.401282 | 0/12 | 0.003201 |
+| 0.15 | 12/13 | 0.388462 | 0/12 | 0.003618 |
+| 0.25 | 12/13 | 0.387546 | 0/12 | 0.004526 |
+| 0.35 | 12/13 | 0.387546 | 0/12 | 0.007113 |
+| 0.45 | 11/13 | 0.374241 | 0/12 | 0.019232 |
+| 0.46 | 11/13 | 0.373155 | 0/12 | 0.021532 |
+| 0.47 | 11/13 | 0.367473 | 1/12 | 0.024638 |
+| 0.48 | 10/13 | 0.363148 | 1/12 | 0.027374 |
+| 0.49 | 10/13 | 0.330259 | 2/12 | 0.035579 |
+| 0.50 | 10/13 | 0.270166 | 2/12 | 0.049424 |
+| 0.51 | 10/13 | 0.219429 | 2/12 | 0.056719 |
+| 0.52 | 8/13 | 0.187261 | 2/12 | 0.061966 |
+| 0.53 | 6/13 | 0.179411 | 2/12 | 0.063795 |
+| 0.54 | 7/13 | 0.179395 | 2/12 | 0.065081 |
+| 0.55 | 5/13 | 0.175018 | 3/12 | 0.080890 |
+| 0.65 | 5/13 | 0.147102 | 3/12 | 0.085486 |
+| 0.75 | 4/13 | 0.136218 | 3/12 | 0.127922 |
+| 0.85 | 4/13 | 0.131840 | 3/12 | 0.128380 |
+| 0.95 | 4/13 | 0.129054 | 3/12 | 0.128978 |
+| Semantic | 4/13 | 0.128331 | 3/12 | 0.129025 |
+
+The first natural hit in the sweep was case 6 at 0.47, costing keyword
+case 1. At 0.49 natural case 3 entered and keyword case 2 dropped out.
+At 0.55 the third natural hit cost another five keyword hits relative to
+0.49. Treat the sweep as tuning on a small sample. No production weight
+or operator setting changed.
+
+### Reproduction
+
+- Use the installed schema 2 CLI (SHA-256
+  `4aadd7c47679c99ffc92159104cfda97b5eb58cb696b7f0757f8c7d6e8b9d77e`)
+  on Linux x86_64, Ryzen AI 7 PRO 350, 16 CPUs, SQLite 3.46.1.
+  The snapshot predates the short-event index in .18 and the optional
+  engine in .19. Start from a byte-verified copy of operator generation 1
+  inside `scripts/with-scratch`. Use the copy explicitly with `--db`
+  and an absent scratch `--usage-db` throughout, as in .14.
+- After .18–.20 closed, run `models install` on the copy. After the .23
+  timing release, run `index --vectors` there. E5 fingerprint
+  `16b0f2a71a4a6c1194d742dc05db349f07fe7b5c147703897343fe01ba3bb9d4`.
+  In 12,695.72 seconds the CLI embedded 88,988 turns as 191,495 passages
+  in 2,687 shards (294,136,320 bytes). Exit 4 reflects the same 30 source
+  gaps. Both evaluations reported full vector coverage without fallback.
+- Run `eval --queries FILE --k 10` separately on the private 0600 files
+  `eval-queries.json` and `eval-queries.natural.json`. The filename tags
+  the new set because the CLI accepts only the query and expected IDs.
+  Both exited 0 with 1,609,751 events, 10,631 sources, 80,851 mirrors,
+  no retained sources and corpus SHA-256
+  `760529d542543b5a22cc8fdb3c438f396706eb3e873bb80a634b5db7b5548ddb`.
+- For the sweep, archive `usage-cli` and `rust-toolchain.toml` at
+  `3957caa0` in scratch. In `usage-cli/src/recall/measure.rs` pass each listed
+  `--weight` to the evaluator's internal search arguments. Record per-case
+  reciprocal ranks and skip repeated single-leg scoring outside 0.15.
+  Build with `cargo build --offline --locked --release --bin louiselm-recall`
+  and cached ONNX Runtime. At 0.15 all six mode/set scores matched the
+  installed CLI exactly. Check identical corpus, model, generation and
+  coverage at every weight. Recompute both metrics from first ranks.
+  After the initial sweep, add 0.01 steps around the 0.45–0.55 transition.
