@@ -167,6 +167,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Building this pinned br takes 31 minutes. The script checks a cached one.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/louiselm-native-br
+          key: qualified-br-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ci-br') }}
       - name: Build the qualified native Beads tracker
         run: bash scripts/build-ci-br
       - name: Check committed Beads records and selective staging

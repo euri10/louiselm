@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
+# Build the qualified br, or accept a cached one. CI keys its cache on this file.
 set -euo pipefail
 revision=72611339ae89495b7ac387e21e11d7a50c80d25f
+output="$RUNNER_TEMP/louiselm-native-br"
+qualified() {
+	"$1" version --json | jq -e --arg revision "$revision" '.commit == $revision'
+}
+if [[ -x $output ]]; then
+	qualified "$output"
+	exit
+fi
 git init --quiet "$RUNNER_TEMP/qualified-br"
 git -C "$RUNNER_TEMP/qualified-br" fetch --depth=1 https://github.com/euri10/beads_rust.git "$revision"
 git -C "$RUNNER_TEMP/qualified-br" checkout --quiet --detach FETCH_HEAD
@@ -10,5 +19,5 @@ rustup toolchain install nightly-2026-08-31 --profile minimal
 export CARGO_BUILD_JOBS=1
 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --bin br
 binary=target/debug/br
-"$binary" version --json | jq -e --arg revision "$revision" '.commit == $revision'
-install -m 755 "$binary" "$RUNNER_TEMP/louiselm-native-br"
+qualified "$binary"
+install -m 755 "$binary" "$output"
