@@ -51,8 +51,8 @@ when set), independently of the Neovim profile.
 The source is public, and the first alpha release is available as
 `plugin-v0.1.0`. Exact plugin pins are described in the
 [release guide](https://github.com/euri10/louiselm/blob/main/docs/releases.md).
-Core chat requires no capture, trusted-tool or Android companion. If you have a checkout,
-replace the path below and save this as `quickstart.lua`:
+Core chat works without Capture or Android. If you have a checkout, replace
+the path below and save this as `quickstart.lua`:
 
 ```lua
 vim.opt.runtimepath:prepend("/absolute/path/to/louiselm")
@@ -458,10 +458,9 @@ graph without operator decisions.
   `:LouiselmTutor`.
 - [Vim help](doc/louiselm.txt): generated commands and configuration reference.
 - [API appendix](doc/api.md): headless Session API and public Lua types.
-- [Example workflow](docs/example-workflow.md): the maintainer's configuration,
-  not a product contract.
+- [Example workflow](docs/example-workflow.md): the maintainer's day-to-day process.
 - [Private previews](https://github.com/euri10/louiselm/blob/main/docs/private-preview.md): an optional SSH recipe for reviewing
-  two unmanaged-Session dev servers, with exposure and cleanup requirements.
+  two local development servers, with exposure and cleanup requirements.
 - [ACP log backups](https://github.com/euri10/louiselm/blob/main/docs/acp-log-backups.md): opt-in encrypted snapshots, cloud
   copy, staged restore and reviewed retention. The maintainer accepted scheduled
   local/cloud recovery on 2026-09-10; new installations remain opt-in, and retention

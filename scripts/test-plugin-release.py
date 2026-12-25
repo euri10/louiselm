@@ -38,16 +38,15 @@ TAG = "plugin-v0.1.0"
 class ComponentChecks(unittest.TestCase):
     def test_only_affected_components_require_each_check(self):
         for name, affected in [
-            ("cargo (skills-core)", ["trusted"]),
-            ("Sender guard object and loader (disposable KVM)", ["trusted"]),
+            ("cargo (usage-cli)", []),
             ("cargo (capture-service)", ["capture"]),
             ("Android tests, lint, and build", ["android"]),
             ("mini.test (nvim stable)", ["plugin"]),
             ("mini.test (nvim nightly)", []),
             ("Android, Capture and Neovim phone control", ["plugin", "capture", "android"]),
-            ("Plugin release contract", ["plugin", "capture", "android", "trusted"]),
+            ("Plugin release contract", ["plugin", "capture", "android"]),
         ]:
-            for component in ("plugin", "capture", "android", "trusted"):
+            for component in ("plugin", "capture", "android"):
                 with self.subTest(name=name, component=component):
                     jobs = [dict(name=job, status="completed", conclusion="failure" if job == name else "success")
                             for job in ci.CHECKS]
@@ -181,7 +180,7 @@ class Publication(unittest.TestCase):
         run["conclusion"] = "failure"
         next(j for j in self.jobs[run["id"]] if j["name"] == name)["conclusion"] = "failure"
 
-    def cancel(self, run, name="cargo (skills-core)"):
+    def cancel(self, run, name="cargo (usage-cli)"):
         run.update(conclusion="cancelled", run_attempt=1)
         for job in self.jobs[run["id"]]:
             job["run_attempt"] = 1
@@ -351,7 +350,7 @@ class Publication(unittest.TestCase):
                 self.publish()
             self.assertFalse(self.writes)
 
-    def test_sender_must_pass_on_each_trusted_revision(self):
+    def test_capture_requires_cargo_on_both_revisions(self):
         def check(run, component):
             ci.check_run(lambda path: self.api("repos/euri10/louiselm/" + path),
                          "euri10/louiselm", 3, component, run, run["head_sha"],
@@ -359,22 +358,22 @@ class Publication(unittest.TestCase):
 
         for run in (self.run, self.pr_run):
             jobs = self.jobs[run["id"]]
-            sender = next(job for job in jobs if job["name"] == "Sender guard object and loader (disposable KVM)")
-            check(run, "trusted")
+            capture_job = next(job for job in jobs if job["name"] == "cargo (capture-service)")
+            check(run, "capture")
             for conclusion in ("skipped", "cancelled", "failure", "neutral", None):
-                sender["conclusion"] = conclusion
-                with self.assertRaisesRegex(ValueError, "required check did not pass: Sender guard"):
-                    check(run, "trusted")
-                for peer in ("plugin", "capture", "android"):
+                capture_job["conclusion"] = conclusion
+                with self.assertRaisesRegex(ValueError, "required check did not pass: cargo"):
+                    check(run, "capture")
+                for peer in ("plugin", "android"):
                     check(run, peer)
-            sender["conclusion"] = "success"
+            capture_job["conclusion"] = "success"
             for field, wrong in (("run_id", 99), ("head_sha", "c" * 40), ("run_attempt", 1)):
-                with patch.dict(sender, {field: wrong}), self.assertRaisesRegex(ValueError, "job identity"):
-                    check(run, "trusted")
-            jobs.remove(sender)
-            with self.assertRaisesRegex(ValueError, "missing required checks: .*Sender guard"):
-                check(run, "trusted")
-            jobs.append(sender)
+                with patch.dict(capture_job, {field: wrong}), self.assertRaisesRegex(ValueError, "job identity"):
+                    check(run, "capture")
+            jobs.remove(capture_job)
+            with self.assertRaisesRegex(ValueError, "missing required checks: .*cargo"):
+                check(run, "capture")
+            jobs.append(capture_job)
 
     def test_plugin_accepts_unrelated_failures_on_either_revision(self):
         for run in (10, 11):
@@ -621,10 +620,10 @@ class CapturePublication(unittest.TestCase):
 
 
 class CommitPolicy(unittest.TestCase):
-    def test_protected_history_exception_does_not_relax_commit_policy(self):
+    def test_commit_history_passes_and_tooling_only_fix_is_rejected(self):
         excluded = json.loads(Path("release-please-config.json").read_text())["packages"]["."]["exclude-paths"]
         with self.assertRaises(ValueError):
-            policy.validate("fix(vm): archive Provider disclosure fixture", ["scripts/launcher-vm", ".beads/issues.jsonl"], excluded)
+            policy.validate("fix(site): update build", ["scripts/build-site", ".beads/issues.jsonl"], excluded)
         policy.main()
 
     def test_root_companion_and_site_files_cannot_drive_releases(self):

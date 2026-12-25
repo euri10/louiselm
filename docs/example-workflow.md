@@ -5,12 +5,6 @@ not a contract. Nothing here binds anyone, no part of it is required to
 contribute, and other loops are expected. `AGENTS.md` holds the rules; this
 document holds a habit.
 
-It is written down for two reasons. First, because a loop that exists only as
-muscle memory cannot be examined, argued with, or improved. Second, because
-louiselm intends to make workflows configurable rather than conventional, and
-when that lands this document is the thing it should be able to express. Treat
-it as a description that wants to become a specification.
-
 ## The loop
 
 Five stages. Each one hands something concrete to the next, which is what makes
@@ -137,11 +131,6 @@ retrospective, which either records a local lesson, promotes a standing rule, or
 opens a design question for the next grill. The handoff is part of each stage's
 definition, not something remembered separately.
 
-This is the property most worth preserving if any of it ever becomes
-configuration. A workflow is not a list of stages; it is a set of stages plus
-the rules about what each one hands to the next, and the second half is where
-all the value is.
-
 ## Process findings
 
 A QA round sometimes surfaces something that is not a code defect at all, but a
@@ -157,6 +146,4 @@ by an explicit handoff rather than the maintainer remembering to revisit them.
 ## What this is not
 
 It is not a requirement, a recommendation, or a claim that this loop is good.
-It is one loop that one person runs, written down so that it can be inspected
-and eventually configured. If you are looking for the rules, they are in
-`AGENTS.md`.
+If you are looking for the rules, they are in `AGENTS.md`.

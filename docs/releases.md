@@ -1,9 +1,7 @@
 # Plugin releases (GitHub)
 
-The core Lua plugin is independently installable. Capture, trusted tools and
-Android are optional companions; core chat requires none of them. Capture has its
-own Cargo release and Linux download. Trusted-tool and Android release automation
-belongs to separate implementation slices. GitHub
+The core Lua plugin is independently installable. Capture and Android are
+optional companions. Capture has its own Cargo release and Linux download. GitHub
 [`euri10/louiselm`](https://github.com/euri10/louiselm) is public and is the
 release authority. The release workflow can copy published release commits and
 tags to the existing GitLab repository; hosted synchronization has not yet been
@@ -72,9 +70,8 @@ merging. Do not squash them under a release-driving title. Directory exclusions
 and the exception list must be reviewed when adding a new component or tooling
 file. Keep Conventional Commits on main (squash with the reviewed PR title).
 
-The audit skips only `5865438`, a VM-tooling commit already on protected `main`
-whose `fix(vm)` subject cannot be amended there. This does not change Release
-Please's classification of that historical commit or exempt later commits.
+The old exception for `5865438` covered a deleted VM script. The audit now
+checks every commit after the baseline.
 
 Breaking notes must explain the upgrade and name required enabled-companion
 updates. They do not authorize compatibility shims. The version gate refuses
@@ -146,34 +143,17 @@ When changing CI, review the consumers of each moved or renamed test.
 
 | Checks | Releases requiring success |
 | --- | --- |
-| Release contract and public skill privacy | All four |
+| Release contract and public skill privacy | Plugin, Capture, Android |
 | Plugin version, StyLua, LuaLS and stable Neovim | Plugin |
 | Capture assets and standalone Capture Cargo | Capture |
 | Android tests, lint and build | Android |
 | Android phone integration | Android, Capture, plugin |
 | Neovim phone integration | Capture, plugin |
-| Broker provisioning | Capture, trusted tools |
-| Durable skill requests and Neovim observation | Capture, plugin, trusted tools |
-| Skills Cargo, launcher VM, sender guard VM and qualification | Matched trusted-tool bundle |
 
-An empty consumer list marks advisory nightly or separate repository tooling
-and site checks. Android and the matched trusted tools have no publisher here.
-Their future releases still require their own artifact, compatibility and
-signing gates. No workflow token grants signing authority.
-
-### Sender guard and trusted releases
-
-On the first main push attempt, CI skips its Sender guard VM job. The
-independent **Sender guard** workflow checks main changes and runs nightly.
-Its results never authorize a release. Plugin, Capture and Android have no
-Sender requirement.
-
-For the matched trusted tools, use **Re-run all jobs** on the original push
-CI run at the release SHA. That full retry runs the VM alongside the other
-required checks. PR CI runs the same suite at the PR head. Both revisions
-still need their own complete, current attempt. A skipped VM blocks trusted
-eligibility even if the separate workflow passed at the very same SHA.
-Dispatching either workflow cannot replace push or PR evidence.
+An empty consumer list marks advisory nightly checks, qualification preview,
+repository tooling and site checks. Android has no publisher here. Its releases
+still require artifact, compatibility and signing gates. No workflow token
+grants signing authority.
 
 ## Publication and retry contract
 
@@ -256,8 +236,7 @@ release_id}` records to a separate **GitLab release synchronization** job. It
 runs only when publication returned records, including already-published
 releases recovered for that exact CI run. A failed peer or later proposal
 failure does not discard published identities. Plugin and Capture emit records today.
-The trusted-tool and Android publishers must pass their records through the
-same output when implemented. The sync accepts
+A future Android publisher must pass its records through the same output. The sync accepts
 the component-prefixed `-v0.x.y` format and checks each tag against its record;
 it does not choose a component's name or version. Empty publication results
 skip synchronization.

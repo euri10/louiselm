@@ -22,7 +22,6 @@ project:
     - android/**
     - capture-service/**
     - infra/**
-    - skills-core/**
     - demo/**
   toc:
     - file: README.md

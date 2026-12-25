@@ -4,8 +4,7 @@ This checkout provides `require("louiselm").session_control(request)` and
 `scripts/session-control` for scoped delegation through the editor's configured
 Session owner. The recipe comes from the maintainer's 2026-10-13 Botanotype QA
 Session. Implementation is tracked in **louiselm-6twgs**, with the prompt-history
-defect in **louiselm-jzw3h**. Ordinary delegation does not establish containment,
-a capability envelope, or a Run.
+defect in **louiselm-jzw3h**. Ordinary delegation does not establish isolation.
 
 The `louiselm-sessions` skill is installed from the maintainer's dotfiles catalog.
 Updating a checkout or installing a skill does not replace loaded Lua modules.
@@ -224,9 +223,9 @@ Workers started or resumed through Session control can then use one
 Agent and exact absolute working directory in one registry. Headless callers
 identify workers with `{ delegated = true }` in `create_session` or
 `load_session`. Open the coordinator through Chat to give it a dedicated
-process. Broker-managed and Contained Sessions, selected-content attempts,
-and calls with a per-Session environment or permission policy, disabled MCP
-or a relative working directory keep dedicated processes.
+process. Selected-content attempts and calls with a per-Session environment or
+permission policy, disabled MCP or a relative working directory keep dedicated
+processes.
 
 For an ordinary Session with an ACP connection, `discover` reports
 `sessions[].process` as `shared` or `dedicated`. A shared process can have
@@ -623,8 +622,8 @@ restore it. Keep the original operation and editor for this trial.
 
 For an explicitly unlimited task, set `"timeout_ms": false`. No operation timer
 is allocated. Cancellation and owner disposal still stop owned work and release
-observers. This does not extend the bounded client/watch waits or provide Run
-supervision, containment or a durable operation record.
+observers. This does not extend the bounded client/watch waits or create a
+durable operation record.
 
 Deadline expiry retains the reason in the Session snapshot and chat when it
 disposes the child, and the operation reports the child's actual final status.
@@ -633,7 +632,7 @@ Session with an ACP identity, click **Resume this Session** or run
 `:LouiselmResume` to load that conversation directly. The old view, draft and
 staged context survive failed loads; successful loading replaces the view and
 keeps the latest unsent input. Recovery never submits the interrupted prompt or
-a queued follow-up automatically. Managed Sessions use their Run recovery.
+a queued follow-up automatically.
 `:LouiselmResume!` always opens the history picker across all workspaces.
 
 The CLI sends a fixed Lua call with request data as RPC arguments. A separate
@@ -677,8 +676,8 @@ the owned turn.
 
 Humans can submit in Chat and use `:LouiselmSessionClose` with explicit local
 IDs and Close/Keep confirmation. `Chat:submit(text)` writes the current
-composer. The orchestrator needs separate operation, Session and issue lookups,
-plus slot status for a VM. The helper has no addressed follow-up or verified close.
+composer. The orchestrator needs separate operation, Session and issue lookups.
+The helper has no addressed follow-up or verified close.
 
 `Session:prompt` can deliver its completion callback directly from ACP stdout.
 Capture the stop reason there and use `vim.schedule` to run `vim.fn.writefile`
@@ -749,22 +748,16 @@ Today the helper reduces the diagnostic to text. Show an unclassified title as s
 | Reported temporary Model/Provider capacity | Honour a retry time or bounded backoff. With authority, try one same-Model continuation within the deadline after checking what ran. Hand back if still unavailable. |
 | Fresh exhausted bucket from Agent-advertised ACP `accountLimits` | Show the window and reset. Return held work before a long wait. Recheck at reset or use an approved alternative. Extra spend, account or Provider changes need explicit authority. |
 | Refusal, uncertain delivery or missing/stale limits | Respect the stop. Reconcile action, turn and tool effects. Never replay potentially effectful work or infer quota from tokens or context occupancy. |
-| Local limit | At 128 operation IDs, inspect existing work and stop allocating IDs in that registration. At the VM cap/disk floor, wait or release an owned slot. Closing a Chat frees neither reservation. |
+| Local limit | At 128 operation IDs, inspect existing work and stop allocating IDs in that registration. Closing a Chat does not release an ID. |
 
 Wake the parent ACP's bounded watch with a typed change. On reconnect inspect
 outstanding conditions by child/turn/revision. After registration loss, use
-recorded turns, Beads and slot receipts, retaining unknowns. Only when a person
+recorded turns and Beads, retaining unknowns. Only when a person
 must act, show one updated status with cause, retry/reset time, held resources
 and the decision needed. Reuse the Session-failure Attention item where applicable.
 
 The child records the commit, evidence and remaining work, then returns its own claim with
-`br update --if-unchanged`. The verified VM holder runs
-`scripts/launcher-vm --slot cleanup` and checks the allocation is absent and
-unit inactive. To release without a Model turn, let the holder enroll a
-release-only action at allocation. Under the slot locks recheck owner, exact
-allocation, quiescent gate and permission to discard. Keep base and logs.
-Existing `--slot cleanup --gone` checks the whole pool for provably gone owners.
-Protect live/unknown holders and retained/persistent guests.
+`br update --if-unchanged`.
 
 A future exact-claim return without a Model turn needs tracker support for
 one-use authority from the holder, bound to issue, assignee and version, audited
@@ -796,8 +789,8 @@ permission policy, advisory phase ranking
 2. **Close.** Replay 74's handback and a grill's final confirmation. Compare
    clean disposal with typing during close and a failed disposal fence.
 3. **Recover.** Exercise overload with quota left, exhaustion and 128 spent
-   IDs. Reconnect the parent and require one actionable status. Use a 46-style
-   slot and a changed claim to check exact release, refusal and retained ownership.
+   IDs. Reconnect the parent and require one actionable status. Use a
+   changed claim to check exact release, refusal and retained ownership.
 4. **Configure defaults and update the source-catalog skill.** Check unset,
    coding, grill, override and unavailable effort on single and batch starts
    against the dispatched turn or unsent brief.
@@ -826,8 +819,6 @@ prompts create no submitted history; cancellation after dispatch retains it.
 The maintainer confirmed the original visible prompt, draft/context preservation
 and Markdown export in **louiselm-jzw3h** and **louiselm-6twgs.2**.
 
-For multiple workers or durable supervision, compose the existing
-`workflow.Run` ownership/cancel/Park lifecycle and generated-work ledger.
 `parent_turn_id` is correlation, not a budget or authorization. Starting a new
 task is delegation; canonical **Handoff** remains a takeover with the operator
 instruction and reviewed compacted transcript. The skill translates intent
@@ -875,7 +866,7 @@ one prompt appeared before its reply, and the parent buffer/focus survived.
 This differs from the historical task and is not a token-savings measurement
 or evidence that a real QA deliverable was accepted.
 
-AX checklist reviewed: clear Session/Chat/Run ownership and dependency direction;
+AX checklist reviewed: clear Session/Chat ownership and dependency direction;
 explicit IDs and authority boundaries; one configured control path; state before
 mutation and outcomes afterward; bounded errors/retries/cleanup; discoverable
 catalog entry and API reference; event-based, bounded output; existing lifecycle

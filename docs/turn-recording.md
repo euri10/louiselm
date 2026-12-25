@@ -18,13 +18,10 @@ All shared LouiseLM state uses the same root, independently of the editor profil
 | `permissions.json` | Permission store: remembered rules |
 | `abandoned.json`, `routing-evidence.json` | Neovim: abandonment breadcrumb and routing evidence |
 | `capture-recordings/` | Neovim: private recording scratch, removed after successful ingestion |
-| `capture/`, `workflow/` | Capture service: pairing/TLS, uploads, Runs and Attention |
-| `skills/` | Skills tool: default trusted store |
+| `capture/`, `workflow/` | Capture service: pairing/TLS, uploads and Attention |
 
 Explicit headless store paths take precedence. `LOUISELM_CAPTURE_STATE_DIR`
-overrides the service's state base (including the Neovim workflow clients);
-`LOUISELM_SKILLS_STORE` overrides the complete skills-store path. These are
-component-specific overrides, not aliases for the shared root.
+overrides the Capture service's state base.
 Configuration stays in its existing configuration directory, and canonical
 capture audio stays beneath `$XDG_DATA_HOME/louiselm/captures`.
 

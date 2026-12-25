@@ -304,14 +304,13 @@ Add each concrete case immediately to **one checklist** in the Beads
 `acceptance_criteria` field. Only explicitly mechanical work closed with
 `none:mechanical` may omit it.
 
-For example, Park must reuse the admitted Run ID (louiselm-psz9,
-louiselm-oaib.2). Pass the following cases together to
-`br create` with `--acceptance-criteria`.
+For example, a saved draft must survive a failed send. Pass these cases together
+to `br create` with `--acceptance-criteria`.
 
 ```text
-- [ ] Normal Park after a prompt keeps the admitted Run ID.
-- [ ] Retry after rejection keeps the admitted Run ID.
-- [ ] Park after resume keeps the admitted Run ID.
+- [ ] A rejected send preserves the draft.
+- [ ] Retry after rejection preserves the draft on failure.
+- [ ] Reopening the chat restores the draft.
 ```
 
 When you next work on an existing issue, convert its criteria in place.
@@ -359,13 +358,13 @@ or main promise. Choose the kind that makes it checkable by another reader.
 - `inert:` requires a filed follow-up for behavior that is still unreachable.
 - `none:` means there is nothing to verify, e.g. `none:mechanical`.
 
-This example assumes the maintainer verified normal Park and the other two
+This example assumes the maintainer verified the failed send and the other two
 cases surfaced only in code.
 
-> `live:codex/<session-id>` Maintainer reproduced ID loss and confirmed normal
-> Park after a prompt now keeps the admitted Run ID. Retry after rejection
-> and Park after resume also keep it. The respective regression tests
-> `retry_keeps_id` and `resume_park_keeps_id` failed before and passed after.
+> `live:codex/<session-id>` Maintainer reproduced draft loss and confirmed
+> that a rejected send now preserves the draft. Retry and reopening also preserved
+> the draft. The regression tests `retry_keeps_draft` and `reopen_keeps_draft`
+> failed before and passed after.
 
 `close_policy.require_typed_references` requires at least one of the five
 kinds. A built-in reference such as `commit:` alone fails. Agents enforce
@@ -473,7 +472,7 @@ pass, so it stays correct while several Sessions run and while the maintainer
 switches windows.
 
 **When your adapter exposes no id**, run this Bash snippet in your own
-LouiseLM-launched Agent's tool shell. For example, OpenCode process markers
+Agent's tool shell under LouiseLM. For example, OpenCode process markers
 alone provide no ACP id. Check the handle before inserting it into the RPC
 expression. Only a successful lookup sets `actor`.
 
@@ -493,7 +492,7 @@ and calls `identity()` on its ACP id. Use only the returned `<agent>/<ACP-sessio
 as the Beads actor. The handle expires on failure or Disposal. It grants no
 authority and cannot distinguish an adapter's child tasks from their parent.
 Never use a parent's inherited handle for a child task, or copy a handle from
-another Session. Shared delegated processes, discovery and Contained Sessions
+another Session. Shared delegated processes and discovery
 receive no usable handle. An adapter may also strip it from tool environments.
 
 For either recipe, exit 124 or 137 means the editor is busy. Retry the same
@@ -522,7 +521,7 @@ On a fresh dedicated launch LouiseLM reserves `LOUISELM_AGENT_NAME` for the
 configured Agent key, which may differ from the executable name. Pair it
 only with the ACP id exposed by **your own interaction**. Never reuse a
 parent's environment for a child task or use a launch handle as an id.
-Shared launches, discovery and Contained Sessions have no offline recipe.
+Shared launches and discovery have no offline recipe.
 If either value is missing, stripped or uncertain, stop and ask.
 
 In the dedicated Codex tool shell, run this Bash check after confirming
@@ -542,4 +541,4 @@ echo 'Unverified offline actor' >&2
 Pass `--actor "$actor"` and report it as **unverified**. This cannot check
 live membership, Disposal or duplicate ACP ids. It grants no editor access
 for live state, proxy correlation or Forensics and cannot replace a required
-live ownership check such as launcher VM allocation.
+live ownership check.

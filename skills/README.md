@@ -1,11 +1,6 @@
 # LouiseLM workflow skills
 
-These are the agent skills LouiseLM's own workflow uses. Each directory is one
-skill and the exact bytes `louiselm-skills package skills/<name>` captures.
-
-They enter a verified Session only through the usual trusted path: package,
-read the Dossier, admit, witness, activate. Nothing in this directory is
-trusted because it is here.
+Each `louiselm-*` directory holds one skill and its supporting files.
 
 Skills here are generic: no home paths, private hosts or accounts.
 `scripts/check-public-skills` enforces this in CI.
@@ -29,11 +24,6 @@ and a catalog rebuild. Run the installed verify-chat smoke check separately
 to test the pinned helper against your plugin version.
 
 ## Package sources
-
-`endorsements/` holds the publisher's signed Endorsements and withdrawals for
-these packages. Packaging a skill from this tree imports them automatically.
-They can focus your review; they never admit anything. See
-`skills-core/README.md`.
 
 `louiselm-grill-me` is an owned fork of Matt Pocock's `grilling` skill
 (<https://github.com/mattpocock/skills>, MIT); its notice ships inside the skill

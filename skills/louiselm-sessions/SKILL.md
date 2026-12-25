@@ -227,5 +227,5 @@ Verify task acceptance separately. Never infer it from `ready`, `completed`,
 silence or missing state. Report operation/Session/turn IDs, confirmed options,
 outcome and next action. Tell the operator which Sessions they can close and
 which to retain for follow-up or unfinished work, with reasons. Leave closure
-to them. Clean up only owned work. Ordinary delegation supplies neither
-containment nor a Run budget. Use existing Run supervision for bounded workflows.
+to them. Clean up only owned work. Delegation does not isolate a worker or enforce
+a spending limit. Agree on limits before starting work.

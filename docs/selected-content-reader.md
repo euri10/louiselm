@@ -112,8 +112,7 @@ ordinary main tool history.
 
 Explicit ranges, required instructions and their references, reads with no
 question, editor filesystem reads, shell, MCP and unadvertised runtimes stay
-direct. ACP notifications alone provide no interception. Contained, Run-owned,
-shared-process and helper Sessions cannot acquire this bridge.
+direct. ACP notifications alone provide no interception. Shared-process and helper Sessions cannot acquire this bridge.
 
 Each parent counts jobs started, including qualification and interrupted
 attempts. A worker gets one attempt. Matching failed jobs stay direct for

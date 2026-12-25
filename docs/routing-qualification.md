@@ -182,8 +182,8 @@ classifier = {
 }
 ```
 
-Rules run first. A pin, recovery, explicit workload, matching rule, broker-managed
-Session or helper parent ID skips classification. An unresolved Skill or phase can use it
+Rules run first. A pin, recovery, explicit workload, matching rule or
+helper parent ID skips classification. An unresolved Skill or phase can use it
 only if at least one distinct main pair already passes the same advertised
 options, comparison and economic checks. The classifier receives a sorted
 list of those workload names. It can select one index or decline with zero.

@@ -108,8 +108,7 @@ Recognized native histories + ACP evidence + LouiseLM turn database
 ```
 
 Use a standalone Rust crate, proposed location `usage-cli/`, with Clap subcommands.
-Keep it independent of Neovim, the capture service, and trusted Skill Admission
-machinery in `skills-core`. A synchronous, streaming batch CLI suffices: no daemon,
+Keep it independent of Neovim and the capture service. A synchronous, streaming batch CLI suffices: no daemon,
 watcher, async runtime, adapter plugin registry, or generic event framework.
 
 Separate concrete parsers, normalization, SQLite storage/querying, and CLI

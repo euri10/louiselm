@@ -386,12 +386,13 @@ test('draft gate executes pagination filtering and fails closed on API errors', 
 });
 
 test('CI classifies every displayed check and separates shared interfaces from component builds', () => {
-  const {jobs} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  const {jobs, on} = require('js-yaml').load(readFileSync('.github/workflows/ci.yml', 'utf8'));
   for (const id of ['plugin-release-contract', 'public-site', 'plugin-version', 'capture-release']) {
     assert.equal(jobs[id].steps[0].with?.ref, '${{ github.event.pull_request.head.sha || github.sha }}', id);
   }
   const commands = id => jobs[id].steps.map(step => step.run).join('\n');
-  assert.doesNotMatch(commands('capture-service'), /skills-core/);
+  assert.match(commands('qualification-preview'), /test-qualification-preview.py/);
+  assert.ok(Object.hasOwn(on, 'workflow_dispatch'));
   assert.match(commands('phone-integration'), /LOUISELM_TEST_ANDROID=1/);
   assert.match(commands('capture-neovim'), /real_verifier_spec.lua/);
   assert.match(commands('capture-neovim'), /test-phone-gate-order.py/);
@@ -403,12 +404,13 @@ test('CI classifies every displayed check and separates shared interfaces from c
     ? job.strategy.matrix.neovim.map(version => job.name.replace('${{ matrix.neovim }}', version))
     : job.name);
   const owners = JSON.parse(readFileSync('scripts/release-checks.json'));
+  assert.deepEqual([...new Set(Object.values(owners).flat())].sort(), ['android', 'capture', 'plugin']);
   assert.deepEqual(names.sort(), Object.keys(owners).sort());
   for (const [id, components] of Object.entries({
-    'capture-service': ['capture'], 'skills-core': ['trusted'], android: ['android'],
-    'sender-guard-vm': ['trusted'],
+    'capture-service': ['capture'], android: ['android'],
+    'qualification-preview': [], 'usage-cli': [],
     'phone-integration': ['plugin', 'capture', 'android'], 'capture-neovim': ['plugin', 'capture'],
-    'plugin-release-contract': ['plugin', 'capture', 'android', 'trusted'],
+    'plugin-release-contract': ['plugin', 'capture', 'android'],
   })) assert.deepEqual(owners[jobs[id].name], components, id);
 });
 
@@ -493,7 +495,7 @@ PY
 `;
   try {
     for (const [failure, eligible] of [
-      ['cargo (skills-core)', ['plugin', 'capture']],
+      ['cargo (usage-cli)', ['plugin', 'capture']],
       ['cargo (capture-service)', ['plugin']],
       ['mini.test (nvim stable)', ['capture']],
       ['Capture and Neovim phone control', []],
@@ -559,7 +561,7 @@ fixture = runpy.run_path("scripts/test-plugin-release.py")
 case = fixture["Publication"]()
 case.setUp()
 scenario = os.environ["SCENARIO"]
-case.cancel(case.run, "cargo (skills-core)" if scenario == "unrelated" else "Plugin version")
+case.cancel(case.run, "cargo (usage-cli)" if scenario == "unrelated" else "Plugin version")
 if scenario == "ordinary":
     case.pr["head"]["ref"] = "ordinary"
 elif scenario == "duplicate":
@@ -589,45 +591,5 @@ PY
     if (SCENARIO === 'ordinary') assert.match(run.stderr, /Skipped superseded push a{40}: no release/);
     assert.equal(run.stdout.trim(), SCENARIO === 'interrupted'
       ? 'api --method POST repos/euri10/louiselm/actions/runs/10/rerun' : '');
-  }
-});
-
-test('push CI never waits for Sender, full retries and PRs still run the same VM suite', () => {
-  const yaml = require('js-yaml');
-  const read = path => yaml.load(readFileSync(path, 'utf8'));
-  const ci = read('.github/workflows/ci.yml');
-  const retry = ci.jobs['sender-guard-vm'];
-  assert.equal(retry.if, "github.event_name != 'push' || github.run_attempt != '1'");
-  assert.ok(Object.hasOwn(ci.on, 'workflow_dispatch'));
-  const sender = read('.github/workflows/sender.yml');
-  assert.deepEqual(sender.on.push, {branches: ['main']});
-  assert.ok(Object.hasOwn(sender.on, 'workflow_dispatch'));
-  assert.match(sender.on.schedule[0].cron, /^\d+ \d+ \* \* \*$/);
-  assert.equal(sender.concurrency.group,
-    "sender-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}");
-  assert.equal(sender.concurrency['cancel-in-progress'], false);
-  const vm = sender.jobs['sender-guard-vm'];
-  assert.equal(vm.needs, 'changes');
-  assert.equal(vm.if, "always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false')");
-  assert.equal(sender.jobs.changes.if, "github.event_name == 'push' && github.run_attempt == '1'");
-  assert.equal(sender.jobs.changes.steps[0].with['fetch-depth'], 0);
-  assert.equal(sender.jobs.changes.outputs.run, '${{ steps.decide.outputs.run }}');
-  assert.equal(sender.jobs.changes.steps.at(-1).run, 'python3 scripts/sender_ci.py >> "$GITHUB_OUTPUT"');
-  assert.deepEqual(vm.steps, retry.steps);
-  assert.equal(vm.name, 'Sender guard VM on main');
-  assert.equal(vm.steps[0].with.ref, '${{ github.event.pull_request.head.sha || github.sha }}');
-  assert.ok(ci.jobs['plugin-release-contract'].steps.some(step => step.run?.includes('python3 scripts/test-sender-ci.py')));
-  for (const job of [vm, retry]) {
-    assert.equal(job['continue-on-error'], undefined);
-    assert.equal(job['timeout-minutes'], 90);
-    assert.deepEqual(job.steps[1], {uses: './.github/actions/sender-guard-vm'});
-    assert.equal(job.steps.at(-1).if, 'always()');
-  }
-  const action = read('.github/actions/sender-guard-vm/action.yml');
-  assert.equal(action.runs.using, 'composite');
-  for (const step of action.runs.steps) {
-    assert.equal(step.if, undefined);
-    assert.equal(step['continue-on-error'], undefined);
-    if (step.run) assert.equal(step.shell, 'bash');
   }
 });

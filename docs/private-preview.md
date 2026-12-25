@@ -1,11 +1,9 @@
-# Optional private previews for unmanaged Sessions
+# Optional private previews for Sessions
 
 This recipe lets an operator review two dev servers over an existing SSH
 connection. Each server stays on the development host's loopback interface;
 the browser connects to a separate loopback port on the review device. It uses
 existing tools and does not configure LouiseLM, a firewall, or an overlay.
-Unmanaged Sessions are not Contained Sessions and this recipe establishes no
-Verified posture. Do not use it to bypass a Contained Session's network boundary.
 
 ## Before starting
 

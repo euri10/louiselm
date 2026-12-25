@@ -45,12 +45,8 @@ def empty_directory(fd, path, root, mount):
         os.chmod(pinned, 0o700)
     names = os.listdir(pinned)
     if path == root:
-        # Inspect cache first and keep attribution until the rest is gone.
-        names.sort(key=lambda name: (name != "cache", name == "owner.json"))
-    if path == root / "cache" and "louiselm-launcher-vm" in names:
-        vm = os.stat("louiselm-launcher-vm", dir_fd=fd, follow_symlinks=False)
-        if not stat.S_ISLNK(vm.st_mode):
-            raise ValueError(f"VM state retained for owner review at {root}")
+        # Keep attribution until the rest is gone.
+        names.sort(key=lambda name: name == "owner.json")
 
     for name in names:
         child = os.stat(name, dir_fd=fd, follow_symlinks=False)

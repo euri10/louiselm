@@ -41,10 +41,7 @@ reference. An unselected history file is ignored. Review the preview's
 The command does not print selected file contents.
 
 `acceptance.reference_checks` pin source-backed answer text and citations;
-`acceptance.commands` hold argv arrays for tests that the explicit isolated runner
-may execute; `acceptance.human_review` records the rubric needed before a
-reasoning case can count as quality evidence. Preview never evaluates any of
-them. `launch: blocked` lists the unproven containment and runtime properties.
-The [explicit paired runner](https://github.com/euri10/louiselm/blob/main/docs/workflows/qualification-run.md)
-describes those requirements, upfront Run approval and verifier preflight.
+`acceptance.commands` lists proposed test commands as argument arrays.
+`acceptance.human_review` records the review rubric. Preview never evaluates
+these checks. `launch: blocked` lists the unproven containment and runtime properties.
 A preview establishes none of those properties and does not authorize execution.

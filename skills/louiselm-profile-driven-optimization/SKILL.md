@@ -17,7 +17,7 @@ runtime budget enforcement or install the upstream slash commands.
 - Default maximum: **3 candidate passes total**, including pruning, failed
   candidates, and retries of rejected candidates. Local repairs within the same
   candidate follow step 3 below. Honor an explicit user bound and any smaller
-  remaining Run budget. Record a literal integer before starting; never reset it
+  remaining budget. Record a literal integer before starting; never reset it
   on handoff.
 - Stop at that maximum, budget exhaustion, operator interruption, an unresolved
   correctness failure, or two consecutive candidates without a measurable gain.

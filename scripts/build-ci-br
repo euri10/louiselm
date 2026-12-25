@@ -8,13 +8,7 @@ test "$(git -C "$RUNNER_TEMP/qualified-br" rev-parse HEAD)" = "$revision"
 cd "$RUNNER_TEMP/qualified-br"
 rustup toolchain install nightly-2026-08-31 --profile minimal
 export CARGO_BUILD_JOBS=1
-if [[ "$GITHUB_JOB" == beads-records ]]; then
-  CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --bin br
-  binary=target/debug/br
-else
-  # The upstream size profile can exhaust the broker's 20s private import budget.
-  CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release --locked --bin br
-  binary=target/release/br
-fi
+CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --bin br
+binary=target/debug/br
 "$binary" version --json | jq -e --arg revision "$revision" '.commit == $revision'
 install -m 755 "$binary" "$RUNNER_TEMP/louiselm-native-br"

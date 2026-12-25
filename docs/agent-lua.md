@@ -8,11 +8,9 @@ public API documentation. Read once before applicable work.
 - Target the latest stable Neovim at release and its embedded LuaJIT/Lua 5.1.
   Do not support standalone Lua or add Lua 5.2+ syntax, APIs, or version shims.
 - Lua runtime dependencies are forbidden; use LuaJIT and stable Neovim APIs.
-  Named exceptions: `lyaml`, which `skills/discovery.lua` uses to parse
-  SKILL.md frontmatter. Hand-rolling a YAML subset is explicitly rejected —
-  frontmatter parsing is load-bearing rather than incidental, since a
-  persisted workflow may itself be a frontmatter document discovered by the
-  same mechanism (louiselm-4gif, louiselm-uqip); and optional `snacks.nvim`
+  The two exceptions are `lyaml` for parsing SKILL.md frontmatter in
+  `skills/discovery.lua` (do not hand-roll a YAML subset, louiselm-4gif,
+  louiselm-uqip) and optional `snacks.nvim`
   integration for Session-owned decision selectors when Snacks is the configured
   `vim.ui.select` provider (maintainer-approved, louiselm-d2mgl.7). Preserve its
   layout and controls without weakening Session visibility or callback ownership;
@@ -97,7 +95,7 @@ never overwrite a later replacement. Repeated controller setup and disposal
 must not accumulate wrappers. This exception grants no other global or Neovim
 API patch authority.
 
-- Around 40 modules reference Neovim nowhere — the schema, workflow-definition,
+- Around 40 modules reference Neovim nowhere — the schema,
   routing, permission, skills, and doc-generator layers. That is what lets them
   be tested as pure logic. Do not introduce the first `vim` reference into such
   a module to replace a local helper: swapping a six-line `trim` for `vim.trim`

@@ -19,7 +19,7 @@
       "extra-files": ["lua/louiselm/version.lua"],
       "exclude-paths": [
         ".beads", ".agents", ".claude", ".codex", ".grok", ".playwright-cli",
-        "capture-service", "skills-core", "android", "contrib", "infra",
+        "capture-service", "android", "contrib", "infra",
         "blog", "site", "demo", "assets"
       ]
     },

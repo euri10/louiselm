@@ -34,12 +34,10 @@ but must not silently weaken it.
 
 #### Unsafe and failure handling
 
-- Forbid `unsafe_code` in capture-service, skills-core and usage-cli, including
+- Forbid `unsafe_code` in capture-service and usage-cli, including
   binaries and tests. Use safe stdlib or approved dependency APIs for platform
-  operations; do not weaken the lint or add local exceptions. The broker adopts
-  systemd's listener through stdin, then redirects stdin to `/dev/null` before
-  starting threads or children (louiselm-80j95). Safe wrappers still require
-  validation of descriptor authority and lifecycle; a green test or the absence
+  operations; do not weaken the lint or add local exceptions. Safe wrappers still
+  require validation of descriptor authority and lifecycle; a green test or the absence
   of the keyword does not establish soundness.
 - No `static mut`. Raw-pointer operations, manual `Send`/`Sync`, FFI, and
   lifetime manipulation follow the same prohibition; they are not
@@ -73,24 +71,22 @@ but must not silently weaken it.
 - Closed record and wire types deny unknown fields. Never combine that with
   `#[serde(flatten)]`: flattening deserializes through a map the deny rejects,
   so the type writes its own output and then refuses to read it back. Nothing
-  fails at compile time, and the round trip breaks only at runtime (broker
-  audit entries, 2026-09-10). Nest the value under a named field instead.
+  fails at compile time, and the round trip breaks only at runtime.
+  Nest the value under a named field instead.
   Internally tagged variants with no fields must use empty struct form
   (`Missing {}`), not unit form: Serde can ignore unknown fields on unit variants even
   with `deny_unknown_fields`. Test unknown-field rejection as well as round trips
   (louiselm-qbr.5.1.2.4.3, louiselm-receipted-recovery-gktb7.2).
 - Keep Tokio as capture-service's async runtime; do not introduce a second
-  runtime or require one in synchronous skills-core code. Blocking filesystem,
-  process, and network work must stay off async executor threads. Do not hold
+  runtime. Blocking filesystem, process, and network work must stay off
+  async executor threads. Do not hold
   synchronous locks across `.await`; keep lock scopes short and document lock
   ordering when multiple locks are acquired.
 - Release an advisory file lock explicitly; dropping the descriptor is not
   enough. `flock` belongs to the open file description, so a child forked
   before its exec inherits it and holds the lock past the parent's close. The
   failure looks like an unrelated intermittent "would block" in whatever runs
-  next, and it has now bitten three sites: `broker/state_identity.rs`,
-  `workspace/retention/storage.rs` and `workspace/promotion.rs`
-  (louiselm-xx07b). Prove the release with a test that keeps a cloned
+  next (louiselm-xx07b). Prove the release with a test that keeps a cloned
   descriptor open, not with timing.
 - Spawn processes with argument arrays and explicit environment/cwd where
   relevant. Every task and child process has an owner responsible for completion,
@@ -104,17 +100,3 @@ but must not silently weaken it.
   failure, and privileged-boundary coverage. A passing unit suite does not
   replace required host conformance tests or maintainer acceptance of the actual
   installed workflow. No mandatory new property-test or benchmark dependency.
-
-#### Sender guard mount isolation
-
-The Sender guard uses existing rustix mount APIs and one
-`nix::sched::unshare(CLONE_NEWNS | CLONE_FS)` call to create a private pin
-namespace. Safe stdlib has no namespace operation; rustix's safe `unshare` is
-deprecated because `FILES` can invalidate cross-thread descriptor ownership, so
-skills-core uses nix's safe wrapper instead of `unsafe` (louiselm-byrw2). We
-never request `FILES`, change descriptor tables, or fork. `NEWNS | FS` only
-isolates the calling thread's mount/filesystem context; subsequent absolute-path
-mounts are made private before bpffs is mounted. No external privileged helper
-is needed. Namespace descriptors accompany endpoint ownership; no
-cleanup path unmounts or removes live pins. libbpf-rs supplies the BPF boundary
-without handwritten FFI. See louiselm-qbr.5.1.3.2.4.2 and louiselm-8a8id.

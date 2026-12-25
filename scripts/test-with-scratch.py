@@ -82,10 +82,10 @@ sys.exit(code)
                 self.assertEqual(proof.stat().st_mode & 0o777, 0o400)
                 self.assertEqual(self.evidence.stat().st_mode & 0o777, 0o500)
 
-    def test_vm_check_does_not_follow_links(self):
-        vm = self.evidence / "louiselm-launcher-vm"
-        vm.mkdir()
-        for name in ("cache", "cache/louiselm-launcher-vm"):
+    def test_cleanup_does_not_follow_cache_links(self):
+        external = self.evidence / "nested"
+        external.mkdir()
+        for name in ("cache", "cache/nested"):
             with self.subTest(name=name):
                 result = self.invoke("""
 from pathlib import Path
@@ -97,7 +97,7 @@ link.symlink_to(Path.home() / ".cache/louiselm-test.other")
 """ % name)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(list(self.pool.iterdir()), [])
-                self.assertTrue(vm.is_dir())
+                self.assertTrue(external.is_dir())
 
     def test_refuse_mounts(self):
         if not shutil.which("unshare") or subprocess.run(
@@ -165,21 +165,6 @@ signal.pause()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(str(self.home / "missing"), result.stderr)
         self.assertEqual(list(self.pool.iterdir()), [])
-
-    def test_accidental_vm_state_requires_review(self):
-        result = self.invoke("""
-from pathlib import Path
-import os
-vm = Path(os.environ["XDG_CACHE_HOME"]) / "louiselm-launcher-vm"
-(vm.parent / "other").touch()
-vm.mkdir()
-(vm / "run.qcow2").touch()
-vm.parent.chmod(0o500)
-""")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("VM state retained", result.stderr)
-        self.assertEqual(len(list(self.pool.glob("*/cache/louiselm-launcher-vm/run.qcow2"))), 1)
-        self.assertEqual(len(list(self.pool.glob("*/cache/other"))), 1)
 
     def test_refuse_redirected_pool(self):
         self.pool.symlink_to(self.evidence)
