@@ -331,6 +331,15 @@ mod tests {
         assert_eq!(stale.message, "Invalid or stale cursor");
         let rerank = run(db, search, &["print bleu", "--weight", "1"]).unwrap();
         assert_eq!(rerank["rows"][0]["event_id"], "e4");
+        for mode in ["semantic", "hybrid"] {
+            let page = run(db, search, &["print", "bleu", "--mode", mode]).unwrap();
+            assert_eq!(page["rows"][0]["event_id"], "e1");
+            assert_eq!(page["rows"][1]["event_id"], "e4");
+            for row in page["rows"].as_array().unwrap() {
+                assert_eq!(row["matched_queries"], json!([1, 2]));
+                assert_eq!(row["explain"]["semantic_rank"], 1);
+            }
+        }
         let no = run(db, search, &["hello", "--session", "other"]).unwrap();
         assert_eq!(no["rows"], json!([]));
     }

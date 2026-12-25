@@ -1237,3 +1237,68 @@ before taking medians.
 | K13 | O | 3/3 | 0.500 | 1 | 24 [11–25] | 7.3 [7.1–7.6] |
 
 </details>
+
+## 2026-12-25 · Merging keyword searches (louiselm-recall-qtzlp.27)
+
+**Provisional choice — reciprocal rank fusion with a constant of 1.**
+The retained .25 metrics contain final ranks and costs. The individual
+lists and query strings are missing, so the exact .25 replay remains open.
+The comparison below uses replacement rewrites. Differences from .25 cannot
+be attributed to merging alone.
+
+One Session wrote five literal queries for each shuffled N and H question
+before seeing retrieval results or target IDs. It had read the public
+ledger and knew the project. No independent Agent runs. On N, take the
+first three, four and five queries as nested sensitivity checks. These
+share inputs. H is the **reused** .25 check, scored once with five queries
+after choosing on N. The original judgments and caveats from .25 apply.
+
+Each list contains the first 200 Sessions in keyword order. Compare best
+individual rank with equal-weight sums of `1 / (k + rank)` for k of 60
+and 1. Start at rank 1, break ties by first encounter across lists and
+rotate roots before paging. Select by median strict hits at ten across N
+prefixes, then total hits, then mean MRR@10, preferring best rank on a
+tie (.27 comments 9334, 9335 and 9337). MRR@10 assigns zero to misses.
+
+| Set | Rule | Hits@10 out of 12 | MRR@10 | Individual top-ten hits lost |
+| --- | --- | --- | --- | --- |
+| N, 3 / 4 / 5 queries | Best rank | 10 / 8 / 9 | 0.4968 / 0.4750 / 0.5000 | 1 / 3 / 2 |
+| N, 3 / 4 / 5 queries | RRF 60 | 9 / 9 / 10 | 0.5750 / 0.6042 / 0.5405 | 2 / 2 / 1 |
+| N, 3 / 4 / 5 queries | RRF 1 | 10 / 9 / 10 | 0.5786 / 0.5687 / 0.6083 | 1 / 2 / 1 |
+| H, 5 queries | RRF 1 | 9 | 0.5952 | 3 |
+
+With five queries RRF 1 missed N2 and N12. Only N12 had been in an
+individual top ten. All three H misses (H1, H7, H9) lost an individual
+top-ten hit. The production merge SQL matched the independent rational
+calculation's top ten in all 36 N checks. Replaying all 13 unchanged
+keyword controls preserved every target rank from .25, including K12 at
+rank 12, for 12/13 hits.
+
+### Cost of the first page
+
+Run one merged call and the same queries as serial calls, then reverse
+the order. Each call requests ten rows with default fields and a 32,768
+text budget. Seconds include process startup. Tokens use Recall's
+conservative unit of one UTF-8 snippet byte. JSON bytes include the
+envelope. No model generation or manual merging is timed.
+
+| Case | Calls | Seconds, first / reverse | Text tokens | JSON bytes |
+| --- | ---: | --- | ---: | ---: |
+| N1 | 3 | 8.91 / 4.75 | 5,035 | 17,383 |
+| N1 | 1 | 5.13 / 4.57 | 1,614 | 5,993 |
+| N2 | 4 | 10.76 / 6.43 | 6,601 | 23,151 |
+| N2 | 1 | 8.11 / 6.21 | 1,548 | 5,893 |
+| N3 | 5 | 26.29 / 12.04 | 7,840 | 28,404 |
+| N3 | 1 | 20.40 / 11.30 | 1,586 | 5,958 |
+
+One page cut returned text by 68–80%. Each query still runs. Other checks
+overlapped the first pass, and the reverse pass saw much smaller time
+differences. These timings do not establish a general speedup.
+
+Retrieval used a byte-verified disposable copy of the .22 schema 2
+database and CLI, explicit `--db`, absent `--usage-db`, generation 1 and
+30 gaps. For both timing arms a private debug build accepted schema 2
+on that copy only. Its individual top tens matched the preserved CLI
+and its merged top tens and query positions matched the independent
+calculation. Shipping builds still require schema 3. No installation,
+operator refresh or skill activation.

@@ -19,11 +19,11 @@ roots AS (
  FROM ancestors GROUP BY origin
 ),
 rounds AS (
- SELECT winners.*,row_number() OVER (PARTITION BY root ORDER BY position) AS turn
+ SELECT winners.*,root,row_number() OVER (PARTITION BY root ORDER BY position) AS turn
  FROM winners JOIN roots ON origin=sid
 )
 SELECT id,session,kind,path,line,event,final_score,matched,agent,project,time,
-       CASE WHEN score IS NOT NULL THEN coalesce(kr,position) END,
-       CASE WHEN similarity IS NOT NULL THEN coalesce(sr,position) END,
-       position,session_rank
+       CASE WHEN score IS NOT NULL THEN coalesce(kr,position) END AS keyword_rank,
+       CASE WHEN similarity IS NOT NULL THEN coalesce(sr,position) END AS semantic_rank,
+       position,session_rank,sid,root,turn
 FROM rounds ORDER BY turn,position

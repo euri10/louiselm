@@ -212,6 +212,43 @@ fn candidates(
     Ok((candidates, ordering))
 }
 
+// Materialize each list before the next search replaces Tantivy's temp postings.
+// Keep only ranking metadata here. Snippets still cost work only on the final page.
+fn merge(
+    db: &Connection,
+    first: &str,
+    additional: &[String],
+    mut ranked: impl FnMut(&str, &mut Vec<Param>) -> Result<String>,
+) -> Result<String> {
+    if additional.len() > 4 {
+        return Err(Failure::query("Provide one to five search queries"));
+    }
+    let queries = std::iter::once(first).chain(additional.iter().map(String::as_str));
+    for text in queries.clone() {
+        keyword::terms(text)?;
+    }
+    db.execute_batch("DROP TABLE IF EXISTS temp.query_hits")?;
+    let mut seen = BTreeSet::new();
+    for (number, text) in (1..).zip(queries) {
+        let vote = u8::from(seen.insert(text));
+        let mut args = Vec::new();
+        let sql = ranked(text, &mut args)?;
+        let insert = if number == 1 {
+            "CREATE TEMP TABLE query_hits AS"
+        } else {
+            "INSERT INTO temp.query_hits"
+        };
+        db.execute(
+            &format!(
+                "{insert} SELECT *,{number} AS q,{vote} AS vote,
+          row_number() OVER (ORDER BY turn,position) AS query_rank FROM ({sql} LIMIT 200) ORDER BY query_rank"
+            ),
+            params_from_iter(args),
+        )?;
+    }
+    Ok(include_str!("merge.sql").to_owned())
+}
+
 pub(super) fn selection(
     db: &Connection,
     cmd: &Command,
@@ -226,14 +263,13 @@ pub(super) fn selection(
         }
         Command::Search {
             query,
+            additional,
             mode,
             weight,
             filters,
             page,
             ..
         } => {
-            let (candidates, ordering) = candidates(db, query, *mode, *weight, args, search)?;
-            let conditions = predicates(filters, usage, caller, args)?;
             let (facts, metadata) = usage_sql(filters, page, usage);
             let (sessions, links, sid, parent) = if usage {
                 (
@@ -251,7 +287,10 @@ pub(super) fn selection(
                 )
             };
             let ranking = include_str!("ranking.sql");
-            Ok(format!("{candidates},
+            let mut ranked = |text: &str, args: &mut Vec<Param>| {
+                let (candidates, ordering) = candidates(db, text, *mode, *weight, args, search)?;
+                let conditions = predicates(filters, usage, caller, args)?;
+                Ok(format!("{candidates},
  session_data AS MATERIALIZED ({sessions}),
  filtered(id,session,kind,path,line,score,event,matched,similarity,agent,project,time,ordinal,sid,parent) AS (
  SELECT {COLUMNS},r.score,r.event,r.matched,r.similarity,
@@ -260,6 +299,11 @@ pub(super) fn selection(
  {links} {facts} WHERE {conditions}),
  {ordering},
  {ranking}"))
+            };
+            if additional.is_empty() {
+                return ranked(query, args);
+            }
+            merge(db, query, additional, ranked)
         }
         Command::Show {
             event,
@@ -325,7 +369,19 @@ fn render(db: &Connection, row: &Row, cmd: &Command, rank: i64) -> Result<Value>
         "event_id":string(0)?,"session_id":string(1)?,"kind":kind,
         "citation":{"path":string(3)?,"line":row.get::<_,i64>(4)?}
     });
-    if let Command::Search { explain, page, .. } = cmd {
+    if let Command::Search {
+        explain,
+        page,
+        additional,
+        ..
+    } = cmd
+    {
+        let rotated = if additional.is_empty() {
+            row.get::<_, i64>(14)? != rank
+        } else {
+            v["matched_queries"] = serde_json::from_str(&string(15)?)?;
+            row.get::<_, bool>(16)?
+        };
         let score = row.get::<_, f64>(6)?;
         v["score"] = json!(score);
         let matches: Vec<(String, String)> = serde_json::from_str(&string(7)?)?;
@@ -345,7 +401,7 @@ fn render(db: &Connection, row: &Row, cmd: &Command, rank: i64) -> Result<Value>
             if position != session_rank {
                 variety.push("best_per_session");
             }
-            if session_rank != rank {
+            if rotated {
                 variety.push("root_rotation");
             }
             v["explain"] = json!({
@@ -399,7 +455,12 @@ pub(super) fn run(
         Command::Search { page, .. } => (page, SEARCH, "snippet"),
         _ => return Err(Failure::query("Missing pagination")),
     };
-    if page.fields.iter().any(|f| !fields.contains(&f.as_str())) {
+    let single = matches!(cmd, Command::Search { additional, .. } if additional.is_empty());
+    if page
+        .fields
+        .iter()
+        .any(|f| !fields.contains(&f.as_str()) || (single && f == "matched_queries"))
+    {
         return Err(Failure::query("Unknown field. Inspect schema"));
     }
     let caller = if matches!(cmd,Command::Search{filters,..} if !filters.include_self) {
@@ -645,6 +706,44 @@ mod tests {
     }
 
     #[test]
+    fn merged_search_rewards_consensus_once_per_distinct_query() {
+        let db = fixture();
+        event(&db, "first", None, 1, Some(30), "match");
+        event(&db, "both", None, 1, Some(20), "match");
+        event(&db, "second", None, 1, Some(30), "azure");
+        event(&db, "both", None, 2, Some(20), "azure");
+        for extra in [vec!["azure"], vec!["azure", "match", "match"]] {
+            let page = search(&db, false, &extra);
+            assert_eq!(ids(&page), ["both:1", "first:1", "second:1"]);
+            assert_eq!(page["rows"][0]["explain"]["keyword_rank"], 2);
+        }
+    }
+
+    #[test]
+    fn merged_search_breaks_ties_by_first_encounter_and_rotates_across_queries() {
+        let db = fixture();
+        event(&db, "lead", Some("root"), 1, Some(40), "match");
+        event(&db, "lead", Some("root"), 2, Some(10), "amber azure");
+        event(&db, "z", None, 1, Some(30), "match");
+        event(&db, "a", None, 1, Some(20), "match");
+        event(&db, "a", None, 2, Some(10), "amber");
+        event(&db, "z", None, 2, Some(10), "azure");
+        event(&db, "sibling", Some("root"), 1, None, "silver");
+        event(&db, "last", None, 1, None, "coral");
+        let page = search(&db, false, &["silver", "amber", "azure", "coral"]);
+        assert_eq!(ids(&page), ["lead:1", "z:2", "a:2", "last:1", "sibling:1"]);
+        assert_eq!(page["rows"][1]["matched_queries"], json!([1, 4]));
+        assert_eq!(
+            page["rows"][1]["explain"]["matched_words"],
+            json!(["azure"])
+        );
+        assert_eq!(
+            page["rows"][4]["explain"]["variety"],
+            json!(["root_rotation"])
+        );
+    }
+
+    #[test]
     fn ties_use_newest_then_numeric_ordinal_then_id() {
         let db = fixture();
         for (session, n, time) in [
@@ -683,5 +782,9 @@ mod tests {
         event(&db, "z", Some("cycle"), 1, Some(2), "match");
         event(&db, "cycle", Some("z"), 1, None, "absent");
         assert_eq!(ids(&search(&db, true, &[])), ["acp:x:1", "z:1", "y:1"]);
+        event(&db, "codex:x", None, 2, Some(3), "amber");
+        let merged = search(&db, true, &["amber"]);
+        assert_eq!(ids(&merged), ["acp:x:1", "z:1", "y:1"]);
+        assert_eq!(merged["rows"][0]["matched_queries"], json!([1, 2]));
     }
 }

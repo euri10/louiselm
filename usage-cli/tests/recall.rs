@@ -834,3 +834,118 @@ fn tantivy_rejects_stale_or_public_files_and_reindexes_surviving_events() {
     f.recall(&index, 0);
     assert_eq!(f.recall(&search, 0)["rows"][0]["event_id"], "acp:demo:6");
 }
+
+#[test]
+fn multiple_queries_page_one_session_list_on_both_engines() {
+    for engine in ["fts5", "tantivy"] {
+        let f = Fixture::new();
+        let other = f.log(
+            "claude",
+            "other.jsonl",
+            &[json!({"sessionId":"other","type":"user","message":{"content":"orchid"}})],
+        );
+        f.recall(
+            &[
+                "--engine",
+                engine,
+                "index",
+                "--source",
+                &f.proxy(),
+                "--source",
+                &other,
+            ],
+            0,
+        );
+        let run = |args: &[&str], exit| {
+            let mut command = vec!["--engine", engine, "search"];
+            command.extend_from_slice(args);
+            f.recall(&command, exit)
+        };
+        let excluded = f.as_caller(
+            &[
+                "--engine",
+                engine,
+                "search",
+                "found",
+                "orchid",
+                "--fields",
+                "session_id",
+            ],
+            0,
+            &[("CODEX_SESSION_ID", "other")],
+        );
+        assert_eq!(excluded["rows"], json!([{"session_id":"acp:demo"}]));
+        let single = run(&["found", "--explain"], 0);
+        assert!(single["rows"][0].get("matched_queries").is_none());
+        let queries = ["found", "orchid", "report", "absentword", "found"];
+        let page = run(&queries, 0);
+        let rows = page["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["event_id"], single["rows"][0]["event_id"]);
+        assert_eq!(rows[0]["matched_queries"], json!([1, 3, 5]));
+        assert_eq!(rows[1]["matched_queries"], json!([2]));
+        assert_eq!(rows[1]["session_id"], "claude:other");
+        assert!(page["next_cursor"].is_null());
+        let first = run(&["found", "orchid", "--limit", "1"], 0);
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let second = run(&["found", "orchid", "--limit", "1", "--cursor", cursor], 0);
+        assert_eq!(second["rows"][0], rows[1]);
+        assert!(second["next_cursor"].is_null());
+        assert_eq!(
+            run(&["orchid", "found", "--limit", "1", "--cursor", cursor], 2)["error"]["message"],
+            "Invalid or stale cursor"
+        );
+        assert_eq!(
+            run(
+                &[
+                    "orchid",
+                    "found",
+                    "--project",
+                    "/demo",
+                    "--fields",
+                    "session_id,matched_queries"
+                ],
+                0
+            )["rows"],
+            json!([{"session_id":"acp:demo","matched_queries":[2]}])
+        );
+        let budget = ["orchid", "found", "--max-tokens", "3", "--mode", "keyword"];
+        let start = run(&budget, 0);
+        assert_eq!(start["rows"][0]["snippet"], "orc");
+        let mut more = budget.to_vec();
+        more.extend(["--cursor", start["next_cursor"].as_str().unwrap()]);
+        let next = run(&more, 0);
+        assert_eq!(next["rows"][0]["snippet"], "hid");
+        assert_eq!(next["rows"][0]["matched_queries"], json!([1]));
+    }
+}
+
+#[test]
+fn multiple_queries_validate_the_whole_request() {
+    let f = Fixture::new();
+    f.recall(&["search"], 2);
+    assert_eq!(
+        f.recall(&["search", "a", "b", "c", "d", "e", "f"], 2)["error"]["message"],
+        "Provide one to five search queries"
+    );
+    assert_eq!(
+        f.recall(&["search", "one", "--fields", "matched_queries"], 2)["error"]["message"],
+        "Unknown field. Inspect schema"
+    );
+    assert_eq!(
+        f.recall(&["search", "ok", "  "], 2)["error"]["message"],
+        "Provide a nonempty search query"
+    );
+    assert_eq!(
+        f.recall(&["search", "ok", &"x".repeat(257)], 2)["error"]["message"],
+        "Use up to 32 words of 256 bytes each"
+    );
+    let schema = f.recall(&["schema", "search"], 0);
+    assert_eq!(schema["contract"]["search"]["max_queries"], 5);
+    assert!(
+        schema["fields"]["search"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("matched_queries"))
+    );
+}

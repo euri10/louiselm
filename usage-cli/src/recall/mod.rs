@@ -71,6 +71,7 @@ const SEARCH: &[&str] = &[
     "citation",
     "score",
     "explain",
+    "matched_queries",
 ];
 const SHOW: &[&str] = &["event_id", "session_id", "kind", "text", "citation"];
 const SOURCES: &[&str] = &["id", "format", "path", "state", "newest", "diagnostics"];
@@ -167,6 +168,10 @@ enum Command {
     /// Search by keywords, meaning, or both.
     Search {
         query: String,
+        /// Up to four more queries to merge by Session.
+        #[arg(value_name = "QUERY")]
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        additional: Vec<String>,
         #[arg(long, value_enum, default_value = "hybrid")]
         mode: Mode,
         /// Semantic share of hybrid reciprocal rank fusion.
@@ -459,6 +464,10 @@ fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
     }
     output["fields"] = json!({"search":SEARCH,"show":SHOW,"sources":SOURCES});
     output["contract"] = json!({
+        "search":{"min_queries":1,"max_queries":5,"syntax":"search QUERY [QUERY ...]",
+                  "merge":"Per distinct query, take the first 200 Sessions and sum 1/(1+rank). Break ties by first encounter and rotate roots before paging.",
+                  "representative":"Best individual rank, then input order. Score and explanation refer to that hit.",
+                  "matched_queries":"Multiple queries only. One-based input positions matching this Session in the first 200 results per query."},
         "event_id":"Session plus logical ordinal",
         "show":"show EVENT [--around K] or show session ID [--tail N] in event order",
         "citation":"source path and 1-based line or ordered SQLite part",

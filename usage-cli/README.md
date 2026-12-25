@@ -424,6 +424,30 @@ Search filters include `--session`, `--project`, `--parent-session`,
 Usage is attached read-only. Missing usage is disclosed in `coverage.usage`.
 Filters that need unavailable facts return no matches.
 
+### Searching several phrasings
+
+Pass one to five quoted queries in one call. Keep a precise identifier or
+error together as a single query. For a natural question, try several
+literal phrasings in the languages used in the discussion.
+
+```sh
+louiselm-recall search 'cache expiry' 'expiration du cache' 'cache TTL' --mode keyword --limit 10
+```
+
+With multiple queries, each search uses the same mode, filters and snapshot.
+Recall combines the first 200 Sessions per query after the usual ranking
+and root rotation. Each distinct input contributes `1 / (1 + rank)` per
+Session, starting at rank 1. Higher sums come first. Ties follow first
+encounter in input order, then rank. Recall rotates roots again before
+applying the shared page limit and text budget. Repeat all arguments in
+the same order when using the cursor.
+
+`matched_queries` lists the one-based query positions that returned the
+Session within those 200 results, including exact repeats. A Session can
+match through different events. The displayed event, snippet, score and
+explanation come from its best individual rank, with input order breaking
+ties. A single query keeps the original fields and has no 200-Session cap.
+
 ### Reading ranked hits
 
 After filtering and scoring, every mode keeps the best event per Session.
