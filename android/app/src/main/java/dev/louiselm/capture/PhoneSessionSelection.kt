@@ -15,7 +15,8 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
     var showingSelection = false
         private set
     private var selectionController: String? = null
-    private var selectionControllerAfter: String? = null
+    private var eligibleControllers = emptyList<String>()
+    @Volatile private var checking: Any? = null
     private var selectionAfter: String? = null
     private var selectionProject: PhoneSelectionProject? = null
     private var selectionAgent: String? = null
@@ -35,68 +36,84 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
     fun clearSelection() {
         showingSelection = false
         selectionController = null
-        selectionControllerAfter = null
         selectionAfter = null
-        selectionProject = null
-        selectionAgent = null
-        selectionPage = null
+        eligibleControllers = emptyList()
+        resetChoice()
+    }
+
+    fun cancelCheck() {
+        checking = null
+    }
+
+    /** Only the signed selection reply says whether this editor accepts creation, even when empty. */
+    fun checkCreation(show: (Boolean) -> Unit) {
+        cancelCheck()
+        show(false)
+        val list = sessionScreen.browsePage ?: return
+        val current = authority.period ?: return
+        if (!authority.canRequestSessionActions || list.controllers.isEmpty() || !hasReceiverNetworkAccess(activity)) return
+        val pairing = PairingStore(activity)
+        val binding = pairing.binding() ?: return
+        val unchanged = PhoneControlStore(activity).grantGuard()
+        val attempt = Any()
+        checking = attempt
+        fun valid() = checking === attempt && activity.foreground && activity.deviceUsable() &&
+            current.isActive(SystemClock.elapsedRealtime()) && pairing.binding() == binding && unchanged()
+        val eligible = mutableListOf<String>()
+        fun checkNext(index: Int) {
+            val controller = list.controllers[index]
+            activity.networkExecutor.execute {
+                if (!valid()) return@execute
+                val result = activity.client.listSelection(current, SystemClock.elapsedRealtime(), controller,
+                    interaction = false, maySend = ::valid)
+                activity.runOnUiThread {
+                    if (!valid() || authority.period !== current || sessionScreen.browsePage !== list) return@runOnUiThread
+                    if (result is PhoneControlResult.Failure && result.outcome in setOf(
+                            PhoneControlOutcome.EXPIRED, PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED)) {
+                        activity.showFailure(result.outcome)
+                        return@runOnUiThread
+                    }
+                    if (result is PhoneControlResult.Value) {
+                        val page = result.value
+                        if (page.operateSessions && page.projects.isNotEmpty() && page.agents.isNotEmpty()) eligible.add(controller)
+                    }
+                    if (index + 1 < list.controllers.size) checkNext(index + 1)
+                    else {
+                        eligibleControllers = eligible
+                        show(eligible.isNotEmpty())
+                    }
+                }
+            }
+        }
+        checkNext(0)
     }
 
     fun showSelection() {
+        val list = sessionScreen.browsePage ?: return
+        if (activity.busy || !activity.foreground || !activity.deviceUsable() || !authority.canRequestSessionActions ||
+            eligibleControllers.isEmpty() || !list.controllers.containsAll(eligibleControllers)) return
         showingSelection = true
-        selectionController = null
-        selectionControllerAfter = null
+        selectionController = eligibleControllers.singleOrNull()
         selectionAfter = null
-        selectionProject = null
-        selectionAgent = null
-        selectionPage = null
-        sessionScreen.leaveList()
+        resetChoice()
+        sessionScreen.cancelRefresh()
+        activity.scroll.scrollTo(0, 0)
         refreshSelection()
     }
 
     fun refreshSelection(interaction: Boolean = true) {
         val controller = selectionController
-        if (controller == null) readSelectionControllers(if (interaction) null else selectionControllerAfter, interaction)
-        else readSelectionProjects(controller, if (interaction) null else selectionAfter, interaction)
-    }
-
-    private fun readSelectionControllers(after: String? = null, interaction: Boolean = true) {
-        val current = authority.period ?: return
-        val pairing = PairingStore(activity.applicationContext)
-        val binding = pairing.binding() ?: run { activity.lockWorkspace(preserveAct = false); return }
-        selectionProject = null
-        selectionAgent = null
-        selectionPage = null
-        selectionControllerAfter = after
-        activity.conversation.removeAllViews()
-        authority.task({ maySend -> activity.client.listControllers(current, SystemClock.elapsedRealtime(), after = after,
-            interaction = interaction) {
-            activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
-        } }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { page, _ ->
-            activity.busy = false
-            if (!activity.foreground || !showingSelection || selectionController != null) return@task
-            val now = SystemClock.elapsedRealtime()
-            val bindingChanged = pairing.binding() != binding
-            if (bindingChanged || authority.period !== current ||
-                !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                if (bindingChanged) activity.lockWorkspace(preserveAct = false)
-                else activity.renewReadWorkspace()
-                return@task
-            }
-            authority.scheduleExpiry()
-            sessionScreen.scheduleRefresh()
-            activity.render()
-            activity.conversation.removeAllViews()
-            activity.conversation.visibility = View.VISIBLE
-            for ((index, controller) in page.controllers.withIndex()) activity.conversation.addView(Button(activity).apply {
-                text = activity.getString(R.string.phone_selection_neovim, index + 1)
-                setOnClickListener { activity.withNetwork { readSelectionProjects(controller) } }
-            })
-            if (page.nextAfter.isNotEmpty()) activity.conversation.addView(Button(activity).apply {
-                setText(R.string.phone_selection_more)
-                setOnClickListener { activity.withNetwork { readSelectionControllers(page.nextAfter) } }
-            })
+        if (controller != null) {
+            readSelectionProjects(controller, if (interaction) null else selectionAfter, interaction)
+            return
         }
+        activity.conversation.removeAllViews()
+        activity.conversation.visibility = View.VISIBLE
+        activity.render()
+        for ((index, id) in eligibleControllers.withIndex()) activity.conversation.addView(Button(activity).apply {
+            text = activity.getString(R.string.phone_selection_neovim, index + 1)
+            setOnClickListener { activity.withNetwork { readSelectionProjects(id) } }
+        })
     }
 
     private fun readSelectionProjects(controller: String, after: String? = null, interaction: Boolean = true) {

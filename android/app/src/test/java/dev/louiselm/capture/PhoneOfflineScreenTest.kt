@@ -167,6 +167,8 @@ class PhoneOfflineScreenTest {
     private fun contains(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains(text) }
 
     private fun openSaved() {
+        activity.returnHomeIfNeeded { drain() }
+        button(R.string.phone_tools_more).performClick()
         val buttons = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }.toList()
         assertFalse(buttons.any { it.text in listOf("Phone drafts", "Offline copies", "Session voice recordings") })
         buttons.single { it.text == "Saved" }.performClick()
@@ -310,8 +312,7 @@ class PhoneOfflineScreenTest {
     }
 
     private fun openCopy() {
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.contains("saved session") && it.text.contains("Saved:") }.performClick()
         drain()
     }
@@ -329,9 +330,7 @@ class PhoneOfflineScreenTest {
         drain()
         create()
 
-        assertTrue(button(R.string.phone_saved).isShown)
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.contains("saved session") && it.text.contains("Saved:") }.performClick()
         drain()
         assertTrue(contains("protected offline text"))
@@ -427,6 +426,7 @@ class PhoneOfflineScreenTest {
         activity.sendBroadcast(Intent(PHONE_OFFLINE_REVOKED).setPackage(activity.packageName))
         drain()
         assertFalse(contains("protected offline text"))
+        button(R.string.phone_tools_more).performClick()
         assertTrue(button(R.string.phone_saved).isShown)
     }
 
@@ -466,8 +466,7 @@ class PhoneOfflineScreenTest {
         val bytes = metadata.readBytes()
         bytes[0] = (bytes[0].toInt() xor 1).toByte()
         metadata.writeBytes(bytes)
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         val remove = views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.toString().startsWith("Remove unreadable copy") }
         remove.performClick()
@@ -552,8 +551,7 @@ class PhoneOfflineScreenTest {
         drain()
         create()
         assertFalse(contains("offline private instruction"))
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.contains("saved session") && it.text.contains("Source ") }.performClick()
         drain()
@@ -611,8 +609,7 @@ class PhoneOfflineScreenTest {
         warning.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
         assertEquals(oldBytes, draftFile.readBytes().toList())
         assertEquals(0, OfflineScreenFixture.resets)
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         assertTrue(contains(voiceOriginal.id.take(8)))
         assertTrue(button(R.string.phone_voice_play).isShown)
         button(R.string.phone_voice_details).performClick()
@@ -707,8 +704,7 @@ class PhoneOfflineScreenTest {
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
         input.setText("detached draft")
         drain()
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.contains("saved session") && it.text.contains("Source ") }.performClick()
         input.setText("latest detached draft")
@@ -750,8 +746,7 @@ class PhoneOfflineScreenTest {
         controller.close()
         drain()
         create()
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         assertTrue(contains(activity.getString(R.string.phone_draft_damaged)))
         assertTrue(record.exists())
     }
@@ -771,8 +766,7 @@ class PhoneOfflineScreenTest {
         controller.close()
         drain()
         create()
-        button(R.string.phone_saved).performClick()
-        drain()
+        openSaved()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("context source") }.performClick()
         assertTrue(contains("excerpt 1"))
         assertFalse(contains("excerpt 9"))

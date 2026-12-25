@@ -225,6 +225,7 @@ class PhoneDraftSendEndToEndTest {
 
             drain2()
             drain2()
+            activity2.returnHomeIfNeeded { drain2() }
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_tools_more) }.performClick()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_saved) }.performClick()
             drain2()
@@ -279,6 +280,7 @@ class PhoneDraftSendEndToEndTest {
 
             drain3()
             drain3()
+            activity3.returnHomeIfNeeded { drain3() }
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_tools_more) }.performClick()
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_saved) }.performClick()
             drain3()

@@ -143,6 +143,7 @@ class PhoneSendUpgradeEndToEndTest {
             assertTrue(hasText(activity, controls, R.string.phone_session_read_only))
             assertFalse(hasText(activity, controls, R.string.phone_reply))
             assertFalse(hasText(activity, controls, R.string.phone_send))
+            activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick()
             drain()
@@ -227,12 +228,14 @@ class PhoneSendUpgradeEndToEndTest {
         // phone draft to the explicitly selected new Session.
         var savedText = ""
         screen { activity, drain, controls ->
+            activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
                 it.text.toString().contains(oldController) && it.text.toString().contains(oldOtherSubject)
             }.performClick(); drain()
             assertEquals("ambiguous instruction remains editable", oldText, controls().filterIsInstance<EditText>().single().text.toString())
+            activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
@@ -318,6 +321,7 @@ class PhoneSendUpgradeEndToEndTest {
         assertTrue("new Send must retain both older identities", after.containsAll(original))
         assertTrue(after.all { it in original || it.operationId == requireNotNull(submittedAction).operationId })
         screen { activity, drain, controls ->
+            activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {

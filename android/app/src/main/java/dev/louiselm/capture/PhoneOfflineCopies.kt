@@ -174,7 +174,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         offlineUnpinButton.isEnabled = !activity.busy
         offlineRemoveButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null) View.VISIBLE else View.GONE
         offlineRemoveButton.isEnabled = !activity.busy
-        offlineBudgetButton.visibility = if (offlineAvailable && (showingOffline || composer.showingSaved)) View.VISIBLE else View.GONE
+        offlineBudgetButton.visibility = if (offlineAvailable && (activity.showingSettings || showingOffline || composer.showingSaved)) View.VISIBLE else View.GONE
         offlineBudgetButton.isEnabled = !activity.busy
     }
 

@@ -86,7 +86,8 @@ class PhoneVoiceArchiveEndToEndTest {
             it.isShown && it.contentDescription?.contains(subjectId) == true
         }
         fun openVoiceHistory() {
-            button("More tools").performClick()
+            activity.returnHomeIfNeeded { drain() }
+            button(activity.getString(R.string.phone_tools_more)).performClick()
             button("Saved").performClick()
             drain()
             button("Desktop voice history").performClick()
@@ -101,7 +102,8 @@ class PhoneVoiceArchiveEndToEndTest {
             views().filterIsInstance<PhoneSessionCard>().single { it.isShown && it.target.subjectId == subject }.performClick()
             drain()
             drain()
-            button("More tools").performClick()
+            activity.returnHomeIfNeeded { drain() }
+            button(activity.getString(R.string.phone_tools_more)).performClick()
             button("Saved").performClick()
             drain()
             views().filterIsInstance<Button>().single { it.isShown && it.text.contains("Offline copy") }.performClick()

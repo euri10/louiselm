@@ -9,28 +9,23 @@ import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.text.format.DateFormat
-import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.Chronometer
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.FileProvider
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
-import java.util.concurrent.Executors
 import java.io.File
 import java.io.IOException
 import java.lang.ref.WeakReference
@@ -42,88 +37,88 @@ private data class PairingPlan(
     val affectedCaptureCount: Int,
 )
 
-class MainActivity : Activity() {
-    private lateinit var captureStore: CaptureStore
-    private lateinit var pairingStore: PairingStore
-    private lateinit var statusView: TextView
-    private lateinit var attentionStatusView: TextView
-    private lateinit var attentionCards: LinearLayout
-    private lateinit var attentionRetryButton: Button
+/** Exported launcher. Only the private Activity accepts a notification reference. */
+class MainActivity : PhoneControlActivity()
+
+/** Home owns this recorder independently of Session access, polling, voice drafts and Act keys. */
+internal class HomeCapture(private val activity: PhoneControlActivity) {
+    private val app = activity.applicationContext
+    private val captureStore by lazy { CaptureStore(app) }
+    private val pairingStore = PairingStore(app)
+    private val worker get() = activity.captureExecutor
+    private val statusView = TextView(activity).apply { textSize = 16f }
+    private val failures = TextView(activity).apply { visibility = View.GONE }
+    private val notice = TextView(activity).apply { visibility = View.GONE }
+    private val timer = Chronometer(activity).apply { visibility = View.GONE }
+    private val captureButton = Button(activity).apply {
+        setText(R.string.start_capture)
+        isAllCaps = false
+        textSize = 18f
+        val density = resources.displayMetrics.density
+        minHeight = (56 * density).toInt()
+        setPadding((20 * density).toInt(), 0, (44 * density).toInt(), 0)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_note, 0, 0, 0)
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(0xff17212b.toInt())
+            cornerRadius = 32 * density
+        }
+        setTextColor(android.graphics.Color.WHITE)
+        setOnClickListener { toggleRecording() }
+    }
+    val footer = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        val padding = (12 * resources.displayMetrics.density).toInt()
+        setPadding(padding, 0, padding, padding)
+        addView(failures)
+        addView(notice)
+        addView(timer)
+        addView(captureButton, matchWidth())
+    }
     private lateinit var notificationStatusView: TextView
-    private lateinit var captureButton: Button
     private lateinit var pairButton: Button
-    private val networkExecutor = Executors.newSingleThreadExecutor()
+    private var microphoneRequested = false
+    @Volatile private var preparation: Any? = null
+    private var saving = false
+    val recording get() = preparation != null || recorder != null
     private var recorder: MediaRecorder? = null
     private var pendingRecording: PendingRecording? = null
     private var startedAtElapsedMs = 0L
     private var qrPhoto: File? = null
-    private var lastAttention: AttentionSnapshot? = null
-    private var lastAttentionOwner: String? = null
-    private var attentionRefreshing = false
-    private var inboxVisible = false
     private var pendingReceiverAction: (() -> Unit)? = null
     private val uploadObserver = Observer<List<WorkInfo>> { workInfos ->
-        if (hasFinishedUpload(workInfos)) refreshStatus()
+        if (!recording && !saving && hasFinishedUpload(workInfos)) refreshStatus()
     }
     private var uploadWorkLiveData: LiveData<List<WorkInfo>>? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        captureStore = CaptureStore(applicationContext)
-        pairingStore = PairingStore(applicationContext)
-        val page = contentView()
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        ViewCompat.setOnApplyWindowInsetsListener(page) { view, insets ->
-            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-            insets
-        }
-        setContentView(page)
-        refreshStatus(reconcileUploads = true)
-        refreshAttention()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        inboxVisible = true
-        networkExecutor.execute {
+    fun start() {
+        worker.execute {
             try {
-                AttentionWorker.enqueue(applicationContext, replaceExisting = true)
+                AttentionWorker.enqueue(app, replaceExisting = true)
             } catch (_: IOException) {
                 showNotificationStatus(R.string.attention_notification_failed)
             }
         }
-        if (recorder == null) {
-            refreshStatus()
-            refreshAttention()
-        }
-    }
-
-    override fun onPause() {
-        inboxVisible = false
-        super.onPause()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        uploadWorkLiveData = WorkManager.getInstance(applicationContext)
+        refreshStatus(reconcileUploads = true)
+        if (!WorkManager.isInitialized()) return
+        uploadWorkLiveData = WorkManager.getInstance(app)
             .getWorkInfosForUniqueWorkLiveData(UploadWorker.UNIQUE_WORK)
             .also { it.observeForever(uploadObserver) }
     }
 
-    override fun onStop() {
+    fun stop() {
+        microphoneRequested = false
+        if (preparation != null) {
+            preparation = null
+            resetRecordingUi()
+        }
         stopObservingUpload()
         if (recorder != null) stopRecording()
-        super.onStop()
     }
 
-    override fun onDestroy() {
+    fun destroy() {
         pendingReceiverAction = null
         stopObservingUpload()
-        recorder?.release()
-        recorder = null
-        networkExecutor.shutdown()
-        super.onDestroy()
+        worker.shutdown()
     }
 
     private fun stopObservingUpload() {
@@ -131,73 +126,29 @@ class MainActivity : Activity() {
         uploadWorkLiveData = null
     }
 
-    private fun contentView(): ScrollView {
-        val padding = (24 * resources.displayMetrics.density).toInt()
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(padding, padding, padding, padding)
-        }
-        content.addView(TextView(this).apply {
-            text = getString(R.string.app_name)
-            textSize = 28f
-        }, matchWidth())
-        content.addView(TextView(this).apply {
-            text = getString(R.string.intro)
-            textSize = 18f
-            setPadding(0, padding / 2, 0, padding)
-        }, matchWidth())
-        statusView = TextView(this).apply { textSize = 16f }
+    fun addSettings(content: LinearLayout) {
+        val padding = (12 * activity.resources.displayMetrics.density).toInt()
         content.addView(statusView, matchWidth())
-        captureButton = Button(this).apply {
-            text = getString(R.string.start_capture)
-            setOnClickListener { toggleRecording() }
-        }
-        content.addView(captureButton, matchWidth())
-        content.addView(TextView(this).apply {
-            text = getString(R.string.receiver_controls)
-            textSize = 14f
-            setPadding(0, padding, 0, padding / 2)
-        }, matchWidth())
-        pairButton = Button(this).apply {
-            text = getString(R.string.pair_receiver)
+        pairButton = Button(activity).apply {
+            text = activity.getString(R.string.pair_receiver)
             setOnClickListener { withReceiverNetworkAccess { launchQrCamera() } }
         }
         content.addView(pairButton, matchWidth())
-        content.addView(Button(this).apply {
-            text = getString(R.string.sync_now)
+        content.addView(Button(activity).apply {
+            text = activity.getString(R.string.sync_now)
             setOnClickListener {
                 withReceiverNetworkAccess {
-                    UploadWorker.enqueue(applicationContext, replaceExisting = true)
-                    statusView.text = getString(R.string.sync_queued)
+                    UploadWorker.enqueue(app, replaceExisting = true)
+                    statusView.text = activity.getString(R.string.sync_queued)
                 }
             }
         }, matchWidth(topMargin = padding / 2))
-        content.addView(Button(this).apply {
-            text = getString(R.string.phone_open)
-            setOnClickListener { startActivity(Intent(this@MainActivity, PhoneControlActivity::class.java)) }
-        }, matchWidth(topMargin = padding / 2))
-        content.addView(TextView(this).apply {
-            text = getString(R.string.attention_title)
-            textSize = 22f
-            setPadding(0, padding, 0, padding / 2)
-        }, matchWidth())
-        attentionStatusView = TextView(this).apply { textSize = 16f }
-        content.addView(attentionStatusView, matchWidth())
-        attentionRetryButton = Button(this).apply {
-            text = getString(R.string.attention_retry)
-            setOnClickListener { withReceiverNetworkAccess { refreshAttention() } }
-        }
-        content.addView(attentionRetryButton, matchWidth(topMargin = padding / 2))
-        content.addView(Button(this).apply {
-            text = getString(R.string.attention_enable)
+        content.addView(Button(activity).apply {
+            text = activity.getString(R.string.attention_enable)
             setOnClickListener { enableNotifications() }
         }, matchWidth())
-        notificationStatusView = TextView(this).apply { textSize = 16f }
+        notificationStatusView = TextView(activity).apply { textSize = 16f }
         content.addView(notificationStatusView, matchWidth())
-        attentionCards = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(attentionCards, matchWidth())
-        return ScrollView(this).apply { addView(content) }
     }
 
     private fun matchWidth(topMargin: Int = 0) = LinearLayout.LayoutParams(
@@ -206,38 +157,72 @@ class MainActivity : Activity() {
     ).apply { setMargins(0, topMargin, 0, 0) }
 
     private fun toggleRecording() {
+        if (preparation != null || saving || microphoneRequested || !activity.foreground) return
         if (recorder != null) {
             stopRecording()
             return
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE_PERMISSION_REQUEST)
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphoneRequested = true
+            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE_PERMISSION_REQUEST)
             return
         }
         startRecording()
     }
 
     private fun startRecording() {
-        val pending = captureStore.begin()
-        val newRecorder: MediaRecorder
-        try {
-            newRecorder = startCaptureRecorder(pending.file)
-        } catch (error: RuntimeException) {
-            captureStore.abort(pending)
-            statusView.text = getString(R.string.recording_failed, error.message ?: "recorder unavailable")
-            return
-        } catch (error: java.io.IOException) {
-            captureStore.abort(pending)
-            statusView.text = getString(R.string.recording_failed, error.message ?: "audio file unavailable")
-            return
-        }
-        recorder = newRecorder
-        pendingRecording = pending
-        startedAtElapsedMs = SystemClock.elapsedRealtime()
-        captureButton.text = getString(R.string.stop_capture)
+        val attempt = Any()
+        preparation = attempt
+        captureButton.isEnabled = false
         pairButton.isEnabled = false
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        statusView.text = getString(R.string.recording_status)
+        notice.visibility = View.GONE
+        activity.render(preserveStatus = true)
+        worker.execute {
+            if (preparation !== attempt) return@execute
+            var pending: PendingRecording? = null
+            try {
+                val file = captureStore.begin()
+                pending = file
+                val active = startCaptureRecorder(file.file)
+                val started = SystemClock.elapsedRealtime()
+                app.mainExecutor.execute prepared@{
+                    if (preparation !== attempt || activity.isDestroyed || activity.isFinishing) {
+                        active.release()
+                        // A stopped owner never announced recording. Leave any audio for recovery.
+                        return@prepared
+                    }
+                    preparation = null
+                    recorder = active
+                    pendingRecording = file
+                    startedAtElapsedMs = started
+                    timer.base = started
+                    timer.visibility = View.VISIBLE
+                    timer.start()
+                    captureButton.isEnabled = true
+                    captureButton.setText(R.string.stop_capture)
+                    activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            } catch (_: IOException) {
+                startFailed(attempt, pending)
+            } catch (_: RuntimeException) {
+                startFailed(attempt, pending)
+            }
+        }
+    }
+
+    private fun startFailed(attempt: Any, pending: PendingRecording?) {
+        if (pending != null) captureStore.abort(pending)
+        app.mainExecutor.execute {
+            if (preparation !== attempt || activity.isDestroyed || activity.isFinishing) return@execute
+            preparation = null
+            resetRecordingUi()
+            showNotice(activity.getString(R.string.note_start_failed))
+        }
+    }
+
+    private fun showNotice(message: String) {
+        notice.text = message
+        notice.visibility = View.VISIBLE
     }
 
     private fun stopRecording() {
@@ -251,46 +236,56 @@ class MainActivity : Activity() {
         } catch (_: RuntimeException) {
             active.release()
             resetRecordingUi()
-            statusView.text = getString(R.string.recording_retained, pending.file.absolutePath)
+            showNotice(activity.getString(R.string.note_save_failed))
             return
         }
         active.release()
+        saving = true
         resetRecordingUi()
         captureButton.isEnabled = false
-        statusView.text = getString(R.string.saving_status)
-        val app = applicationContext
+        statusView.text = activity.getString(R.string.saving_status)
+        showNotice(statusView.text.toString())
         val owner = WeakReference(this)
-        networkExecutor.execute {
-            val result = saveRecording(app, pending, durationMs)
-            app.mainExecutor.execute { owner.get()?.showCaptureResult(result) }
+        val context = app
+        worker.execute {
+            val result = saveRecording(context, pending, durationMs)
+            context.mainExecutor.execute { owner.get()?.showCaptureResult(result) }
         }
     }
 
     private fun showCaptureResult(result: Result<CaptureRecord>) {
-        if (isDestroyed) return
+        if (activity.isDestroyed || activity.isFinishing) return
+        saving = false
         captureButton.isEnabled = true
         result.onSuccess { record ->
-            refreshStatus(getString(R.string.saved_status, record.id))
+            val message = activity.getString(R.string.saved_status, record.id)
+            showNotice(message)
+            refreshStatus(message)
         }.onFailure { error ->
-            statusView.text = getString(R.string.recording_failed, error.message ?: "capture storage failed")
+            statusView.text = activity.getString(R.string.recording_failed, error.message ?: "capture storage failed")
+            showNotice(activity.getString(R.string.note_save_failed))
         }
     }
 
     private fun resetRecordingUi() {
-        captureButton.text = getString(R.string.start_capture)
+        timer.stop()
+        timer.visibility = View.GONE
+        captureButton.isEnabled = true
+        captureButton.text = activity.getString(R.string.start_capture)
+        activity.render(preserveStatus = true)
         pairButton.isEnabled = true
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun launchQrCamera() {
         try {
-            val directory = File(cacheDir, "pairing-qr")
+            val directory = File(activity.cacheDir, "pairing-qr")
             check(directory.mkdirs() || directory.isDirectory) { "pairing image directory could not be created" }
             val photo = File(directory, "pairing.jpg")
-            val uri = FileProvider.getUriForFile(this, "$packageName.files", photo)
+            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.files", photo)
             qrPhoto = photo
             @Suppress("DEPRECATION")
-            startActivityForResult(
+            activity.startActivityForResult(
                 Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
                     putExtra(MediaStore.EXTRA_OUTPUT, uri)
                     clipData = ClipData.newRawUri("pairing QR", uri)
@@ -299,38 +294,36 @@ class MainActivity : Activity() {
                 QR_CAMERA_REQUEST,
             )
         } catch (_: ActivityNotFoundException) {
-            statusView.text = getString(R.string.camera_missing)
+            statusView.text = activity.getString(R.string.camera_missing)
         } catch (error: RuntimeException) {
-            statusView.text = getString(R.string.pairing_failed, error.message ?: "camera could not start")
+            statusView.text = activity.getString(R.string.pairing_failed, error.message ?: "camera could not start")
         }
     }
 
-    @Deprecated("Framework callback retained to avoid another UI dependency")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != QR_CAMERA_REQUEST || resultCode != RESULT_OK) return
-        statusView.text = getString(R.string.pairing_decode)
+    fun cameraResult(requestCode: Int, resultCode: Int) {
+        if (requestCode != QR_CAMERA_REQUEST || resultCode != Activity.RESULT_OK) return
+        statusView.text = activity.getString(R.string.pairing_decode)
         val photo = qrPhoto
         qrPhoto = null
         if (photo == null || !photo.isFile) {
-            refreshStatus(getString(R.string.qr_not_found))
+            refreshStatus(activity.getString(R.string.qr_not_found))
             return
         }
         val scanner = BarcodeScanning.getClient()
-        val image = runCatching { InputImage.fromFilePath(this, Uri.fromFile(photo)) }.getOrElse {
+        val image = runCatching { InputImage.fromFilePath(activity, Uri.fromFile(photo)) }.getOrElse {
             photo.delete()
             scanner.close()
-            refreshStatus(getString(R.string.qr_not_found))
+            refreshStatus(activity.getString(R.string.qr_not_found))
             return
         }
         scanner.process(image)
             .addOnSuccessListener { barcodes ->
                 photo.delete()
                 scanner.close()
-                if (isDestroyed) return@addOnSuccessListener
+                if (activity.isDestroyed) return@addOnSuccessListener
                 val payload = barcodes.firstNotNullOfOrNull { it.rawValue }
                 if (payload == null) {
-                    refreshStatus(getString(R.string.qr_not_found))
+                    refreshStatus(activity.getString(R.string.qr_not_found))
                 } else {
                     pair(payload)
                 }
@@ -338,15 +331,15 @@ class MainActivity : Activity() {
             .addOnFailureListener {
                 photo.delete()
                 scanner.close()
-                if (isDestroyed) return@addOnFailureListener
-                refreshStatus(getString(R.string.qr_not_found))
+                if (activity.isDestroyed) return@addOnFailureListener
+                refreshStatus(activity.getString(R.string.qr_not_found))
             }
     }
 
     private fun pair(payload: String) {
         setPairingBusy(true)
-        statusView.text = getString(R.string.pairing_in_progress)
-        networkExecutor.execute {
+        statusView.text = activity.getString(R.string.pairing_in_progress)
+        worker.execute {
             val result = runCatching {
                 val offer = PairingOffer.parse(payload)
                 val existing = pairingStore.load()
@@ -359,13 +352,13 @@ class MainActivity : Activity() {
                 }
                 PairingPlan(offer, existing, transition, count)
             }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
+            activity.runOnUiThread {
+                if (activity.isDestroyed) return@runOnUiThread
                 result.onSuccess { plan ->
                     confirmPairing(plan)
                 }.onFailure { error ->
                     setPairingBusy(false)
-                    refreshStatus(getString(R.string.pairing_failed, error.message ?: "receiver unavailable"))
+                    refreshStatus(activity.getString(R.string.pairing_failed, error.message ?: "receiver unavailable"))
                 }
             }
         }
@@ -373,17 +366,17 @@ class MainActivity : Activity() {
 
     private fun confirmPairing(plan: PairingPlan) {
         showPairingConfirmation(
-            this, plan.transition, plan.affectedCaptureCount, plan.offer.receiverUrl,
-            onConfirm = { if (!isDestroyed && !isFinishing) executePairing(plan.copy(transition = it)) },
+            activity, plan.transition, plan.affectedCaptureCount, plan.offer.receiverUrl,
+            onConfirm = { if (!activity.isDestroyed && !activity.isFinishing) executePairing(plan.copy(transition = it)) },
             onCancel = ::cancelPairing,
         )
     }
 
     private fun executePairing(plan: PairingPlan) {
-        statusView.text = getString(R.string.pairing_in_progress)
-        networkExecutor.execute {
+        statusView.text = activity.getString(R.string.pairing_in_progress)
+        worker.execute {
             val result = runCatching {
-                requireReceiverNetworkAccess(applicationContext)
+                requireReceiverNetworkAccess(app)
                 when (plan.transition) {
                     PairingTransition.FIRST_PAIR -> {
                         val config = PinnedHttps.pair(plan.offer, deviceName())
@@ -407,24 +400,24 @@ class MainActivity : Activity() {
                             config.receiverIdentitySha256,
                         )
                         pairingStore.save(config)
-                        revokePhoneOffline(applicationContext, existing.receiverIdentitySha256.lowercase())
+                        revokePhoneOffline(app, existing.receiverIdentitySha256.lowercase())
                     }
                 }
-                cancelObsoleteNotifications(applicationContext)
-                AttentionWorker.enqueue(applicationContext, replaceExisting = true)
+                cancelObsoleteNotifications(app)
+                AttentionWorker.enqueue(app, replaceExisting = true)
             }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
+            activity.runOnUiThread {
+                if (activity.isDestroyed) return@runOnUiThread
                 setPairingBusy(false)
                 result.onSuccess {
                     UploadWorker.enqueue(
-                        applicationContext,
+                        app,
                         replaceExisting = shouldReplaceUploadWorkAfterPairing(plan.transition),
                     )
                     refreshStatus()
-                    refreshAttention()
+                    activity.pairingChanged()
                 }.onFailure { error ->
-                    refreshStatus(getString(R.string.pairing_failed, error.message ?: "receiver unavailable"))
+                    refreshStatus(activity.getString(R.string.pairing_failed, error.message ?: "receiver unavailable"))
                 }
             }
         }
@@ -443,230 +436,56 @@ class MainActivity : Activity() {
     private fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80)
 
     private fun refreshStatus(message: String? = null, reconcileUploads: Boolean = false) {
-        networkExecutor.execute {
+        worker.execute {
             val status = runCatching {
                 val pairing = pairingStore.load()
                 captureStore.recover(pairing?.receiverIdentitySha256)
                 if (reconcileUploads && pairing != null) {
-                    UploadWorker.reconcile(applicationContext, captureStore, pairing.receiverIdentitySha256)
+                    UploadWorker.reconcile(app, captureStore, pairing.receiverIdentitySha256)
                 }
                 val pairingText = if (pairing == null) {
-                    getString(R.string.unpaired_status)
+                    activity.getString(R.string.unpaired_status)
                 } else {
-                    getString(R.string.paired_status, pairing.receiverUrl)
+                    activity.getString(R.string.paired_status, pairing.receiverUrl)
                 }
                 val queue = captureStore.queueStatus()
-                val durableStatus = getString(
+                val durableStatus = activity.getString(
                     R.string.status_format,
                     pairingText,
                     queue.pending,
                     formatAge(queue.oldestPendingAgeMs),
                     formatSyncTime(queue.lastSyncAtMs),
                     queue.attention,
-                    queue.latestFailure ?: getString(R.string.none_status),
+                    queue.latestFailure ?: activity.getString(R.string.none_status),
                 )
-                if (message == null) durableStatus else "$durableStatus\n$message"
+                val summary = if (message == null) durableStatus else "$durableStatus\n$message"
+                summary to queue.attention
             }
-            runOnUiThread {
-                if (isDestroyed || recorder != null) return@runOnUiThread
-                statusView.text = status.getOrElse { getString(R.string.queue_failed, it.message ?: "unknown error") }
+            activity.runOnUiThread {
+                if (activity.isDestroyed || recording || saving) return@runOnUiThread
+                status.onSuccess { (summary, count) ->
+                    statusView.text = summary
+                    failures.visibility = if (count > 0) View.VISIBLE else View.GONE
+                    if (count > 0) failures.text = activity.resources.getQuantityString(R.plurals.upload_failures, count, count)
+                }.onFailure {
+                    statusView.text = activity.getString(R.string.queue_failed, it.message ?: "unknown error")
+                    failures.setText(R.string.upload_status_unavailable)
+                    failures.visibility = View.VISIBLE
+                }
             }
         }
     }
 
     private fun formatAge(ageMs: Long?): String = when {
-        ageMs == null -> getString(R.string.none_status)
-        ageMs < 60_000 -> getString(R.string.less_than_minute)
-        ageMs < 60 * 60_000 -> getString(R.string.minutes_age, ageMs / 60_000)
-        else -> getString(R.string.hours_age, ageMs / (60 * 60_000))
+        ageMs == null -> activity.getString(R.string.none_status)
+        ageMs < 60_000 -> activity.getString(R.string.less_than_minute)
+        ageMs < 60 * 60_000 -> activity.getString(R.string.minutes_age, ageMs / 60_000)
+        else -> activity.getString(R.string.hours_age, ageMs / (60 * 60_000))
     }
 
     private fun formatSyncTime(timestampMs: Long?): String =
         timestampMs?.let { DateFormat.format("yyyy-MM-dd HH:mm", it).toString() }
-            ?: getString(R.string.never_status)
-
-    private fun refreshAttention() {
-        if (attentionRefreshing || isDestroyed || isFinishing) return
-        if (!hasReceiverNetworkAccess(this)) {
-            attentionStatusView.text = getString(R.string.local_network_denied)
-            attentionRetryButton.isEnabled = true
-            return
-        }
-        attentionRefreshing = true
-        attentionRetryButton.isEnabled = false
-        attentionRetryButton.text = getString(R.string.attention_refreshing)
-        networkExecutor.execute {
-            val owner = pairingStore.binding()
-            val state = AttentionState(applicationContext)
-            val cached = try {
-                owner?.let(state::cached)
-            } catch (_: IOException) {
-                // A corrupt local cache is not authoritative; replace it only after a valid private fetch.
-                null
-            }
-            val result: AttentionFetch? = try {
-                if (owner != null && state.blocked(owner)) {
-                    AttentionFetch.OperatorAction(getString(R.string.attention_notification_failed))
-                } else if (!hasReceiverNetworkAccess(applicationContext)) {
-                    AttentionFetch.OperatorAction(getString(R.string.local_network_denied))
-                } else {
-                    runCatching { pairingStore.load() }.fold(
-                        onSuccess = { pairing ->
-                            pairing?.let(PinnedHttps::fetchAttention)?.also {
-                                if (it is AttentionFetch.OperatorAction && owner != null) state.block(owner)
-                            }
-                        },
-                        onFailure = { AttentionFetch.OperatorAction("stored pairing configuration needs operator attention") },
-                    )
-                }
-            } catch (_: IOException) {
-                AttentionFetch.OperatorAction(getString(R.string.attention_notification_failed))
-            }
-            runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                attentionRefreshing = false
-                attentionRetryButton.text = getString(R.string.attention_retry)
-                attentionRetryButton.isEnabled = true
-                if (pairingStore.binding() != owner) {
-                    refreshAttention()
-                    return@runOnUiThread
-                }
-                if (lastAttentionOwner != owner) {
-                    lastAttentionOwner = owner
-                    lastAttention = null
-                    attentionCards.removeAllViews()
-                }
-                if (result == null) {
-                    lastAttention = null
-                    attentionStatusView.text = getString(R.string.attention_unpaired)
-                    attentionCards.removeAllViews()
-                    attentionRetryButton.isEnabled = false
-                    return@runOnUiThread
-                }
-                when (result) {
-                    is AttentionFetch.Success -> {
-                        renderAttention(result.snapshot)
-                        if (owner != null && inboxVisible) networkExecutor.execute {
-                            try {
-                                state.cache(owner, result.snapshot)
-                                state.seen(owner, result.snapshot.generation)
-                            } catch (_: IOException) {
-                                showNotificationStatus(R.string.attention_notification_failed)
-                            }
-                        }
-                    }
-                    is AttentionFetch.Retry -> {
-                        if (cached != null) renderAttention(cached)
-                        attentionStatusView.text = getString(
-                            if (lastAttention != null) R.string.attention_retry_state else R.string.attention_unavailable_state,
-                            result.message,
-                        )
-                        attentionRetryButton.isEnabled = true
-                    }
-                    is AttentionFetch.OperatorAction -> {
-                        attentionStatusView.text = getString(R.string.attention_operator_state, result.message)
-                        attentionRetryButton.isEnabled = !hasReceiverNetworkAccess(this)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun renderAttention(snapshot: AttentionSnapshot) {
-        val previous = lastAttention
-        if (previous != null && snapshot.generation < previous.generation) return
-        lastAttention = snapshot
-        attentionCards.removeAllViews()
-        if (snapshot.items.isEmpty()) {
-            attentionStatusView.text = getString(R.string.attention_empty)
-        } else {
-            attentionStatusView.text = resources.getQuantityString(
-                R.plurals.attention_count, snapshot.items.size, snapshot.items.size,
-            )
-            val stopped = snapshot.items.count { it.stopped }
-            if (stopped > 0) {
-                attentionCards.addView(Button(this).apply {
-                    text = getString(R.string.attention_dismiss_all_stopped)
-                    setOnClickListener { openAttentionDismiss(snapshot.generation, null, stopped) }
-                }, matchWidth())
-            }
-            if (snapshot.items.any { it.kind == AttentionKind.TURN_READY && !it.stopped }) {
-                attentionCards.addView(Button(this).apply {
-                    text = getString(R.string.attention_view_recorded)
-                    setOnClickListener { openAttentionRecorded(snapshot.generation) }
-                }, matchWidth())
-            }
-            snapshot.items.forEach { item ->
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    val padding = (12 * resources.displayMetrics.density).toInt()
-                    setPadding(0, padding, 0, padding)
-                    isScreenReaderFocusable = true
-                }
-                val open = {
-                    val intent = Intent(this@MainActivity, PhoneControlActivity::class.java)
-                        .putExtra(PhoneControlActivity.ATTENTION, true)
-                    item.phoneControl?.let { target ->
-                        intent.putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
-                        intent.putExtra(PhoneControlActivity.SUBJECT_ID, target.subjectId)
-                    }
-                    startActivity(intent)
-                }
-                card.setOnClickListener { open() }
-                card.addView(Button(this).apply {
-                    text = getString(R.string.phone_open_session)
-                    setOnClickListener { open() }
-                }, matchWidth())
-                card.addView(TextView(this).apply {
-                    text = getString(when (item.kind) {
-                        AttentionKind.TURN_READY -> R.string.attention_turn_ready
-                        AttentionKind.PERMISSION_REQUIRED -> R.string.attention_permission_required
-                        AttentionKind.SESSION_FAILED -> R.string.attention_session_failed
-                    })
-                    textSize = 18f
-                    isAccessibilityHeading = true
-                }, matchWidth())
-                if (item.stopped) {
-                    card.addView(TextView(this).apply { text = getString(R.string.attention_stopped) }, matchWidth())
-                    card.addView(Button(this).apply {
-                        text = getString(R.string.attention_dismiss_stopped)
-                        setOnClickListener { openAttentionDismiss(snapshot.generation, item.sourceOperationId) }
-                    }, matchWidth())
-                }
-                item.sessionName?.let { name ->
-                    card.addView(TextView(this).apply {
-                        text = name
-                        textSize = 16f
-                    }, matchWidth())
-                }
-                card.addView(TextView(this).apply {
-                    text = getString(R.string.attention_session, item.subjectId)
-                }, matchWidth())
-                card.addView(TextView(this).apply {
-                    text = getString(R.string.attention_age, formatAttentionAge(item.createdAtMs))
-                }, matchWidth())
-                attentionCards.addView(card, matchWidth())
-            }
-        }
-        attentionRetryButton.isEnabled = true
-    }
-
-    private fun openAttentionDismiss(generation: Long, operationId: String?, count: Int = 1) {
-        val intent = Intent(this, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra(PhoneControlActivity.ATTENTION_DISMISS, if (operationId == null) "all" else "single")
-            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, generation)
-            .putExtra(PhoneControlActivity.ATTENTION_COUNT, count)
-        if (operationId != null) intent.putExtra(PhoneControlActivity.ATTENTION_OPERATION_ID, operationId)
-        startActivity(intent)
-    }
-
-    private fun openAttentionRecorded(generation: Long) {
-        startActivity(Intent(this, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra(PhoneControlActivity.ATTENTION_RECORDED, true)
-            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, generation))
-    }
+            ?: activity.getString(R.string.never_status)
 
     private fun enableNotifications() {
         if (!BuildConfig.FIREBASE_ENABLED) {
@@ -674,17 +493,17 @@ class MainActivity : Activity() {
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
             return
         }
         withReceiverNetworkAccess {
-            networkExecutor.execute {
+            worker.execute {
                 try {
-                    val state = AttentionState(applicationContext)
+                    val state = AttentionState(app)
                     if (state.enable()) {
-                        AttentionWorker.enqueue(applicationContext, state)
+                        AttentionWorker.enqueue(app, state)
                         showNotificationStatus(R.string.attention_notification_queued)
                     } else {
                         showNotificationStatus(R.string.attention_notification_failed)
@@ -696,31 +515,21 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showNotificationStatus(message: Int) = runOnUiThread {
-        if (!isDestroyed && !isFinishing) notificationStatusView.text = getString(message)
-    }
-
-    private fun formatAttentionAge(createdAtMs: Long): String {
-        val ageMs = (System.currentTimeMillis() - createdAtMs).coerceAtLeast(0)
-        return when {
-            ageMs < 60_000 -> getString(R.string.less_than_minute)
-            ageMs < 60 * 60_000 -> getString(R.string.minutes_age, ageMs / 60_000)
-            else -> getString(R.string.hours_age, ageMs / (60 * 60_000))
-        }
+    private fun showNotificationStatus(message: Int) = activity.runOnUiThread {
+        if (!activity.isDestroyed && !activity.isFinishing) notificationStatusView.text = activity.getString(message)
     }
 
     private fun withReceiverNetworkAccess(action: () -> Unit) {
-        if (hasReceiverNetworkAccess(this)) {
+        if (hasReceiverNetworkAccess(activity)) {
             action()
         } else if (pendingReceiverAction == null) {
             pendingReceiverAction = action
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), LOCAL_NETWORK_PERMISSION_REQUEST)
+            activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), LOCAL_NETWORK_PERMISSION_REQUEST)
         }
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (isDestroyed || isFinishing) return
+    fun permissionResult(requestCode: Int, results: IntArray) {
+        if (activity.isDestroyed || activity.isFinishing) return
         if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
             if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) enableNotifications()
             else showNotificationStatus(R.string.attention_notification_denied)
@@ -729,23 +538,25 @@ class MainActivity : Activity() {
         if (requestCode == LOCAL_NETWORK_PERMISSION_REQUEST) {
             val action = pendingReceiverAction ?: return
             pendingReceiverAction = null
-            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED && hasReceiverNetworkAccess(this)) {
+            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED && hasReceiverNetworkAccess(activity)) {
                 action()
             } else {
-                statusView.text = getString(R.string.local_network_denied)
+                statusView.text = activity.getString(R.string.local_network_denied)
             }
             return
         }
-        if (requestCode != MICROPHONE_PERMISSION_REQUEST) return
+        if (requestCode != MICROPHONE_PERMISSION_REQUEST || !microphoneRequested) return
+        microphoneRequested = false
+        if (!activity.deviceUsable() || !footer.isShown) return
         if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             startRecording()
         } else {
-            statusView.text = getString(R.string.microphone_denied)
+            showNotice(activity.getString(R.string.microphone_denied))
         }
     }
 
     companion object {
-        private const val MICROPHONE_PERMISSION_REQUEST = 1
+        private const val MICROPHONE_PERMISSION_REQUEST = 5
         private const val QR_CAMERA_REQUEST = 2
         private const val LOCAL_NETWORK_PERMISSION_REQUEST = 3
         private const val NOTIFICATION_PERMISSION_REQUEST = 4

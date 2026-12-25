@@ -537,7 +537,8 @@ class PhoneVoiceActivityTest {
         assertEquals(PhoneVoiceIntent.UNDECIDED, record.intent)
         assertEquals(original, requireNotNull(record.audio).audio)
         assertEquals(listOf<Byte>(1, 2, 3, 4), original.readBytes().toList())
-        button("More tools").performClick()
+        activity.returnHomeIfNeeded { drain() }
+        button(activity.getString(R.string.phone_tools_more)).performClick()
         assertTrue(button("Saved").isShown && button("Saved").isEnabled)
         button("Saved").performClick()
         drain()

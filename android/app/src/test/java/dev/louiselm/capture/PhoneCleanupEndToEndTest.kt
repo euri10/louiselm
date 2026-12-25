@@ -164,6 +164,7 @@ class PhoneCleanupEndToEndTest {
                 drain()
 
                 button(R.string.phone_tools_more).performClick()
+                button(R.string.home_settings).performClick()
                 button(R.string.phone_action_history).performClick(); drain()
                 assertTrue(controls().filterIsInstance<TextView>().any {
                     it.text.toString().contains(attempt.pending.operationId) &&

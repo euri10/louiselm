@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -97,9 +98,9 @@ class PhoneCreateEndToEndTest {
 
             drain()
             assertTrue(text().contains(activity.getString(R.string.phone_no_sessions)))
-            button(activity.getString(R.string.phone_selection)).performClick()
+            button(activity.getString(R.string.phone_tools_more)).performClick()
             drain()
-            button("Neovim 1").performClick()
+            button("New Session").performClick()
             drain()
             val project = requireNotNull(System.getenv("LOUISELM_E2E_CREATE_PROJECT"))
             button(project).performClick()
@@ -128,6 +129,12 @@ class PhoneCreateEndToEndTest {
             }
             assertTrue("phone must open the created Session", text().contains(
                 activity.getString(R.string.phone_session_state, activity.getString(R.string.phone_state_ready))))
+            assertEquals(PhoneControlTarget(original.controllerId, original.subjectId), activity.sessionScreen.target)
+            button(activity.getString(R.string.phone_sessions)).performClick()
+            drain()
+            val only = views(activity.window.decorView).filterIsInstance<PhoneSessionCard>().single { it.isShown }
+            assertEquals(PhoneControlTarget(original.controllerId, original.subjectId), only.target)
+            assertFalse(text().contains(activity.getString(R.string.phone_no_sessions)))
             val message = requireNotNull(submitted)
             val repeated = io.submit<PhoneControlReply> { PinnedHttps.phoneControl(pairing, "request", message) { true } }.get()
             assertEquals("repeated signed requests must be refused", PhoneControlOutcome.UNAVAILABLE,

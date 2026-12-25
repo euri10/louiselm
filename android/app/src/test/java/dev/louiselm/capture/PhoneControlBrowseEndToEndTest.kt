@@ -91,6 +91,7 @@ class PhoneControlBrowseEndToEndTest {
             // Read-only Sessions offer no Reply. Edit only from the matching saved copy.
             fun openNewCopy(): EditText {
                 assertTrue(buttons().none { it.text == activity.getString(R.string.phone_reply) })
+                activity.returnHomeIfNeeded { repeat(6) { drain() } }
                 buttons().single { it.text == activity.getString(R.string.phone_tools_more) }.performClick()
                 buttons().single { it.text == activity.getString(R.string.phone_saved) }.performClick()
                 repeat(5) { drain() }

@@ -112,6 +112,7 @@ class PhoneSendAvailabilityEndToEndTest {
             assertFalse(buttons().any { it.text == activity.getString(R.string.phone_reply) || it.text == activity.getString(R.string.phone_send) })
             assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
                 .any { it.isShown && it.text == activity.getString(R.string.phone_session_read_only) })
+            activity.returnHomeIfNeeded { repeat(6) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() } }
             buttons().single { it.text == activity.getString(R.string.phone_tools_more) }.performClick()
             buttons().single { it.text == activity.getString(R.string.phone_saved) }.performClick()
             repeat(6) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }

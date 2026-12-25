@@ -3,6 +3,7 @@ package dev.louiselm.capture
 import android.app.KeyguardManager
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -11,6 +12,7 @@ import java.io.File
 import java.net.Socket
 import java.util.concurrent.ExecutorService
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -57,50 +59,50 @@ class PhoneSelectionEndToEndTest {
         fun text() = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
         val project = File(requireNotNull(System.getenv("LOUISELM_E2E_SELECTION_PROJECT")))
         val moved = File(project.parentFile, "temporarily-removed")
+        // This receiver admits reads but has no write registration. Exercise its signed
+        // selection boundary without pretending the user can tap a hidden Create action.
+        fun selection(controller: String): PhoneControlResult<PhoneControlReply.SelectionList> {
+            val period = requireNotNull(activity.authority.period)
+            val read = executor.submit<PhoneControlResult<PhoneControlReply.SelectionList>> {
+                activity.client.listSelection(period, SystemClock.elapsedRealtime(), controller, interaction = false) { true }
+            }
+            executor.runAll()
+            return read.get()
+        }
+        fun checkOwner(): String {
+            assertTrue(text().contains(activity.getString(R.string.phone_no_sessions)))
+            button(activity.getString(R.string.phone_tools_more)).performClick()
+            repeat(3) { drain() }
+            assertTrue(button(activity.getString(R.string.home_settings)).isShown)
+            assertFalse(button(activity.getString(R.string.phone_selection)).isShown)
+            assertFalse(text().contains(project.path))
+            button(activity.getString(R.string.phone_tools_less)).performClick()
+            val owner = requireNotNull(activity.sessionScreen.browsePage).controllers.single()
+            val page = (selection(owner) as PhoneControlResult.Value).value
+            assertFalse(page.operateSessions)
+            assertEquals(listOf(project.path), page.projects.map { it.path })
+            assertEquals(listOf("codex"), page.agents)
+            return owner
+        }
         try {
             screen.setup()
-            drain()
-
             repeat(12) { drain() }
-            assertTrue(text().contains(activity.getString(R.string.phone_no_sessions)))
-            button("Session choices").performClick()
-            repeat(3) { drain() }
-            button("Neovim 1").performClick()
-            repeat(3) { drain() }
-            assertTrue(text().contains(project.path))
-            assertFalse(text().contains("unapproved"))
-            assertFalse(text().contains("removed-agent"))
-            assertFalse(text().contains("foreign-project"))
-            assertFalse(text().contains("removed-project"))
-            button(project.path).performClick()
-            assertFalse(text().contains("unapproved"))
-            assertFalse(text().contains("removed-agent"))
-            button("codex").performClick()
-            assertTrue(text().contains("Agent: codex"))
+            val original = checkOwner()
             assertTrue(project.renameTo(moved))
-            button(activity.getString(R.string.phone_refresh)).performClick()
-            repeat(3) { drain() }
-            assertFalse(text().contains(project.path))
+            assertTrue((selection(original) as PhoneControlResult.Value).value.projects.isEmpty())
             assertTrue(moved.renameTo(project))
-            button(activity.getString(R.string.phone_refresh)).performClick()
-            repeat(3) { drain() }
-            assertTrue(text().contains(project.path))
+            assertEquals(original, checkOwner())
             Socket("127.0.0.1", requireNotNull(System.getenv("LOUISELM_E2E_SELECTION_PORT")).toInt()).use { socket ->
                 socket.getOutputStream().write("replace\n".toByteArray())
                 assertTrue(socket.getInputStream().bufferedReader().readLine() == "replaced")
             }
+            assertTrue(selection(original) is PhoneControlResult.Failure)
             button(activity.getString(R.string.phone_refresh)).performClick()
-            repeat(3) { drain() }
-            assertFalse(text().contains(project.path))
-            button(activity.getString(R.string.phone_sessions)).performClick()
-            repeat(3) { drain() }
-            button("Session choices").performClick()
-            repeat(3) { drain() }
-            button("Neovim 1").performClick()
-            repeat(3) { drain() }
-            assertTrue(text().contains(project.path))
+            repeat(12) { drain() }
+            assertTrue(original != checkOwner())
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(button(activity.getString(R.string.phone_tools_more)).isShown)
             assertFalse(text().contains(project.path))
         } finally {
             if (moved.exists()) assertTrue(moved.renameTo(project))

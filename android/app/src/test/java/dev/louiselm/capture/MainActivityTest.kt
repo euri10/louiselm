@@ -3,16 +3,12 @@ package dev.louiselm.capture
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Looper
-import android.text.Spanned
-import android.text.style.ClickableSpan
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -22,12 +18,11 @@ import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.impl.WorkManagerImpl
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,10 +33,20 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import javax.crypto.spec.SecretKeySpec
 import org.robolectric.annotation.LooperMode
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.util.concurrent.ExecutorService
+
+/** Substitute only the hardware key. Use the actual installed pairing format and cipher. */
+@Implements(PairingStore::class, isInAndroidSdk = false)
+class UpdatePairingKey {
+    @Implementation
+    fun key(): javax.crypto.SecretKey = SecretKeySpec(ByteArray(32) { 5 }, "AES")
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en")
@@ -49,22 +54,45 @@ import java.util.concurrent.ExecutorService
 class MainActivityTest {
     private lateinit var controller: ActivityController<MainActivity>
     private lateinit var activity: MainActivity
+    private lateinit var sessions: PausedExecutorService
     private lateinit var executor: PausedExecutorService
     private lateinit var taskExecutor: PausedExecutorService
     private lateinit var workExecutor: PausedExecutorService
 
     @Test
-    fun phoneControlOpensFromTheCaptureScreen() {
-        button(R.string.phone_open).performClick()
-        val launched = shadowOf(activity).nextStartedActivity
-        assertEquals(PhoneControlActivity::class.java.name, launched.component?.className)
+    fun launcherShowsSessionsWithOfflineRecordingAndOnlyHomeTools() {
+        val labels = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
+        assertTrue("Open directly on Sessions", labels.contains("Sessions"))
+        assertTrue(labels.contains("Record a note"))
+        assertFalse(labels.contains("Attention inbox"))
+        assertFalse(labels.contains("Phone control"))
+        button(R.string.phone_tools_more).performClick()
+        assertTrue(labels.contains("Saved"))
+        assertTrue(labels.contains("Settings"))
+        assertFalse(labels.contains("New Session"))
+        assertFalse(button(R.string.pair_receiver).isShown)
+    }
+
+    @Test
+    fun deniedMicrophoneLeavesHomeUsableAndIgnoresDuplicateResult() {
+        shadowOf(activity).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        button(R.string.start_capture).performClick()
+        val request = shadowOf(activity).lastRequestedPermission
+        assertEquals(listOf(Manifest.permission.RECORD_AUDIO), request.requestedPermissions.toList())
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(-1))
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(0))
+        assertTrue(button(R.string.start_capture).isEnabled)
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.isShown && it.text == activity.getString(R.string.microphone_denied) })
     }
 
     @Before
     fun setUp() {
         val application = RuntimeEnvironment.getApplication()
         shadowOf(application)
-            .grantPermissions(Manifest.permission.RECORD_AUDIO)
+            .grantPermissions(Manifest.permission.RECORD_AUDIO, "${application.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        shadowOf(application.getSystemService(android.app.KeyguardManager::class.java)).setIsDeviceLocked(false)
+        shadowOf(application.getSystemService(android.os.PowerManager::class.java)).turnScreenOn(true)
         shadowOf(application.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
         taskExecutor = PausedExecutorService()
         workExecutor = PausedExecutorService()
@@ -82,8 +110,11 @@ class MainActivityTest {
         // test hook. Tasks still run on a real background thread; UI work stays
         // queued on the paused main Looper. Assertions use buttons/text/files.
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
+        sessions = PausedExecutorService()
+        ReflectionHelpers.setField(activity, "networkExecutor", sessions)
         executor = PausedExecutorService()
-        ReflectionHelpers.setField(activity, "networkExecutor", executor)
+        ReflectionHelpers.getField<ExecutorService>(activity, "captureExecutor").shutdown()
+        ReflectionHelpers.setField(activity, "captureExecutor", executor)
         controller.setup()
         drainStatus()
     }
@@ -109,85 +140,9 @@ class MainActivityTest {
     }
 
     @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun sessionNamesAppearAlongsideIdsAndSurviveOfflineRestart() {
-        val item = JSONObject(sessionAttentionPayload).getJSONArray("items").getJSONObject(0)
-        val items = JSONArray()
-        for ((id, name) in listOf("named" to "Android inbox polish", "unnamed" to "session-24", "older" to null)) {
-            items.put(JSONObject(item.toString()).put("subject_id", id).put("session_name", name))
-        }
-        val options = activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE)
-        options.edit().putString("payload", JSONObject().put("generation", 12).put("items", items).toString()).commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        fun checkLabels() {
-            val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-            for (name in listOf("Android inbox polish", "session-24")) assertTrue(labels.contains(name))
-            for (id in listOf("named", "unnamed", "older")) assertTrue(labels.contains("Session: $id"))
-        }
-        checkLabels()
-        options.edit().putBoolean("offline", true).commit()
-        controller.close()
-        drainStatus()
-        createActivity()
-        checkLabels()
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun refreshShowsBusyUntilUiCompletionAndAllowsRetryAfterOfflineFailure() {
-        val refresh = button(R.string.attention_retry)
-        val options = activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE)
-        val fetches = options.getInt("fetches", 0)
-        refresh.performClick()
-        assertFalse(refresh.isEnabled)
-        assertEquals("Refreshing inbox…", refresh.text.toString())
-        controller.pause().resume()
-        executor.runAll()
-        assertEquals(fetches + 1, options.getInt("fetches", 0))
-        assertFalse(refresh.isEnabled) // The background result has not reached the screen yet.
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(refresh.isEnabled)
-        assertEquals(activity.getString(R.string.attention_retry), refresh.text.toString())
-        drainStatus()
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putBoolean("offline", true).commit()
-        refresh.performClick()
-        assertFalse(refresh.isEnabled)
-        drainStatus()
-        assertTrue(refresh.isEnabled)
-        assertEquals(activity.getString(R.string.attention_retry), refresh.text.toString())
-        val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(labels.any { it.contains("Cached inbox") && it.contains("may have changed") })
-        assertTrue(labels.contains("Session failed"))
-    }
-
-    @Test
-    @Config(
-        sdk = [30, 34, 37],
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun longInboxKeepsControlsBeforeCardsAndReachableInsideSystemInsets() {
-        shadowOf(activity).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        val items = JSONArray()
-        repeat(60) { index ->
-            items.put(JSONObject().put("subject_kind", "session").put("subject_id", "session-$index")
-                .put("kind", "turn_ready").put("reason", "Agent turn is ready")
-                .put("source_operation_id", "11111111-2222-4333-8444-555555555555")
-                .put("created_at_ms", 123).put("eligible", true))
-        }
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putString("payload", JSONObject().put("generation", 10).put("items", items).toString()).commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        val page = views(activity.window.decorView).filterIsInstance<ScrollView>().single()
+    @Config(sdk = [30, 34, 37])
+    fun recordingStaysAboveSystemInsetsWhileSessionsAreStillLoading() {
+        val page = activity.scroll.parent as ViewGroup
         val insets = WindowInsetsCompat.Builder()
             .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 24, 0, 48))
             .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of(12, 32, 0, 0))
@@ -199,210 +154,159 @@ class MainActivityTest {
         page.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY))
         page.layout(0, 0, 400, 600)
-        val headings = views(page).filterIsInstance<TextView>().filter { it.text == "Agent turn is ready" }.toList()
-        assertEquals(60, headings.size)
-        val firstCard = Rect()
-        headings.first().getDrawingRect(firstCard)
-        page.offsetDescendantRectToMyCoords(headings.first(), firstCard)
-        for (label in listOf(R.string.attention_retry, R.string.attention_enable,
-            R.string.start_capture, R.string.pair_receiver, R.string.sync_now)) {
-            val control = button(label)
-            val bounds = Rect()
-            control.getDrawingRect(bounds)
-            page.offsetDescendantRectToMyCoords(control, bounds)
-            assertTrue("Controls must precede the expanding inbox", bounds.bottom <= firstCard.top)
-            page.scrollTo(0, bounds.top - page.paddingTop)
-            val visible = Rect()
-            assertTrue(control.getGlobalVisibleRect(visible))
-            assertEquals(control.height, visible.height())
-            assertTrue(control.isEnabled)
-        }
-        // The bottom of the final card is scrollable above navigation too.
-        page.isSmoothScrollingEnabled = false
-        page.fullScroll(View.FOCUS_DOWN)
-        val finalCard = headings.last().parent as View
-        val visible = Rect()
-        assertTrue(finalCard.getGlobalVisibleRect(visible))
-        assertTrue(visible.bottom <= page.height - page.paddingBottom)
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun refreshDiscardsOldPairingCompletionAndSettlesForTheNewReceiver() {
-        val refresh = button(R.string.attention_retry)
-        refresh.performClick()
-        executor.runAll() // Old receiver result is waiting for the UI.
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putString("binding", "replacement-pair")
-            .putString("payload", "{\"generation\":1,\"items\":[]}").commit()
+        val button = button(R.string.start_capture)
+        val bounds = Rect()
+        button.getDrawingRect(bounds)
+        page.offsetDescendantRectToMyCoords(button, bounds)
+        assertTrue(bounds.top >= activity.scroll.bottom)
+        assertTrue(bounds.bottom <= page.height - page.paddingBottom)
+        val id = startFixture()
+        val timer = views(page).filterIsInstance<android.widget.Chronometer>().single()
+        assertTrue(timer.isShown)
+        timer.dispatchWindowVisibilityChanged(View.VISIBLE)
+        val start = timer.text.toString()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(3500))
+        assertTrue("The timer should advance from $start, got ${timer.text}", timer.text.toString() != start)
+        sessions.runAll()
         shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(refresh.isEnabled)
-        assertEquals("Refreshing inbox…", refresh.text.toString())
+        assertTrue(button(R.string.stop_capture).isShown)
+        button(R.string.stop_capture).performClick()
         drainStatus()
-        assertTrue(refresh.isEnabled)
-        assertEquals(activity.getString(R.string.attention_retry), refresh.text.toString())
-        assertEquals(AttentionSnapshot(1, emptyList()), AttentionState(activity).cached("replacement-pair"))
-        val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(labels.contains(activity.getString(R.string.attention_empty)))
-        assertFalse(labels.contains("Session failed"))
+        assertTrue(File(activity.filesDir, "captures/$id/capture.json").isFile)
     }
 
     @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun refreshStopsBusyButRemainsDisabledWhenReceiverNeedsRepair() {
-        val refresh = button(R.string.attention_retry)
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putString("payload", "{}").commit()
-        refresh.performClick()
-        assertEquals("Refreshing inbox…", refresh.text.toString())
-        drainStatus()
-        assertEquals(activity.getString(R.string.attention_retry), refresh.text.toString())
-        assertFalse(refresh.isEnabled)
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-            .any { it.text.contains("Inbox requires operator action") })
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun sessionFailureReplacesAnOlderCachedRunAfterRefresh() {
-        val old = JSONObject(sessionAttentionPayload).put("generation", 6)
-        old.getJSONArray("items").getJSONObject(0)
-            .put("subject_kind", "run").put("subject_id", "11111111-2222-4333-8444-555555555555")
-            .put("kind", "run_parked").put("reason", "Run is Parked")
-        activity.getSharedPreferences("attention-push", Context.MODE_PRIVATE).edit()
-            .putString("owner", "fixture-pair").putLong("cached_generation", 6)
-            .putString("snapshot", old.toString()).commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        val text = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
-        assertTrue(text.contains("Session failed"))
-        assertTrue(text.contains(activity.getString(R.string.attention_session, "fixture-session")))
-        assertFalse(text.any { it.contains("invalid Attention inbox") })
-        val cached = requireNotNull(AttentionState(activity).cached("fixture-pair"))
-        assertEquals(7L, cached.generation)
-        assertEquals("fixture-session", cached.items.single().subjectId)
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun tappingSessionAttentionCarriesItsExactIncarnation() {
-        val value = JSONObject(sessionAttentionPayload)
-        value.getJSONArray("items").getJSONObject(0).put("phone_control", JSONObject()
-            .put("controller_id", "aa".repeat(16)).put("subject_id", "bb".repeat(16)))
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putString("payload", value.toString()).commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        button(R.string.phone_open_session).performClick()
-        val launched = shadowOf(activity).nextStartedActivity
-        assertEquals(PhoneControlActivity::class.java.name, launched.component?.className)
-        assertEquals("aa".repeat(16), launched.getStringExtra(PhoneControlActivity.CONTROLLER_ID))
-        assertEquals("bb".repeat(16), launched.getStringExtra(PhoneControlActivity.SUBJECT_ID))
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun returningFromStaleBulkDismissalRefreshesAllFourCards() {
-        fun publish(generation: Long, stopped: Int) {
-            val items = JSONArray()
-            for (index in 1..4) {
-                items.put(JSONObject().put("subject_kind", "session").put("subject_id", "turn-$index")
-                    .put("kind", "turn_ready").put("reason", "Agent turn is ready")
-                    .put("source_operation_id", "11111111-2222-4333-8444-55555555555$index")
-                    .put("created_at_ms", 123).put("eligible", true).put("stopped", index <= stopped))
-            }
-            activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-                .putString("payload", JSONObject().put("generation", generation).put("items", items).toString()).commit()
-        }
-        publish(42, 4)
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        button(R.string.attention_dismiss_all_stopped).performClick()
-        assertEquals(42L, shadowOf(activity).nextStartedActivity.getLongExtra(PhoneControlActivity.ATTENTION_GENERATION, -1))
-        controller.pause()
-        publish(43, 3)
-        controller.resume()
-        drainStatus()
-        val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertEquals(3, labels.count { it == "Dismiss stopped" })
-        for (index in 1..4) assertTrue(labels.any { it.contains("turn-$index") })
-        assertEquals(null, shadowOf(activity).nextStartedActivity)
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun stoppedAttentionOffersSingleAndBulkActionsWithoutSelectingUnknownCards() {
-        fun item(id: String, operation: String, stopped: Boolean) = JSONObject()
-            .put("subject_kind", "session").put("subject_id", id).put("kind", "turn_ready")
-            .put("reason", "Agent turn is ready").put("source_operation_id", operation)
-            .put("created_at_ms", 123).put("eligible", true).put("stopped", stopped)
-        val items = JSONArray()
-            .put(item("stopped-one", "11111111-2222-4333-8444-555555555555", true))
-            .put(item("unknown", "22222222-3333-4444-8555-666666666666", false))
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putString("payload", JSONObject().put("generation", 42).put("items", items).toString()).commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        val buttons = views(activity.window.decorView).filterIsInstance<Button>().toList()
-        assertEquals(1, buttons.count { it.text == "Dismiss stopped" })
-        assertEquals(1, buttons.count { it.text == "Dismiss all stopped" })
-        assertEquals(1, buttons.count { it.text == "View recorded results" })
-        buttons.single { it.text == "Dismiss stopped" }.performClick()
-        val launched = shadowOf(activity).nextStartedActivity
-        assertEquals(PhoneControlActivity::class.java.name, launched.component?.className)
-        assertEquals(42L, launched.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
-        assertEquals("11111111-2222-4333-8444-555555555555",
-            launched.getStringExtra("dev.louiselm.capture.ATTENTION_OPERATION_ID"))
-        assertEquals("single", launched.getStringExtra("dev.louiselm.capture.ATTENTION_DISMISS"))
-        buttons.single { it.text == "Dismiss all stopped" }.performClick()
-        val bulk = shadowOf(activity).nextStartedActivity
-        assertEquals(1, bulk.getIntExtra(PhoneControlActivity.ATTENTION_COUNT, -1))
-        assertEquals("all", bulk.getStringExtra("dev.louiselm.capture.ATTENTION_DISMISS"))
-        assertEquals(42L, bulk.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
-        assertEquals(null, bulk.getStringExtra("dev.louiselm.capture.ATTENTION_OPERATION_ID"))
-        buttons.single { it.text == "View recorded results" }.performClick()
-        val recorded = shadowOf(activity).nextStartedActivity
-        assertTrue(recorded.getBooleanExtra("dev.louiselm.capture.ATTENTION_RECORDED", false))
-        assertEquals(42L, recorded.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
-    }
-
-    @Test
-    fun resumeRefreshesInboxAndIgnoresLateCompletionAfterDestruction() {
-        val inbox = views(activity.window.decorView).filterIsInstance<TextView>()
-            .single { it.text.toString() == activity.getString(R.string.attention_unpaired) }
-        inbox.text = "stale screen"
-        controller.pause().resume()
-        drainStatus()
-        assertEquals(activity.getString(R.string.attention_unpaired), inbox.text.toString())
-        assertFalse(button(R.string.attention_retry).isEnabled)
-        controller.pause().resume()
+    @Config(sdk = [37], shadows = [UpdatePairingKey::class, PhoneScreenLocalKeyFixture::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
+    fun launcherUpdateKeepsInstalledDataWithNetworkDenied() {
         controller.close()
-        inbox.text = "destroyed screen"
+        val app = RuntimeEnvironment.getApplication()
+        // 0.1.0 at 1bfb7b79. These stores and keys are unchanged by Home.
+        val receiver = "aa".repeat(32)
+        val pairing = PairingConfig("https://example.invalid", receiver, "fixture", "fixture")
+        PairingStore(app).save(pairing)
+        val binding = PairingStore(app).binding()
+        val grant = PhoneControlGrant("11".repeat(16), 1, receiver, phoneControlPairingBinding(pairing),
+            "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
+        PhoneControlStore(app).saveGrant(grant)
+        val preferences = app.getSharedPreferences("phone-offline-settings-v1", Context.MODE_PRIVATE)
+        assertTrue(preferences.edit().putLong("budget", 20_000_000L).commit())
+        val captures = CaptureStore(app)
+        fun note(value: Int): CaptureRecord {
+            val pending = captures.begin()
+            pending.file.writeBytes(byteArrayOf(value.toByte()))
+            return captures.complete(pending, 1000, receiver)
+        }
+        val pending = note(1)
+        val synced = note(2)
+        assertTrue(captures.markUploaded(synced.id, receiver))
+        val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        val drafts = PhoneDraftStore(File(app.filesDir, "phone-drafts-v1"))
+        val target = PhoneControlTarget("44".repeat(16), "55".repeat(16))
+        val source = PhoneOfflineSource(receiver, target, "Old Session", "mock", "/project")
+        val draft = PhoneDraft(source, "local text", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, drafts.save(draft, key) { true })
+        val copies = PhoneOfflineStore(File(app.filesDir, "phone-offline-v1"))
+        val page = PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "88".repeat(16), 1,
+            "ready", listOf(PhoneControlEntry.Message(1, "assistant", "existing copy", false)), 0, true,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+        val now = System.currentTimeMillis()
+        assertEquals(PhoneOfflineSave.SAVED, copies.save(source, sequenceOf(page), true, now, now, 20_000_000L, key) { true })
+
+        createActivity()
+        repeat(5) { sessions.runAll(); drainStatus() }
+        assertTrue(button(R.string.start_capture).isShown)
+        assertTrue(PairingStore(app).load() == pairing && PairingStore(app).binding() == binding)
+        assertTrue(PhoneControlStore(app).grant() == grant)
+        assertEquals(20_000_000L, activity.offline.offlineBudget())
+        assertEquals(listOf(pending.id), captures.uploadableFor(receiver).map { it.id })
+        assertEquals(listOf<Byte>(1), pending.audio.readBytes().toList())
+        assertEquals(listOf<Byte>(2), synced.audio.readBytes().toList())
+        assertEquals(draft.text, drafts.list(key).drafts.single().text)
+        assertEquals(page.entries, copies.readPage(source, 0, key).entries)
+        button(R.string.phone_tools_more).performClick()
+        button(R.string.phone_saved).performClick()
+        repeat(4) { sessions.runAll(); drainStatus() }
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.contains("Old Session")
+        })
+    }
+
+    @Test
+    @Config(shadows = [PhoneScreenClientFixture::class, PhoneScreenPairingFixture::class,
+        PhoneScreenLocalKeyFixture::class, PhoneScreenAuthenticatorFixture::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
+    fun noteSavesWhileReadOnlyRefreshWaitsAndWhenEditorStops() {
+        PhoneScreenFixture.reset()
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.operateSessions = false
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(
+            "01".repeat(16), "Read only", "mock", "/project", "ready", false, false))
+        fun settle() = repeat(8) { sessions.runAll(); drainStatus() }
+        settle()
+        val card = views(activity.window.decorView).filterIsInstance<PhoneSessionCard>().single()
+        assertTrue(card.isShown)
+        button(R.string.phone_refresh).performClick()
+        val first = startFixture()
+        card.performClick()
+        button(R.string.stop_capture).performClick()
+        drainStatus() // Leave every Session request queued.
+        assertTrue(File(activity.filesDir, "captures/$first/capture.json").isFile)
+        PhoneScreenFixture.editorState = PhoneEditorState.STOPPED
+        settle()
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.isShown && it.text == activity.getString(R.string.phone_sessions_stopped) })
+        val second = recordFixture()
         drainStatus()
-        assertEquals("destroyed screen", inbox.text.toString())
+        assertEquals(setOf(first, second), CaptureStore(activity).uploadableFor("aa".repeat(32)).map { it.id }.toSet())
+        assertNull(activity.sessionScreen.target)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        assertFalse(File(activity.filesDir, "voice-captures-v1").listFiles().orEmpty().any())
+    }
+
+    @Test
+    fun stoppedDuringPreparationCannotStartLateAndAllowsANewNote() {
+        button(R.string.start_capture).performClick()
+        controller.pause().stop()
+        drainStatus()
+        controller.restart().start().resume()
+        drainStatus()
+        assertTrue(button(R.string.start_capture).isEnabled)
+        assertFalse(File(activity.filesDir, "captures").listFiles().orEmpty().any())
+        val id = recordFixture()
+        drainStatus()
+        assertTrue(File(activity.filesDir, "captures/$id/capture.json").isFile)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    @Suppress("DEPRECATION")
+    fun backClosesTheMenuThenSettingsReturnsToHomeWithoutAccess() {
+        button(R.string.phone_tools_more).performClick()
+        activity.onBackPressed()
+        assertFalse(button(R.string.home_settings).isShown)
+        settings()
+        assertFalse(button(R.string.start_capture).isShown)
+        activity.onBackPressed()
+        assertTrue(button(R.string.start_capture).isShown)
+        assertFalse(button(R.string.pair_receiver).isShown)
+        assertFalse(activity.isFinishing)
+    }
+
+    private fun settings() {
+        button(R.string.phone_tools_more).performClick()
+        button(R.string.home_settings).performClick()
+        assertTrue(button(R.string.pair_receiver).isShown)
+        assertTrue(button(R.string.sync_now).isShown)
+        assertTrue(button(R.string.attention_enable).isShown)
     }
 
     @Test
     @Config(sdk = [30, 34, 37])
     fun notificationConfigurationAndPermissionNeverPreventRecording() {
+        settings()
         button(R.string.attention_enable).performClick()
         if (!BuildConfig.FIREBASE_ENABLED) {
             assertEquals(null, shadowOf(activity).lastRequestedPermission)
@@ -426,9 +330,10 @@ class MainActivityTest {
     @Test
     @Config(sdk = [37])
     fun receiverPermissionCancellationLeavesControlsUsable() {
+        settings()
         val status = statusView()
         assertEquals(null, shadowOf(activity).lastRequestedPermission)
-        for (label in listOf(R.string.pair_receiver, R.string.attention_retry)) {
+        for (label in listOf(R.string.pair_receiver, R.string.sync_now)) {
             button(label).performClick()
             val request = shadowOf(activity).lastRequestedPermission
             assertTrue(request != null)
@@ -440,18 +345,9 @@ class MainActivityTest {
     }
 
     @Test
-    @Config(sdk = [37])
-    fun attentionRevocationWhileQueuedStillAllowsRequestingPermission() {
-        shadowOf(activity).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        button(R.string.attention_retry).performClick()
-        shadowOf(activity).denyPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        drainStatus()
-        assertTrue(button(R.string.attention_retry).isEnabled)
-    }
-
-    @Test
     @Config(sdk = [30, 34])
     fun olderAndroidSyncDoesNotRequestReceiverPermission() {
+        settings()
         val status = statusView()
         button(R.string.sync_now).performClick()
         assertEquals(null, shadowOf(activity).lastRequestedPermission)
@@ -461,6 +357,7 @@ class MainActivityTest {
     @Test
     @Config(sdk = [37])
     fun syncRequestsLocalNetworkPermissionBeforeQueueingWork() {
+        settings()
         val status = statusView()
         button(R.string.sync_now).performClick()
         val request = shadowOf(activity).lastRequestedPermission
@@ -475,6 +372,7 @@ class MainActivityTest {
     @Test
     @Config(sdk = [37])
     fun grantedNetworkPermissionContinuesSyncOnce() {
+        settings()
         val status = statusView()
         button(R.string.sync_now).performClick()
         val request = shadowOf(activity).lastRequestedPermission
@@ -490,6 +388,7 @@ class MainActivityTest {
     @Test
     @Config(sdk = [37])
     fun disposedActivityIgnoresPendingNetworkPermission() {
+        settings()
         val status = statusView()
         button(R.string.sync_now).performClick()
         val request = shadowOf(activity).lastRequestedPermission
@@ -581,6 +480,7 @@ class MainActivityTest {
     fun failedSaveDoesNotQueueWork() {
         val status = statusView()
         button(R.string.start_capture).performClick()
+        drainStatus()
         button(R.string.stop_capture).performClick() // No audio bytes.
         drainStatus()
         assertTrue(status.text.contains("recorder produced no audio"))
@@ -677,6 +577,11 @@ class MainActivityTest {
         drainStatus()
         createActivity()
 
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.contains("1 upload needs attention") && it.text.contains("Settings")
+        })
+        settings()
+        assertTrue(statusView().isShown)
         val status = statusView().text
         assertTrue(status.contains("Pending: 1"))
         assertTrue(status.contains("Need attention: 1"))
@@ -704,6 +609,7 @@ class MainActivityTest {
 
     private fun startFixture(): String {
         button(R.string.start_capture).performClick()
+        drainStatus()
         // Robolectric shadows MediaRecorder: no microphone or real audio. Only
         // the app-private test file is populated so the real store can finalize.
         val metadata = File(activity.filesDir, "captures").listFiles().orEmpty()

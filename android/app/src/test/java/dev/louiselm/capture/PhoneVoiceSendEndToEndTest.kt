@@ -203,6 +203,7 @@ class PhoneVoiceSendEndToEndTest {
             val currentTarget = JSONObject(Files.readString(directory.resolve("target.json")))
             subject = currentTarget.getString("subject_id")
             controller = currentTarget.getString("controller_id")
+            next.returnHomeIfNeeded { drainNext() }
             nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_saved).performClick()
             drainNext()
@@ -254,6 +255,7 @@ class PhoneVoiceSendEndToEndTest {
             checkpoint("finished")
             assertEquals(1, posts)
 
+            next.returnHomeIfNeeded { drainNext() }
             nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_saved).performClick()
             drainNext()

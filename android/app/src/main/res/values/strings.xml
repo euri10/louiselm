@@ -1,14 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LouiseLM Capture</string>
-    <string name="intro">Capture the thought now. LouiseLM can structure it later.</string>
-    <string name="start_capture">Start capture</string>
+    <string name="start_capture">Record a note</string>
+    <string name="home_settings">Settings</string>
+    <string name="note_start_failed">Could not start recording. Check microphone access and storage.</string>
+    <string name="note_save_failed">Could not save this note. Check storage and reopen the app to recover any audio.</string>
     <string name="stop_capture">Stop and save</string>
     <string name="pair_receiver">Pair receiver QR</string>
     <string name="sync_now">Sync now</string>
-    <string name="receiver_controls">Receiver</string>
-    <string name="phone_open">Phone control</string>
-    <string name="phone_title">Phone control</string>
     <string name="phone_intro">Start enrollment on your computer, then compare the matching code and approve both phone keys there. Older phone-control enrollments need re-enrollment. Capture pairing alone does not enable control.</string>
     <string name="phone_disabled">Set up access. Approve Read content on your laptop.</string>
     <string name="phone_pending">Matching code: %1$s\nCompare it on your computer and approve this phone there, then check approval.</string>
@@ -23,10 +22,10 @@
     <string name="phone_act_busy_not_sent">This tap did not send a new action because phone control was busy.</string>
     <string name="phone_act_read_not_sent">Action not sent. Reading is not ready. Tap again when available.</string>
     <string name="phone_status_with_notice">%1$s\n%2$s</string>
-    <string name="phone_tools_more">More tools</string>
-    <string name="phone_tools_less">Close tools</string>
-    <string name="phone_tools_show">Show workspace tools</string>
-    <string name="phone_tools_hide">Hide workspace tools</string>
+    <string name="phone_tools_more">⋮</string>
+    <string name="phone_tools_less">×</string>
+    <string name="phone_tools_show">Open Sessions menu</string>
+    <string name="phone_tools_hide">Close Sessions menu</string>
     <string name="phone_tools_expanded">Expanded</string>
     <string name="phone_tools_collapsed">Collapsed</string>
     <string name="phone_busy">Contacting the paired receiver…</string>
@@ -48,7 +47,7 @@
     <string name="phone_sessions_stale">Session list is out of date</string>
     <string name="phone_sessions_last_checked">Session list is out of date. Last checked at %1$s.</string>
     <string name="phone_unpaired">Pair your laptop to set up access.</string>
-    <string name="phone_selection">Session choices</string>
+    <string name="phone_selection">New Session</string>
     <string name="phone_selection_neovim">Neovim %1$d</string>
     <string name="phone_selection_more">More</string>
     <string name="phone_selection_projects">Choose a project</string>
@@ -204,7 +203,7 @@
     <string name="phone_load_older">Load older messages</string>
     <string name="phone_history_changed">Conversation updated. Load older messages again for the current snapshot.</string>
     <string name="phone_newer_omitted">Newer messages are outside this view. Refresh to return to the latest messages.</string>
-    <string name="phone_stale">This Session is unavailable. Refresh Sessions or the Attention inbox.</string>
+    <string name="phone_stale">This Session is unavailable. Refresh Sessions.</string>
     <string name="phone_session_state">Current Session state: %1$s</string>
     <string name="phone_saved_session_state">Session state when saved: %1$s</string>
     <string name="phone_current_permission">Current permission request: %1$s</string>
@@ -300,13 +299,11 @@
     <string name="status_format">%1$s\nPending: %2$d · oldest: %3$s\nLast sync: %4$s\nNeed attention: %5$d\nLatest failure: %6$s</string>
     <string name="paired_status">Paired with %1$s</string>
     <string name="unpaired_status">Not paired; recording still works offline</string>
-    <string name="recording_status">Recording… speak freely, then tap stop.</string>
     <string name="saving_status">Saving the original audio durably…</string>
     <string name="saved_status">Capture %1$s is durable and queued.</string>
     <string name="microphone_denied">Microphone permission is required to record.</string>
     <string name="local_network_denied">Local network access is required to reach your receiver. Allow Nearby devices in app settings, then retry. Offline recording still works.</string>
     <string name="recording_failed">Recording failed: %1$s</string>
-    <string name="recording_retained">Recording could not be finalized. The partial file remains at %1$s.</string>
     <string name="camera_missing">No camera app is available to scan the pairing QR.</string>
     <string name="pairing_decode">Reading the pairing QR…</string>
     <string name="qr_not_found">No LouiseLM pairing QR was found. Move closer and try again.</string>
@@ -326,13 +323,17 @@
         <item quantity="other">This receiver has a different identity. Move %1$d pending captures to %2$s? Original recordings and capture IDs will remain unchanged.</item>
     </plurals>
     <string name="sync_queued">Upload work queued.</string>
+    <plurals name="upload_failures">
+        <item quantity="one">%1$d upload needs attention. Open Settings for details.</item>
+        <item quantity="other">%1$d uploads need attention. Open Settings for details.</item>
+    </plurals>
+    <string name="upload_status_unavailable">Could not check uploads. Open Settings for details.</string>
     <string name="queue_failed">Capture queue needs attention: %1$s</string>
     <string name="none_status">none</string>
     <string name="never_status">never</string>
     <string name="less_than_minute">less than a minute</string>
     <string name="minutes_age">%1$d min</string>
     <string name="hours_age">%1$d h</string>
-    <string name="attention_title">Attention inbox</string>
     <string name="attention_channel">LouiseLM Attention</string>
     <string name="attention_notification_title">LouiseLM needs your attention</string>
     <string name="notification_session_ended">This Session has ended.</string>
@@ -341,41 +342,10 @@
     <string name="notification_offline">Can’t reach your laptop. Check the connection and tap Refresh.</string>
     <string name="attention_notification_body">Open LouiseLM to see what needs attention.</string>
     <string name="attention_enable">Enable notifications</string>
-    <string name="attention_not_configured">Notifications are not configured in this build. The private inbox still works.</string>
-    <string name="attention_notification_denied">Notifications are disabled. Allow them in app settings and try again. Recording and the inbox still work.</string>
+    <string name="attention_not_configured">Notifications are not configured in this build. Sessions still work.</string>
+    <string name="attention_notification_denied">Notifications are disabled. Allow them in app settings and try again. Recording and Sessions still work.</string>
     <string name="attention_notification_queued">Notification registration queued. Keep Tailscale connected to reach the paired receiver.</string>
     <string name="attention_notification_failed">Notifications need a valid pairing and writable app storage. Repair pairing and try again.</string>
-    <string name="attention_unpaired">Pair a receiver to view Attention.</string>
-    <string name="attention_empty">Nothing needs attention.</string>
-    <plurals name="attention_count">
-        <item quantity="one">%1$d item needs attention.</item>
-        <item quantity="other">%1$d items need attention.</item>
-    </plurals>
-    <string name="attention_session">Session: %1$s</string>
-    <string name="attention_turn_ready">Agent turn is ready</string>
-    <string name="attention_stopped">Session stopped</string>
-    <plurals name="attention_dismiss_incomplete">
-        <item quantity="one">Dismissed %1$d of %2$d stopped card. Check this phone’s approved folders and Agents on the computer.</item>
-        <item quantity="other">Dismissed %1$d of %2$d stopped cards. Check this phone’s approved folders and Agents on the computer.</item>
-    </plurals>
-    <string name="attention_dismiss_denied">This phone cannot dismiss these cards. Check Read content, approved folders and Agents on the computer.</string>
-    <string name="attention_dismiss_stopped">Dismiss stopped</string>
-    <string name="attention_dismiss_all_stopped">Dismiss all stopped</string>
-    <string name="attention_view_recorded">View recorded results</string>
-    <string name="attention_recorded_title">Recorded results</string>
-    <string name="attention_recorded_heading">%1$s/%2$s</string>
-    <string name="attention_recorded_empty">No matching recorded results are available in your approved projects.</string>
-    <string name="attention_recorded_wait">Checking displayed results…</string>
-    <string name="attention_recorded_seen">Displayed results were cleared from Attention.</string>
-    <string name="attention_recorded_changed">Some results could not be cleared. Return to the inbox and try again.</string>
-    <string name="attention_permission_required">Permission is required</string>
-    <string name="attention_session_failed">Session failed</string>
-    <string name="attention_age">Item age: %1$s</string>
-    <string name="attention_retry">Refresh inbox</string>
-    <string name="attention_refreshing">Refreshing inbox…</string>
-    <string name="attention_retry_state">Inbox unavailable: %1$s Cached inbox: items may have changed. Reconnect to the receiver and refresh.</string>
-    <string name="attention_unavailable_state">Inbox unavailable: %1$s Reconnect to the receiver and refresh.</string>
-    <string name="attention_operator_state">Inbox requires operator action: %1$s</string>
     <string name="phone_draft_loading">Loading saved text…</string>
     <string name="phone_draft_unavailable">Saved text is unavailable. Retry loading saved data before editing. Existing work was kept.</string>
     <string name="phone_saved">Saved</string>

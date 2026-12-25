@@ -125,19 +125,21 @@ class PhoneControlEndToEndTest {
             .bufferedReader().use { it.readText() }).getJSONObject("proof").getString("enrolled_key_hash")
         PhoneControlStore(app).saveGrant(PhoneControlGrant(requireNotNull(System.getenv("LOUISELM_E2E_GRANT")), 1,
             config.receiverIdentitySha256, phoneControlPairingBinding(config), key, TEST_PHONE_READ_KEY_HASH))
-        val main = Robolectric.buildActivity(MainActivity::class.java)
-        val mainActivity = main.get()
-        ReflectionHelpers.getField<ExecutorService>(mainActivity, "networkExecutor").shutdown()
-        val mainExecutor = PausedExecutorService()
-        ReflectionHelpers.setField(mainActivity, "networkExecutor", mainExecutor)
-        main.setup()
+        val stale = System.getenv("LOUISELM_E2E_STALE") == "1"
+        val phone = if (stale) {
+            // The old target is gone. Its same-name replacement must never be selected.
+            val task = FutureTask { PinnedHttps.fetchAttention(config) }
+            Thread(task).start()
+            val old = (task.get(30, TimeUnit.SECONDS) as AttentionFetch.Success).snapshot.items.single()
+            val intent = android.content.Intent(app, PhoneControlActivity::class.java)
+                .putExtra(PhoneControlActivity.ATTENTION, true)
+            old.phoneControl?.let {
+                intent.putExtra(PhoneControlActivity.CONTROLLER_ID, it.controllerId)
+                intent.putExtra(PhoneControlActivity.SUBJECT_ID, it.subjectId)
+            }
+            Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
+        } else Robolectric.buildActivity(MainActivity::class.java)
         fun drain(executor: PausedExecutorService) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
-        drain(mainExecutor)
-        val open = views(mainActivity.window.decorView).filterIsInstance<Button>()
-            .single { it.text.toString() == mainActivity.getString(R.string.phone_open_session) }
-        open.performClick()
-        val intent = shadowOf(mainActivity).nextStartedActivity
-        val phone = Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
         val phoneActivity = phone.get()
         ReflectionHelpers.getField<ExecutorService>(phoneActivity, "networkExecutor").shutdown()
         val phoneExecutor = PausedExecutorService()
@@ -149,13 +151,17 @@ class PhoneControlEndToEndTest {
             phone.setup()
             drain(phoneExecutor)
             repeat(8) { drain(phoneExecutor) }
-            if (System.getenv("LOUISELM_E2E_STALE") == "1") {
+            if (stale) {
                 assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                     .any { it.text.toString() == phoneActivity.getString(R.string.phone_stale) })
                 assertFalse(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                     .any { it.text.toString().contains("fixture request") })
                 return
             }
+            val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
+            views(phoneActivity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { it.isShown && it.target.subjectId == subject }.performClick()
+            repeat(8) { drain(phoneExecutor) }
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })
             repeat(8) { drain(phoneExecutor) }
@@ -194,6 +200,7 @@ class PhoneControlEndToEndTest {
             assertTrue(store.readPage(copy.source, 0, offlineKey).entries
                 .any { it is PhoneControlEntry.Message && it.text == "fixture request" })
             assertEquals("unavailable", store.readPage(copy.source, 0, offlineKey).source.archive)
+            phoneActivity.returnHomeIfNeeded { repeat(6) { drain(phoneExecutor) } }
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.isShown && it.text.toString() == phoneActivity.getString(R.string.phone_tools_more) }.performClick()
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
@@ -219,9 +226,8 @@ class PhoneControlEndToEndTest {
                 .any { it.text.toString().contains("fixture request") })
         } finally {
             if (!phoneActivity.isDestroyed) phone.close()
-            main.close()
-            phoneExecutor.runAll(); mainExecutor.runAll(); shadowOf(Looper.getMainLooper()).idle()
-            phoneExecutor.shutdownNow(); mainExecutor.shutdownNow()
+            phoneExecutor.runAll(); shadowOf(Looper.getMainLooper()).idle()
+            phoneExecutor.shutdownNow()
             @Suppress("RestrictedApi") // This fixture owns the isolated WorkManager instance.
             if (WorkManagerImpl.isInitialized()) WorkManagerImpl.getInstance(app).closeDatabase()
             @Suppress("RestrictedApi")
@@ -229,5 +235,21 @@ class PhoneControlEndToEndTest {
             ReflectionHelpers.setStaticField(WorkManagerImpl::class.java, "sDefaultInstance", null)
             work.shutdownNow()
         }
+    }
+}
+
+
+/** Follow the visible Back control before opening a Home-only menu. */
+internal fun PhoneControlActivity.returnHomeIfNeeded(drain: () -> Unit) {
+    fun find(view: View): Button? {
+        if (view is Button && view.isShown && view.text == getString(R.string.phone_sessions)) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            find(view.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+    find(window.decorView)?.let {
+        it.performClick()
+        drain()
     }
 }

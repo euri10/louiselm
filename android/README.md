@@ -1,9 +1,12 @@
 # LouiseLM Android capture
 
-The Android app is a small offline-first recorder with separate phone-control
-enrollment. One tap starts speech capture; stopping atomically
-publishes immutable audio and metadata in app-private storage. Pairing and upload
-can happen later.
+The app opens on **Sessions**. Tap **Record a note** at the bottom to
+start the recorder. Check the timer, then tap **Stop and save**. The app
+keeps the original audio and metadata in private storage. This works before
+pairing, offline, with Neovim stopped and with Session control disabled.
+A note never enters a Session draft. Open the **⋮** menu for **Saved** or
+**Settings**. Settings holds pairing, recording uploads, notifications,
+Session access, Action history and the offline storage limit.
 
 ## Build
 
@@ -33,8 +36,8 @@ For push notifications, follow [Attention notifications](#attention-notification
 first. After you supply `app/src/debug/google-services.json`, omit the flag
 to build and install the debug app with Firebase enabled by default.
 
-You can record offline. Pair with a receiver to upload recordings and see
-the Attention inbox if enabled. Building, installing and pairing the app
+You can record offline. Pair with a receiver to upload recordings and opt in
+to notifications. Building, installing and pairing the app
 grant no Session access. For that, [enroll the phone](#phone-control-workspace).
 
 ### Side-by-side physical QA
@@ -128,7 +131,7 @@ WorkManager waits for connectivity. If the app stops between saving and
 scheduling, reopening the capture screen restores missing work for the paired
 receiver without replacing an existing retry.
 
-The phone status shows the current endpoint, pending count and oldest age, last
+**Settings** shows the current endpoint, pending count and oldest age, last
 successful sync, and the latest actionable upload failure. **Sync now** remains
 the manual WorkManager retry path.
 
@@ -146,7 +149,7 @@ Phone control requires an already-paired receiver that supports the phone-contro
 protocol. For the computer settings and enrollment groups that enable Send,
 see [Send from a personal desktop](../capture-service/README.md#send-from-a-personal-desktop).
 Start enrollment on the computer, open
-**Phone control**, and choose **Enable phone control**. Compare the eight-digit
+**Settings** from the Sessions menu and choose **Enable phone control**. Compare the eight-digit
 code on both devices and approve both submitted public keys and the phone's
 scope on the computer. Existing one-key phone-control enrollments are refused:
 re-enroll the phone (capture pairing and recordings do not need to be replaced).
@@ -155,8 +158,7 @@ and Agents, including after you restart Neovim.
 **Check approval** completes enrollment;
 capture pairing alone does not grant workspace access.
 
-With **Read content** (`read`) approved, unlock the phone and open **Phone
-control**. You can read without another prompt. The separate Android
+With **Read content** (`read`) approved, unlock the phone and open **Sessions**. You can read without another prompt. The separate Android
 Keystore read key only works while the phone is unlocked. It can read
 authorized Session content (including conversation, queue and action evidence),
 mark a displayed answer as read, request voice transcriptions (including
@@ -197,7 +199,7 @@ this setting. To act from the phone, enable control in that editor, approve
 **Operate Sessions** on the computer and authenticate on the phone.
 Pairing alone allows capture. It grants no Session access.
 
-**Phone control** lists live Sessions in the approved project and Agent scope,
+Home lists live Sessions in the approved project and Agent scope,
 even without Attention. The phone checks every page across editors before
 sorting the list. Errors come first, followed by permission requests, unread
 answers, other warnings, work in progress and idle Sessions. A red card
@@ -213,7 +215,7 @@ that field is missing or incomplete. Tap elsewhere on the card to open it.
 
 The list refreshes while visible. Use **Refresh** to check again or **Back**
 or **Sessions** to return from a Session. Refresh never extends an Act period.
-**More tools** opens **Saved** and **Action history**. **Lock actions** stays
+Open **Settings** for **Action history**. **Lock actions** stays
 available while an Act period is open.
 
 **No open Sessions** means the running editors have no live Sessions in your
@@ -277,17 +279,14 @@ authority if the reply is interrupted. An unknown outcome is not resent; another
 attempt requires proof of no effect and a fence, followed by a fresh review.
 Owner acceptance confirms its local response, not delivery to the Agent.
 Background refresh does not extend either authority period.
-**Session choices** shows the current enrolled projects and configured Agents
-for a selected Neovim, including when no Sessions are running. Choose a project
-and Agent to review the pair; this screen does not create a Session. Read content
-is required to view choices, and creation also requires Operate Sessions. Removed
-projects, unavailable controllers and loss of read authority clear the displayed
-choices. Project identities and scope are approved on the computer.
-Opening a card does not clear or answer Attention. Old cards may no longer
-point to a live Session; refresh the inbox instead of assuming the condition
-still applies. The explicit recorded-results action described below can mark
-matching displayed results as seen. Physical Keystore and authentication acceptance is tracked in
-`louiselm-qbr.12.22`.
+
+Open the Sessions menu for **New Session**. It appears when an editor allows
+creation and has approved projects and Agents. If several editors qualify,
+choose one. Choose a project and Agent, then confirm **Create Session**.
+The app opens that exact Session. You can do this even when the list is empty.
+The computer checks the project and Agent again. An uncertain creation stays
+protected against retries. Physical Keystore and authentication acceptance
+is tracked in `louiselm-qbr.12.22`.
 
 The Session composer offers one **Send**. When the Session is idle, Send works
 normally, with a review if there is selected context or a chosen destination.
@@ -438,8 +437,7 @@ journal carries the text record IDs and ciphertext revisions.
 
 ### Saved
 
-Open **Saved** on an unlocked phone, even offline. When viewing live Sessions,
-find it under **More tools**. Each group holds drafts, offline copies and voice
+Open **Saved** from the Sessions menu on an unlocked phone, even offline. Each group holds drafts, offline copies and voice
 recordings from one original Session. A rename can leave different labels in
 one group. Matching names on different computers, controllers or Sessions stay
 separate. Ended Sessions can still have local work. Use **More voice recordings**
@@ -588,58 +586,14 @@ it reconnects. Same-computer endpoint changes retain copies. Drafts, selected
 draft context and original recordings are separate and are not removed with a
 downloaded copy.
 
-When paired, **Attention inbox** reads the authenticated `/v1/attention`
-snapshot through the same pinned receiver identity. It displays only the
-closed typed kind, fixed reason, bounded Session identifier, optional
-Session name and age. Session names appear above the persistent
-ID and survive offline caching. Neovim supplies the chosen name or its local
-`session-N` fallback; older stored items without a name still show their ID.
-Names are inert, single-line text bounded to 256 UTF-8 bytes. This requires
-Attention interface 3 and receiver interface 2. Upgrade the receiver before
-opening the new app so the first refresh replaces any cached Run or supply
-cards with the current Session inbox. Update Neovim in the same rollout.
-
-Transient network failures retain the last safely parsed screen, labelled as cached
-and possibly changed. Item age measures the Attention condition, not Session
-uptime. Refresh shows **Refreshing inbox…** and disables repeat requests until
-the result is displayed. Recording, receiver and inbox controls precede the
-cards, and the scrollable page respects system bars and display cutouts.
-Transient failures offer refresh, while revoked
-pairing or pin failures require pairing/operator repair. The seen generation is
-stored only in app-private preferences.
-
-For a Session turn with confirmed stopped evidence, **Dismiss stopped** clears
-that card. **Dismiss all stopped** clears eligible stopped turns in the phone's
-approved folders, including unregistered projects under an unchanged root,
-for approved Agents. If some or all remain, the phone shows how many it
-dismissed. Check Read content, folders and Agents on the computer, then
-return to the inbox to refresh. Unknown Sessions and other Attention kinds
-are left alone. Both actions require signed Read content authority and do not
-require an Act period. A stale snapshot is refused; refresh first.
-A restart of the same computer also confirms an ordinary turn from a
-previous kernel boot when the editor and receiver recorded its origin.
-Suspend and clock changes have no effect. Without this proof the editor
-must observe process exit after local Disposal.
-Missing or late confirmation leaves the turn unknown. A private workspace
-outside the phone's approved projects stays out of scope.
-
-**View recorded results** reads matching older completed turns in approved
-projects without starting a Session. After the results are drawn, the phone
-asks the receiver to mark those exact results seen. Changed or ambiguous records
-are left in the inbox. This fallback matches a recorded working-directory path
-to a currently registered and approved project; older logs do not establish
-the directory's historical inode. The action shows at most 50 results and
-240,000 bytes per request. A result stays available in the screen while it is
-open, even if the clear request fails.
-
 ## Attention notifications
 
 The default Android build includes Firebase notification support. Provision the
 Firebase Android client through `infra/firebase` and place its generated
 `android_firebase_config_json` output in the ignored
 `app/src/debug/google-services.json` for the normal app. The build fails with
-an actionable missing-configuration error if that file is absent. The private
-inbox and recording remain usable without push.
+an actionable missing-configuration error if that file is absent. Sessions
+and recording remain usable without push.
 
 To build without Firebase configuration, opt out with
 `-PlouiselmFirebase=false`. CI uses this opt-out because Firebase configuration
@@ -687,14 +641,14 @@ work if the 24-hour notification reference has expired.
 Revoked or rejected pairing stops background registration/fetch until pairing is
 repaired. Credentials remain Keystore-owned; work requests carry only an opaque
 pairing revision and, for SDK callbacks, the FID to compare with the current installation.
-Cached inbox data and seen/notified generations are app-private
+Notification references and generations are app-private
 and scoped to that pairing. Background fetching does not mark anything seen.
 
 The sender uses high-priority, collapsible **data-only** FCM messages with exactly
 one decimal `generation` value. It must not send an FCM `notification` block:
 Android would display that block in the background before app validation. The
 app rejects malformed, duplicate, older, and already-seen wake-ups. It never
-puts Session IDs, remote display text, or inbox content into notifications.
+puts Session IDs, remote display text, or conversation content into notifications.
 Do not use Firebase Console notification campaigns as this protocol's test.
 
 The manifest enables FID mode. The worker uses `register()`/`unregister()` and
@@ -802,12 +756,13 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   scroll and both texts remain, with no new prompt, Send, Stop, replacement
   dispatch or queue action. Record the installed APK and unchanged action/queue
   evidence; repeat the screen-off/unlock check.
-- Workspace layout (`louiselm-qbr.12.61`): on the Pixel 10, unlock the phone and
-  open **Phone control** with two Sessions available. Confirm the Sessions are easy to find before
-  **Session choices**, **Refresh** and, during an Act period, **Lock actions** are easy to reach,
-  and **More tools** opens the other workspace tools. Confirm the rows are short,
-  then open each Session and check its full IDs. Record the installed APK/build
-  and your observations.
+- Home (`louiselm-fvihx.12`). On an approved isolated Pixel build, check
+  an update with existing notes, drafts, saved copies, pairing, grant and
+  settings. Record the build and capture UUIDs. Check the timer and save
+  during refresh and offline. Compare Home with the editor before and after
+  reading on each device. Check creation from empty, Back, rotation, lock,
+  denied permissions, upload recovery and **Lock actions** during an Act period.
+  Record the maintainer’s first impressions and decision separately.
 - Session cards (`louiselm-fvihx.8`). Use disposable Sessions with similar
   names. Check the two yellow symbols and red usage limit against the editor.
   Paste each copied field and compare it with the original. Check large text
@@ -830,7 +785,7 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   a new generation, and an already-confirmed generation produces no reminder.
   Record actual phone delivery separately from the receiver's submission status.
 - Notifications: record the configured APK/package/build and paired test device.
-  Deny notification permission first: capture and manual inbox access must remain
+  Deny notification permission first: recording and Sessions must remain
   usable. Grant it and enable notifications; confirm receiver installation registration
   without logging the FID. On API 30 verify the notification channel can also
   be disabled without breaking capture.
@@ -849,13 +804,9 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   pairing and enable again; verify notification delivery resumes for the new
   paired device. Replace the receiver and verify old queued work cannot publish
   an old notification into the new pairing. Check unrelated alerts survive.
-- With a long inbox and large text, scroll to each control and the last card:
-  nothing should hide behind the status/navigation bars or a display cutout.
-  Press Refresh: **Refreshing inbox…** must appear immediately and stay disabled
-  until the result. Offline failure must restore Refresh and label retained
-  cards as cached; reconnecting must replace them with current receiver state.
-  Dispose an unseen completed Session in Neovim, then refresh: its turn alert
-  must disappear while unrelated Attention remains.
+- With a long list and large text, scroll to the last card. Check the recorder
+  stays above the navigation bar. Disconnect and refresh. Check old colours
+  disappear, then reconnect and check that only live Sessions return.
 
 - On Android 17, deny Nearby devices access from Pair or Sync; verify offline
   recording still saves. Grant access and retry Pair, Sync, and Refresh. Revoke

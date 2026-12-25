@@ -83,7 +83,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     private var listPeriod: PhoneControlPeriod? = null
     private var listExpires = 0L
     private var listNoticeView: TextView? = null
-    private var choices: Button? = null
     private val expireList = Runnable {
         val current = authority.period
         if (showingList && activity.foreground && current != null) displayList(current, PhoneSessionList(PhoneListState.STALE))
@@ -516,17 +515,12 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             ?: listPosition(current, existing.filter { it.target in wanted })
         returnPosition = null
         browsePage = page
+        activity.refreshMenu()
         if (!reuse) {
             listPeriod = current
             container.removeAllViews()
-            container.addView(TextView(activity).apply { setText(R.string.phone_sessions); textSize = 20f })
             listNoticeView = TextView(activity)
             container.addView(listNoticeView)
-            choices = Button(activity).apply {
-                setText(R.string.phone_selection)
-                setOnClickListener { activity.withNetwork { sessionSelection.showSelection() } }
-            }
-            container.addView(choices)
         }
         val notice = listNotice(page, current)
         listNoticeView?.text = notice
@@ -544,7 +538,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         val grantUnchanged = PhoneControlStore(activity).grantGuard()
         fun canUse(): Boolean {
             val now = SystemClock.elapsedRealtime()
-            return showingList && listPeriod === current && authority.period === current && now < listExpires &&
+            return !activity.capture.recording && showingList && listPeriod === current && authority.period === current && now < listExpires &&
                 activity.foreground && activity.deviceUsable() && current.isActive(now) &&
                 (authority.currentStatus as? PhoneControlStatus.Granted)?.value == current.grant &&
                 binding != null && pairing.binding() == binding && grantUnchanged()
@@ -563,7 +557,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             // Move attached children without detaching the accessibility or touch target.
             if (card.parent == null) container.addView(card) else if (reordered) card.bringToFront()
         }
-        if (reordered) choices?.bringToFront()
     }
 
     private fun restoreListPosition(page: PhoneSessionList, anchor: ListPosition) {
@@ -617,7 +610,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         browsePage = null
         listPeriod = null
         listNoticeView = null
-        choices = null
         activity.handler.removeCallbacks(expireList)
     }
 

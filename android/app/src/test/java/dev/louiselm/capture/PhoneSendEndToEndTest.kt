@@ -173,6 +173,8 @@ class PhoneSendEndToEndTest {
                 ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(app, keyAccess))
                 drain()
                 if (disabled && PhoneControlStore(app).grant() == null) {
+                    button(R.string.phone_tools_more).performClick()
+                    button(R.string.home_settings).performClick()
                     assertTrue(button(R.string.phone_enable).isShown)
                     assertFalse(rows(selectedName).any() || rows(otherName).any())
                     return
@@ -181,6 +183,7 @@ class PhoneSendEndToEndTest {
                 if (historyProof != null) {
                     originalHistory = null
                     button(R.string.phone_tools_more).performClick()
+                    button(R.string.home_settings).performClick()
                     assertTrue(button(R.string.phone_action_history).performClick())
                     drain()
                     val record = requireNotNull(originalHistory) { "original action missing from signed history" }

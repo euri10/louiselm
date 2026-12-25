@@ -17,7 +17,11 @@ internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary:
 
 internal enum class PhoneListState { CURRENT, UNCHECKED, STOPPED, STALE, OFFLINE }
 
-internal data class PhoneSessionList(val state: PhoneListState, val rows: List<PhoneSessionRow> = emptyList())
+internal data class PhoneSessionList(
+    val state: PhoneListState,
+    val rows: List<PhoneSessionRow> = emptyList(),
+    val controllers: List<String> = emptyList(),
+)
 
 /**
  * One scan on the screen's serial worker. The period fixes receiver and grant for
@@ -82,7 +86,7 @@ internal class PhoneControlBrowser(
             if (first.controllers != page.controllers || first.nextAfter != page.nextAfter) return changed()
             if (page.editorState == PhoneEditorState.STOPPED) return state(PhoneListState.STOPPED)
             val state = if (scan.lists.any { it.unchecked }) PhoneListState.UNCHECKED else PhoneListState.CURRENT
-            return PhoneControlResult.Value(PhoneSessionList(state, scan.rows.sortedBy { it.priority }))
+            return PhoneControlResult.Value(PhoneSessionList(state, scan.rows.sortedBy { it.priority }, scan.controllers.toList()))
         }
         if (first == null) scan.roster = page
         scan.controllers.addAll(page.controllers)

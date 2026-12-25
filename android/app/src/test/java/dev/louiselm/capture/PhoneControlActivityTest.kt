@@ -67,7 +67,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
 import org.robolectric.util.ReflectionHelpers
 
-private object PhoneScreenFixture {
+internal object PhoneScreenFixture {
     var grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
     val key = phoneControlWorkingKey()
     val offlineMaterial = ByteArray(32) { 7 }
@@ -380,7 +380,7 @@ class PhoneScreenClientFixture {
         val rows = remaining.take(limit)
         val next = if (remaining.size > limit) rows.last().id else ""
         return PhoneControlResult.Value(PhoneControlReply.SelectionList(controllerId, "88".repeat(16),
-            PhoneScreenFixture.selectionAgents, rows, next, true))
+            PhoneScreenFixture.selectionAgents, rows, next, PhoneScreenFixture.operateSessions))
     }
 
     @Implementation(methodName = "readActionHistoryPage")
@@ -663,7 +663,12 @@ class PhoneControlActivityTest {
         .single { it.isShown && it.text.toString() == text }
     private fun openWorkspaceTool(text: String) {
         val tool = buttonText(text)
+        if (!button(R.string.phone_tools_more).isShown) {
+            button(R.string.phone_sessions).performClick()
+            repeat(4) { drainBackground() }
+        }
         if (!tool.isShown) button(R.string.phone_tools_more).performClick()
+        if (text == activity.getString(R.string.phone_action_history)) button(R.string.home_settings).performClick()
         assertTrue(tool.isShown)
         tool.performClick()
     }
@@ -1045,20 +1050,19 @@ class PhoneControlActivityTest {
         )
         controller.close()
         create()
-        assertTrue(button(R.string.phone_saved).isShown)
+        assertFalse(button(R.string.phone_saved).isShown)
         openFixtureAccess()
 
         val visibleButtons = views(activity.window.decorView).filter { it.isShown && it.isClickable }.toList()
         val first = card("Aster")
         val second = card("Birch")
-        val choices = buttonText("Session choices")
+        assertFalse(button(R.string.phone_selection).isShown)
         assertEquals(listOf("Idle · notes", "Aster", "mock · ID unavailable"), visibleLabels(first))
         assertEquals(listOf("Working · notes", "Birch", "mock · ID unavailable"), visibleLabels(second))
         assertTrue(second.contentDescription.contains("/demo/notes"))
         assertFalse(second.contentDescription.contains("aa".repeat(16)))
         assertFalse(second.contentDescription.contains("02".repeat(16)))
-        assertTrue("Sessions must come before the chooser", visibleButtons.indexOf(first) < visibleButtons.indexOf(choices))
-        assertTrue(visibleButtons.indexOf(second) < visibleButtons.indexOf(choices))
+        assertTrue(visibleButtons.indexOf(second) < visibleButtons.indexOf(first))
         assertTrue(button(R.string.phone_refresh).isShown)
         assertTrue(button(R.string.phone_lock).isShown)
         assertFalse(button(R.string.phone_saved).isShown)
@@ -1072,6 +1076,8 @@ class PhoneControlActivityTest {
         more.performClick()
         assertEquals(activity.getString(R.string.phone_tools_expanded), more.stateDescription)
         assertTrue(button(R.string.phone_saved).isShown)
+        assertFalse(button(R.string.phone_action_history).isShown)
+        button(R.string.home_settings).performClick()
         assertTrue(button(R.string.phone_action_history).isShown)
         button(R.string.phone_action_history).performClick()
         repeat(3) { drainBackground() }
@@ -1287,10 +1293,10 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.selectionAgents = listOf("mock")
         controller.close()
         create()
-        openFixtureAccess()
-        buttonText("Session choices").performClick()
+        openFixtureAccess(act = false)
+        button(R.string.phone_tools_more).performClick()
         repeat(2) { drainBackground() }
-        buttonText("Neovim 1").performClick()
+        shownButtonText("New Session").performClick()
         repeat(2) { drainBackground() }
         buttonText("/fixture/project").performClick()
         buttonText("mock").performClick()
@@ -1344,9 +1350,9 @@ class PhoneControlActivityTest {
         create()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
-        buttonText("Session choices").performClick()
+        button(R.string.phone_tools_more).performClick()
         repeat(2) { drainBackground() }
-        buttonText("Neovim 1").performClick()
+        shownButtonText("New Session").performClick()
         repeat(2) { drainBackground() }
         buttonText("/fixture/project").performClick()
         buttonText("mock").performClick()
@@ -1382,110 +1388,59 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.selectionAgents = listOf("mock")
         controller.close()
         create()
-        openFixtureAccess()
-        buttonText("Session choices").performClick()
+        openFixtureAccess(act = false)
+        button(R.string.phone_tools_more).performClick()
         repeat(2) { drainBackground() }
-        buttonText("Neovim 1").performClick()
+        shownButtonText("New Session").performClick()
         screenOff()
         repeat(2) { drainBackground() }
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains("/fixture/project") })
     }
 
-    private fun singleDismiss() {
+    @Test
+    fun legacyInboxIntentsCannotDismissOrOpenRecordedResults() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val operation = "11111111-2222-4333-8444-555555555555"
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "single")
-            .putExtra(PhoneControlActivity.ATTENTION_COUNT, 1)
-            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
-            .putExtra(PhoneControlActivity.ATTENTION_OPERATION_ID, operation)
-        controller.close()
-        create(intent)
-        assertTrue(PhoneScreenFixture.attentionDismissals.isEmpty())
-        openFixtureAccess(act = false)
-        assertEquals(listOf(42L to operation), PhoneScreenFixture.attentionDismissals)
+        for (intent in listOf(
+            Intent().putExtra(PhoneControlActivity.ATTENTION_DISMISS, "single")
+                .putExtra(PhoneControlActivity.ATTENTION_COUNT, 1)
+                .putExtra(PhoneControlActivity.ATTENTION_OPERATION_ID, "11111111-2222-4333-8444-555555555555"),
+            Intent().putExtra(PhoneControlActivity.ATTENTION_DISMISS, "all").putExtra(PhoneControlActivity.ATTENTION_COUNT, 2),
+            Intent().putExtra(PhoneControlActivity.ATTENTION_RECORDED, true),
+        )) {
+            controller.close()
+            create(intent.putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L))
+            openFixtureAccess(act = false)
+            controller.pause().resume()
+            repeat(5) { drainBackground() }
+            assertTrue(PhoneScreenFixture.attentionDismissals.isEmpty())
+            assertTrue(PhoneScreenFixture.attentionRecordedReads.isEmpty())
+            assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
+            assertEquals(0, PhoneScreenFixture.prompts)
+        }
     }
 
     @Test
-    fun stoppedAttentionIsDismissedOnlyAfterUnlockWithTheExactSnapshot() {
-        singleDismiss()
-        assertTrue(activity.isFinishing)
-    }
-
-    private fun bulkDismiss(count: Long) {
+    fun homeChecksCreationWithoutActingEvenWithNoSessions() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.dismissed = count
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "all")
-            .putExtra(PhoneControlActivity.ATTENTION_COUNT, 2)
-            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
-        controller.close()
-        create(intent)
-        openFixtureAccess(act = false)
-        assertEquals(listOf(42L to null), PhoneScreenFixture.attentionDismissals)
-    }
-
-    @Test
-    fun fullDismissReturnsSuccess() {
-        bulkDismiss(2)
-        assertTrue(activity.isFinishing)
-        assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
-    }
-
-    @Test
-    fun zeroDismissExplainsScope() {
-        bulkDismiss(0)
-        assertFalse(activity.isFinishing)
-        assertTrue(visibleText("Dismissed 0 of 2 stopped cards. Check this phone’s approved folders and Agents on the computer."))
-    }
-
-    @Test
-    fun partialDismissExplainsScope() {
-        bulkDismiss(1)
-        assertFalse(activity.isFinishing)
-        assertTrue(visibleText("Dismissed 1 of 2 stopped cards. Check this phone’s approved folders and Agents on the computer."))
-    }
-
-    @Test
-    fun excessiveDismissCountIsInvalid() {
-        bulkDismiss(3)
-        assertFalse(activity.isFinishing)
-        assertTrue(hasText(R.string.phone_invalid))
-    }
-
-    @Test
-    fun zeroSingleDismissUsesSingular() {
-        PhoneScreenFixture.dismissed = 0
-        singleDismiss()
-        assertFalse(activity.isFinishing)
-        assertTrue(visibleText("Dismissed 0 of 1 stopped card. Check this phone’s approved folders and Agents on the computer."))
-    }
-
-    @Test
-    fun refusedSingleDismissExplainsScope() {
-        PhoneScreenFixture.dismissalFailure = PhoneControlOutcome.OUT_OF_SCOPE
-        singleDismiss()
-        assertFalse(activity.isFinishing)
-        assertTrue(visibleText("This phone cannot dismiss these cards. Check Read content, approved folders and Agents on the computer."))
-    }
-
-    @Test
-    fun staleBulkDismissalReturnsToTheInboxForRefreshWithoutRetryOrSuccess() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.dismissalFailure = PhoneControlOutcome.STALE_SUBJECT
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "all")
-            .putExtra(PhoneControlActivity.ATTENTION_COUNT, 4)
-            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
-        controller.close()
-        create(intent)
-        openFixtureAccess(act = false)
-        assertEquals(listOf(42L to null), PhoneScreenFixture.attentionDismissals)
-        assertTrue(activity.isFinishing)
-        assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
+        PhoneScreenFixture.selectionProjects = listOf(PhoneSelectionProject("01".repeat(16), "/fixture/project"))
+        PhoneScreenFixture.selectionAgents = listOf("mock")
+        for (allowed in listOf(false, true)) {
+            PhoneScreenFixture.operateSessions = allowed
+            controller.close()
+            create()
+            openFixtureAccess(act = false)
+            assertTrue(visibleText("No open Sessions"))
+            assertTrue(visibleText("Record a note"))
+            button(R.string.phone_tools_more).performClick()
+            repeat(4) { drainBackground() }
+            assertEquals(allowed, visibleText("New Session"))
+            assertTrue(visibleText("Settings"))
+            assertTrue(visibleText("Saved"))
+            assertFalse(visibleText("Action history"))
+            assertEquals(0, PhoneScreenFixture.prompts)
+            assertTrue(PhoneScreenFixture.selectionInteractions.none { it })
+        }
     }
 
     private fun notificationIntent(): Intent {
@@ -1562,25 +1517,6 @@ class PhoneControlActivityTest {
         openFixtureAccess(act = false)
         assertEquals(0, PhoneScreenFixture.reads)
         assertTrue(hasText(R.string.notification_expired))
-    }
-
-    @Test
-    fun recordedAttentionIsShownBeforeItsSeenReceipt() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra("dev.louiselm.capture.ATTENTION_RECORDED", true)
-            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
-        controller.close()
-        create(intent)
-        assertTrue(PhoneScreenFixture.attentionRecordedReads.isEmpty())
-        openFixtureAccess()
-        assertEquals(listOf(42L), PhoneScreenFixture.attentionRecordedReads)
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("The recorded answer.") })
-        assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
-        activity.window.decorView.viewTreeObserver.dispatchOnDraw()
-        repeat(3) { drain() }
-        assertEquals(listOf(42L to listOf(PhoneScreenFixture.recordedAttention)), PhoneScreenFixture.attentionSeen)
     }
 
     @Test
@@ -6631,8 +6567,7 @@ class PhoneControlActivityTest {
         val period = requireNotNull(PhoneScreenFixture.lastPeriod)
         val now = SystemClock.elapsedRealtime()
         val remaining = period.remainingMs(now)
-        button(R.string.phone_tools_more).performClick()
-        button(R.string.phone_action_history).performClick()
+        openWorkspaceTool(activity.getString(R.string.phone_action_history))
         drain()
         assertEquals(1, PhoneScreenFixture.actionHistoryReads)
         assertEquals(remaining, period.remainingMs(now))
@@ -6654,8 +6589,7 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess()
-        button(R.string.phone_tools_more).performClick()
-        button(R.string.phone_action_history).performClick()
+        openWorkspaceTool(activity.getString(R.string.phone_action_history))
         drain()
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains(activity.getString(R.string.phone_replacement_cancel_acknowledged)) })
@@ -6669,8 +6603,7 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess()
-        button(R.string.phone_tools_more).performClick()
-        button(R.string.phone_action_history).performClick()
+        openWorkspaceTool(activity.getString(R.string.phone_action_history))
         executor.runAll()
         assertEquals(1, PhoneScreenFixture.actionHistoryReads)
         screenOff()
@@ -8293,12 +8226,16 @@ class PhoneControlActivityTest {
 
     @Test
     fun enrollmentAndActPeriodSurviveAppSwitchScreenOffAndActivityRecreation() {
+        openWorkspaceTool(activity.getString(R.string.home_settings))
+        assertTrue(button(R.string.phone_enable).isShown)
         button(R.string.phone_enable).performClick()
         drain()
         val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
         assertTrue(labels.toString(), labels.any { it.contains("00123456") })
+        assertTrue(button(R.string.phone_check).isShown)
         button(R.string.phone_check).performClick()
         drain()
+        button(R.string.phone_sessions).performClick()
         openFixtureAccess()
         assertTrue(activity.authority.actPeriod != null)
         assertEquals(1, PhoneScreenFixture.sends)
@@ -8318,6 +8255,8 @@ class PhoneControlActivityTest {
     @Test
     fun aLostEnrollmentReplyLeavesTheStoredApprovalCheckReachable() {
         PhoneScreenFixture.loseEnrollmentReply = true
+        openWorkspaceTool(activity.getString(R.string.home_settings))
+        assertTrue(button(R.string.phone_enable).isShown)
         button(R.string.phone_enable).performClick()
         drain()
         drain()
@@ -8391,6 +8330,8 @@ class PhoneControlActivityTest {
     @Config(sdk = [37])
     fun deniedOrLateNetworkPermissionCannotStartEnrollment() {
         shadowOf(activity).denyPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        openWorkspaceTool(activity.getString(R.string.home_settings))
+        assertTrue(button(R.string.phone_enable).isShown)
         button(R.string.phone_enable).performClick()
         val request = requireNotNull(shadowOf(activity).lastRequestedPermission)
         assertEquals(listOf(Manifest.permission.ACCESS_LOCAL_NETWORK), request.requestedPermissions.toList())

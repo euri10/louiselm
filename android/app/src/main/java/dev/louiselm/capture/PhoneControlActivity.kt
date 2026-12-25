@@ -19,7 +19,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -43,7 +42,15 @@ private data class PendingVoicePermission(val source: PhoneOfflineSource, val on
  * The worker transfers to a configuration successor; feature components and their
  * lifecycle fences are always new.
  */
-class PhoneControlActivity : Activity() {
+open class PhoneControlActivity : Activity() {
+    internal val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    internal lateinit var capture: HomeCapture
+        private set
+    private lateinit var homeTitle: TextView
+    private lateinit var settings: LinearLayout
+    private lateinit var newSession: Button
+    internal var showingSettings = false
+        private set
     internal val authority = PhoneControlAuthority(this)
     internal val saved = PhoneSaved(this)
     internal val localData = PhoneLocalData(this)
@@ -82,9 +89,9 @@ class PhoneControlActivity : Activity() {
     internal lateinit var voiceStore: PhoneVoiceStore
     internal lateinit var statusView: TextView
     private lateinit var introView: TextView
-    private lateinit var workspaceTools: LinearLayout
-    private lateinit var workspaceToolsButton: Button
-    private var workspaceToolsExpanded = false
+    private lateinit var homeMenu: LinearLayout
+    private lateinit var menuButton: Button
+    private var menuOpen = false
     private lateinit var workspaceContent: LinearLayout
     private lateinit var refreshButton: Button
     private lateinit var sessionsButton: Button
@@ -185,9 +192,11 @@ class PhoneControlActivity : Activity() {
         if (retained?.history != null) {
             sessionScreen.restoreHistoryPosition(retained.history)
             lockedScroll = retained.scroll
-        } else if (intent.action == NOTIFICATION_ACTION) {
-            notification.readIntent(intent)
-        } else attention.readIntent(intent)
+        } else if (this !is MainActivity) {
+            if (intent.action == NOTIFICATION_ACTION) notification.readIntent(intent)
+            else attention.readIntent(intent)
+        }
+        capture = HomeCapture(this)
         client = PhoneControlClient(applicationContext)
         voiceJobs = PhoneVoiceJobClient(applicationContext, client)
         pendingActionsStore = PendingPhoneActionStore(applicationContext)
@@ -201,10 +210,13 @@ class PhoneControlActivity : Activity() {
         val page = contentView()
         scroll = page
         // Resize the actual scroll viewport so native focus scrolling keeps the editor above the IME.
-        val safeArea = FrameLayout(this).apply {
+        val safeArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             // Never let Android serialize or restore the protected View hierarchy.
             isSaveFromParentEnabled = false
-            addView(page)
+            addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(homeMenu)
+            addView(capture.footer)
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(safeArea) { view, insets ->
@@ -235,6 +247,11 @@ class PhoneControlActivity : Activity() {
                 scroll.scrollTo(0, bounds.top)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        capture.start()
     }
 
     override fun onResume() {
@@ -284,6 +301,11 @@ class PhoneControlActivity : Activity() {
     private fun resumeWorkspace() {
         pausedScroll = null
         if (!localData.localLoadAttempted) localData.openLocalData()
+        if (showingSettings) {
+            val current = authority.period
+            if (current == null) render() else authority.recheckOnResume(current) { render() }
+            return
+        }
         if (restoreLocalPosition()) return
         offline.schedulePinRefresh()
         if (voice.showingVoice) {
@@ -316,7 +338,7 @@ class PhoneControlActivity : Activity() {
         }
         conversation.visibility = View.GONE
         authority.recheckOnResume(current) {
-            if (notification.open() || attention.resumeRecordedOrDismiss(current)) return@recheckOnResume
+            if (notification.open()) return@recheckOnResume
             reconciliation.scheduleReconciliation(0)
             if (sessionSelection.showingSelection && hasReceiverNetworkAccess(this)) {
                 sessionSelection.refreshSelection(interaction = false)
@@ -334,10 +356,26 @@ class PhoneControlActivity : Activity() {
 
     private var updateSessionBack: (() -> Unit)? = null
 
-    private fun viewingSession() = foreground && sessionScreen.historyPosition() != null && deviceUsable()
+    private fun atHome() = sessionScreen.target == null && !sessionSelection.showingSelection &&
+        !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice &&
+        !actionHistory.showingActionHistory && !notification.waiting && !showingSettings
+
+    private fun handlesBack() = foreground && deviceUsable() && (!atHome() || menuOpen)
+
+    internal fun pairingChanged() {
+        lockWorkspace(preserveAct = false)
+        authority.initializeStatus()
+    }
 
     private fun returnToSessions() {
-        if (viewingSession() && !busy) sessionScreen.showSessions()
+        if (!handlesBack()) return
+        if (menuOpen) {
+            closeMenu()
+        } else if (!busy || showingSettings) {
+            showingSettings = false
+            sessionScreen.showSessions()
+            render()
+        }
     }
 
     private fun configureSessionBack() {
@@ -346,7 +384,7 @@ class PhoneControlActivity : Activity() {
         val callback = OnBackInvokedCallback { returnToSessions() }
         var registered = false
         updateSessionBack = {
-            val needed = viewingSession()
+            val needed = handlesBack()
             if (needed != registered) {
                 if (needed) dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
                 else dispatcher.unregisterOnBackInvokedCallback(callback)
@@ -359,12 +397,13 @@ class PhoneControlActivity : Activity() {
     @Deprecated("Android 30–32 route Back through Activity")
     @Suppress("DEPRECATION") // Older devices need the platform fallback outside a Session.
     override fun onBackPressed() {
-        if (viewingSession()) returnToSessions() else super.onBackPressed()
+        if (handlesBack()) returnToSessions() else super.onBackPressed()
     }
 
     override fun onPause() {
         if (!screenSuspended) pausedScroll = scroll.scrollY
-        attention.removeAttentionDrawListener()
+        closeMenu()
+        settings.visibility = View.GONE
         dismissReview()
         voice.stopVoicePlayback()
         foreground = false
@@ -389,6 +428,7 @@ class PhoneControlActivity : Activity() {
     }
 
     override fun onStop() {
+        capture.stop()
         if (voice.recording) voice.stopVoice(false)
         voice.cancelVoicePreparation()
         super.onStop()
@@ -405,7 +445,7 @@ class PhoneControlActivity : Activity() {
     }
 
     override fun onDestroy() {
-        attention.disposeRecordedPage()
+        capture.destroy()
         if (voice.recording) voice.stopVoice(false)
         voice.cancelVoicePreparation()
         generation.incrementAndGet()
@@ -440,14 +480,22 @@ class PhoneControlActivity : Activity() {
         fun add(view: View) = column.addView(view, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
-        add(TextView(this).apply { text = getString(R.string.phone_title); textSize = 24f })
+        settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun setting(view: View) = settings.addView(view)
+        homeTitle = TextView(this).apply {
+            setText(R.string.phone_sessions)
+            textSize = 28f
+            isAccessibilityHeading = true
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
         introView = TextView(this).apply { text = getString(R.string.phone_intro); textSize = 16f }
-        add(introView)
+        capture.addSettings(settings)
+        setting(introView)
         statusView = TextView(this).apply { textSize = 18f; setPadding(0, padding / 2, 0, padding / 2) }
         add(statusView)
         offline.addPinWarning(::add)
         localData.addRetryControl(::add)
-        authority.addEnrollmentControls(::add)
+        authority.addEnrollmentControls(::setting, ::add)
         val workspaceBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun addBarButton(view: Button) {
             view.isAllCaps = false
@@ -455,6 +503,7 @@ class PhoneControlActivity : Activity() {
             view.setPadding(padding / 4, 0, padding / 4, 0)
             workspaceBar.addView(view, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
+        workspaceBar.addView(homeTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f))
         authority.addLockControl(::addBarButton)
         refreshButton = Button(this).apply {
             text = getString(R.string.phone_refresh)
@@ -477,32 +526,51 @@ class PhoneControlActivity : Activity() {
             }
         }
         addBarButton(refreshButton)
-        workspaceToolsButton = Button(this).apply {
+        menuButton = Button(this).apply {
             setOnClickListener {
-                workspaceToolsExpanded = !workspaceToolsExpanded
-                renderWorkspaceTools(authority.period?.isActive(SystemClock.elapsedRealtime()) == true)
+                if (menuOpen) closeMenu()
+                else {
+                    menuOpen = true
+                    renderMenu()
+                    refreshMenu()
+                    updateSessionBack?.invoke()
+                }
             }
         }
-        addBarButton(workspaceToolsButton)
-        add(workspaceBar)
-        workspaceTools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        addBarButton(menuButton)
+        column.addView(workspaceBar, 0)
+        homeMenu = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun addTool(view: Button, action: () -> Unit) {
+            view.isAllCaps = false
             view.setOnClickListener {
-                workspaceToolsExpanded = false
-                renderWorkspaceTools(authority.period?.isActive(SystemClock.elapsedRealtime()) == true)
+                closeMenu()
                 action()
             }
-            workspaceTools.addView(view, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
+            homeMenu.addView(view)
         }
+        newSession = Button(this).apply { setText(R.string.phone_selection); visibility = View.GONE }
+        addTool(newSession) { withNetwork { sessionSelection.showSelection() } }
         saved.addTool(::addTool)
-        actionHistory.addHistoryTool(::addTool)
-        add(workspaceTools)
+        addTool(Button(this).apply { setText(R.string.home_settings) }) {
+            showingSettings = true
+            sessionScreen.cancelRefresh()
+            conversation.removeAllViews()
+            scroll.scrollTo(0, 0)
+            render(preserveStatus = true)
+        }
+        actionHistory.addHistoryTool { button, action ->
+            setting(button)
+            button.setOnClickListener {
+                showingSettings = false
+                action()
+            }
+        }
+        setting(TextView(this).apply { setText(R.string.phone_admin) })
         voice.addPlaybackControl(::add)
         offline.addOfflineControls(::add)
-        sessionsButton = Button(this).apply { text = getString(R.string.phone_sessions); setOnClickListener { withNetwork { sessionScreen.showSessions() } } }
+        sessionsButton = Button(this).apply { text = getString(R.string.phone_sessions); setOnClickListener { returnToSessions() } }
         add(sessionsButton)
+        add(settings)
         olderButton = Button(this).apply { text = getString(R.string.phone_load_older); setOnClickListener { withNetwork { sessionScreen.readTarget(older = true) } } }
         add(olderButton)
         actionHistory.addHistoryPaging(::add)
@@ -513,22 +581,52 @@ class PhoneControlActivity : Activity() {
         answers.addAnswerStatus(::add)
         voice.addVoiceControls(::add)
         composer.addComposerControls(::add)
-        add(TextView(this).apply { text = getString(R.string.phone_admin) })
         content.addView(column)
         actionHistory.addPreviousSendView(content)
-        return ScrollView(this).apply { addView(content) }
+        return object : ScrollView(this) {
+            // A queued IME request can arrive after screen-off but before its broadcast.
+            // Keep the reader's position until the unlocked screen owns focus again.
+            override fun requestChildRectangleOnScreen(child: View, rect: android.graphics.Rect, immediate: Boolean) =
+                this@PhoneControlActivity.foreground && deviceUsable() && super.requestChildRectangleOnScreen(child, rect, immediate)
+        }.apply { addView(content) }
     }
 
-    private fun renderWorkspaceTools(unlocked: Boolean) {
-        if (!unlocked) workspaceToolsExpanded = false
-        workspaceTools.visibility = if (!unlocked || workspaceToolsExpanded) View.VISIBLE else View.GONE
-        workspaceToolsButton.visibility = if (unlocked) View.VISIBLE else View.GONE
-        workspaceToolsButton.isEnabled = !busy
-        val label = getString(if (workspaceToolsExpanded) R.string.phone_tools_less else R.string.phone_tools_more)
-        if (workspaceToolsButton.text != label) {
-            workspaceToolsButton.text = label
-            workspaceToolsButton.contentDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_hide else R.string.phone_tools_show)
-            workspaceToolsButton.stateDescription = getString(if (workspaceToolsExpanded) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
+    internal fun refreshMenu() {
+        if (!menuOpen) return
+        sessionSelection.checkCreation { eligible ->
+            newSession.visibility = if (eligible) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun closeMenu() {
+        menuOpen = false
+        sessionSelection.cancelCheck()
+        newSession.visibility = View.GONE
+        renderMenu()
+        updateSessionBack?.invoke()
+    }
+
+    private fun renderMenu() {
+        val home = atHome()
+        if (menuOpen && (!home || capture.recording)) {
+            menuOpen = false
+            sessionSelection.cancelCheck()
+            newSession.visibility = View.GONE
+        }
+        homeTitle.visibility = if (home || showingSettings) View.VISIBLE else View.GONE
+        val title = getString(if (showingSettings) R.string.home_settings else R.string.phone_sessions)
+        if (homeTitle.text != title) homeTitle.text = title
+        settings.visibility = if (showingSettings && foreground && deviceUsable()) View.VISIBLE else View.GONE
+        capture.footer.visibility = if (home || capture.recording || notification.waiting) View.VISIBLE else View.GONE
+        homeMenu.visibility = if (home && menuOpen && !capture.recording) View.VISIBLE else View.GONE
+        menuButton.visibility = if (home && deviceUsable()) View.VISIBLE else View.GONE
+        menuButton.isEnabled = !capture.recording
+        newSession.isEnabled = !busy && authority.canRequestSessionActions
+        val label = getString(if (menuOpen) R.string.phone_tools_less else R.string.phone_tools_more)
+        if (menuButton.text != label) {
+            menuButton.text = label
+            menuButton.contentDescription = getString(if (menuOpen) R.string.phone_tools_hide else R.string.phone_tools_show)
+            menuButton.stateDescription = getString(if (menuOpen) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
         }
     }
 
@@ -543,7 +641,7 @@ class PhoneControlActivity : Activity() {
         localData.renderRetry(offlineAvailable, draftAvailable)
         queueControls.renderRecovery()
         introView.visibility = if (unlocked) View.GONE else View.VISIBLE
-        renderWorkspaceTools(unlocked)
+        renderMenu()
         val showComposer = composer.renderComposer(unlocked, draftAvailable)
         textDrafts.render()
         answers.updateAnswerControls()
@@ -555,12 +653,10 @@ class PhoneControlActivity : Activity() {
         voice.renderVoiceControls(showComposer)
         offline.renderOfflineControls(unlocked, offlineAvailable)
         authority.renderLockControl()
-        val returnFromLocal = canOpenSessions() && (offline.showingOffline || composer.showingDrafts)
-        sessionsButton.visibility = if (returnFromLocal || unlocked && (notification.waiting || sessionScreen.target != null || sessionSelection.showingSelection ||
-                actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts || voice.showingVoice)) View.VISIBLE else View.GONE
-        sessionsButton.isEnabled = !busy
+        sessionsButton.visibility = if (!atHome() && deviceUsable()) View.VISIBLE else View.GONE
+        sessionsButton.isEnabled = !busy || showingSettings
         actionHistory.renderHistoryTool(unlocked)
-        refreshButton.visibility = if (authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice) View.VISIBLE else View.GONE
+        refreshButton.visibility = if (!showingSettings && authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice) View.VISIBLE else View.GONE
         refreshButton.isEnabled = !busy
         olderButton.visibility = if (unlocked && !offline.showingOffline && !actionHistory.showingActionHistory && (sessionScreen.sessionPage?.nextBefore ?: 0) != 0L) View.VISIBLE else View.GONE
         olderButton.isEnabled = !busy
@@ -583,8 +679,15 @@ class PhoneControlActivity : Activity() {
         }
     }
 
+    @Deprecated("Framework callback retained to avoid another UI dependency")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        capture.cameraResult(requestCode, resultCode)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        capture.permissionResult(requestCode, grantResults)
         if (requestCode == VOICE_MICROPHONE_REQUEST) {
             val pending = voicePermission
             voicePermission = null
@@ -715,7 +818,8 @@ class PhoneControlActivity : Activity() {
     }
 
     internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false, preserveAct: Boolean = true) {
-        attention.clearRecordedPage()
+        closeMenu()
+        showingSettings = false
         generation.incrementAndGet()
         stopControls.clearReplacement()
         queueControls.clearEdit()
