@@ -196,7 +196,7 @@ test('workflow retains ordinary bot-PR CI and guards publication separately', ()
   assert.equal(workflow.env.TRIGGER_ATTEMPT, '${{ github.event.workflow_run.run_attempt }}');
   const steps = plugin.steps;
   const token = steps.find(step => step.id === 'release-token');
-  assert.equal(token?.uses, 'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1');
+  assert.equal(token?.uses, 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc');
   assert.deepEqual(token.with, {
     'client-id': '${{ secrets.RELEASE_PLEASE_APP_ID }}',
     'private-key': '${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}',

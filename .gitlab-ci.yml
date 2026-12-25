@@ -1,7 +1,7 @@
 include:
   - component: $CI_SERVER_FQDN/to-be-continuous/playwright/gitlab-ci-playwright@c9ddc28361794d4103989501b6658f47f96236f3
     inputs:
-      image: mcr.microsoft.com/playwright:v1.64.0-noble@sha256:06a9939e57531807f8d5fd76ce44b53165ffb7d7501d87ab10e285c20b1e971f
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       extra-reporters: list
   - component: $CI_SERVER_FQDN/to-be-continuous/terraform/gitlab-ci-terraform@fef22b89d78f356aeac7b7357fd8e5984d05bbca
     inputs:

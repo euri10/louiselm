@@ -78,7 +78,6 @@ fn execute(cli: Cli) -> Result<(Value, u8)> {
 }
 
 /// Run the usage CLI against process arguments and standard streams.
-#[must_use]
 pub fn usage() -> ExitCode {
     run(|cli: Cli| {
         let table = cli.format == "table";
@@ -87,7 +86,6 @@ pub fn usage() -> ExitCode {
 }
 
 /// Run the Recall CLI against process arguments and standard streams.
-#[must_use]
 pub fn recall() -> ExitCode {
     run(|cli: recall::Cli| recall::execute(cli).map(|result| (result, false)))
 }
