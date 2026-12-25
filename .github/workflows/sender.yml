@@ -1,0 +1,56 @@
+name: Sender guard
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Finish the current VM and keep only the latest pending push. Give
+# nightlies, manual runs and retries their own group, even on main.
+concurrency:
+  group: sender-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    if: github.event_name == 'push' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/sender_ci.py >> "$GITHUB_OUTPUT"
+
+  sender-guard-vm:
+    name: Sender guard VM on main
+    needs: changes
+    if: always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false')
+    runs-on: ubuntu-latest
+    # Includes building the qualified native tracker, not just its old double.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: ./.github/actions/sender-guard-vm
+      - name: Dispose the guest
+        if: always()
+        run: |
+          if [ -d "${XDG_CACHE_HOME:-$HOME/.cache}/louiselm-launcher-vm" ]; then
+            ./scripts/launcher-vm stop --wait-for-lock
+          fi

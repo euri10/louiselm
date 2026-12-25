@@ -313,6 +313,7 @@ export VM_TEST_PREPARE_ARGV="$test_dir/prepare-argv"
 # louiselm-i3k30: model one possible overlap. The hosted lock holder is unknown.
 # Use the actual disposal arguments, never evaluate workflow shell as test code.
 workflow="$script_dir/../.github/workflows/ci.yml"
+sender_action="$script_dir/../.github/actions/sender-guard-vm/action.yml"
 read -r -a dispose_args < <(awk '
   /- name: Dispose the guest$/ { disposal=1; next }
   disposal && /^      - |^  [^ ]/ { exit 1 }
@@ -366,7 +367,7 @@ step_command='bash "$1" exec step-fixture; exit 99'
 
 # Job 153195246075 was cancelled after disabling automatic updates. Model
 # the next SSH call hanging. Prepare must never publish an interrupted base.
-grep -Eq '^[[:space:]]+exec \./scripts/launcher-vm prepare$' "$workflow" || {
+grep -Eq '^[[:space:]]+exec \./scripts/launcher-vm prepare$' "$sender_action" || {
   echo 'CI must exec the preparation step' >&2; exit 1
 }
 cancel_step 'exec bash "$1" prepare' "$prepare_vm"
@@ -466,7 +467,7 @@ cancel_step "$step_command"
 # exec forms exercised below, without running arbitrary workflow text.
 awk '
   /\$\(.*(launcher-vm|controller_guest)/ {
-    if (!/\$\(exec /) { print "missing exec at ci.yml:" NR > "/dev/stderr"; failed=1 }
+    if (!/\$\(exec /) { print "missing exec at action.yml:" NR > "/dev/stderr"; failed=1 }
     captures++
   }
   /bash scripts\/test-consumed-recovery-vm / { recovery=($1 == "exec") }
@@ -474,7 +475,7 @@ awk '
     if (!captures || !recovery) print "expected guest captures and exec into recovery" > "/dev/stderr"
     exit (failed || !captures || !recovery)
   }
-' "$workflow"
+' "$sender_action"
 cancel_step 'exec 3>&1; library_test=$(exec bash "$1" exec step-fixture >&3); exit 99'
 cancel_step 'exec bash -ec "$2" _ "$1"'
 

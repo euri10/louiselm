@@ -39,6 +39,7 @@ class ComponentChecks(unittest.TestCase):
     def test_only_affected_components_require_each_check(self):
         for name, affected in [
             ("cargo (skills-core)", ["trusted"]),
+            ("Sender guard object and loader (disposable KVM)", ["trusted"]),
             ("cargo (capture-service)", ["capture"]),
             ("Android tests, lint, and build", ["android"]),
             ("mini.test (nvim stable)", ["plugin"]),
@@ -350,6 +351,31 @@ class Publication(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "pull_request CI"):
                 self.publish()
             self.assertFalse(self.writes)
+
+    def test_sender_must_pass_on_each_trusted_revision(self):
+        def check(run, component):
+            ci.check_run(lambda path: self.api("repos/euri10/louiselm/" + path),
+                         "euri10/louiselm", 3, component, run, run["head_sha"],
+                         run["event"], run["head_branch"], 4 if run is self.pr_run else None)
+
+        for run in (self.run, self.pr_run):
+            jobs = self.jobs[run["id"]]
+            sender = next(job for job in jobs if job["name"] == "Sender guard object and loader (disposable KVM)")
+            check(run, "trusted")
+            for conclusion in ("skipped", "cancelled", "failure", "neutral", None):
+                sender["conclusion"] = conclusion
+                with self.assertRaisesRegex(ValueError, "required check did not pass: Sender guard"):
+                    check(run, "trusted")
+                for peer in ("plugin", "capture", "android"):
+                    check(run, peer)
+            sender["conclusion"] = "success"
+            for field, wrong in (("run_id", 99), ("head_sha", "c" * 40), ("run_attempt", 1)):
+                with patch.dict(sender, {field: wrong}), self.assertRaisesRegex(ValueError, "job identity"):
+                    check(run, "trusted")
+            jobs.remove(sender)
+            with self.assertRaisesRegex(ValueError, "missing required checks: .*Sender guard"):
+                check(run, "trusted")
+            jobs.append(sender)
 
     def test_plugin_accepts_unrelated_failures_on_either_revision(self):
         for run in (10, 11):

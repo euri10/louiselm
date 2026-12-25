@@ -137,8 +137,8 @@ Enabling Actions' ability to approve PRs is not a substitute for that token.
 The release workflow starts after completed **main-push** CI. Plugin and
 Capture have independent jobs. Each checks eligibility before requesting App
 tokens, recovering drafts or preparing proposals. A refusal fails that job and
-leaves the other job free to proceed. CI still runs every check. Keep branch
-protections and track each red job in its own issue.
+leaves the other job free to proceed. Keep branch protections and track each
+red job in its own issue.
 
 `scripts/release-checks.json` maps every displayed CI job name to its consumers.
 The release contract fixture checks names including the Neovim matrix.
@@ -160,6 +160,20 @@ An empty consumer list marks advisory nightly or separate repository tooling
 and site checks. Android and the matched trusted tools have no publisher here.
 Their future releases still require their own artifact, compatibility and
 signing gates. No workflow token grants signing authority.
+
+### Sender guard and trusted releases
+
+On the first main push attempt, CI skips its Sender guard VM job. The
+independent **Sender guard** workflow checks main changes and runs nightly.
+Its results never authorize a release. Plugin, Capture and Android have no
+Sender requirement.
+
+For the matched trusted tools, use **Re-run all jobs** on the original push
+CI run at the release SHA. That full retry runs the VM alongside the other
+required checks. PR CI runs the same suite at the PR head. Both revisions
+still need their own complete, current attempt. A skipped VM blocks trusted
+eligibility even if the separate workflow passed at the very same SHA.
+Dispatching either workflow cannot replace push or PR evidence.
 
 ## Publication and retry contract
 

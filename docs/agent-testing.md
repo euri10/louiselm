@@ -116,6 +116,27 @@ Debian's `lyaml`. Provisioning generates LuaLS's built-in definitions before
 `/usr` becomes read-only. Never run the install script from candidate source
 or mount a developer's home or `.deps` into the verifier.
 
+The **Sender guard** workflow runs independently of first-attempt main push
+CI. Each push waits for the active Sender run, replacing any pending push.
+The workflow compares the full Git diff against the most recent real Sender
+pass on main among 20 recent runs. A skipped VM cannot advance that baseline.
+Run the suite again after a failure, missing history, an unavailable
+comparison or a baseline outside the current ancestry.
+The nightly run at 02:17 UTC, manual dispatches and retries have independent
+concurrency groups and always run. Inspect failures in **Sender guard**.
+PR CI, manual CI and full CI retries also run the suite. Only CI supplies
+[release evidence](releases.md#sender-guard-and-trusted-releases).
+
+Keep the complete tracked source in the guest. The decision in
+`scripts/sender_ci.py` counts all paths by default, including the Beads export
+imported by the native tracker, Capture, fixtures and provisioning tools.
+Only passive snapshot files in Android, blog, usage-cli and Markdown guides
+can skip the VM. Tree-wide Lua checks, measured instructions, Android test
+resources and the recovery ceremony still count. When changing the composite
+action or its helpers, check new inputs against those exceptions. Run
+`python3 scripts/test-sender-ci.py` for offline selection and input coverage,
+and the pinned Release Please fixtures below for workflow wiring.
+
 The `sender-guard-vm` CI job prepares those trusted tools before candidate code
 arrives. It then archives the tracked checkout and runs every Lua command above
 through the verifier's actual `ToolExecutor` confinement, with denied network
