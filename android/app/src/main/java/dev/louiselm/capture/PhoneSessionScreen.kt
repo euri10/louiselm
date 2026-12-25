@@ -5,12 +5,16 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.children
 import androidx.core.view.doOnNextLayout
+import java.lang.ref.WeakReference
 import java.math.BigInteger
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 private data class PhoneTargetRead(
     val refresh: PhoneSessionRefresh, val pages: List<PhoneControlReply.SessionPage>, val saveMessage: Int?,
@@ -21,6 +25,7 @@ internal data class PhoneHistoryPosition(
     val target: PhoneControlTarget, val oldest: Long?,
     val recreationGrant: PhoneControlGrant? = null, val replying: Boolean = false,
     val earlierOpen: Boolean = false,
+    val attemptedTurns: MutableSet<String>,
 )
 
 private const val SCAN_TIMEOUT_MS = 30_000L
@@ -47,9 +52,12 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     private var earlierOpen = false
     private var menuOpen = false
     private var detailsOpen = false
+    // A view survives a fresh page or rotation. Only an opaque turn ID crosses that boundary.
+    private var attemptedTurns: MutableSet<String> = ConcurrentHashMap.newKeySet()
     var target: PhoneControlTarget? = null
         set(value) {
             if (value != field) {
+                attemptedTurns = ConcurrentHashMap.newKeySet()
                 replying = false
                 earlierOpen = false
                 menuOpen = false
@@ -108,7 +116,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             actionHistory.showingActionHistory ||
             voice.showingVoice || sessionSelection.showingSelection) return null
         return lockedHistory?.takeIf { it.target == selected }
-            ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq, replying = replying, earlierOpen = earlierOpen)
+            ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq, replying = replying,
+                earlierOpen = earlierOpen, attemptedTurns = attemptedTurns)
     }
 
     fun positionForRecreation(): PhoneHistoryPosition? {
@@ -126,6 +135,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     fun restoreHistoryPosition(position: PhoneHistoryPosition) {
         target = position.target
+        attemptedTurns = position.attemptedTurns
         replying = position.replying
         earlierOpen = position.earlierOpen
         lockedHistory = position
@@ -218,7 +228,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     fun drawnAnswer(): PhoneControlReply.SessionPage? {
         val answer = activity.conversation.findViewWithTag<LiveAnswer>(R.string.phone_agent_message) ?: return null
         return answer.page.takeIf {
-            answer.drawn && sessionPage === it && target == PhoneControlTarget(it.controllerId, it.subjectId) &&
+            answer.drawn && !activity.isFinishing && !activity.isDestroyed && sessionPage === it && target == PhoneControlTarget(it.controllerId, it.subjectId) &&
                 activity.foreground && activity.deviceUsable() && answer.hasWindowFocus() &&
                 answer.isShown && answer.getLocalVisibleRect(Rect()) &&
                 authority.period?.isActive(SystemClock.elapsedRealtime()) == true
@@ -235,16 +245,84 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             tag = R.string.phone_agent_message
         }
 
+        private val accessCurrent = run {
+            val app = activity.applicationContext
+            val pairing = PairingStore(app)
+            val binding = pairing.binding()
+            val unchanged = PhoneControlStore(app).grantGuard()
+            fun current() = binding != null && pairing.binding() == binding && unchanged() &&
+                phoneLocalDeviceUsable(app) && hasReceiverNetworkAccess(app)
+            ::current
+        }
+        private var pending: AtomicBoolean? = null
+        private val scrollListener = ViewTreeObserver.OnScrollChangedListener { checkVisibility() }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            viewTreeObserver.addOnScrollChangedListener(scrollListener)
+        }
+
+        override fun onDetachedFromWindow() {
+            viewTreeObserver.removeOnScrollChangedListener(scrollListener)
+            cancelReceipt()
+            super.onDetachedFromWindow()
+        }
+
+        override fun onVisibilityChanged(changedView: View, visibility: Int) {
+            super.onVisibilityChanged(changedView, visibility)
+            if (visibility != VISIBLE) cancelReceipt()
+        }
+
+        fun cancelReceipt() {
+            pending?.set(false)
+            pending = null
+        }
+
         override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
             super.onWindowFocusChanged(hasWindowFocus)
             drawn = false
-            if (hasWindowFocus) invalidate()
+            if (hasWindowFocus) invalidate() else cancelReceipt()
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             drawn = isShown && hasWindowFocus() && activity.foreground && sessionPage === page
+            checkVisibility()
         }
+
+        private fun checkVisibility() {
+            val turn = page.unreadTurnId ?: return
+            if (drawnAnswer() !== page) {
+                cancelReceipt()
+                return
+            }
+            if (pending != null || turn in attemptedTurns || !hasReceiverNetworkAccess(activity)) return
+            val period = authority.period ?: return
+            val current = accessCurrent
+            val visible = AtomicBoolean(true)
+            pending = visible
+            val turns = attemptedTurns
+            val displayed = page
+            val client = activity.client
+            val handler = activity.handler
+            val screen = WeakReference(this@PhoneSessionScreen)
+            val token = activity.generation.get()
+            activity.receiptExecutor.execute {
+                fun permitted() = visible.get() && current() && period.isActive(SystemClock.elapsedRealtime())
+                if (!permitted() || !turns.add(turn)) return@execute
+                // Success and a lost reply both need the owner's state. Never apply the ack locally.
+                client.markAnswerSeen(period, displayed, SystemClock.elapsedRealtime(), ::permitted)
+                handler.post { screen.get()?.refreshAfterReceipt(displayed, period, token) }
+            }
+        }
+    }
+
+    private fun refreshAfterReceipt(page: PhoneControlReply.SessionPage, period: PhoneControlPeriod, token: Long) {
+        // Only advance an idle foreground poll. An intervening read or action owns its own refresh.
+        if (!activity.active(token) || !activity.foreground || authority.period !== period || sessionPage !== page ||
+            activity.busy || activeScan != null || !activity.handler.hasCallbacks(refreshPoll)) return
+        activity.handler.removeCallbacks(refreshPoll)
+        refreshPoll.run()
     }
 
     fun displayPage(page: PhoneControlReply.SessionPage) {
@@ -575,6 +653,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             activity.render(R.string.phone_unavailable)
             return
         }
+        activity.handler.removeCallbacks(refreshPoll)
         authority.task({ maySend ->
             fun permitted() = activity.foreground && maySend() && pairing.binding() == binding &&
                 current.isActive(SystemClock.elapsedRealtime())
@@ -749,6 +828,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun cancelRefresh() {
+        activity.conversation.findViewWithTag<LiveAnswer>(R.string.phone_agent_message)?.cancelReceipt()
         leaveList()
         activity.handler.removeCallbacks(refreshPoll)
     }

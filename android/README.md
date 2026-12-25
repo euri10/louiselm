@@ -159,7 +159,8 @@ With **Read content** (`read`) approved, unlock the phone and open **Phone
 control**. You can read without another prompt. The separate Android
 Keystore read key only works while the phone is unlocked. It can read
 authorized Session content (including conversation, queue and action evidence),
-request voice transcriptions (including retry and cancel), and dismiss verified
+mark a displayed answer as read, request voice transcriptions (including
+retry and cancel), and dismiss verified
 stopped-Session Attention items. It can never Send, answer, stop, change a
 queue or settings, or create a Session.
 
@@ -228,6 +229,13 @@ disconnected or replaced controller or an ended Session never redirects you
 to another Session. Expand **Earlier messages** for the rest of the page.
 **Load older messages** fetches more history when available. The phone keeps
 up to 500 entries and reports any gaps after a refresh.
+
+An unread answer counts as read when any part of the intact answer appears
+in the foreground on the unlocked phone. Even for a long answer, you can
+go Back without scrolling to the end or replying. A notification, an offline
+copy and older or truncated messages leave it unread. Permission requests
+stay pending. The phone checks with Neovim for the updated state, including
+when a receipt reply is lost. Reading in Neovim updates the next fresh list.
 
 Open **Session menu** for **Details and settings**, **Keep offline** and,
 when available, **Stop Session**. Confirm Stop to request cancellation.

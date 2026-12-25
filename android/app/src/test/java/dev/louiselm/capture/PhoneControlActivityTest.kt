@@ -106,6 +106,10 @@ private object PhoneScreenFixture {
     var permission: PhoneCurrentPermission? = null
     var failure: String? = null
     var answerSeq: Long? = null
+    var unreadTurn = "ab".repeat(16)
+    var operateSessions = true
+    var loseReceipt = false
+    val receipts = mutableListOf<PhoneControlReply.SessionPage>()
     var sessionStatus = "ready"
     var sessionQueue: PhoneSessionQueue? = null
     var stopTurnId: String? = null
@@ -168,6 +172,7 @@ private object PhoneScreenFixture {
         editorState = PhoneEditorState.RUNNING; listFailure = null; discovery.clear(); pageSize = 50
         loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; staleRead = false; pairingBinding = "fixture"
         permission = null; failure = null; answerSeq = null
+        unreadTurn = "ab".repeat(16); operateSessions = true; loseReceipt = false; receipts.clear()
         sessionReadTargets.clear(); unavailableReadTargets.clear()
         controllerId = "aa".repeat(16)
         selectionProjects = emptyList(); selectionAgents = emptyList()
@@ -306,6 +311,18 @@ class PhoneScreenClientFixture {
         return PhoneControlResult.Value(period)
     }
 
+    @Implementation(methodName = "markAnswerSeen")
+    internal fun markAnswerSeen(period: PhoneControlPeriod, page: PhoneControlReply.SessionPage, now: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AnswerSeen> {
+        assertFalse(Looper.getMainLooper().isCurrentThread)
+        assertTrue(period.readOnly)
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.receipts += page
+        if (PhoneScreenFixture.loseReceipt) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        return PhoneControlResult.Value(PhoneControlReply.AnswerSeen(page.controllerId, page.subjectId,
+            "12".repeat(16), requireNotNull(page.unreadTurnId), page.revision + 1))
+    }
+
     @Implementation(methodName = "readSession")
     internal fun readSession(period: PhoneControlPeriod, target: PhoneControlTarget, now: Long, before: Long,
         limit: Int, expectedRevision: Long, interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
@@ -325,9 +342,9 @@ class PhoneScreenClientFixture {
             PhoneScreenFixture.revision, PhoneScreenFixture.sessionStatus, if (before == 0L) PhoneScreenFixture.latest else PhoneScreenFixture.older,
             if (before == 0L) PhoneScreenFixture.nextBefore else PhoneScreenFixture.olderNextBefore, complete, source,
             settings = PhoneScreenFixture.liveSettings, currentInteractions = PhoneScreenFixture.currentInteractions, queue = PhoneScreenFixture.sessionQueue,
-            stopTurnId = PhoneScreenFixture.stopTurnId, operateSessions = true,
+            stopTurnId = PhoneScreenFixture.stopTurnId, operateSessions = PhoneScreenFixture.operateSessions,
             currentPermission = PhoneScreenFixture.permission, failure = PhoneScreenFixture.failure,
-            unreadTurnId = PhoneScreenFixture.answerSeq?.let { "ab".repeat(16) },
+            unreadTurnId = PhoneScreenFixture.answerSeq?.let { PhoneScreenFixture.unreadTurn },
             answerSeq = PhoneScreenFixture.answerSeq.takeIf { before == 0L }))
     }
 
@@ -553,6 +570,18 @@ class PhoneControlActivityTest {
     private lateinit var controller: ActivityController<PhoneControlActivity>
     private lateinit var activity: PhoneControlActivity
     private lateinit var executor: PausedExecutorService
+    private lateinit var receipts: PausedExecutorService
+
+    private fun controlReceipts(owner: PhoneControlActivity) {
+        owner.receiptExecutor.shutdown()
+        receipts = PausedExecutorService()
+        ReflectionHelpers.setField(owner, "receiptExecutor", receipts)
+    }
+
+    private fun finishReceipts() {
+        runBackground(receipts)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
     @Before
     fun setup() {
@@ -569,6 +598,7 @@ class PhoneControlActivityTest {
         controller = if (intent == null) Robolectric.buildActivity(PhoneControlActivity::class.java)
             else Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
         activity = controller.get()
+        controlReceipts(activity)
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         executor = PausedExecutorService()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
@@ -585,9 +615,9 @@ class PhoneControlActivityTest {
     }
 
     private fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
-    private fun runBackground() {
+    private fun runBackground(worker: PausedExecutorService = executor) {
         var failure: Throwable? = null
-        val thread = Thread { try { executor.runAll() } catch (error: Throwable) { failure = error } }
+        val thread = Thread { try { worker.runAll() } catch (error: Throwable) { failure = error } }
         thread.start()
         thread.join()
         failure?.let { throw AssertionError(it) }
@@ -1468,6 +1498,7 @@ class PhoneControlActivityTest {
 
     @Test
     fun notificationOpensOnlyTheSignedTargetWhileUnlockedAndNeverActs() {
+        PhoneScreenFixture.answerSeq = 1
         val tap = notificationIntent()
         PhoneScreenFixture.sessionRows = listOf(
             PhoneControlSessionSummary("cd".repeat(16), "From notification", "mock", "/project", "ready", false, false),
@@ -1487,6 +1518,8 @@ class PhoneControlActivityTest {
         assertTrue(visibleText("From notification"))
         assertTrue(visibleText("Reply"))
         assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
         PhoneScreenFixture.staleRead = true
         button(R.string.phone_refresh).performClick()
         repeat(4) { drainBackground() }
@@ -3775,6 +3808,7 @@ class PhoneControlActivityTest {
             }
             controller.configurationChange(configuration).visible()
             activity = controller.get()
+            controlReceipts(activity)
             executor = ReflectionHelpers.getField(activity, "networkExecutor")
             assertTrue("Rotation must create a new Activity", previous !== activity)
             assertSame(pending, activity.pendingActionsStore)
@@ -6641,6 +6675,266 @@ class PhoneControlActivityTest {
         assertEquals(1, PhoneScreenFixture.actionHistoryReads)
         screenOff()
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("12".repeat(16)) })
+    }
+
+    private fun drawLiveAnswer(): TextView {
+        layoutSessionScroll(activity.resources.configuration.orientation)
+        controller.windowFocusChanged(true)
+        val answer = requireNotNull(activity.conversation.findViewWithTag<TextView>(R.string.phone_agent_message))
+        answer.draw(android.graphics.Canvas())
+        assertSame(activity.sessionScreen.sessionPage, activity.sessionScreen.drawnAnswer())
+        shadowOf(Looper.getMainLooper()).idle()
+        return answer
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerUsesReadOnlyWorkerOnceAndRefreshesFromOwner() {
+        PhoneScreenFixture.operateSessions = false
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", "long answer\n".repeat(100), false))
+        PhoneScreenFixture.answerSeq = 1
+        val pending = openRotationSession()
+        val page = requireNotNull(activity.sessionScreen.sessionPage)
+        val reads = PhoneScreenFixture.reads
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        val answer = drawLiveAnswer()
+        assertTrue(answer.height > activity.scroll.height)
+        answer.draw(android.graphics.Canvas())
+        shadowOf(Looper.getMainLooper()).idle()
+        finishReceipts()
+        assertSame(page, PhoneScreenFixture.receipts.singleOrNull())
+        assertSame(page, activity.sessionScreen.sessionPage)
+        repeat(3) { drainBackground() }
+        assertEquals(reads + 1, PhoneScreenFixture.reads)
+        assertEquals(Triple(0L, 0L, false), PhoneScreenFixture.readRequests.last())
+        repeat(2) {
+            PhoneScreenFixture.revision++
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+            repeat(3) { drainBackground() }
+            drawLiveAnswer()
+            finishReceipts()
+        }
+        assertEquals(reads + 3, PhoneScreenFixture.reads)
+        val state = rotateSession(Configuration.ORIENTATION_LANDSCAPE, pending)
+        assertNoSavedContent(state, PhoneScreenFixture.unreadTurn, "long answer")
+        repeat(12) { drainBackground() }
+        drawLiveAnswer()
+        finishReceipts()
+        assertSame(page, PhoneScreenFixture.receipts.singleOrNull())
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerLostReplyReadsAgainAndOnlyNewTurnCanSend() {
+        PhoneScreenFixture.answerSeq = 1
+        PhoneScreenFixture.loseReceipt = true
+        openRotationSession()
+        val first = requireNotNull(activity.sessionScreen.sessionPage)
+        drawLiveAnswer()
+        val reads = PhoneScreenFixture.reads
+        finishReceipts()
+        assertSame(first, PhoneScreenFixture.receipts.single())
+        assertSame(first, activity.sessionScreen.sessionPage)
+        repeat(3) { drainBackground() }
+        assertEquals(reads + 1, PhoneScreenFixture.reads)
+        assertSame(first, activity.sessionScreen.sessionPage)
+        drawLiveAnswer()
+        finishReceipts()
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.unreadTurn = "cd".repeat(16)
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "new answer", false))
+        PhoneScreenFixture.answerSeq = 2
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(3) { drainBackground() }
+        val second = requireNotNull(activity.sessionScreen.sessionPage)
+        assertEquals(PhoneScreenFixture.unreadTurn, second.unreadTurnId)
+        drawLiveAnswer()
+        PhoneScreenFixture.answerSeq = null
+        PhoneScreenFixture.revision++
+        finishReceipts()
+        assertSame(second, PhoneScreenFixture.receipts.last())
+        assertSame(second, activity.sessionScreen.sessionPage)
+        repeat(3) { drainBackground() }
+        assertNull(requireNotNull(activity.sessionScreen.sessionPage).unreadTurnId)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.prompts)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerQueuedWorkCannotOutliveFocusPageOrLock() {
+        PhoneScreenFixture.answerSeq = 1
+        openRotationSession()
+        drawLiveAnswer()
+        controller.windowFocusChanged(false)
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        drawLiveAnswer()
+        PhoneScreenFixture.revision++
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(3) { drainBackground() }
+        assertEquals(PhoneScreenFixture.revision, activity.sessionScreen.sessionPage?.revision)
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        drawLiveAnswer()
+        screenOff()
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        assertNull(activity.sessionScreen.sessionPage)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerStopsOnPauseAndRejectsReplacementPairing() {
+        PhoneScreenFixture.answerSeq = 1
+        openRotationSession()
+        drawLiveAnswer()
+        controller.pause().stop()
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        controller.restart().start().resume()
+        repeat(6) { drainBackground() }
+        drawLiveAnswer()
+        PhoneScreenFixture.pairingBinding = "changed"
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        controller.close()
+        assertTrue(receipts.isShutdown)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerDoesNotCancelAPendingPageOrAnswerAPermission() {
+        PhoneScreenFixture.permission = PhoneCurrentPermission("Edit file", listOf("Allow", "Reject"), false)
+        PhoneScreenFixture.sessionStatus = "waiting_permission"
+        PhoneScreenFixture.answerSeq = 1
+        openRotationSession()
+        drawLiveAnswer()
+        val reads = PhoneScreenFixture.reads
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        val generation = activity.generation.get()
+        finishReceipts()
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+        assertEquals(generation, activity.generation.get())
+        PhoneScreenFixture.answerSeq = null
+        PhoneScreenFixture.revision++
+        repeat(3) { drainBackground() }
+        assertEquals(reads + 1, PhoneScreenFixture.reads)
+        assertNull(requireNotNull(activity.sessionScreen.sessionPage).unreadTurnId)
+        assertFalse(shownButtonText("Answer").isEnabled)
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerLateReplyLeavesListAndReplacementControllerAlone() {
+        val row = PhoneControlSessionSummary("11".repeat(16), "Same name", "mock", "/work", "ready", false,
+            false, "mock/id", PhoneScreenFixture.unreadTurn)
+        PhoneScreenFixture.answerSeq = 1
+        showCards(listOf(row))
+        copies(card(row.name)).forEach { it.performClick() }
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        card(row.name).performClick()
+        repeat(5) { drainBackground() }
+        drawLiveAnswer()
+        runBackground(receipts)
+        assertEquals(PhoneScreenFixture.controllerId, PhoneScreenFixture.receipts.single().controllerId)
+        PhoneScreenFixture.controllerId = "cc".repeat(16)
+        button(R.string.phone_sessions).performClick()
+        val generation = activity.generation.get()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(generation, activity.generation.get())
+        repeat(5) { drainBackground() }
+        assertTrue(card(row.name).contentDescription.contains("Unread answer"))
+        assertEquals(1, PhoneScreenFixture.reads)
+        PhoneScreenFixture.sessionRows = listOf(row.copy(unreadTurnId = null))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(4) { drainBackground() }
+        assertFalse(card(row.name).contentDescription.contains("Unread answer"))
+        card(row.name).performClick()
+        repeat(5) { drainBackground() }
+        drawLiveAnswer()
+        finishReceipts()
+        assertEquals(2, PhoneScreenFixture.receipts.size)
+        assertEquals(PhoneScreenFixture.controllerId, PhoneScreenFixture.receipts.last().controllerId)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerLateReplyLeavesExplicitInstructionAlone() {
+        PhoneScreenFixture.answerSeq = 1
+        PhoneScreenFixture.sendSupported = true
+        openRotationSession()
+        openFixtureAccess()
+        drawLiveAnswer()
+        replyInput().setText("one saved instruction")
+        repeat(5) { drainBackground() }
+        runBackground(receipts)
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+        button(R.string.phone_send).performClick()
+        val generation = activity.generation.get()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(generation, activity.generation.get())
+        repeat(6) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals("one saved instruction", PhoneScreenFixture.sentText)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerRequiresIntactCurrentEntryAndSuccessfulLoad() {
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "recent", false))
+        PhoneScreenFixture.answerSeq = 2
+        PhoneScreenFixture.older = listOf(PhoneControlEntry.Message(1, "assistant", "older", false))
+        PhoneScreenFixture.nextBefore = 2
+        openRotationSession()
+        button(R.string.phone_load_older).performClick()
+        repeat(4) { drainBackground() }
+        controller.windowFocusChanged(true)
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        shownText(activity.getString(R.string.phone_agent_message, "older")).draw(android.graphics.Canvas())
+        assertNull(activity.sessionScreen.drawnAnswer())
+        PhoneScreenFixture.revision++
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "partial", true))
+        button(R.string.phone_refresh).performClick()
+        repeat(4) { drainBackground() }
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        shownText(activity.getString(R.string.phone_agent_message, "partial")).draw(android.graphics.Canvas())
+        assertNull(activity.sessionScreen.drawnAnswer())
+        PhoneScreenFixture.staleRead = true
+        button(R.string.phone_refresh).performClick()
+        repeat(4) { drainBackground() }
+        assertNull(activity.sessionScreen.sessionPage)
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun visibleAnswerHiddenBeforeDispatchAndSavedCopySendNothing() {
+        PhoneScreenFixture.answerSeq = 1
+        openRotationSession()
+        val answer = drawLiveAnswer()
+        answer.visibility = View.GONE
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        button(R.string.phone_tools_more).performClick()
+        button(R.string.phone_saved).performClick()
+        repeat(4) { drainBackground() }
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.contains("Saved:") }.performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(activity.offline.showingOffline)
+        layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
+        shownText(activity.getString(R.string.phone_agent_message, "private session text")).draw(android.graphics.Canvas())
+        assertNull(activity.sessionScreen.drawnAnswer())
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
     }
 
     @Test

@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicLong
 private data class PendingVoicePermission(val source: PhoneOfflineSource, val online: PhoneControlPeriod, val local: PhoneLocalKey)
 
 /**
- * Owns the phone screen lifecycle, permission prompts, one shared executor and generation.
+ * Owns the phone screen lifecycle, permission prompts, the shared network worker and generation.
  * The worker transfers to a configuration successor; feature components and their
  * lifecycle fences are always new.
  */
@@ -64,6 +64,9 @@ class PhoneControlActivity : Activity() {
     internal val actionHistory = PhoneActionHistoryScreen(this)
 
     internal var networkExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+        private set
+    // A slow receipt must never queue a read or a user action behind it.
+    internal var receiptExecutor: ExecutorService = Executors.newSingleThreadExecutor()
         private set
     internal var sealedDraftSaveFailed = AtomicBoolean()
         private set
@@ -421,6 +424,7 @@ class PhoneControlActivity : Activity() {
         settingControls.clearSettingCards()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(screenOff)
+        receiptExecutor.shutdownNow()
         if (!retainingWorkspace) networkExecutor.shutdown()
         super.onDestroy()
     }

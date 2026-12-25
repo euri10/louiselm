@@ -1,6 +1,7 @@
 package dev.louiselm.capture
 
 import android.content.Context
+import android.graphics.Canvas
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.PowerManager
@@ -17,6 +18,8 @@ import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -139,6 +142,9 @@ class PhoneControlEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(phoneActivity, "networkExecutor").shutdown()
         val phoneExecutor = PausedExecutorService()
         ReflectionHelpers.setField(phoneActivity, "networkExecutor", phoneExecutor)
+        phoneActivity.receiptExecutor.shutdown()
+        val receipts = PausedExecutorService()
+        ReflectionHelpers.setField(phoneActivity, "receiptExecutor", receipts)
         try {
             phone.setup()
             drain(phoneExecutor)
@@ -153,11 +159,34 @@ class PhoneControlEndToEndTest {
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })
             repeat(8) { drain(phoneExecutor) }
+            // The real read-only grant reaches the first isolated editor over pinned HTTPS.
+            // Keep the other same-name Session unread, including when returning to the list.
+            val unread = requireNotNull(phoneActivity.sessionScreen.sessionPage)
+            assertTrue(unread.hasIntactAnswer())
+            val scroll = phoneActivity.scroll
+            scroll.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+            scroll.layout(0, 0, 480, 960)
+            phone.windowFocusChanged(true)
+            val answer = requireNotNull(phoneActivity.conversation.findViewWithTag<TextView>(R.string.phone_agent_message))
+            answer.draw(Canvas())
+            assertTrue(phoneActivity.sessionScreen.drawnAnswer() === unread)
+            val sent = FutureTask { receipts.runAll() }
+            Thread(sent).start()
+            sent.get(30, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            repeat(8) { drain(phoneExecutor) }
+            val fresh = requireNotNull(phoneActivity.sessionScreen.sessionPage)
+            assertTrue(fresh.revision > unread.revision && fresh.unreadTurnId == null)
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == phoneActivity.getString(R.string.phone_sessions) }.performClick()
             repeat(8) { drain(phoneExecutor) }
-            views(phoneActivity.window.decorView).filterIsInstance<PhoneSessionCard>()
-                .single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }.performClick()
+            val cards = views(phoneActivity.window.decorView).filterIsInstance<PhoneSessionCard>().toList()
+            val selected = cards.single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }
+            val label = phoneActivity.getString(R.string.phone_card_unread)
+            assertFalse(selected.contentDescription.contains(label))
+            assertTrue(cards.single { it !== selected }.contentDescription.contains(label))
+            selected.performClick()
             repeat(8) { drain(phoneExecutor) }
             val store = PhoneOfflineStore(File(app.filesDir, "phone-offline-v1"))
             val offlineKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
