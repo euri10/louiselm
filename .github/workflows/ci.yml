@@ -343,11 +343,39 @@ jobs:
           done
 
   phone-integration:
-    name: Android, Capture and Neovim phone control
+    name: Android, Capture and Neovim phone control (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    # 35 serial Gradle runs (17 for Answer alone) project to ~48 minutes
-    # at run 49079684620's pace, before Android setup and Rust compilation.
-    timeout-minutes: 90
+    timeout-minutes: 60
+    # Gradle runs these serially on one machine. The parts are balanced to about
+    # five minutes each, by their times in run 51800771084. Each part's name is
+    # a release requirement in scripts/release-checks.json.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: answers and sending
+            tests: >-
+              phone_control::http::interaction_tests::pinned_android_and_desktop_answer_the_same_question_once
+              cli::service::tests::phone_send::one_enrollment_sends_to_selected_agents_across_restarts
+              cli::service::tests::phone_send::unavailable_send_then_reviewed_send_after_enablement
+              cli::service::tests::phone_send::reviewed_drafts_survive_send_orderings_and_reconcile
+              cli::service::tests::phone_send::cleanup::completed_send_cleanup_survives_restart_without_replaying
+              cli::service::tests::phone_send::cleanup::owner_fenced_send_cleanup_survives_restart_without_replaying
+          - part: reading and voice
+            tests: >-
+              phone_control::http::tests::https_read_reaches_a_real_headless_session
+              phone_control::http::selection_tests::android_selection_reaches_a_real_owner_with_no_sessions
+              phone_control::http::create_tests::android_creation_and_replay_survive_controller_replacement
+              phone_control::http::voice_tests::pinned_receiver_and_android_review_archived_voice
+              phone_control::http::voice_job_tests::pinned_android_recording_reaches_authorized_receiver_and_editable_draft
+          - part: settings and requests
+            tests: >-
+              phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings
+              phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting
+              phone_control::http::queue_tests::personal_android_changes_the_session_queue
+              phone_control::http::permission_tests::pinned_android_reads_current_permission_until_desktop_resolution
+              phone_control::http::interaction_tests::pinned_android_reads_current_interaction_until_desktop_resolution
+              phone_control::http::voice_job_tests::send::reviewed_voice_reaches_only_the_selected_native_session
     steps:
       - uses: actions/checkout@v7
       # Match the Android job's cache paths and keys. Only that job saves them.
@@ -416,76 +444,23 @@ jobs:
           version: stable
 
       - name: Test phone-control end to end
-        working-directory: .
+        env:
+          TESTS: ${{ matrix.tests }}
         run: |
           set -euo pipefail
           export JAVA_HOME="$JAVA_HOME_25_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
+          export LOUISELM_TEST_ANDROID=1 LOUISELM_TEST_SOURCE="$PWD"
+          export LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture"
+          LOUISELM_TEST_NVIM="$(command -v nvim)"
+          export LOUISELM_TEST_NVIM
           rustup toolchain install
           cargo build --manifest-path capture-service/Cargo.toml --locked --bin louiselm-capture
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            LOUISELM_TEST_ANDROID=1 \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::tests::https_read_reaches_a_real_headless_session -- --exact --ignored
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::selection_tests::android_selection_reaches_a_real_owner_with_no_sessions -- --exact --ignored
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::create_tests::android_creation_and_replay_survive_controller_replacement -- --exact --ignored
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::voice_tests::pinned_receiver_and_android_review_archived_voice -- --exact --ignored
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::voice_job_tests::pinned_android_recording_reaches_authorized_receiver_and_editable_draft -- --exact --ignored
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings -- --exact --ignored
-          setting_test=phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting
-          cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$setting_test" -- --exact --ignored --list | grep -Fx "$setting_test: test"
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$setting_test" -- --exact --ignored
-          queue_test=phone_control::http::queue_tests::personal_android_changes_the_session_queue
-          cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$queue_test" -- --exact --ignored --list | grep -Fx "$queue_test: test"
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$queue_test" -- --exact --ignored
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::permission_tests::pinned_android_reads_current_permission_until_desktop_resolution -- --exact --ignored
-          LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-              phone_control::http::interaction_tests::pinned_android_reads_current_interaction_until_desktop_resolution -- --exact --ignored
-          answer_test=phone_control::http::interaction_tests::pinned_android_and_desktop_answer_the_same_question_once
-          unset LOUISELM_TEST_ANSWER_CASE
-          cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$answer_test" -- --exact --ignored --list | grep -Fx "$answer_test: test"
-          LOUISELM_TEST_SOURCE="$PWD" \
-            LOUISELM_TEST_NVIM="$(command -v nvim)" \
-            LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$answer_test" -- --exact --ignored
-          # Cargo otherwise succeeds when an exact test filter matches nothing.
-          for send_test in \
-            cli::service::tests::phone_send::one_enrollment_sends_to_selected_agents_across_restarts \
-            cli::service::tests::phone_send::unavailable_send_then_reviewed_send_after_enablement \
-            cli::service::tests::phone_send::reviewed_drafts_survive_send_orderings_and_reconcile \
-            cli::service::tests::phone_send::cleanup::completed_send_cleanup_survives_restart_without_replaying \
-            cli::service::tests::phone_send::cleanup::owner_fenced_send_cleanup_survives_restart_without_replaying \
-            phone_control::http::voice_job_tests::send::reviewed_voice_reaches_only_the_selected_native_session; do
-            cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$send_test" -- --exact --ignored --list | grep -Fx "$send_test: test"
-            LOUISELM_TEST_NVIM="$(command -v nvim)" \
-              LOUISELM_TEST_CAPTURE="$PWD/capture-service/target/debug/louiselm-capture" \
-              cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
-                "$send_test" -- --exact --ignored
+          run() { cargo test --manifest-path capture-service/Cargo.toml --locked --lib "$1" -- --exact --ignored "${@:2}"; }
+          for test in $TESTS; do
+            # Cargo otherwise succeeds when an exact test filter matches nothing.
+            run "$test" --list | grep -Fx "$test: test"
+            run "$test"
           done
 
   format:

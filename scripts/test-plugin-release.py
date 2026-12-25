@@ -43,7 +43,9 @@ class ComponentChecks(unittest.TestCase):
             ("Android tests, lint, and build", ["android"]),
             ("mini.test (nvim stable)", ["plugin"]),
             ("mini.test (nvim nightly)", []),
-            ("Android, Capture and Neovim phone control", ["plugin", "capture", "android"]),
+            ("Android, Capture and Neovim phone control (answers and sending)", ["plugin", "capture", "android"]),
+            ("Android, Capture and Neovim phone control (reading and voice)", ["plugin", "capture", "android"]),
+            ("Android, Capture and Neovim phone control (settings and requests)", ["plugin", "capture", "android"]),
             ("Plugin release contract", ["plugin", "capture", "android"]),
         ]:
             for component in ("plugin", "capture", "android"):
