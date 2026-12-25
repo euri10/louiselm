@@ -41,17 +41,19 @@ impl Roster {
 
     #[cfg(target_os = "linux")]
     fn pin(&mut self, stream: &UnixStream, id: &str) -> Option<()> {
-        use rustix::process::{Pid, PidfdFlags, pidfd_open};
         let address = stream.local_addr().ok()?;
         let name = prefix(address.as_pathname()?);
         if self.prefix.get_or_insert(name.clone()) != &name {
             return None;
         }
         let pid = stream.peer_cred().ok()?.pid()?;
-        let fd = pidfd_open(Pid::from_raw(pid)?, PidfdFlags::empty()).ok()?;
+        let Some(fd) = lifetime(pid)? else {
+            // A short-lived editor already left. Nothing remains to track.
+            return Some(());
+        };
         // SO_PEERCRED refers to the original peer. A reaped peer must not
         // lend its recycled numeric PID to a replacement between lookups.
-        if stream.peer_cred().ok()?.pid()? != pid || !alive(&fd)? {
+        if stream.peer_cred().ok()?.pid()? != pid {
             return None;
         }
         self.reap()?;
@@ -102,6 +104,21 @@ impl Roster {
     #[cfg(not(target_os = "linux"))]
     fn state(&mut self, _: &[String], _: Option<&BTreeSet<i32>>) -> Option<&'static str> {
         None
+    }
+}
+
+/// Pin a live process. `Some(None)` is a proven exit, `None` is missing evidence.
+#[cfg(target_os = "linux")]
+#[allow(
+    clippy::option_option,
+    reason = "an exit differs from missing evidence"
+)]
+fn lifetime(pid: i32) -> Option<Option<std::os::fd::OwnedFd>> {
+    use rustix::process::{Pid, PidfdFlags, pidfd_open};
+    match pidfd_open(Pid::from_raw(pid)?, PidfdFlags::empty()) {
+        Ok(fd) => Some(alive(&fd)?.then_some(fd)),
+        Err(rustix::io::Errno::SRCH) => Some(None),
+        Err(_) => None,
     }
 }
 
@@ -205,6 +222,20 @@ impl ControllerRegistry {
 mod tests {
     use super::*;
     use rustix::process::{Pid, PidfdFlags, pidfd_open};
+
+    #[test]
+    fn editor_gone_before_pinning_is_an_exit_rather_than_missing_evidence() {
+        let mut child = std::process::Command::new("/bin/cat")
+            .env_clear()
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        assert!(matches!(lifetime(pid), Some(Some(_))));
+        assert!(child.wait().unwrap().success());
+        assert!(matches!(lifetime(pid), Some(None)));
+        assert!(lifetime(0).is_none());
+    }
 
     #[test]
     fn recycled_number_does_not_transfer_exit_or_attachment() {
