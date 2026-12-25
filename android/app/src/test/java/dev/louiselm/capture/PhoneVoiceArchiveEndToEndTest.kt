@@ -98,7 +98,7 @@ class PhoneVoiceArchiveEndToEndTest {
 
             drain()
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
-            sessionButton(subject).performClick()
+            views().filterIsInstance<PhoneSessionCard>().single { it.isShown && it.target.subjectId == subject }.performClick()
             drain()
             drain()
             button("More tools").performClick()

@@ -87,7 +87,8 @@ class PhoneControlActivity : Activity() {
     private lateinit var sessionsButton: Button
     private lateinit var olderButton: Button
     internal lateinit var conversation: LinearLayout
-    private lateinit var scroll: ScrollView
+    internal lateinit var scroll: ScrollView
+        private set
     @Volatile private var screenSuspended = false
     private class ScrollPosition(val offset: Int)
     private data class RetainedWorkspace(

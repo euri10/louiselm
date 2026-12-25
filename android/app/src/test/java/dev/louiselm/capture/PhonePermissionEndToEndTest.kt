@@ -64,8 +64,8 @@ class PhonePermissionEndToEndTest {
             drain()
 
             repeat(12) { drain() }
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
+            views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }.performClick()
             repeat(3) { drain() }
             repeat(8) { drain() }
             assertTrue(visible("Current permission request: Edit mock file"))
@@ -90,8 +90,8 @@ class PhonePermissionEndToEndTest {
             repeat(12) { drain() }
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
+            views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }.performClick()
             repeat(3) { drain() }
             repeat(8) { drain() }
             assertTrue(visible("Offered choice: Allow once"))

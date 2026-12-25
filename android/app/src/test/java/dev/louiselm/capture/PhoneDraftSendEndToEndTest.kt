@@ -88,7 +88,7 @@ class PhoneDraftSendEndToEndTest {
         }
         var posts = 0
         var holdHistory = false
-        var chosenRow = ""
+        lateinit var chosenRow: PhoneControlTarget
         val observedStates = mutableListOf<String>()
         val payloads = mutableListOf<String>()
         val operations = mutableListOf<String>()
@@ -104,7 +104,7 @@ class PhoneDraftSendEndToEndTest {
                 val payload = phoneControlHex(request.getString("payload"))
                 assertEquals(1, payload.first().toInt())
                 payloads.add(payload.copyOfRange(1, payload.size).toString(Charsets.UTF_8))
-                for (field in listOf("controller_id", "subject_id")) assertTrue(chosenRow.contains(request.getString(field)))
+                assertEquals(chosenRow, PhoneControlTarget(request.getString("controller_id"), request.getString("subject_id")))
                 assertEquals(1, PendingPhoneActionStore(app, keyAccess).pending().count { it.operationId == request.getString("operation_id") })
                 if (posts == 1) Files.writeString(directory.resolve("first-operation"), request.getString("operation_id"))
                 if (posts == 2) Files.writeString(directory.resolve("second-operation"), request.getString("operation_id"))
@@ -124,8 +124,8 @@ class PhoneDraftSendEndToEndTest {
         fun button(id: Int) = controls().filterIsInstance<Button>().single { it.text == activity.getString(id) }
         fun input() = controls().filterIsInstance<EditText>().single()
         fun openSession() {
-            val row = controls().filterIsInstance<Button>().single { it.text.toString().lineSequence().firstOrNull() == "Phone Send target" }
-            chosenRow = row.contentDescription?.toString().orEmpty()
+            val row = controls().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("Phone Send target") }
+            chosenRow = row.target
             row.performClick()
             drain()
         }
@@ -231,8 +231,8 @@ class PhoneDraftSendEndToEndTest {
             controls2().filterIsInstance<Button>().single { it.text.contains("Source ") && it.text.contains("Phone Send target") }.performClick()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_draft_destination) }.performClick()
             drain2()
-            val row = controls2().filterIsInstance<Button>().single { it.text.toString().lineSequence().firstOrNull() == "Phone Send target" }
-            chosenRow = row.contentDescription?.toString().orEmpty()
+            val row = controls2().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("Phone Send target") }
+            chosenRow = row.target
             row.performClick()
             drain2()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_reply) }.performClick()

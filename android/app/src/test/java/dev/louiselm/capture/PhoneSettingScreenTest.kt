@@ -308,8 +308,8 @@ class PhoneSettingScreenTest {
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.isShown && it.text.toString() == activity.getString(R.string.phone_sessions) }.performClick()
             drain()
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.isShown && it.text.toString().contains("Other Session") }.performClick()
+            views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { views(it).showsSessionName("Other Session") }.performClick()
             drain()
             for (id in listOf(R.string.phone_session_menu, R.string.phone_session_details)) {
                 views(activity.window.decorView).filterIsInstance<Button>()

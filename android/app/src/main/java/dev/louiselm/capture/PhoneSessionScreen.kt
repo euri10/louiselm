@@ -8,6 +8,8 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.children
+import androidx.core.view.doOnNextLayout
 import java.math.BigInteger
 
 private data class PhoneTargetRead(
@@ -68,6 +70,12 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     var browsePage: PhoneSessionList? = null
         private set
     private var lastChecked: Pair<PhoneControlGrant, Long>? = null
+    private data class ListPosition(val grant: PhoneControlGrant, val target: PhoneControlTarget, val offset: Int, val scrollY: Int)
+    private var returnPosition: ListPosition? = null
+    private var listPeriod: PhoneControlPeriod? = null
+    private var listExpires = 0L
+    private var listNoticeView: TextView? = null
+    private var choices: Button? = null
     private val expireList = Runnable {
         val current = authority.period
         if (showingList && activity.foreground && current != null) displayList(current, PhoneSessionList(PhoneListState.STALE))
@@ -416,41 +424,101 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (browsePage == null && (!reconciliation.reconciliationLoaded || reconciliation.pendingActions.isNotEmpty())) {
             reconciliation.scheduleReconciliation(0)
         }
+        val container = activity.conversation
+        val reuse = listPeriod === current && listNoticeView?.parent === container
         activity.render()
-        activity.conversation.visibility = View.VISIBLE
+        container.visibility = View.VISIBLE
         scheduleRefresh()
         if (page.state != PhoneListState.STALE && page.state != PhoneListState.OFFLINE) {
             activity.handler.postDelayed(expireList, LIST_LIFETIME_MS)
         }
-        if (page == browsePage && page.state == PhoneListState.CURRENT) return
+        listExpires = SystemClock.elapsedRealtime() + LIST_LIFETIME_MS
+        if (reuse && page == browsePage && page.state != PhoneListState.STALE) return
+        val existing = if (reuse) container.children.filterIsInstance<PhoneSessionCard>().toList() else emptyList()
+        val wanted = page.rows.mapTo(mutableSetOf()) { it.target }
+        val anchor = returnPosition?.takeIf { it.grant == current.grant }
+            ?: listPosition(current, existing.filter { it.target in wanted })
+        returnPosition = null
         browsePage = page
-        activity.conversation.removeAllViews()
-        activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions); textSize = 20f })
-        listNotice(page, current)?.let { notice ->
-            activity.conversation.addView(TextView(activity).apply { text = notice })
+        if (!reuse) {
+            listPeriod = current
+            container.removeAllViews()
+            container.addView(TextView(activity).apply { setText(R.string.phone_sessions); textSize = 20f })
+            listNoticeView = TextView(activity)
+            container.addView(listNoticeView)
+            choices = Button(activity).apply {
+                setText(R.string.phone_selection)
+                setOnClickListener { activity.withNetwork { sessionSelection.showSelection() } }
+            }
+            container.addView(choices)
         }
-        for (row in page.rows) {
-            activity.conversation.addView(Button(activity).apply {
-                isAllCaps = false
-                text = activity.getString(if (row.summary.truncated) R.string.phone_session_row_truncated else R.string.phone_session_row,
-                    row.summary.name, row.summary.agent, row.summary.project, sessionState(row.summary.status))
-                contentDescription = activity.getString(R.string.phone_session_row_description, row.summary.name, row.summary.agent,
-                    row.summary.project, sessionState(row.summary.status), row.target.controllerId, row.target.subjectId,
-                    if (row.summary.truncated) activity.getString(R.string.phone_truncated) else "")
-                setOnClickListener {
-                    if (!showingList || browsePage !== page || authority.period !== current ||
-                        !activity.foreground || !activity.deviceUsable() || !current.isActive(SystemClock.elapsedRealtime())) return@setOnClickListener
-                    selectTarget(row.target, PhoneOfflineSource(current.grant.receiverIdentity, row.target,
-                        row.summary.name, row.summary.agent, row.summary.project))
-                    activity.conversation.removeAllViews()
-                    activity.withNetwork { readTarget() }
-                }
-            })
+        val notice = listNotice(page, current)
+        listNoticeView?.text = notice
+        listNoticeView?.visibility = if (notice == null) View.GONE else View.VISIBLE
+        for (card in existing) if (card.target !in wanted) container.removeView(card)
+        bindCards(current, page.rows, existing)
+        if (page.rows.isNotEmpty() && anchor != null) restoreListPosition(page, anchor)
+    }
+
+    private fun bindCards(current: PhoneControlPeriod, rows: List<PhoneSessionRow>, existing: List<PhoneSessionCard>) {
+        val container = activity.conversation
+        val byTarget = existing.associateBy { it.target }
+        val pairing = PairingStore(activity.applicationContext)
+        val binding = pairing.binding()
+        val grantUnchanged = PhoneControlStore(activity).grantGuard()
+        fun canUse(): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            return showingList && listPeriod === current && authority.period === current && now < listExpires &&
+                activity.foreground && activity.deviceUsable() && current.isActive(now) &&
+                (authority.currentStatus as? PhoneControlStatus.Granted)?.value == current.grant &&
+                binding != null && pairing.binding() == binding && grantUnchanged()
         }
-        activity.conversation.addView(Button(activity).apply {
-            setText(R.string.phone_selection)
-            setOnClickListener { activity.withNetwork { sessionSelection.showSelection() } }
-        })
+        val reordered = existing.map { it.target } != rows.map { it.target }
+        for ((index, row) in rows.withIndex()) {
+            val target = row.target
+            val card = byTarget[target] ?: PhoneSessionCard(activity, target, ::canUse) { summary ->
+                returnPosition = listPosition(current, container.children.filterIsInstance<PhoneSessionCard>().toList())
+                selectTarget(target, PhoneOfflineSource(current.grant.receiverIdentity, target,
+                    summary.name, summary.agent, summary.project))
+                container.removeAllViews()
+                activity.withNetwork { readTarget() }
+            }
+            card.bind(row, sessionState(row.summary.status), index + 1, rows.size)
+            // Move attached children without detaching the accessibility or touch target.
+            if (card.parent == null) container.addView(card) else if (reordered) card.bringToFront()
+        }
+        if (reordered) choices?.bringToFront()
+    }
+
+    private fun restoreListPosition(page: PhoneSessionList, anchor: ListPosition) {
+        activity.scroll.doOnNextLayout { scroll ->
+            if (browsePage !== page || !activity.foreground) return@doOnNextLayout
+            val cards = activity.conversation.children.filterIsInstance<PhoneSessionCard>()
+            val card = cards.firstOrNull { it.target == anchor.target }
+            scroll.scrollTo(0, if (card == null) anchor.scrollY else cardTop(card) - anchor.offset)
+        }
+    }
+
+    private fun cardTop(card: PhoneSessionCard): Int {
+        val bounds = Rect()
+        card.getDrawingRect(bounds)
+        activity.scroll.offsetDescendantRectToMyCoords(card, bounds)
+        return bounds.top
+    }
+
+    private fun listPosition(current: PhoneControlPeriod, cards: List<PhoneSessionCard>): ListPosition? {
+        val scroll = activity.scroll
+        var first: ListPosition? = null
+        for (card in cards) {
+            val offset = cardTop(card) - scroll.scrollY
+            if (offset >= scroll.height) break
+            if (offset + card.height <= 0) continue
+            val position = ListPosition(current.grant, card.target, offset, scroll.scrollY)
+            if (card.accessibilityFocus() != null || card.hasFocus()) return position
+            // Leave the top of the list at the top. A scrolled viewport can start between cards.
+            if (first == null && scroll.scrollY > 0) first = position
+        }
+        return first
     }
 
     fun listNotice(page: PhoneSessionList, current: PhoneControlPeriod): String? = when (page.state) {
@@ -471,6 +539,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         activeScan = null
         showingList = false
         browsePage = null
+        listPeriod = null
+        listNoticeView = null
+        choices = null
         activity.handler.removeCallbacks(expireList)
     }
 

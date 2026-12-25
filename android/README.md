@@ -199,9 +199,16 @@ Pairing alone allows capture. It grants no Session access.
 **Phone control** lists live Sessions in the approved project and Agent scope,
 even without Attention. The phone checks every page across editors before
 sorting the list. Errors come first, followed by permission requests, unread
-answers, other warnings, work in progress and idle Sessions. Each row shows
-the Session name, Agent, project and state.
-Screen readers can also read the controller and Session IDs from the row.
+answers, other warnings, work in progress and idle Sessions. A red card
+means an error or **Usage limit reached**, even with an unread answer.
+Yellow cards distinguish **Permission needed** (key), **Unread answer**
+(envelope) and temporary states. Blue means work in progress. Green means
+the Session is idle and ready for more work.
+
+Each card shows the state, project, name and a short ID starting with the
+Agent. Tap the copy button beside the name or ID to copy the full value
+without opening the Session or reading its answer. A disabled button means
+that field is missing or incomplete. Tap elsewhere on the card to open it.
 
 The list refreshes while visible. Use **Refresh** to check again or **Back**
 or **Sessions** to return from a Session. Refresh never extends an Act period.
@@ -793,6 +800,11 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   and **More tools** opens the other workspace tools. Confirm the rows are short,
   then open each Session and check its full IDs. Record the installed APK/build
   and your observations.
+- Session cards (`louiselm-fvihx.8`). Use disposable Sessions with similar
+  names. Check the two yellow symbols and red usage limit against the editor.
+  Paste each copied field and compare it with the original. Check large text
+  and accessibility focus while the list reorders. Open a card and go Back.
+  Check that the same card stays in view and no tap selects a different Session.
 - Session voice (`louiselm-qbr.12.22`): in the isolated QA app, record the APK
   build, original Session identity and each recording UUID. Check explicit Stop
   and screen lock while recording in both orders, then reopen offline after an

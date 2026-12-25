@@ -451,7 +451,7 @@ class PhoneVoiceActivityTest {
     private fun interruptedRecordingRestores(finishBeforeResume: Boolean, refresh: Boolean = false) {
         button("Sessions").performClick()
         drain()
-        views().filterIsInstance<Button>().single { it.isShown && it.text.toString().contains("named session") }.performClick()
+        views().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("named session") }.performClick()
         drain()
         button("Reply").performClick()
         val input = views().filterIsInstance<EditText>().single()
@@ -656,7 +656,7 @@ class PhoneVoiceActivityTest {
         VoiceScreenFixture.browsedTarget = replacement
         button("Sessions").performClick()
         drain()
-        views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
+        views().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("named session") }.performClick()
         drain()
         button("Reply").performClick()
         assertEquals(VoiceScreenFixture.target, recordings().single { it.id == id }.source.target)
@@ -670,7 +670,7 @@ class PhoneVoiceActivityTest {
         create(null)
 
         drain()
-        views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
+        views().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("named session") }.performClick()
         drain()
         button("Reply").performClick()
         val id = beginWithDummyAudio()
@@ -1200,7 +1200,7 @@ class PhoneVoiceActivityTest {
     private fun prepareArchivedEmptyDraft(): PhoneDraftStore {
         button("Sessions").performClick()
         drain()
-        views().filterIsInstance<Button>().single { it.text.toString().contains("named session") }.performClick()
+        views().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("named session") }.performClick()
         drain()
         button("Reply").performClick()
         val input = views().filterIsInstance<android.widget.EditText>().single()

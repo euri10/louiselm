@@ -2,14 +2,16 @@ package dev.louiselm.capture
 
 import android.os.SystemClock
 
+internal enum class SessionPriority { ERROR, PERMISSION, UNREAD, WARNING, WORKING, IDLE }
+
 internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary: PhoneControlSessionSummary) {
-    val priority: Int get() = when {
-        summary.status == "error" || summary.failure == "error" || summary.failure == "usage_limit" -> 0
-        summary.status == "waiting_permission" -> 1
-        summary.unreadTurnId != null -> 2
-        summary.failure == "warning" || summary.status == "cancelling" || summary.status == "disposing" -> 3
-        summary.status != "ready" -> 4
-        else -> 5
+    val priority: SessionPriority get() = when {
+        summary.status == "error" || summary.failure == "error" || summary.failure == "usage_limit" -> SessionPriority.ERROR
+        summary.status == "waiting_permission" -> SessionPriority.PERMISSION
+        summary.unreadTurnId != null -> SessionPriority.UNREAD
+        summary.failure == "warning" || summary.status == "cancelling" || summary.status == "disposing" -> SessionPriority.WARNING
+        summary.status != "ready" -> SessionPriority.WORKING
+        else -> SessionPriority.IDLE
     }
 }
 

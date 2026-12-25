@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
 import android.app.KeyguardManager
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.DialogInterface
 import android.content.res.Configuration
@@ -15,12 +16,16 @@ import android.os.Looper
 import android.os.Parcel
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.TextView
@@ -36,6 +41,7 @@ import java.security.Signature
 import java.time.Duration
 import java.util.concurrent.ExecutorService
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -51,6 +57,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.android.util.concurrent.PausedExecutorService
@@ -775,6 +782,230 @@ class PhoneControlActivityTest {
         }
     }
 
+    private fun showCards(rows: List<PhoneControlSessionSummary>) {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = rows
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+    }
+
+    private fun cardViews() = views(activity.conversation).filterIsInstance<PhoneSessionCard>().filter { it.isShown }.toList()
+
+    private fun card(name: String) = cardViews().single { name in visibleLabels(it) }
+
+    private fun copies(card: View) = views(card).filterIsInstance<ImageButton>().toList()
+
+    @Test
+    fun sessionCardsUseSharedColoursAndOrder() {
+        val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
+            .map { File(it, "tests/fixtures/session_status.json") }.first { it.isFile }
+        val cases = JSONArray(fixture.readText())
+        val live = (0 until cases.length()).filter { cases.getJSONObject(it).getString("colour") != "absent" }
+        showCards(live.map {
+            val item = cases.getJSONObject(it)
+            PhoneControlSessionSummary("%032x".format(it + 1), "Case $it", "mock", "/demo/notes",
+                item.getString("status"), false, false, "mock/id$it", item.opt("unread_turn_id") as String?,
+                item.opt("failure") as String?)
+        })
+        val cards = cardViews()
+        assertEquals(live.size, cards.size)
+        val labels = listOf("Starting", "Preparing", "Checking admission", "Sending instruction", "Configuring",
+            "Working", "Stopping", "Closing", "Permission needed", "Unread answer", "Temporary warning", "Temporary warning",
+            "Error", "Error", "Error", "Error", "Usage limit reached", "Usage limit reached", "Idle")
+        val colours = mapOf("red" to "#ffdddd", "yellow" to "#fff0b8", "blue" to "#ddebff", "green" to "#daf5e6")
+        val order = listOf(12, 13, 14, 15, 16, 17, 8, 9, 6, 7, 10, 11, 0, 1, 2, 3, 4, 5, 18)
+        for ((card, index) in cards.zip(order)) {
+            val text = visibleLabels(card)
+            assertTrue(text.contains("Case $index"))
+            assertEquals(labels[index] + " · notes", text.first())
+            val colour = cases.getJSONObject(index).getString("colour")
+            val background = card.background as android.graphics.drawable.GradientDrawable
+            assertEquals(android.graphics.Color.parseColor(colours.getValue(colour)), background.color?.defaultColor)
+            val description = card.contentDescription.toString()
+            for (part in listOf(labels[index], "Case $index", "/demo/notes", "mock/id$index")) {
+                assertTrue(description, description.contains(part))
+            }
+            assertFalse(description.contains(PhoneScreenFixture.controllerId))
+        }
+    }
+
+    @Test
+    fun sessionCardsCopyOnlyExactAvailableFieldsWithoutOpening() {
+        val name = "  Notes 🌱  "
+        val id = "mock/01234567-abcd-efgh-0000-c0ffee"
+        val row = PhoneControlSessionSummary("11".repeat(16), name, "mock", "/work", "ready", true, false,
+            id, "44".repeat(16))
+        showCards(listOf(row, row.copy(subjectId = "22".repeat(16), nameTruncated = true, sessionId = "mock/x"),
+            row.copy(subjectId = "33".repeat(16), name = "", sessionId = null)))
+        val cards = cardViews()
+        assertEquals(3, cards.size)
+        val clipboard = activity.getSystemService(ClipboardManager::class.java)
+        fun pasted() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        assertTrue(visibleLabels(cards.first()).contains("mock/0123456…c0ffee"))
+        val (copyName, copyId) = copies(cards.first())
+        assertTrue(copyName.contentDescription.startsWith("Copy Session name"))
+        assertTrue(copyId.contentDescription.startsWith("Copy Session ID"))
+        copyName.performClick()
+        assertEquals(name, pasted())
+        copyId.performClick()
+        assertEquals(id, pasted())
+        assertTrue(cards.first().contentDescription.contains("Unread answer"))
+        assertEquals(listOf(false, true), copies(cards[1]).map { it.isEnabled })
+        assertEquals(listOf(false, false), copies(cards[2]).map { it.isEnabled })
+        copies(cards[1]).last().performClick()
+        assertEquals("mock/x", pasted())
+        assertNull(PhoneScreenFixture.lastTarget)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        screenOff()
+        copyName.performClick()
+        cards.first().performClick()
+        drainBackground()
+        assertEquals("mock/x", pasted())
+        assertNull(PhoneScreenFixture.lastTarget)
+    }
+
+    @Test
+    @Config(sdk = [30], qualifiers = "en-rUS-w320dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun sessionCardsKeepTheReaderAndTapOnTheSameTargetAcrossRefreshAndBack() {
+        val rows = (1..15).map {
+            PhoneControlSessionSummary("%032x".format(it), "Notes $it", "mock", "/work", "ready", false, false, "mock/$it")
+        }
+        showCards(rows)
+        val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single()
+        val main = shadowOf(Looper.getMainLooper())
+        fun layout() = main.idleFor(Duration.ofMillis(100))
+        fun top(view: View): Int {
+            val rect = Rect()
+            view.getDrawingRect(rect)
+            scroll.offsetDescendantRectToMyCoords(view, rect)
+            return rect.top
+        }
+        fun refresh(next: List<PhoneControlSessionSummary>) {
+            PhoneScreenFixture.sessionRows = next
+            main.idleFor(Duration.ofSeconds(5))
+            repeat(4) { drainBackground() }
+            layout()
+        }
+        layout()
+        val card = cardViews()[6]
+        val copy = copies(card).first()
+        scroll.scrollTo(0, top(card) + 8)
+        val clipboard = activity.getSystemService(ClipboardManager::class.java)
+        val buttonBounds = Rect()
+        copy.getDrawingRect(buttonBounds)
+        scroll.offsetDescendantRectToMyCoords(copy, buttonBounds)
+        buttonBounds.offset(0, -scroll.scrollY)
+        val down = SystemClock.uptimeMillis()
+        fun touch(action: Int) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                buttonBounds.exactCenterX(), buttonBounds.exactCenterY(), 0)
+            try { assertTrue(scroll.dispatchTouchEvent(event)) } finally { event.recycle() }
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        val moved = rows.drop(1).map { if (it == rows.last()) it.copy(failure = "error") else it }
+        refresh(moved + rows.last().copy(subjectId = "ff".repeat(16), failure = "error"))
+        assertSame(card, cardViews()[7])
+        assertSame(copy, copies(card).first())
+        assertEquals(-8, top(card) - scroll.scrollY)
+        touch(MotionEvent.ACTION_UP)
+        layout()
+        assertEquals("Notes 7", clipboard.primaryClip?.getItemAt(0)?.text)
+        assertNull(PhoneScreenFixture.lastTarget)
+        scroll.scrollTo(0, top(card) - 4) // The viewport can also start in the gap between cards.
+        val renamed = rows.map { if (it == rows[6]) it.copy(name = "Renamed") else it }
+        refresh(renamed)
+        assertSame(copy, copies(cardViews()[6]).first())
+        assertEquals(4, top(card) - scroll.scrollY)
+        copy.performClick()
+        assertEquals("Renamed", clipboard.primaryClip?.getItemAt(0)?.text)
+        card.performClick()
+        repeat(5) { drainBackground() }
+        assertEquals(rows[6].subjectId, PhoneScreenFixture.lastTarget?.subjectId)
+        layout()
+        PhoneScreenFixture.sessionRows = renamed.drop(1)
+        backFromSession()
+        layout()
+        assertEquals(4, top(cardViews()[5]) - scroll.scrollY)
+        val dead = cardViews()[5]
+        val staleCopy = copies(dead).last()
+        refresh(rows.filterNot { it == rows[6] } + rows[6].copy(subjectId = "ff".repeat(16)))
+        staleCopy.performClick()
+        dead.performClick()
+        assertNull(activity.sessionScreen.target)
+        assertEquals("Renamed", clipboard.primaryClip?.getItemAt(0)?.text)
+        val current = cardViews().first()
+        PhoneScreenFixture.pairingBinding = "replaced"
+        copies(current).first().performClick()
+        current.performClick()
+        assertNull(activity.sessionScreen.target)
+        assertEquals("Renamed", clipboard.primaryClip?.getItemAt(0)?.text)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h640dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun sessionCardsWrapLargeTextAndKeepSeparateCopyTargets() {
+        RuntimeEnvironment.setFontScale(1.7f)
+        try {
+            val name = "Long Session name with several words"
+            showCards(listOf(PhoneControlSessionSummary("11".repeat(16), name, "mock", "/notes", "ready",
+                false, false, "mock/x", failure = "usage_limit")))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            val card = cardViews().single()
+            assertTrue(shownText(name).lineCount > 1)
+            assertTrue(shownText("mock/x").width > 0)
+            val (first, second) = copies(card)
+            for (button in listOf(first, second)) {
+                assertTrue(button.width >= 48 && button.height >= 48 && button.isEnabled)
+            }
+            assertTrue(first.parent !== second.parent)
+            assertTrue(card.isFocusable)
+            assertTrue(card.contentDescription.contains("Usage limit reached"))
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun sessionCardsRetainAccessibilityFocusWhenTheFocusedRowMoves() {
+        val manager = shadowOf(activity.getSystemService(AccessibilityManager::class.java))
+        manager.setEnabled(true)
+        manager.setTouchExplorationEnabled(true)
+        val rows = (1..10).map {
+            PhoneControlSessionSummary("%032x".format(it), "Notes $it", "mock", "/work", "ready", false, false, "mock/$it")
+        }
+        showCards(rows)
+        // Supply the window manager event missing from Robolectric's visible() on API 34.
+        // ViewRootImpl clears accessibility focus on every traversal of a hidden window.
+        ShadowChoreographer.setPaused(true)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity.window.decorView.parent, "dispatchAppVisibility",
+            ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, true))
+        controller.windowFocusChanged(true)
+        val main = shadowOf(Looper.getMainLooper())
+        main.idleFor(ShadowChoreographer.getFrameDelay())
+        val focused = copies(card("Notes 2")).last()
+        assertEquals(View.VISIBLE, focused.windowVisibility)
+        assertTrue(focused.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null))
+        assertTrue(focused.isAccessibilityFocused)
+        val location = IntArray(2)
+        focused.getLocationOnScreen(location)
+        val before = location[1]
+        PhoneScreenFixture.sessionRows = rows.map { if (it == rows.last()) it.copy(failure = "usage_limit") else it }
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        main.idle()
+        assertTrue("Focus before delivery", focused.isAccessibilityFocused)
+        repeat(4) { drainBackground() }
+        assertTrue("Focus immediately after delivery", focused.isAccessibilityFocused)
+        main.idleFor(ShadowChoreographer.getFrameDelay())
+        assertSame(focused, copies(cardViews()[2]).last())
+        assertTrue(focused.isAccessibilityFocused)
+        focused.getLocationOnScreen(location)
+        assertEquals(before, location[1])
+    }
+
     @Test
     fun unlockedWorkspaceShowsSessionsBeforeSecondaryTools() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
@@ -787,14 +1018,15 @@ class PhoneControlActivityTest {
         assertTrue(button(R.string.phone_saved).isShown)
         openFixtureAccess()
 
-        val visibleButtons = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }.toList()
-        val first = visibleButtons.single { it.text.toString().startsWith("Aster\n") }
-        val second = visibleButtons.single { it.text.toString().startsWith("Birch\n") }
+        val visibleButtons = views(activity.window.decorView).filter { it.isShown && it.isClickable }.toList()
+        val first = card("Aster")
+        val second = card("Birch")
         val choices = buttonText("Session choices")
-        assertEquals("Aster\nmock · /demo/notes · Ready", first.text.toString())
-        assertEquals("Birch\nmock · /demo/notes · Running", second.text.toString())
-        assertTrue(second.contentDescription?.toString().orEmpty().contains("aa".repeat(16)))
-        assertTrue("Screen readers must identify the exact Session", second.contentDescription?.toString().orEmpty().contains("02".repeat(16)))
+        assertEquals(listOf("Idle · notes", "Aster", "mock · ID unavailable"), visibleLabels(first))
+        assertEquals(listOf("Working · notes", "Birch", "mock · ID unavailable"), visibleLabels(second))
+        assertTrue(second.contentDescription.contains("/demo/notes"))
+        assertFalse(second.contentDescription.contains("aa".repeat(16)))
+        assertFalse(second.contentDescription.contains("02".repeat(16)))
         assertTrue("Sessions must come before the chooser", visibleButtons.indexOf(first) < visibleButtons.indexOf(choices))
         assertTrue(visibleButtons.indexOf(second) < visibleButtons.indexOf(choices))
         assertTrue(button(R.string.phone_refresh).isShown)
@@ -816,8 +1048,7 @@ class PhoneControlActivityTest {
         assertFalse("Opening a tool closes the menu", button(R.string.phone_action_history).isShown)
         button(R.string.phone_sessions).performClick()
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("Birch\n") }.performClick()
+        card("Birch").performClick()
         repeat(3) { drainBackground() }
         assertEquals(PhoneControlTarget("aa".repeat(16), "02".repeat(16)), PhoneScreenFixture.lastTarget)
         shownButtonText("Session menu").performClick()
@@ -840,7 +1071,7 @@ class PhoneControlActivityTest {
         openFixtureAccess()
         val scroll = views(activity.window.decorView).filterIsInstance<android.widget.ScrollView>().single()
         for (name in listOf("Aster", "Birch")) {
-            val row = views(scroll).filterIsInstance<Button>().single { it.isShown && it.text.toString().startsWith("$name\n") }
+            val row = card(name)
             val bounds = android.graphics.Rect()
             row.getDrawingRect(bounds)
             scroll.offsetDescendantRectToMyCoords(row, bounds)
@@ -968,9 +1199,8 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess()
-        val row = views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("Aster\n") }
-        assertTrue(row.text.toString().contains(activity.getString(R.string.phone_truncated)))
+        val row = card("Aster")
+        assertTrue(visibleLabels(row).contains(activity.getString(R.string.phone_truncated)))
         assertTrue(row.contentDescription?.toString().orEmpty().contains(activity.getString(R.string.phone_truncated)))
     }
 
@@ -998,8 +1228,7 @@ class PhoneControlActivityTest {
         create()
 
         openFixtureAccess(act = false)
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().contains("QA A") }.performClick()
+        card("QA A").performClick()
         repeat(5) { drainBackground() }
         assertEquals(target, PhoneScreenFixture.lastTarget)
         val input = replyInput()
@@ -3593,8 +3822,7 @@ class PhoneControlActivityTest {
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess(act = false)
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("Selected Session\n") }.performClick()
+        card("Selected Session").performClick()
         repeat(6) { drainBackground() }
         return store
     }
@@ -3965,16 +4193,14 @@ class PhoneControlActivityTest {
 
         shownButtonText("Sessions").performClick()
         repeat(5) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("Crash Session\n") }.performClick()
+        card("Crash Session").performClick()
         repeat(6) { drainBackground() }
         assertEquals("new unsent work", replyInput().text.toString())
         assertBlockedPreviousSend(nonLive = true)
         button(R.string.phone_sessions).performClick()
         repeat(5) { drainBackground() }
         PhoneScreenFixture.sessionStatus = "ready"
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("Independent Session\n") }.performClick()
+        card("Independent Session").performClick()
         repeat(6) { drainBackground() }
         replyInput().setText("different work for a different Session")
         repeat(5) { drainBackground() }
@@ -4241,7 +4467,7 @@ class PhoneControlActivityTest {
         repeat(10) { drainBackground() }
         assertTrue(requireNotNull(activity.authority.period).isActive(SystemClock.elapsedRealtime()))
         assertEquals(copy, recentCopy())
-        assertTrue(visibleLabels(root).any { it.startsWith("Selected Session\n") })
+        assertTrue(visibleLabels(root).any { it == "Selected Session" })
     }
 
     @Test
@@ -4259,8 +4485,7 @@ class PhoneControlActivityTest {
         assertTrue(visibleLabels(activity.window.decorView).any { it.contains("12".repeat(16)) })
         shownButtonText("Sessions").performClick()
         repeat(5) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("Selected Session\n") }.performClick()
+        card("Selected Session").performClick()
         repeat(5) { drainBackground() }
         assertEquals(Triple(copy.source.target, 50, true), PhoneScreenFixture.sessionReadTargets.last())
         assertTrue(copy.version != recentCopy().version)
@@ -4832,8 +5057,7 @@ class PhoneControlActivityTest {
                 "acknowledged", "acknowledged", turn, original))
         button(R.string.phone_sessions).performClick()
         repeat(5) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.contentDescription?.toString().orEmpty().contains(newTarget.subjectId) }.performClick()
+        cardViews().single { it.target.subjectId == newTarget.subjectId }.performClick()
         repeat(8) { drainBackground() }
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
         repeat(8) { drainBackground() }
@@ -5793,7 +6017,7 @@ class PhoneControlActivityTest {
         assertFalse(button(R.string.phone_send).isEnabled)
         buttonText("Choose destination").performClick()
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("Chosen Session") }.performClick()
+        card("Chosen Session").performClick()
         repeat(5) { drainBackground() }
         assertEquals("detached work", replyInput().text.toString())
         assertTrue(button(R.string.phone_send).isEnabled)
@@ -5846,7 +6070,7 @@ class PhoneControlActivityTest {
         repeat(3) { drainBackground() }
         buttonText("Choose destination").performClick()
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("Chosen Session") }.performClick()
+        card("Chosen Session").performClick()
         repeat(5) { drainBackground() }
         assertFalse(button(R.string.phone_send).isEnabled)
         assertTrue(hasText(R.string.phone_send_blocked_unknown))
@@ -6467,8 +6691,13 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         backFromSession()
         assertNull(activity.sessionScreen.drawnAnswer())
-        shownButtonText("Selected Session\nmock · /work · Ready").performClick()
-        repeat(5) { drainBackground() }
+        // Bound each frame after Back. An orphaned animator can keep idle() spinning on API 30.
+        ShadowChoreographer.setPaused(true)
+        card("Selected Session").performClick()
+        repeat(5) {
+            runBackground()
+            shadowOf(Looper.getMainLooper()).idleFor(ShadowChoreographer.getFrameDelay())
+        }
         assertFalse(input.isShown)
         shownButtonText("Reply").performClick()
         assertEquals("saved for later", replyInput().text.toString())
@@ -6499,7 +6728,7 @@ class PhoneControlActivityTest {
         shownButtonText("Offered choice: Allow").performClick()
         assertTrue(answer.isEnabled)
         backFromSession()
-        assertTrue(visibleLabels(activity.window.decorView).any { it.contains("Waiting for permission") })
+        assertTrue("Permission needed · work" in visibleLabels(card("Selected Session")))
         assertEquals(0, PhoneScreenFixture.answerCalls)
         assertEquals(0, PhoneScreenFixture.stopCalls)
         assertEquals(0, PhoneScreenFixture.prompts)
@@ -6536,10 +6765,9 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess()
-        val rows = views(activity.window.decorView).filterIsInstance<Button>()
-            .filter { it.text.toString().contains("same") }.toList()
+        val rows = cardViews().filter { "same" in visibleLabels(it) }
         assertEquals(2, rows.size)
-        rows.single { it.contentDescription?.toString().orEmpty().contains("02".repeat(16)) }.performClick()
+        rows.single { it.target.subjectId == "02".repeat(16) }.performClick()
         drain()
         assertEquals(PhoneControlTarget("aa".repeat(16), "02".repeat(16)), PhoneScreenFixture.lastTarget)
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private session text") })
@@ -6561,8 +6789,7 @@ class PhoneControlActivityTest {
             openFixtureAccess()
         }
         fun open(subject: String) {
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
+            cardViews().single { it.target.subjectId == subject }.performClick()
             repeat(2) { drainBackground() }
             shownButtonText("Reply").performClick()
         }
@@ -6571,10 +6798,9 @@ class PhoneControlActivityTest {
             repeat(2) { drainBackground() }
         }
         unlock()
-        val sameRows = views(activity.window.decorView).filterIsInstance<Button>()
-            .filter { it.isShown && it.text.toString().startsWith("same\n") }.toList()
+        val sameRows = cardViews().filter { "same" in visibleLabels(it) }
         assertEquals(2, sameRows.size)
-        assertEquals(sameRows[0].text.toString(), sameRows[1].text.toString())
+        assertEquals(visibleLabels(sameRows[0]), visibleLabels(sameRows[1]))
         assertTrue(sameRows[0].contentDescription?.toString().orEmpty() != sameRows[1].contentDescription?.toString().orEmpty())
         open("01".repeat(16))
         val input = replyInput()
@@ -6658,8 +6884,7 @@ class PhoneControlActivityTest {
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess()
         fun open(subject: String) {
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
+            cardViews().single { it.target.subjectId == subject }.performClick()
             repeat(3) { drainBackground() }
         }
         open("01".repeat(16))
@@ -6735,8 +6960,7 @@ class PhoneControlActivityTest {
             )
             if (opened) button(R.string.phone_sessions).performClick() else button(R.string.phone_refresh).performClick()
             repeat(2) { drain() }
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty().contains("%032x".format(index)) }.performClick()
+            cardViews().single { it.target.subjectId == "%032x".format(index) }.performClick()
             repeat(2) { drain() }
             input = replyInput()
             opened = true
@@ -6770,8 +6994,7 @@ class PhoneControlActivityTest {
         create()
         openFixtureAccess()
         PhoneScreenFixture.staleRead = true
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.text.toString().contains("stale row") }.performClick()
+        card("stale row").performClick()
         drain()
         assertTrue(visibleText(activity.getString(R.string.notification_session_ended)))
         assertTrue(button(R.string.phone_sessions).isShown)
@@ -6792,7 +7015,7 @@ class PhoneControlActivityTest {
         button(R.string.phone_refresh).performClick()
         drain()
         assertTrue(hasText(R.string.phone_sessions_unchecked))
-        assertTrue(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.contains("checked project") })
+        assertTrue(visibleText("checked project"))
     }
 
     @Test
@@ -6812,7 +7035,7 @@ class PhoneControlActivityTest {
             PhoneControlSessionSummary("%032x".format(it), "same", "mock", "/work", state, false, false,
                 unreadTurnId = if (it == 60) "aa".repeat(16) else null, failure = if (it == 61) "usage_limit" else null)
         }
-        fun rows() = views(activity.conversation).filterIsInstance<Button>().filter { it.text.contains("same") }.toList()
+        fun rows() = cardViews().filter { "same" in visibleLabels(it) }
         button(R.string.phone_refresh).performClick()
         drainBackground()
         assertEquals(10, PhoneScreenFixture.discovery.size)
@@ -6820,7 +7043,7 @@ class PhoneControlActivityTest {
         drainBackground()
         assertEquals(62, rows().size)
         for ((i, id) in listOf(61, 58, 60, 59, 1, 2).withIndex()) {
-            assertTrue(rows()[i].contentDescription.contains("%032x".format(id)))
+            assertEquals("%032x".format(id), rows()[i].target.subjectId)
         }
         assertEquals(1, PhoneScreenFixture.discovery.count { it })
         rows().first().performClick()
@@ -6843,7 +7066,7 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess(act = false)
-        fun shown(name: String) = views(activity.conversation).filterIsInstance<Button>().any { it.isShown && it.text.contains(name) }
+        fun shown(name: String) = visibleText(name)
         val main = shadowOf(Looper.getMainLooper())
         fun poll() {
             main.idleFor(Duration.ofSeconds(5))
@@ -6903,7 +7126,7 @@ class PhoneControlActivityTest {
         create()
         openFixtureAccess(act = false)
         val main = shadowOf(Looper.getMainLooper())
-        fun shown(name: String) = views(activity.conversation).filterIsInstance<Button>().any { it.isShown && it.text.contains(name) }
+        fun shown(name: String) = visibleText(name)
         fun queueScan(name: String) {
             PhoneScreenFixture.sessionRows = listOf(row.copy(name = name))
             main.idleFor(Duration.ofSeconds(5))
@@ -6941,12 +7164,18 @@ class PhoneControlActivityTest {
         create()
         openFixtureAccess(act = false)
         val main = shadowOf(Looper.getMainLooper())
+        val expired = card("busy project")
+        val copy = copies(expired).first()
         main.idleFor(Duration.ofSeconds(5))
         runBackground()
         main.idle()
         main.idleFor(Duration.ofSeconds(16))
+        copy.performClick()
+        expired.performClick()
+        assertNull(activity.sessionScreen.target)
+        assertFalse(activity.getSystemService(ClipboardManager::class.java).hasPrimaryClip())
         assertTrue(views(activity.conversation).filterIsInstance<TextView>().any { it.text.startsWith("Session list is out of date") })
-        assertFalse(views(activity.conversation).filterIsInstance<Button>().any { it.text.contains("busy project") })
+        assertFalse(visibleText("busy project"))
         assertTrue(button(R.string.phone_refresh).isEnabled)
         PhoneScreenFixture.sessionRows = emptyList()
         repeat(3) { drainBackground() }
@@ -6963,7 +7192,7 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess(act = false)
-        views(activity.conversation).filterIsInstance<Button>().single { it.text.contains("opened") }.performClick()
+        card("opened").performClick()
         repeat(3) { drainBackground() }
         PhoneScreenFixture.sessionRows = emptyList()
         @Suppress("DEPRECATION") // Android 30 dispatches Back through Activity.
@@ -6990,7 +7219,7 @@ class PhoneControlActivityTest {
         store.clear()
         shadowOf(Looper.getMainLooper()).idle()
         assertNull(activity.authority.period)
-        assertFalse(views(activity.conversation).filterIsInstance<Button>().any { it.text.contains("revoked project") })
+        assertFalse(visibleText("revoked project"))
     }
 
     @Test
@@ -7028,7 +7257,7 @@ class PhoneControlActivityTest {
         }
         button(R.string.phone_refresh).performClick()
         drain()
-        val rows = views(activity.window.decorView).filterIsInstance<Button>().filter { it.text.toString().contains("same") }.toList()
+        val rows = cardViews().filter { "same" in visibleLabels(it) }
         assertEquals(52, rows.size)
         rows.last().performClick()
         drain()
@@ -7130,8 +7359,7 @@ class PhoneControlActivityTest {
             phoneControlSendPayload("previous instruction"), "98".repeat(16), 1, true, 3)))
         ReflectionHelpers.setField(activity, "pendingActionsStore", pending)
         PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
-        val row = views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("QA A\n") }
+        val row = card("QA A")
         val warning = activity.getString(R.string.phone_offline_incomplete)
         val main = shadowOf(Looper.getMainLooper())
         val online = requireNotNull(PhoneScreenFixture.lastPeriod)
@@ -7241,8 +7469,7 @@ class PhoneControlActivityTest {
         val warning = activity.getString(R.string.phone_offline_incomplete)
         assertTrue("Persisted incompleteness is visible before any refresh", visibleText(warning))
         val notice = shownText(warning)
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("QA A\n") }.performClick()
+        card("QA A").performClick()
         repeat(5) { drainBackground() }
         assertSame(notice, shownText(warning))
         val input = replyInput()
@@ -7325,8 +7552,7 @@ class PhoneControlActivityTest {
 
         button(R.string.phone_sessions).performClick()
         repeat(5) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("QA A\n") }.performClick()
+        card("QA A").performClick()
         repeat(5) { drainBackground() }
         assertFalse("An automatic recent-page copy is not a kept download", visibleText(warning))
         shownButtonText("Session menu").performClick()
@@ -7477,7 +7703,7 @@ class PhoneControlActivityTest {
         assertTrue("Sessions must remain usable during passive refresh", button(R.string.phone_sessions).isEnabled)
         button(R.string.phone_sessions).performClick()
         repeat(5) { drainBackground() }
-        assertTrue(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().contains("QA A") })
+        assertTrue(visibleText("QA A"))
         assertEquals("saved draft", PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
             .list(SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")).drafts.single().text)
         assertEquals(0, PhoneScreenFixture.sendCalls)
@@ -7917,8 +8143,7 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess()
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.contentDescription?.toString().orEmpty().contains("01".repeat(16)) }.performClick()
+        cardViews().single { it.target.subjectId == "01".repeat(16) }.performClick()
         repeat(3) { drainBackground() }
         val input = replyInput()
         assertEquals(View.VISIBLE, input.visibility)

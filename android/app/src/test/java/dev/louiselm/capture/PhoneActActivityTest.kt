@@ -237,7 +237,7 @@ class PhoneActActivityTest {
     }
 
     private fun select() {
-        button("Act target", prefix = true).performClick()
+        actCards().single().performClick()
         drain()
         button("Reply").performClick()
     }
@@ -249,8 +249,11 @@ class PhoneActActivityTest {
         if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(visible(view.getChildAt(i)))
     }
 
-    private fun button(label: String, prefix: Boolean = false) = visible(activity.window.decorView).filterIsInstance<Button>()
-        .single { if (prefix) it.text.toString().startsWith(label) else it.text.toString() == label }
+    private fun actCards() = visible(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+        .filter { visible(it).showsSessionName("Act target") }
+
+    private fun button(label: String) = visible(activity.window.decorView).filterIsInstance<Button>()
+        .single { it.text.toString() == label }
 
     private fun input() = visible(activity.window.decorView).filterIsInstance<EditText>().single()
 
@@ -551,7 +554,7 @@ class PhoneActActivityTest {
         power.turnScreenOn(true)
         screen.resume()
         drain()
-        if (visible(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().startsWith("Act target") }) select()
+        if (actCards().any()) select()
         send("after phone unlock")
         assertEquals(1, ActPrompt.count)
         assertEquals(oldPeriod, sentPeriods.last())
@@ -574,7 +577,7 @@ class PhoneActActivityTest {
             button(activity.getString(R.string.phone_refresh)).performClick()
             drain()
         }
-        if (visible(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString().startsWith("Act target") }) select()
+        if (actCards().any()) select()
         assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString() == activity.getString(R.string.phone_agent_message, "Ready") })
     }

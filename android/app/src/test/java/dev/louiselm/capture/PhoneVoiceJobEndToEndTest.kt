@@ -88,7 +88,7 @@ class PhoneVoiceJobEndToEndTest {
 
             drain()
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))
-            views().filterIsInstance<Button>().single { it.isShown && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
+            views().filterIsInstance<PhoneSessionCard>().single { it.isShown && it.target.subjectId == subject }.performClick()
             drain()
             drain()
             button("Reply").performClick()

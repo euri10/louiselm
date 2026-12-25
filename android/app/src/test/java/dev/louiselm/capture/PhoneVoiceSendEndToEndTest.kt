@@ -138,7 +138,7 @@ class PhoneVoiceSendEndToEndTest {
             subject = target.getString("subject_id")
             controller = target.getString("controller_id")
             assertEquals("the current controller must support Send", true, activity.authority.actPeriod?.sendSupported)
-            val row = controls().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains(subject) }
+            val row = controls().filterIsInstance<PhoneSessionCard>().singleOrNull { it.target.subjectId == subject }
                 ?: error("Missing target $subject; buttons=${controls().filterIsInstance<Button>().map { it.text }.toList()}")
             row.performClick()
             drain()
@@ -211,7 +211,7 @@ class PhoneVoiceSendEndToEndTest {
             savedRow.performClick()
             nextButton(R.string.phone_draft_destination).performClick()
             drainNext()
-            val destination = visible().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains(subject) }
+            val destination = visible().filterIsInstance<PhoneSessionCard>().singleOrNull { it.target.subjectId == subject }
                 ?: error("Missing destination $subject; buttons=${visible().filterIsInstance<Button>().map { it.text }.toList()}")
             destination.performClick()
             drainNext()
@@ -279,7 +279,7 @@ class PhoneVoiceSendEndToEndTest {
             nextButton(R.string.phone_voice_archive_open).performClick()
             nextButton(R.string.phone_draft_destination).performClick()
             drainNext()
-            visible().filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
+            visible().filterIsInstance<PhoneSessionCard>().single { it.target.subjectId == subject }.performClick()
             drainNext()
             nextButton(R.string.phone_reply).performClick()
             val otherInput = visible().filterIsInstance<EditText>().single()

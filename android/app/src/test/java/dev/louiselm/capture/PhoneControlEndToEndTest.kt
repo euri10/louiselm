@@ -83,6 +83,9 @@ class EndToEndAuthenticatorFixture {
     }
 }
 
+internal fun Sequence<View>.showsSessionName(name: String) =
+    filterIsInstance<TextView>().any { it.isShown && it.text.toString() == name }
+
 /** Arrange an already-open Act period for an existing admission/race fixture.
  * The focused PhoneActActivityTest exercises the first-action UI itself. */
 internal fun arrangeFixtureAct(activity: PhoneControlActivity, drain: () -> Unit) {
@@ -153,8 +156,8 @@ class PhoneControlEndToEndTest {
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == phoneActivity.getString(R.string.phone_sessions) }.performClick()
             repeat(8) { drain(phoneExecutor) }
-            views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
+            views(phoneActivity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }.performClick()
             repeat(8) { drain(phoneExecutor) }
             val store = PhoneOfflineStore(File(app.filesDir, "phone-offline-v1"))
             val offlineKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")

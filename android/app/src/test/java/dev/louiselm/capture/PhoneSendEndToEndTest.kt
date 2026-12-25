@@ -88,7 +88,7 @@ class PhoneSendEndToEndTest {
         var original: String? = null
         var firstReceipt: PhoneActionRecord? = null
         var originalHistory: PhoneActionRecord? = null
-        var chosenRow = ""
+        lateinit var chosenRow: PhoneControlTarget
         var reconnected = false
         var reconciled = false
         var historyReads = 0
@@ -112,9 +112,7 @@ class PhoneSendEndToEndTest {
                 posted++
                 original = request.getString("operation_id")
                 assertEquals(1, PendingPhoneActionStore(app, keyAccess).pending().count { it.operationId == original })
-                for (field in listOf("controller_id", "subject_id")) {
-                    assertTrue("signed request must target the displayed row", chosenRow.contains(request.getString(field)))
-                }
+                assertEquals(chosenRow, PhoneControlTarget(request.getString("controller_id"), request.getString("subject_id")))
                 val response = if (reply is PhoneControlReply.Failure) reply.outcome.toString() else reply.javaClass.simpleName
                 val phase = when {
                     disabled -> "after Disable"
@@ -158,8 +156,8 @@ class PhoneSendEndToEndTest {
             fun drain() = repeat(12) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
             fun controls() = views(activity.window.decorView).filter { it.isShown }
             fun button(resource: Int) = controls().filterIsInstance<Button>().single { it.text == activity.getString(resource) }
-            fun rows(name: String) = controls().filterIsInstance<Button>()
-                .filter { it.text.toString().lineSequence().firstOrNull() == name }
+            fun rows(name: String) = controls().filterIsInstance<PhoneSessionCard>()
+                .filter { views(it).showsSessionName(name) }
             fun lines(resource: Int) = controls().filterIsInstance<TextView>()
                 .count { it.text.toString() == activity.getString(resource, text) }
             fun transcript(expected: Int) {
@@ -245,7 +243,7 @@ class PhoneSendEndToEndTest {
                     button(R.string.phone_sessions).performClick()
                     drain()
                     val other = rows(otherName).single()
-                    chosenRow = other.contentDescription?.toString().orEmpty()
+                    chosenRow = other.target
                     other.performClick()
                     drain()
                     button(R.string.phone_reply).performClick()
@@ -263,7 +261,7 @@ class PhoneSendEndToEndTest {
                 }
                 assertEquals("second ready Session available", 1, rows(otherName).count())
                 val selected = rows(selectedName).single()
-                chosenRow = selected.contentDescription?.toString().orEmpty()
+                chosenRow = selected.target
                 selected.performClick()
                 drain()
                 drain()
@@ -364,7 +362,7 @@ class PhoneSendEndToEndTest {
                     assertTrue(button(R.string.phone_sessions).performClick())
                     drain()
                     val current = rows(selectedName).single()
-                    chosenRow = current.contentDescription?.toString().orEmpty()
+                    chosenRow = current.target
                     assertTrue(current.performClick())
                     drain()
                 }

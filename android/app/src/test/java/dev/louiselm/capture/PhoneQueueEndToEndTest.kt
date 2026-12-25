@@ -309,8 +309,8 @@ class PhoneQueueEndToEndTest {
             val waiting = requireNotNull(beforeStop.queue).entries.single { it.text == "keep this waiting" }
             buttons(R.string.phone_sessions).single().performClick()
             settle()
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.isShown && it.contentDescription?.toString().orEmpty().contains(stopTarget.subjectId) }.performClick()
+            views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { it.isShown && it.target.subjectId == stopTarget.subjectId }.performClick()
             settle()
             settle()
             buttons(R.string.phone_reply).single().performClick()

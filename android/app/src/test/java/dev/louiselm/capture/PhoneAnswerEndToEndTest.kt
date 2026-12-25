@@ -133,7 +133,7 @@ class PhoneAnswerEndToEndTest {
         var originalPeriod: String? = null
         var reconciledPeriod: String? = null
         var reconciledRecord: PhoneActionRecord? = null
-        var chosenRow = ""
+        lateinit var chosenRow: PhoneControlTarget
         var allowHistory = false
         val interrupted = case == "lost" || case == "unknown"
         val plan = case == "planPhone" || case == "planDesktop"
@@ -145,9 +145,7 @@ class PhoneAnswerEndToEndTest {
                 answersPosted++
                 originalOperation = requireNotNull(request).getString("operation_id")
                 originalPeriod = request.getString("period_id")
-                for (field in listOf("controller_id", "subject_id")) {
-                    assertTrue("Answer must target the Session selected in the Activity", chosenRow.contains(request.getString(field)))
-                }
+                assertEquals(chosenRow, PhoneControlTarget(request.getString("controller_id"), request.getString("subject_id")))
                 assertEquals("Answer identity must be reserved before transmission", 1,
                     PendingPhoneActionStore(app, keyAccess).pending().count { it.operationId == originalOperation })
             }
@@ -190,17 +188,17 @@ class PhoneAnswerEndToEndTest {
                 assertTrue("Missing Read must be refused or yield an empty authorized list",
                     visible(activity.getString(R.string.phone_out_of_scope)) || visible(activity.getString(R.string.phone_no_sessions)))
                 assertFalse(visible(activity.getString(R.string.phone_current_interactions)))
-                assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any {
-                    it.isShown && it.text.toString().lineSequence().firstOrNull() == "Answer fixture"
+                assertFalse(views(activity.window.decorView).filterIsInstance<PhoneSessionCard>().any {
+                    it.isShown && views(it).showsSessionName("Answer fixture")
                 })
                 return
             }
-            val row = views(activity.window.decorView).filterIsInstance<Button>()
-                .singleOrNull { it.isShown && it.text.toString().lineSequence().firstOrNull() == "Answer fixture" }
+            val row = views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .singleOrNull { it.isShown && views(it).showsSessionName("Answer fixture") }
             val displayed = views(activity.window.decorView).filterIsInstance<TextView>()
                 .filter { it.isShown }.joinToString(" | ") { it.text.toString() }
             assertTrue("Authorized Session row missing; failures=$failures; displayed: $displayed", row != null)
-            chosenRow = requireNotNull(row).contentDescription?.toString().orEmpty()
+            chosenRow = requireNotNull(row).target
             requireNotNull(row).performClick()
             repeat(12) { drain() }
             assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
@@ -335,8 +333,8 @@ class PhoneAnswerEndToEndTest {
                     }
                     assertEquals("Reopen must not resend Answer", 1, answersPosted)
                     if (case == "lost") {
-                        views(reopenedActivity.window.decorView).filterIsInstance<Button>()
-                            .single { it.isShown && it.text.toString().lineSequence().firstOrNull() == "Answer fixture" }.performClick()
+                        views(reopenedActivity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                            .single { it.isShown && views(it).showsSessionName("Answer fixture") }.performClick()
                         repeat(3) { reopenDrain() }
                         expandHistory(reopenedActivity)
                         val text = views(reopenedActivity.window.decorView).filterIsInstance<TextView>()

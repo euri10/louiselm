@@ -71,7 +71,7 @@ class PhoneSettingsEndToEndTest {
                     } == true
             }
         fun select(subject: String) {
-            views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
+            views(activity.window.decorView).filterIsInstance<PhoneSessionCard>().single { it.target.subjectId == subject }.performClick()
             repeat(3) { drain() }
         }
         fun openSettings() {

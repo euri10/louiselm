@@ -61,19 +61,19 @@ class PhoneControlBrowseEndToEndTest {
 
             repeat(12) { drain() }
             val subject = requireNotNull(System.getenv("LOUISELM_E2E_OTHER_SUBJECT"))
-            val rows = views(activity.window.decorView).filterIsInstance<Button>()
-                .filter { it.text.toString().contains("same") }.toList()
+            val rows = views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .filter { views(it).showsSessionName("same") }.toList()
             assertEquals(2, rows.size)
             screen.pause().stop()
             assertTrue(rows.none { it.isShown })
             screen.restart().start().resume()
             repeat(3) { drain() }
-            val refreshed = views(activity.window.decorView).filterIsInstance<Button>()
-                .filter { it.text.toString().contains("same") }.toList()
+            val refreshed = views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .filter { views(it).showsSessionName("same") }.toList()
             assertEquals(2, refreshed.size)
-            val first = refreshed.single { it.contentDescription?.toString().orEmpty().contains(subject) }
-            val firstRow = first.contentDescription?.toString().orEmpty()
-            val secondRow = refreshed.single { it !== first }.contentDescription?.toString().orEmpty()
+            val first = refreshed.single { it.target.subjectId == subject }
+            val firstRow = first.target
+            val secondRow = refreshed.single { it !== first }.target
             first.performClick()
             repeat(2) { drain() }
             repeat(8) { drain() }
@@ -82,10 +82,10 @@ class PhoneControlBrowseEndToEndTest {
             val firstMessage = message()
             assertEquals("You: other fixture request", firstMessage)
             fun buttons() = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }
-            fun openRow(description: String) {
+            fun openRow(target: PhoneControlTarget) {
                 buttons().single { it.text == activity.getString(R.string.phone_sessions) }.performClick()
                 repeat(6) { drain() }
-                buttons().single { it.contentDescription == description }.performClick()
+                views(activity.window.decorView).filterIsInstance<PhoneSessionCard>().single { it.isShown && it.target == target }.performClick()
                 repeat(6) { drain() }
             }
             // Read-only Sessions offer no Reply. Edit only from the matching saved copy.
@@ -136,8 +136,8 @@ class PhoneControlBrowseEndToEndTest {
                 drainRestored()
 
                 repeat(12) { drainRestored() }
-                views(restored.window.decorView).filterIsInstance<Button>()
-                    .single { it.contentDescription?.toString().orEmpty() == secondRow }.performClick()
+                views(restored.window.decorView).filterIsInstance<PhoneSessionCard>()
+                    .single { it.target == secondRow }.performClick()
                 repeat(3) { drainRestored() }
                 repeat(8) { drainRestored() }
                 assertEquals("first phone draft", views(restored.window.decorView).filterIsInstance<EditText>().single().text.toString())

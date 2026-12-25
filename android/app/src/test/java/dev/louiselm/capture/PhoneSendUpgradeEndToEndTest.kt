@@ -80,7 +80,7 @@ class PhoneSendUpgradeEndToEndTest {
         var enabled = false
         var posted = 0
         var submittedAction: PendingPhoneAction? = null
-        var chosenRow = ""
+        lateinit var chosenRow: PhoneControlTarget
         val unavailableHistory = mutableSetOf<String>()
         val support = mutableListOf<Boolean?>()
         val transport: PhoneControlTransport = { pairing, endpoint, body, maySend ->
@@ -97,9 +97,7 @@ class PhoneSendUpgradeEndToEndTest {
                 assertEquals(grant.grantId, record.grantId)
                 assertEquals(request.getString("subject_id"), record.subjectId)
                 assertTrue(record.acceptedEvidence.isNotEmpty())
-                for (field in listOf("controller_id", "subject_id")) {
-                    assertTrue("signed Send must target the selected row", chosenRow.contains(request.getString(field)))
-                }
+                assertEquals(chosenRow, PhoneControlTarget(request.getString("controller_id"), request.getString("subject_id")))
                 submittedAction = pendingStore().pending().single { it.operationId == record.operationId }
             }
             if (enabled && request?.optInt("action") == 2 && reply is PhoneControlReply.Failure &&
@@ -134,8 +132,8 @@ class PhoneSendUpgradeEndToEndTest {
         fun button(activity: PhoneControlActivity, controls: () -> Sequence<View>, resource: Int) =
             controls().filterIsInstance<Button>().single { it.text == activity.getString(resource) }
         fun select(controls: () -> Sequence<View>, name: String) {
-            val row = controls().filterIsInstance<Button>().single { it.text.toString().lineSequence().firstOrNull() == name }
-            chosenRow = row.contentDescription?.toString().orEmpty()
+            val row = controls().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName(name) }
+            chosenRow = row.target
             row.performClick()
         }
         fun hasText(activity: PhoneControlActivity, controls: () -> Sequence<View>, resource: Int) =
@@ -259,7 +257,7 @@ class PhoneSendUpgradeEndToEndTest {
             assertTrue("the distinct reviewed instruction is ready", send.isEnabled)
             val drafts = PhoneDraftStore(File(app.filesDir, "phone-drafts-v1"))
             val submitted = drafts.list(key).drafts.single {
-                chosenRow.contains(it.source.target.controllerId) && chosenRow.contains(it.source.target.subjectId)
+                chosenRow == it.source.target
             }
             assertEquals(text, submitted.text)
             val reference = PhoneSubmittedDraft(drafts.id(submitted.source), requireNotNull(drafts.revision(submitted, key)))

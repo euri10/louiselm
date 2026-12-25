@@ -154,8 +154,8 @@ class PhoneReadActivityTest {
                 "phone-draft-key-v1", draft = true) { wrapper })
             screen.start().resume().visible()
             drain()
-            val row = views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString().contains("Silent Session") && it.isShown }
+            val row = views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { views(it).showsSessionName("Silent Session") }
             assertTrue(requests.containsAll(listOf(48, 49)))
             row.performClick()
             drain()
@@ -239,8 +239,8 @@ class PhoneReadActivityTest {
             assertTrue(button(R.string.phone_sessions).isShown)
             button(R.string.phone_sessions).performClick()
             drain()
-            assertTrue(views(activity.window.decorView).filterIsInstance<Button>()
-                .any { it.isShown && it.text.toString().contains("Silent Session") })
+            assertTrue(views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .any { views(it).showsSessionName("Silent Session") })
         } finally {
             screen.close()
             executor.runAll()

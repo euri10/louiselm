@@ -59,8 +59,8 @@ class PhoneInteractionEndToEndTest {
             it.isShown && it.isEnabled && it.text.contains(label)
         }
         fun openSession() {
-            views(activity.window.decorView).filterIsInstance<Button>()
-                .single { it.contentDescription?.toString().orEmpty().contains(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT"))) }.performClick()
+            views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
+                .single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }.performClick()
             repeat(3) { drain() }
         }
         try {
