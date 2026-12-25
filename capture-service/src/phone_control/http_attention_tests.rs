@@ -715,12 +715,10 @@ async fn notification_resolution_requires_fresh_signed_read_and_exact_generation
         .wake_references(&phone.device_id, generation, now)
         .unwrap();
     let reference = &references[0].reference;
-    assert!(
-        pairing
-            .wake_references(&phone.device_id, generation, now + 900_001)
-            .unwrap()
-            .is_empty()
-    );
+    for (age, known) in [(86_399_999, 1), (86_400_000, 0)] {
+        let rows = pairing.wake_references(&phone.device_id, generation, now + age);
+        assert_eq!(rows.unwrap().len(), known);
+    }
     store.clear(&key).unwrap();
     let payload = [&[1_u8][..], &unhex(reference)].concat();
     let resolve = async |period: &str, revision, operation, payload: &[u8]| {

@@ -650,7 +650,7 @@ content or marks an answer seen. A generic alert appears even before this
 lookup finishes. Once resolved, simultaneous Sessions have separate alerts.
 An early tap on a combined wake asks you to choose a separate alert. An
 expired reference cannot open a replacement. Open Sessions to find current
-work if the 15-minute notification reference has expired.
+work if the 24-hour notification reference has expired.
 Revoked or rejected pairing stops background registration/fetch until pairing is
 repaired. Credentials remain Keystore-owned; work requests carry only an opaque
 pairing revision and, for SDK callbacks, the FID to compare with the current installation.

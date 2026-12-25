@@ -580,7 +580,7 @@ routing keys in the paired device's private registration. A reference is a
 random nonzero hex16. It can recur for another event on the same controller
 and subject. It can never move to another incarnation. The receiver stores
 at most 50 recent events and 50 wake generations per device. References
-expire after 15 minutes. The next delivery prunes expired records.
+expire after 24 hours. The next delivery prunes expired records.
 Retries of a generation keep the original binding. Rotation or removal of
 the registration invalidates its references.
 

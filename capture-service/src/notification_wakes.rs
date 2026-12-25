@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const LIMIT: usize = 50;
-const LIFETIME_MS: u64 = 900_000;
+// Alerts are often opened hours later. A reference grants nothing without a signed read.
+const LIFETIME_MS: u64 = 86_400_000;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

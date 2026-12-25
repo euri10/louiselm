@@ -153,6 +153,8 @@ internal fun publishWake(
             return true
         }
     }
+    // An empty reply means the wake expired. Keep the generic alert because work may still wait.
+    if (references.isEmpty()) return state.expanded(owner, generation)
     val prefix = "$ATTENTION_CHANNEL/$nonce/pending/"
     for (alert in manager.activeNotifications) {
         val tag = alert.tag ?: continue

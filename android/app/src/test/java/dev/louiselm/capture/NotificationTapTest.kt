@@ -56,6 +56,19 @@ class NotificationTapTest {
         assertEquals(1, notifications.size())
         assertEquals(NotificationTap(nonce, 6, a.reference),
             notificationTap(shadowOf(notifications.allNotifications.single().contentIntent).savedIntent))
+        // The receiver no longer knows this wake. Work may still wait, so its generic alert stays.
+        manager.cancelAll()
+        assertTrue(deliver(8))
+        assertTrue(publishWake(app, state, owner, 8, emptyList()))
+        assertEquals(NotificationTap(nonce, 8),
+            notificationTap(shadowOf(notifications.allNotifications.single().contentIntent).savedIntent))
+        assertNull(state.pendingWake(owner))
+        // A known wake without a new event still removes its redundant generic alert.
+        manager.cancelAll()
+        assertTrue(deliver(10))
+        assertTrue(publishWake(app, state, owner, 10, listOf(a)))
+        assertEquals(0, notifications.size())
+        assertTrue(deliver(12))
         app.getSharedPreferences("pairing-v2", Context.MODE_PRIVATE).edit().putString("ciphertext", "new").commit()
         assertNull(state.notificationNonce(owner))
         assertEquals(0, notifications.size())
