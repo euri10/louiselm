@@ -720,6 +720,25 @@ mod tests {
     }
 
     #[test]
+    fn merged_search_two_rank_62_hits_tie_one_first_place() {
+        let db = fixture();
+        for (n, term) in [(1, "match"), (2, "azure")] {
+            for rank in 1..=60 {
+                let session = format!("{term}-{rank}");
+                event(&db, &session, None, n, Some(100 - rank), term);
+            }
+            event(&db, "ahead", None, n, Some(39), term);
+            event(&db, "tied", None, n, Some(38), term);
+        }
+        // With k = 60, 2/121 beats 1/61 and 2/122 ties it in encounter order.
+        let page = search(&db, false, &["azure"]);
+        assert_eq!(
+            &ids(&page)[..4],
+            ["ahead:1", "match-1:1", "tied:1", "azure-1:2"]
+        );
+    }
+
+    #[test]
     fn merged_search_breaks_ties_by_first_encounter_and_rotates_across_queries() {
         let db = fixture();
         event(&db, "lead", Some("root"), 1, Some(40), "match");

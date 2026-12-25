@@ -436,7 +436,7 @@ louiselm-recall search 'cache expiry' 'expiration du cache' 'cache TTL' --mode k
 
 With multiple queries, each search uses the same mode, filters and snapshot.
 Recall combines the first 200 Sessions per query after the usual ranking
-and root rotation. Each distinct input contributes `1 / (1 + rank)` per
+and root rotation. Each distinct input contributes `1 / (60 + rank)` per
 Session, starting at rank 1. Higher sums come first. Ties follow first
 encounter in input order, then rank. Recall rotates roots again before
 applying the shared page limit and text budget. Repeat all arguments in

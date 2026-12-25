@@ -465,7 +465,7 @@ fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
     output["fields"] = json!({"search":SEARCH,"show":SHOW,"sources":SOURCES});
     output["contract"] = json!({
         "search":{"min_queries":1,"max_queries":5,"syntax":"search QUERY [QUERY ...]",
-                  "merge":"Per distinct query, take the first 200 Sessions and sum 1/(1+rank). Break ties by first encounter and rotate roots before paging.",
+                  "merge":"Per distinct query, take the first 200 Sessions and sum 1/(60+rank). Break ties by first encounter and rotate roots before paging.",
                   "representative":"Best individual rank, then input order. Score and explanation refer to that hit.",
                   "matched_queries":"Multiple queries only. One-based input positions matching this Session in the first 200 results per query."},
         "event_id":"Session plus logical ordinal",

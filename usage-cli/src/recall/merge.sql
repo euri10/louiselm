@@ -5,7 +5,7 @@ WITH hits AS (
    row_number() OVER (PARTITION BY sid ORDER BY query_rank,q) AS choice,
    json_group_array(q) OVER (PARTITION BY sid ORDER BY q
      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS queries,
-   sum(vote * 1.0 / (1 + query_rank)) OVER (PARTITION BY sid ORDER BY query_rank,q
+   sum(vote * 1.0 / (60 + query_rank)) OVER (PARTITION BY sid ORDER BY query_rank,q
      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS fusion,
    min(rowid) OVER (PARTITION BY sid) AS encounter
  FROM temp.query_hits

@@ -1240,11 +1240,58 @@ before taking medians.
 
 ## 2026-12-25 · Merging keyword searches (louiselm-recall-qtzlp.27)
 
-**Provisional choice — reciprocal rank fusion with a constant of 1.**
-The retained .25 metrics contain final ranks and costs. The individual
-lists and query strings are missing, so the exact .25 replay remains open.
-The comparison below uses replacement rewrites. Differences from .25 cannot
-be attributed to merging alone.
+**Use reciprocal rank fusion with a constant of 60.** On blind rewrites,
+RRF 60 found the expected Session in the first ten more often than RRF 1.
+It tied in the first trial and gained one and two hits in the next two.
+RRF 1 had the higher pooled MRR@10. These are three runs on the same
+12 questions, so the advantage in hits is tentative.
+
+### Blind comparison
+
+The .25 archive retained ranks and costs but omitted rewrites and lists.
+We replaced the unavailable replay with fresh blind runs (.27 comment
+9341). We used the frozen .25 one-shot prompt, wrapper and settings, with
+two workers. Each of 48 isolated Codex threads received only the fixed
+prompt and one question. We retained the rewrites and individual lists
+privately. Changes from .25 can reflect different rewrites.
+
+Each rule used the same 167 keyword lists across the three N trials.
+Take up to 200 unique Sessions per query, starting at rank 1. Use the
+best rank or sum `1 / (k + rank)` over distinct queries. Break ties by
+first encounter across lists, then rotate roots before paging. Lost hits
+count runs where an individual top ten contained the target and the
+merged top ten dropped it. MRR@10 assigns zero to misses.
+
+| Set | Rule | Hits@10 out of 12 | MRR@10 | Individual top-ten hits lost |
+| --- | --- | --- | --- | --- |
+| N | Best rank | 4 / 5 / 3 | 0.2222 / 0.1759 / 0.1806 | 3 / 3 / 5 |
+| N | RRF 60 | 5 / 6 / 6 | 0.1522 / 0.2153 / 0.1498 | 2 / 2 / 3 |
+| N | RRF 1 | 5 / 5 / 4 | 0.2326 / 0.2111 / 0.1875 | 2 / 3 / 4 |
+| H, reused once | RRF 60 | 6 | 0.3194 | 1 |
+
+We fixed the decision rule before scoring (.27 comment 9343). Rank by
+median strict N hits, then pooled hits, then mean MRR@10, preferring
+best rank on a tie. Replacing RRF 1 also required higher median and
+pooled hits and wins in at least two trials. RRF 60 met all three
+conditions (6 vs 5, 17/36 vs 14/36, two wins). Pooled MRR@10 fell from
+0.2104 to 0.1724. In 23 runs at least one query found the target in its
+top ten. RRF 60 kept 16 and promoted one more from below ten.
+
+We froze the choice on N (.27 comment 9346) before scoring H once
+on 53 lists. H reuses .25 questions with Agent-checked judgments.
+Only H9 lost an individual top-ten hit. All 13 unchanged K inputs
+reproduced the .25 raw and rewritten ranks, with 12/13 hits and K12
+at rank 12.
+
+The blind runs used a byte-identical copy of the installed schema 2
+CLI against the read-only .22 database with no usage database.
+Every search reported generation 1 and 30 gaps. The RRF 60 merge SQL
+and an independent exact calculation agreed on all 48 top tens and
+their matching query positions.
+
+### Earlier comparison with project context
+
+The initial choice of RRF 1 used the following sensitivity check.
 
 One Session wrote five literal queries for each shuffled N and H question
 before seeing retrieval results or target IDs. It had read the public
@@ -1253,12 +1300,9 @@ first three, four and five queries as nested sensitivity checks. These
 share inputs. H is the **reused** .25 check, scored once with five queries
 after choosing on N. The original judgments and caveats from .25 apply.
 
-Each list contains the first 200 Sessions in keyword order. Compare best
-individual rank with equal-weight sums of `1 / (k + rank)` for k of 60
-and 1. Start at rank 1, break ties by first encounter across lists and
-rotate roots before paging. Select by median strict hits at ten across N
-prefixes, then total hits, then mean MRR@10, preferring best rank on a
-tie (.27 comments 9334, 9335 and 9337). MRR@10 assigns zero to misses.
+The same three rules were ranked by median hits across N prefixes,
+then total hits, then mean MRR@10, preferring best rank on a tie
+(.27 comments 9334, 9335 and 9337).
 
 | Set | Rule | Hits@10 out of 12 | MRR@10 | Individual top-ten hits lost |
 | --- | --- | --- | --- | --- |
@@ -1274,7 +1318,7 @@ calculation's top ten in all 36 N checks. Replaying all 13 unchanged
 keyword controls preserved every target rank from .25, including K12 at
 rank 12, for 12/13 hits.
 
-### Cost of the first page
+### Cost of the first page with the initial RRF 1 build
 
 Run one merged call and the same queries as serial calls, then reverse
 the order. Each call requests ten rows with default fields and a 32,768
