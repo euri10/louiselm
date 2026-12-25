@@ -940,12 +940,8 @@ function Controller:track(session)
     session.phone_queue_authorizers[self] = subject.queue_authorizer
     if type(session.on) == "function" then
       subject.unsubscribe = session:on(function(event)
-        if
-          (event.type == "answer_seen" or event.type == "state_changed")
-          and self.list_snapshot
-          and self.list_snapshot[subject.id]
-        then
-          self.list_snapshot = nil
+        if event.type == "answer_seen" or event.type == "state_changed" then
+          Discovery.observe(self, session, subject.id)
         end
         if event.type == "queue_changed" then
           report_queue(self, session)

@@ -107,6 +107,13 @@ T["discovers real registry Sessions without Attention and fences replacements"] 
   assert(seen.list_revision > unread.list_revision)
   MiniTest.expect.equality(card(seen).unread_turn_id, nil)
 
+  -- Tool calls publish state_changed too. Only a card change may restart a phone scan.
+  assert(first:set_name("same"))
+  MiniTest.expect.equality(read().list_revision, seen.list_revision)
+  assert(first:set_name("other"))
+  assert(first:set_name("same"))
+  assert(read().list_revision > seen.list_revision)
+
   assert(first:dispose())
   controller:untrack(first)
   replacement_api = assert(Session.new({ mock = definition }, nil, { usage_directory = directory .. "-replacement" }))

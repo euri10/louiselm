@@ -149,6 +149,25 @@ local function summary(id, state, canonical)
   }
 end
 
+---Forget the published list once a card changes, so a value that changes back
+---still advances the revision. Ignore events that leave the card alone. A
+---running Agent emits state_changed for every tool call, and advancing on each
+---one would restart the phone's scan forever.
+---@param controller table Owning controller.
+---@param session table Session that emitted the event.
+---@param id string Subject ID of that Session.
+function M.observe(controller, session, id)
+  local entry = controller.list_snapshot and controller.list_snapshot[id]
+  if not entry then
+    return
+  end
+  -- Runs often, so read the fields in place instead of copying the whole state.
+  local state = setmetatable({ acp_session_id = session.acp_session_id }, { __index = session.state })
+  if state.working_dir ~= entry.directory or not nvim.deep_equal(summary(id, state, entry.canonical), entry.row) then
+    controller.list_snapshot = nil
+  end
+end
+
 -- Re-read the complete registry after filesystem work. A change before or
 -- beyond this cursor must also invalidate the phone's multi-page scan.
 local function candidates(controller, grant)
