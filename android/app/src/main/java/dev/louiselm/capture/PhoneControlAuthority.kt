@@ -161,7 +161,9 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 message != null -> activity.getString(message)
                 activity.busy -> activity.getString(R.string.phone_busy)
                 period?.isActive(SystemClock.elapsedRealtime()) == true -> ""
-                currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.phone_pending, (currentStatus as PhoneControlStatus.Pending).value.matchingCode)
+                currentStatus is PhoneControlStatus.Pending -> (currentStatus as PhoneControlStatus.Pending).value.matchingCode?.let {
+                    activity.getString(R.string.phone_pending, it)
+                } ?: activity.getString(R.string.phone_unavailable)
                 currentStatus is PhoneControlStatus.Granted && !hasReceiverNetworkAccess(activity) -> activity.getString(R.string.local_network_denied)
                 currentStatus is PhoneControlStatus.Granted -> activity.getString(R.string.phone_locked)
                 currentStatus == PhoneControlStatus.Unpaired -> activity.getString(R.string.phone_unpaired)
@@ -242,8 +244,8 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     }
 
     private fun checkEnrollment() {
-        task({ maySend -> activity.client.checkEnrollment(maySend) }) { grant, _ ->
-            if (grant != null) updateStatus(PhoneControlStatus.Granted(grant))
+        task({ maySend -> activity.client.checkEnrollment(maySend) }) { status, _ ->
+            updateStatus(status)
             activity.busy = false
             activity.render()
             openReadIfNeeded()

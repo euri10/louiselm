@@ -1822,7 +1822,13 @@ enum AdminRequest {
 
 impl AdminRequest {
     fn version(&self) -> u64 {
-        if matches!(self, Self::Approve { .. } | Self::InspectGrant { .. }) {
+        if matches!(
+            self,
+            Self::Approve { .. }
+                | Self::InspectGrant { .. }
+                | Self::Start { .. }
+                | Self::Inspect { .. }
+        ) {
             2
         } else {
             1
@@ -2120,8 +2126,8 @@ fn process_admin(
         AdminRequest::Start { device_id, .. } => {
             let offer = authority.start(&device_id, Instant::now(), now_ms())?;
             Ok(
-                json!({"v":1,"type":"enrollment_started","device_id":device_id,
-                "enrollment_id":offer.enrollment_id,"matching_code":offer.matching_code,
+                json!({"v":2,"type":"enrollment_started","device_id":device_id,
+                "enrollment_id":offer.enrollment_id,
                 "expires_at_ms":offer.expires_at_ms}),
             )
         }
@@ -2131,8 +2137,8 @@ fn process_admin(
                     offer,
                     enrolled_key,
                     read_key,
-                } => Ok(json!({"v":1,"type":"enrollment_inspection",
-                "device_id":device_id,"enrollment_id":offer.enrollment_id,"matching_code":offer.matching_code,
+                } => Ok(json!({"v":2,"type":"enrollment_inspection",
+                "device_id":device_id,"enrollment_id":offer.enrollment_id,"matching_code":if enrolled_key.is_some() && read_key.is_some() { Some(offer.matching_code) } else { None },
                 "enrolled_key":enrolled_key.unwrap_or_default(),"read_key":read_key.unwrap_or_default(),
                 "expires_at_ms":offer.expires_at_ms})),
                 EnrollmentStatus::Granted(_) => Err(Refusal::Unauthenticated),
@@ -2611,16 +2617,23 @@ mod tests {
         let task = tokio::spawn(server.serve());
         let wrong = exchange(
             &path,
-            json!({"v":1,"type":"start","capability":"wrong","device_id":phone.device_id}),
+            json!({"v":2,"type":"start","capability":"wrong","device_id":phone.device_id}),
         )
         .await;
         assert_eq!(wrong["code"], "unauthenticated");
         let started = exchange(
             &path,
-            json!({"v":1,"type":"start","capability":token,"device_id":phone.device_id}),
+            json!({"v":2,"type":"start","capability":token,"device_id":phone.device_id}),
         )
         .await;
         assert_eq!(started["type"], "enrollment_started");
+        assert!(started.get("matching_code").is_none());
+        let super::EnrollmentStatus::Pending { offer, .. } = authority
+            .enrollment(&phone.device_id, None, Instant::now())
+            .unwrap()
+        else {
+            unreachable!()
+        };
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../android/app/src/test/resources/phone-control-v1.json"
         ))
@@ -2631,7 +2644,7 @@ mod tests {
             .submit(
                 &phone.device_id,
                 started["enrollment_id"].as_str().unwrap(),
-                started["matching_code"].as_str().unwrap(),
+                &offer.matching_code,
                 key,
                 read_key,
                 Instant::now(),

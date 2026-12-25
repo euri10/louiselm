@@ -20,7 +20,7 @@ internal sealed class PhoneControlReply {
     data class Failure(val outcome: PhoneControlOutcome, val notTransmitted: Boolean = false,
         val transportFailure: Boolean = false) : PhoneControlReply()
     data class Offer(val enrollmentId: String, val matchingCode: String, val receiverIdentity: String, val expiresAtMs: Long) : PhoneControlReply()
-    data class Pending(val enrollmentId: String) : PhoneControlReply()
+    data class Pending(val enrollmentId: String, val matchingCode: String, val keyHash: String, val readKeyHash: String) : PhoneControlReply()
     data class Granted(val enrollmentId: String, val grantId: String, val revision: Long, val keyHash: String,
         val receiverIdentity: String, val readKeyHash: String) : PhoneControlReply()
     data class Challenge(val grantId: String, val revision: Long, val receiverIdentity: String, val challengeId: String, val challenge: String, val expiresAtMs: Long) : PhoneControlReply()
@@ -398,7 +398,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         val version = when (type) {
             "session_page" -> if (offline) 2L else 4L
             "session_list" -> 3L
-            "controller_list", "action_excluded", "action_history", "action_history_page" -> 2L
+            "controller_list", "action_excluded", "action_history", "action_history_page", "enrollment_pending" -> 2L
             else -> 1L
         }
         if (number("v") != version) throw UnsupportedReply()
@@ -493,8 +493,13 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.Offer(hex("enrollment_id", 16), code, hex("receiver_identity", 32), number("expires_at_ms"))
             }
             "enrollment_pending" -> {
-                keys("enrollment_id")
-                PhoneControlReply.Pending(hex("enrollment_id", 16))
+                keys("enrollment_id", "matching_code", "enrolled_key_hash", "read_key_hash")
+                val code = string("matching_code")
+                require(code.length == 8 && code.all { it in '0'..'9' })
+                val act = hex("enrolled_key_hash", 32)
+                val read = hex("read_key_hash", 32)
+                require(act != read)
+                PhoneControlReply.Pending(hex("enrollment_id", 16), code, act, read)
             }
             "enrollment_granted" -> {
                 keys("enrollment_id", "grant_id", "grant_revision", "enrolled_key_hash", "receiver_identity", "read_key_hash")

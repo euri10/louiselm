@@ -180,7 +180,6 @@ fn approved_phone_and_native_journal_survive_restart_but_missing_evidence_does_n
         &["phone-control", "start", "--device-id", &phone.device_id],
     );
     let enrollment_id = enrollment["enrollment_id"].as_str().unwrap();
-    let code = enrollment["matching_code"].as_str().unwrap();
     let keys: Value = serde_json::from_str(include_str!(
         "../../android/app/src/test/resources/phone-control-v1.json"
     ))
@@ -193,6 +192,15 @@ fn approved_phone_and_native_journal_survive_restart_but_missing_evidence_does_n
         .tls_certs_only([cert])
         .build()
         .unwrap();
+    let offer: Value = client
+        .post("https://localhost:7391/v1/phone-control/enrollment/offer")
+        .bearer_auth(&phone.credential)
+        .json(&json!({"v":1,"type":"enrollment_offer"}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let code = offer["matching_code"].as_str().unwrap();
     let submitted: Value = client.post("https://localhost:7391/v1/phone-control/enrollment/submit")
         .bearer_auth(&phone.credential)
         .json(&json!({"v":1,"type":"enrollment_submit","enrollment_id":enrollment_id,"matching_code":code,"enrolled_key":key,"read_key":read_key}))

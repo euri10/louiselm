@@ -228,6 +228,41 @@ class PhoneControlClientTest {
     }
 
     @Test
+    fun lostSubmissionNeedsBothPendingHashesBeforeComparison() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = PhoneControlStore(context)
+        store.clear()
+        val pair = phoneControlWorkingKey()
+        val keys = object : TestPhoneControlKeyAccess() {
+            override fun signingOperation(): Signature = error("No signing during enrollment")
+            override fun enrollmentPublicKey() = phoneControlPublicKey(pair.public)
+            override fun publicKey() = phoneControlPublicKey(pair.public)
+        }
+        val act = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey()))
+        val id = "11".repeat(16)
+        var read = "99".repeat(32)
+        var submits = 0
+        val client = PhoneControlClient(context, keys) { _, path, _, _ ->
+            when (path) {
+                "enrollment/offer" -> PhoneControlReply.Offer(id, "00123456", "aa".repeat(32), 1000)
+                "enrollment/submit" -> {
+                    submits++
+                    throw java.io.IOException()
+                }
+                else -> parsePhoneControlReply("""{"v":2,"type":"enrollment_pending","enrollment_id":"$id",
+                    "matching_code":"00123456","enrolled_key_hash":"$act","read_key_hash":"$read"}""".toByteArray())
+            }
+        }
+        assertTrue(client.enroll { true } is PhoneControlResult.Failure)
+        assertTrue(requireNotNull(store.pending()).matchingCode.isNullOrEmpty())
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.checkEnrollment { true })
+        read = TEST_PHONE_READ_KEY_HASH
+        val checked = (client.checkEnrollment { true } as PhoneControlResult.Value).value as PhoneControlStatus.Pending
+        assertTrue(checked.value.matchingCode == "00123456")
+        assertEquals(1, submits)
+    }
+
+    @Test
     fun enrollmentAndUnlockBindTheReceiverPairingAndBothKeys() {
         val fixture = JSONObject(requireNotNull(javaClass.getResourceAsStream("/phone-control-v1.json"))
             .bufferedReader().use { it.readText() }).getJSONObject("keys").getJSONObject("enrolled")
@@ -256,7 +291,7 @@ class PhoneControlClientTest {
                 "enrollment/submit" -> {
                     assertEquals(phoneControlHex(keys.publicKey()), body.getString("enrolled_key"))
                     assertEquals(phoneControlHex(keys.readPublicKey()), body.getString("read_key"))
-                    PhoneControlReply.Pending("11".repeat(16))
+                    PhoneControlReply.Pending("11".repeat(16), "00123456", keyHash, TEST_PHONE_READ_KEY_HASH)
                 }
                 "enrollment/status" -> PhoneControlReply.Granted("11".repeat(16), "22".repeat(16), 3, keyHash, "aa".repeat(32),
                     if (wrongReadHash) "77".repeat(32) else TEST_PHONE_READ_KEY_HASH)
@@ -291,7 +326,7 @@ class PhoneControlClientTest {
         assertEquals(TEST_PHONE_READ_KEY_HASH, pending.readKeyHash)
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.checkEnrollment { true })
         wrongReadHash = false
-        val grant = requireNotNull((client.checkEnrollment { true } as PhoneControlResult.Value).value)
+        val grant = ((client.checkEnrollment { true } as PhoneControlResult.Value).value as PhoneControlStatus.Granted).value
         assertEquals("22".repeat(16), grant.grantId)
         assertEquals(TEST_PHONE_READ_KEY_HASH, grant.readKeyHash)
         wrongReceiver = true

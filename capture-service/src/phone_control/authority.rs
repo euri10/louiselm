@@ -818,6 +818,14 @@ impl Authority {
                 Refusal::Unauthenticated
             });
         }
+        if let Some(first) = &offer.enrolled_key {
+            if first == enrolled_key && offer.read_key.as_deref() == Some(read_key) {
+                return Ok(());
+            }
+            // A comparison already in progress must never authorize a different pair.
+            state.enrollments.remove(device);
+            return Err(Refusal::Unauthenticated);
+        }
         offer.enrolled_key = Some(enrolled_key.to_owned());
         offer.read_key = Some(read_key.to_owned());
         Ok(())
@@ -3141,6 +3149,50 @@ mod tests {
             Err(Refusal::Revoked)
         );
         assert_ne!(new.enrolled_key, new.read_key);
+    }
+
+    #[test]
+    fn enrollment_binds_first_pair_and_invalidates_on_conflict() {
+        let temporary = tempfile::tempdir().unwrap();
+        let authority =
+            Authority::open(&temporary.path().join("grants"), &"01".repeat(32)).unwrap();
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        let act = fixture["keys"]["enrolled"]["sec1"].as_str().unwrap();
+        let read = fixture["keys"]["read"]["sec1"].as_str().unwrap();
+        let other = fixture["keys"]["working"]["sec1"].as_str().unwrap();
+        let now = Instant::now();
+        for (first, second) in [(act, other), (other, act)] {
+            let offer = authority.start("phone", now, 1_000).unwrap();
+            let id = &offer.enrollment_id;
+            let submit = |key| authority.submit("phone", id, &offer.matching_code, key, read, now);
+            assert_eq!(submit(first), Ok(()));
+            assert_eq!(submit(first), Ok(()));
+            assert_eq!(submit(second), Err(Refusal::Unauthenticated));
+            assert!(matches!(
+                authority.enrollment("phone", Some(id), now),
+                Err(Refusal::Unauthenticated)
+            ));
+            assert_eq!(submit(first), Err(Refusal::Unauthenticated));
+        }
+        let offer = authority.start("phone", now, 1_000).unwrap();
+        let submit = |read_key| {
+            authority.submit(
+                "phone",
+                &offer.enrollment_id,
+                &offer.matching_code,
+                act,
+                read_key,
+                now,
+            )
+        };
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| submit(read));
+            let b = scope.spawn(|| submit(other));
+            let results = [a.join().unwrap(), b.join().unwrap()];
+            assert!(results.contains(&Ok(())));
+            assert!(results.contains(&Err(Refusal::Unauthenticated)));
+        });
+        assert_eq!(submit(read), Err(Refusal::Unauthenticated));
     }
 
     #[test]

@@ -106,21 +106,33 @@ internal class PhoneControlClient(
         val publicKey = keys.enrollmentPublicKey()
         val readKey = keys.enrollmentReadPublicKey()
         if (publicKey.contentEquals(readKey)) return@guarded malformed()
-        val pending = PhoneControlPending(offer.enrollmentId, offer.matchingCode, offer.receiverIdentity,
-            phoneControlPairingBinding(config), hash(publicKey), hash(readKey))
+        val pending = PhoneControlPending(offer.enrollmentId, null, offer.receiverIdentity,
+            phoneControlPairingBinding(config), hash(publicKey), hash(readKey), offer.expiresAtMs)
         if (!maySend()) return@guarded unavailable()
         store.savePending(pending)
         val body = message("enrollment_submit").put("enrollment_id", pending.enrollmentId)
-            .put("matching_code", pending.matchingCode).put("enrolled_key", phoneControlHex(publicKey))
+            .put("matching_code", offer.matchingCode).put("enrolled_key", phoneControlHex(publicKey))
             .put("read_key", phoneControlHex(readKey))
         val reply = transport(config, "enrollment/submit", body, maySend)
+        if (!maySend() || !stillPending(pending)) return@guarded unavailable()
         if (reply !is PhoneControlReply.Pending) return@guarded refusal(reply)
-        if (reply.enrollmentId != pending.enrollmentId) return@guarded malformed()
-        PhoneControlResult.Value(pending)
+        if (reply.matchingCode != offer.matchingCode || !confirms(reply, pending)) return@guarded malformed()
+        PhoneControlResult.Value(pending.copy(matchingCode = reply.matchingCode))
     }
 
-    /** Null means the computer has not approved the pending enrollment yet. */
-    fun checkEnrollment(maySend: () -> Boolean): PhoneControlResult<PhoneControlGrant?> = guarded {
+    private fun stillPending(pending: PhoneControlPending): Boolean {
+        val pairing = pairingStore.load() ?: return false
+        return matches(pairing, pending.receiverIdentity, pending.pairingBinding) &&
+            store.pending() == pending && store.grant() == null
+    }
+
+    private fun confirms(reply: PhoneControlReply.Pending, pending: PhoneControlPending) =
+        reply.enrollmentId == pending.enrollmentId &&
+            reply.keyHash == pending.keyHash && hash(keys.publicKey()) == pending.keyHash &&
+            reply.readKeyHash == pending.readKeyHash && hash(keys.readPublicKey()) == pending.readKeyHash
+
+    /** Recover the exact comparison or approval without ever resubmitting the keys. */
+    fun checkEnrollment(maySend: () -> Boolean): PhoneControlResult<PhoneControlStatus> = guarded {
         if (!maySend()) return@guarded unavailable()
         val config = pairingStore.load() ?: return@guarded unavailable()
         val pending = store.pending() ?: return@guarded unavailable()
@@ -130,9 +142,12 @@ internal class PhoneControlClient(
             return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
         }
         val body = message("enrollment_status").put("enrollment_id", pending.enrollmentId)
-        when (val reply = transport(config, "enrollment/status", body, maySend)) {
+        val reply = transport(config, "enrollment/status", body, maySend)
+        if (!maySend() || !stillPending(pending)) return@guarded unavailable()
+        when (reply) {
             is PhoneControlReply.Pending -> {
-                if (reply.enrollmentId != pending.enrollmentId) malformed() else PhoneControlResult.Value(null)
+                if (!confirms(reply, pending)) return@guarded malformed()
+                PhoneControlResult.Value(PhoneControlStatus.Pending(pending.copy(matchingCode = reply.matchingCode)))
             }
             is PhoneControlReply.Granted -> {
                 if (reply.enrollmentId != pending.enrollmentId || reply.receiverIdentity != pending.receiverIdentity ||
@@ -143,7 +158,7 @@ internal class PhoneControlClient(
                     reply.keyHash, reply.readKeyHash)
                 offlineStore.allowReceiver(grant.receiverIdentity)
                 store.saveGrant(grant)
-                PhoneControlResult.Value(grant)
+                PhoneControlResult.Value(PhoneControlStatus.Granted(grant))
             }
             else -> refusal(reply)
         }

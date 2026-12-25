@@ -846,6 +846,18 @@ fn controller_page(controllers: &ControllerRegistry, request: &Request) -> Resul
     )
 }
 
+fn pending_reply(id: &str, code: &str, act: &str, read: &str) -> Result<Value, Refusal> {
+    let digest = |key| {
+        fixed::<65>(key)
+            .map(|point| lower_hex(&Sha256::digest(point)))
+            .map_err(|_| Refusal::Unavailable)
+    };
+    Ok(
+        json!({"v":2,"type":"enrollment_pending","enrollment_id":id,"matching_code":code,
+        "enrolled_key_hash":digest(act)?, "read_key_hash":digest(read)?}),
+    )
+}
+
 fn process(authority: &Authority, device: &str, path: &str, body: &[u8]) -> Result<Value, Refusal> {
     match path {
         "/v1/phone-control/enrollment/offer" => {
@@ -872,15 +884,23 @@ fn process(authority: &Authority, device: &str, path: &str, body: &[u8]) -> Resu
                 &request.read_key,
                 Instant::now(),
             )?;
-            Ok(json!({"v":1, "type":"enrollment_pending", "enrollment_id":request.enrollment_id}))
+            pending_reply(
+                &request.enrollment_id,
+                &request.matching_code,
+                &request.enrolled_key,
+                &request.read_key,
+            )
         }
         "/v1/phone-control/enrollment/status" => {
             let request: Status = decode(body, "enrollment_status")?;
             fixed::<16>(&request.enrollment_id).map_err(|_| Refusal::Malformed)?;
             match authority.enrollment(device, Some(&request.enrollment_id), Instant::now())? {
-                EnrollmentStatus::Pending { .. } => Ok(
-                    json!({"v":1,"type":"enrollment_pending", "enrollment_id":request.enrollment_id}),
-                ),
+                EnrollmentStatus::Pending {
+                    offer,
+                    enrolled_key: Some(act),
+                    read_key: Some(read),
+                } => pending_reply(&offer.enrollment_id, &offer.matching_code, &act, &read),
+                EnrollmentStatus::Pending { .. } => Err(Refusal::Unauthenticated),
                 EnrollmentStatus::Granted(grant) => {
                     let key = fixed::<65>(&grant.enrolled_key).map_err(|_| Refusal::Unavailable)?;
                     let read_key =
@@ -2430,10 +2450,17 @@ mod tests {
             &submit.to_string(),
         )
         .await;
-        assert_eq!(
-            pending,
-            json!({"v":1,"type":"enrollment_pending","enrollment_id":offer.enrollment_id})
-        );
+        assert_eq!(pending["v"], 2);
+        assert_eq!(pending["type"], "enrollment_pending");
+        let (_, recovered) = post(
+            app.clone(),
+            "/v1/phone-control/enrollment/status",
+            &phone.credential,
+            &json!({"v":1,"type":"enrollment_status","enrollment_id":offer.enrollment_id})
+                .to_string(),
+        )
+        .await;
+        assert!(pending.eq(&recovered)); // Never print comparison material on failure.
         let grant = authority
             .approve(
                 &phone.device_id,

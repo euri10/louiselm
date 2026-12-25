@@ -8,11 +8,12 @@ import org.json.JSONObject
 
 internal data class PhoneControlPending(
     val enrollmentId: String,
-    val matchingCode: String,
+    val matchingCode: String?,
     val receiverIdentity: String,
     val pairingBinding: String,
     val keyHash: String,
     val readKeyHash: String,
+    val expiresAtMs: Long,
 )
 
 internal data class PhoneControlGrant(
@@ -36,13 +37,14 @@ internal class PhoneControlStore(context: Context) {
     fun pending(): PhoneControlPending? {
         val json = preferences.getString("pending", null) ?: return null
         val value = JSONObject(json)
-        // A one-key enrollment cannot be completed under the new contract.
-        val fields = value.keys().asSequence().toSet()
-        if (fields == setOf("id", "code", "receiver", "pairing", "key")) return null
-        require(fields == setOf("id", "code", "receiver", "pairing", "key", "read_key"))
+        // A pre-upgrade comparison cannot prove which keys the laptop inspected.
+        if (value.has("code")) return null
+        require(value.keys().asSequence().toSet() == setOf("id", "expires", "receiver", "pairing", "key", "read_key"))
+        val expiry = value.get("expires")
+        require(expiry is Int || expiry is Long)
         return PhoneControlPending(
-            value.text("id"), value.text("code"), value.text("receiver"),
-            value.text("pairing"), value.text("key"), value.text("read_key"),
+            value.text("id"), null, value.text("receiver"),
+            value.text("pairing"), value.text("key"), value.text("read_key"), (expiry as Number).toLong(),
         ).also {
             phoneControlHex(it.enrollmentId, 16)
             phoneControlHex(it.receiverIdentity, 32)
@@ -50,7 +52,7 @@ internal class PhoneControlStore(context: Context) {
             phoneControlHex(it.keyHash, 32)
             phoneControlHex(it.readKeyHash, 32)
             require(it.readKeyHash != it.keyHash)
-            require(it.matchingCode.length == 8 && it.matchingCode.all { digit -> digit in '0'..'9' })
+            require(it.expiresAtMs in 1..9_007_199_254_740_991L)
         }
     }
 
@@ -88,7 +90,7 @@ internal class PhoneControlStore(context: Context) {
 
     @SuppressLint("UseKtx") // A pending submission must survive process death before it is sent.
     fun savePending(pending: PhoneControlPending) {
-        val json = JSONObject().put("id", pending.enrollmentId).put("code", pending.matchingCode)
+        val json = JSONObject().put("id", pending.enrollmentId).put("expires", pending.expiresAtMs)
             .put("receiver", pending.receiverIdentity).put("pairing", pending.pairingBinding).put("key", pending.keyHash)
             .put("read_key", pending.readKeyHash)
         if (!preferences.edit().putString("pending", json.toString()).commit()) throw IOException("enrollment state could not be stored")

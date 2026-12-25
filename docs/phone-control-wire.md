@@ -74,8 +74,15 @@ expiring or cancelling it invalidates the previous offer. The bearer identifies
 the device; a caller-provided device ID cannot select another device. Limit
 failed attempts per offer to five, then invalidate it. Display the code on both
 devices and require the operator to compare it and explicitly approve the exact
-two distinct keys, projects, configured Agents and four independent groups on the computer.
+two distinct keys, projects, configured Agents and two independent groups on the computer.
 No offer, submission, notification, or successful comparison is approval.
+
+The first valid key pair binds the offer. Identical submissions are idempotent.
+A different valid pair invalidates it. Local start and inspect use v2. Start
+omits the digits and inspection returns a null code until both keys arrive.
+Android saves the offer ID, expiry, pairing and key hashes without the code.
+Only a pending reply for that offer matching both current local keys permits
+comparison. After a lost reply check status without resubmitting.
 
 All six HTTPS endpoints use POST with these exact request/response objects.
 Errors use the outcome object below. `expires_at_ms` is an informational Unix
@@ -84,8 +91,8 @@ millisecond timestamp; the computer enforces expiry using its monotonic clock.
 | Path | Request | Successful response |
 | --- | --- | --- |
 | `/v1/phone-control/enrollment/offer` | `{v,type:"enrollment_offer"}` | `{v,type:"enrollment_offer",enrollment_id:hex16,matching_code:string,receiver_identity:hex32,expires_at_ms:integer}` |
-| `/v1/phone-control/enrollment/submit` | `{v,type:"enrollment_submit",enrollment_id:hex16,matching_code:string,enrolled_key:hex65,read_key:hex65}` | `{v,type:"enrollment_pending",enrollment_id:hex16}` |
-| `/v1/phone-control/enrollment/status` | `{v,type:"enrollment_status",enrollment_id:hex16}` | `{v,type:"enrollment_granted",enrollment_id:hex16,grant_id:hex16,grant_revision:integer,enrolled_key_hash:hex32,read_key_hash:hex32,receiver_identity:hex32}` or `{v,type:"enrollment_pending",enrollment_id:hex16}` |
+| `/v1/phone-control/enrollment/submit` | `{v,type:"enrollment_submit",enrollment_id:hex16,matching_code:string,enrolled_key:hex65,read_key:hex65}` | `{v:2,type:"enrollment_pending",enrollment_id:hex16,matching_code:string,enrolled_key_hash:hex32,read_key_hash:hex32}` |
+| `/v1/phone-control/enrollment/status` | `{v,type:"enrollment_status",enrollment_id:hex16}` | `{v,type:"enrollment_granted",enrollment_id:hex16,grant_id:hex16,grant_revision:integer,enrolled_key_hash:hex32,read_key_hash:hex32,receiver_identity:hex32}` or `{v:2,type:"enrollment_pending",enrollment_id:hex16,matching_code:string,enrolled_key_hash:hex32,read_key_hash:hex32}` |
 | `/v1/phone-control/challenge` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer}` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer,receiver_identity:hex32,challenge_id:hex16,challenge:hex32,expires_at_ms:integer}` |
 | `/v1/phone-control/unlock` | `{v,type:"unlock",proof:Proof}` | `{v,type:"unlocked",grant_id:hex16,grant_revision:integer,period_id:hex16,idle_expires_at_ms:integer,absolute_expires_at_ms:integer,send_supported:boolean}` |
 | `/v1/phone-control/end` | `{v,type:"end",grant_id:hex16,grant_revision:integer,period_id:hex16}` | `{v,type:"ended",period_id:hex16}` |

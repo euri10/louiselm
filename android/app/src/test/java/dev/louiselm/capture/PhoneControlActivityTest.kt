@@ -271,17 +271,17 @@ class PhoneScreenClientFixture {
     @Implementation(methodName = "enroll")
     internal fun enroll(maySend: () -> Boolean): PhoneControlResult<PhoneControlPending> {
         if (!maySend()) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        val pending = PhoneControlPending("44".repeat(16), "00123456", "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
-        PhoneScreenFixture.status = PhoneControlStatus.Pending(pending)
+        val pending = PhoneControlPending("44".repeat(16), "00123456", "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH, System.currentTimeMillis() + 120_000)
+        PhoneScreenFixture.status = PhoneControlStatus.Pending(pending.copy(matchingCode = null))
         if (PhoneScreenFixture.loseEnrollmentReply) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         return PhoneControlResult.Value(pending)
     }
 
     @Implementation(methodName = "checkEnrollment")
-    internal fun checkEnrollment(maySend: () -> Boolean): PhoneControlResult<PhoneControlGrant?> {
+    internal fun checkEnrollment(maySend: () -> Boolean): PhoneControlResult<PhoneControlStatus> {
         if (!maySend()) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        return PhoneControlResult.Value(PhoneScreenFixture.grant)
+        return PhoneControlResult.Value(PhoneScreenFixture.status)
     }
 
     @Implementation(methodName = "openRead")

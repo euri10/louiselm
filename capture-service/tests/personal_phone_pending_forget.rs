@@ -156,7 +156,7 @@ impl Desktop {
             "enrollment/submit",
             &json!({
                 "v":1,"type":"enrollment_submit","enrollment_id":enrollment,
-                "matching_code":started["matching_code"],"enrolled_key":enrolled_key,"read_key":read_key
+                "matching_code":post(client, &credential, "enrollment/offer", &json!({"v":1,"type":"enrollment_offer"}))["matching_code"],"enrolled_key":enrolled_key,"read_key":read_key
             }),
         );
         assert_eq!(pending["type"], "enrollment_pending");

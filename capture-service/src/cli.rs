@@ -430,11 +430,11 @@ fn phone_control_enrollment_request(
 ) -> Result<(serde_json::Value, &'static str), CliError> {
     Ok(match command {
         PhoneControl::Start { device_id } => (
-            serde_json::json!({"v":1,"type":"start","capability":capability,"device_id":device_id}),
+            serde_json::json!({"v":2,"type":"start","capability":capability,"device_id":device_id}),
             "enrollment_started",
         ),
         PhoneControl::Inspect { device_id } => (
-            serde_json::json!({"v":1,"type":"inspect","capability":capability,"device_id":device_id}),
+            serde_json::json!({"v":2,"type":"inspect","capability":capability,"device_id":device_id}),
             "enrollment_inspection",
         ),
         PhoneControl::Cancel {
@@ -536,7 +536,10 @@ fn phone_control_admin_response(
     let response: serde_json::Value = serde_json::from_slice(reply)?;
     let expected_version = if response.get("type") == Some(&serde_json::json!("error")) {
         1
-    } else if matches!(expected, "enrollment_approved" | "grant_inspection") {
+    } else if matches!(
+        expected,
+        "enrollment_approved" | "grant_inspection" | "enrollment_started" | "enrollment_inspection"
+    ) {
         2
     } else {
         1
@@ -1224,7 +1227,7 @@ mod tests {
             assert_eq!(request["device_id"], "22222222-2222-4222-8222-222222222222");
             reader
                 .get_mut()
-                .write_all(b"{\"v\":1,\"type\":\"enrollment_started\"}\n")
+                .write_all(b"{\"v\":2,\"type\":\"enrollment_started\"}\n")
                 .await
                 .expect("response");
         });

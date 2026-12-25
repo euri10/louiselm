@@ -149,7 +149,7 @@ impl Desktop {
         let submitted = post(
             "submit",
             &json!({"v":1,"type":"enrollment_submit","enrollment_id":enrollment,
-            "matching_code":started["matching_code"], "enrolled_key":enrolled_key,"read_key":read_key}),
+            "matching_code":post("offer", &json!({"v":1,"type":"enrollment_offer"}))["matching_code"], "enrolled_key":enrolled_key,"read_key":read_key}),
         );
         assert_eq!(submitted["type"], "enrollment_pending");
         let approved = self.admin(&[
