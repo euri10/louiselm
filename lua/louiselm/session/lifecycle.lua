@@ -141,6 +141,7 @@ local nvim = vim
 ---@field ready_callback_called boolean Whether startup callback ran.
 ---@field turn_done_turn integer? Turn for which the completion event was emitted.
 ---@field codex_turn_failed? boolean Active prompt received systemError before its terminal response.
+---@field pending_limit? louiselm.session.SessionFailure Unconfirmed rejection for the current work only.
 ---@field agent_running? boolean Agent-reported processing, independent of the client prompt response; nil until observed.
 ---@field owner louiselm.session.Registry Registry that owns this session.
 ---@field definition louiselm.agent.Definition Agent process definition.
@@ -421,6 +422,7 @@ local recover_economical
 ---@param self louiselm.session.Session
 ---@return boolean cleared
 local function clear_session_failure(self)
+  self.pending_limit = nil
   if self.state.session_failure == nil then
     return false
   end
@@ -594,6 +596,7 @@ local function complete_turn(self, result, turn_error)
     if turn_error ~= nil then
       emit(self, "error", {
         message = turn_error,
+        resets_at = self.state.session_failure and self.state.session_failure.resets_at,
         recovery = nvim.deepcopy(self.state.routing_recovery),
         can_continue = self.state.routing_recovery ~= nil,
       })
@@ -822,9 +825,71 @@ local function accept_options(self, options, request)
 end
 
 ---@param self louiselm.session.Session
+---@param meta unknown
+local function handle_session_info(self, meta)
+  -- History is not live activity. Idle cannot settle a client prompt.
+  if self.state.status == "starting" then
+    return
+  end
+  local running, activity_error = Validation.session_activity(meta)
+  if activity_error ~= nil then
+    fail_local(self, activity_error)
+    return
+  end
+  local turn = self.recording_turn
+  local prompting = turn ~= nil and not turn.finished
+  if prompting and Validation.codex_system_error(meta) then
+    -- Wait for the terminal diagnostic in the prompt response.
+    self.codex_turn_failed = true
+  end
+  local failure = Validation.session_failure(meta)
+  if running ~= nil then
+    self.agent_running = running
+    if running then
+      Classifier.invalidate(self)
+    else
+      self.state.activity = nil
+      if not prompting then
+        if self.pending_limit and (not failure or failure.severity ~= "error") then
+          failure = self.pending_limit
+        end
+        self.pending_limit = nil
+      end
+    end
+  end
+
+  local current = self.state.session_failure
+  if failure and current then
+    local stale = current.id == failure.id and failure.revision <= current.revision
+    if stale or (current.severity == "error" and failure.severity == "warning") then
+      failure = nil
+    end
+  end
+  if failure and self.state.status ~= "cancelling" then
+    if failure.severity == "error" then
+      self.pending_limit = nil
+    end
+    self.state.session_failure = failure
+    -- Prompt failures emit exactly once from complete_turn. For background
+    -- work, pause queued sends before publishing the transition to ready.
+    if not prompting and failure.severity == "error" and (not current or current.severity ~= "error") then
+      emit(self, "error", { message = failure.title, resets_at = failure.resets_at })
+    end
+    emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
+  end
+  local status = self.state.status
+  if
+    running ~= nil
+    and (status == "ready" or status == "running" or (status == "cancelling" and not prompting and not running))
+  then
+    set_status(self, settled_status(self))
+  end
+end
+
+---@param self louiselm.session.Session
 ---@param message louiselm.acp.JsonRpcNotification
 local function handle_notification(self, message)
-  if self.state.status == "disposed" or self.state.status == "error" then
+  if self.state.status == "disposed" or self.state.status == "disposing" or self.state.status == "error" then
     return
   end
   self.owner:handle_agent_notification(self, message)
@@ -930,6 +995,12 @@ local function handle_notification(self, message)
       end
       return
     end
+    if self.state.status == "running" or self.state.status == "prompting" then
+      local candidate, reported = Validation.claude_rejection(update._meta)
+      if reported then
+        self.pending_limit = candidate
+      end
+    end
     self.state.context = context
     if cost_present then
       self.state.cost = cost
@@ -941,48 +1012,7 @@ local function handle_notification(self, message)
     self.state.commands = commands
     emit(self, "commands_changed", { commands = nvim.deepcopy(commands), diagnostics = diagnostics })
   elseif update_type == "session_info_update" then
-    -- Historical session/load state is not live activity. Prompt completion
-    -- remains independent: idle never resolves a pending session/prompt.
-    if self.state.status ~= "starting" then
-      local running, activity_error = Validation.session_activity(update._meta)
-      if activity_error ~= nil then
-        fail_local(self, activity_error)
-        return
-      end
-      if running ~= nil then
-        self.agent_running = running
-        if running then
-          Classifier.invalidate(self)
-        end
-        if not running then
-          self.state.activity = nil
-        end
-        local status = self.state.status
-        local turn = self.recording_turn
-        if
-          status == "ready"
-          or status == "running"
-          or (status == "cancelling" and (turn == nil or turn.finished) and not running)
-        then
-          set_status(self, settled_status(self))
-        end
-      end
-    end
-    if prompt_active(self) and Validation.codex_system_error(update._meta) then
-      -- The typed terminal diagnostic follows this status in the prompt
-      -- response. Closing now kills the peer before that response can arrive.
-      self.codex_turn_failed = true
-    end
-    local failure = Validation.session_failure(update._meta)
-    if failure == nil then
-      return
-    end
-    local current = self.state.session_failure
-    if current ~= nil and current.id == failure.id and failure.revision <= current.revision then
-      return
-    end
-    self.state.session_failure = failure
-    emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
+    handle_session_info(self, update._meta)
   end
 end
 
@@ -1764,7 +1794,16 @@ local function handle_prompt_result(self, result, rpc_error)
     -- A quota rejection settles the turn. Keep the connection alive for
     -- quota/status_update and an operator-initiated retry after reset.
     turn_error = "Quota exceeded"
-    self.owner:quota_exceeded(self, rpc_error.data)
+    local data = rpc_error.data
+    self.state.session_failure = {
+      id = "quota_exceeded",
+      revision = 1,
+      severity = "error",
+      category = "limit",
+      title = turn_error,
+      resets_at = type(data) == "table" and Validation.reset_time(data.resetsAt) or nil,
+    }
+    self.owner:quota_exceeded(self, data)
   elseif rpc_error ~= nil then
     local message = "ACP session/prompt failed: " .. error_message(rpc_error)
     fail(self, message, true)
@@ -1784,6 +1823,10 @@ local function handle_prompt_result(self, result, rpc_error)
       fail(self, "ACP session/prompt returned malformed usage", true)
       return
     end
+    if result.stopReason ~= "cancelled" and (not failure or failure.severity ~= "error") then
+      local current = self.state.session_failure
+      failure = current and current.severity == "error" and current or self.pending_limit
+    end
     if failure ~= nil and failure.severity == "error" then
       self.state.session_failure = failure
       turn_error = failure.title
@@ -1791,8 +1834,10 @@ local function handle_prompt_result(self, result, rpc_error)
       -- Some peers report only systemError plus a normal-looking end_turn.
       -- Preserve the failed outcome even when no detailed diagnostic is sent.
       turn_error = "Codex agent reported a system error for this turn"
+      self.state.session_failure = { id = "systemError", revision = 1, severity = "error", title = turn_error }
     end
   end
+  self.pending_limit = nil
   local cancelled = turn_error == nil and result.stopReason == "cancelled"
   local completed_turn_id = self.state.turn_id
   self.state.usage = usage
@@ -2653,6 +2698,8 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         return
       end
       turn.dispatched = true
+      -- A refused admission did no work and must leave the stop visible.
+      local cleared = clear_session_failure(self)
       self.turn_config_id = turn_id
       self.turn_config_options = prepared_config_options
       self.transcript_turn = self.transcript_turn + 1
@@ -2665,6 +2712,9 @@ local function prepare_prompt(self, prompt, turn_id, provider, before_dispatch)
         display_text = display_text,
         queue_entry = self.queue and self.queue:entry_for_turn(turn_id) or nil,
       })
+      if cleared then
+        emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })
+      end
     end)
   end)
 end
@@ -2974,7 +3024,6 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
   if phone_gate ~= nil and not PhoneAdmissionGate.check(phone_gate, self, display_text) then
     return nil, "phone admission unavailable"
   end
-  clear_session_failure(self)
   self.codex_turn_failed = nil
   self.state.current_turn = self.state.current_turn + 1
   self.state.turn_id = turn_id

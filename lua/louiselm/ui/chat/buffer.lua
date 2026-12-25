@@ -1083,7 +1083,14 @@ end
 function Buffer:error(message)
   self.pending_terminal_completion = nil
   close_thought_fold_run(self)
-  insert_transcript(self, { "Error: " .. message })
+  local line = insert_transcript(self, { "Error: " .. message })
+  nvim.api.nvim_buf_set_extmark(self.buffer, nvim.api.nvim_create_namespace("louiselm.chat.errors"), line, 0, {
+    end_row = self.transcript_tail + 1,
+    end_col = 0,
+    invalidate = true,
+    hl_group = "LouiselmStatusError",
+    end_right_gravity = false,
+  })
   self:reset_response()
 end
 

@@ -255,7 +255,7 @@
 
 ---@class louiselm.session.ErrorEvent: louiselm.session.EventBase
 ---@field type "error"
----@field data { message: string, recovery?: louiselm.session.RoutingRecovery, can_continue?: boolean }
+---@field data { message: string, resets_at?: number, recovery?: louiselm.session.RoutingRecovery, can_continue?: boolean }
 ---Agent-reported turn failures emit it before settling
 ---back to ready/running/waiting_permission and do not emit "turn_done"; transport/protocol
 ---failures instead leave the Session in error. The prompt callback reports either failure.

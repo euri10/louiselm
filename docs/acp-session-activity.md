@@ -51,3 +51,22 @@ The managed Claude adapter maps SDK `session_state_changed` events to this
 extension for compatible subscribers. Peers without the extension retain their
 existing prompt lifecycle. See `louiselm-gmcod` for captured evidence and live
 acceptance; the deferred Copilot integration is separate.
+
+## Failed turns
+
+An AIR v1 `sessionFailure` with severity `error` identifies a failed turn.
+The prompt response owns completion, including after an earlier notification.
+Without a pending prompt LouiseLM emits the error directly. A quota rejection
+(`-32003`) also leaves a retryable Session with a failed turn.
+
+Claude may omit the failure for an autonomous turn. During live work a
+`usage_update` with rejected `_meta["_claude/rateLimit"]` is provisional.
+Allowed or warning reports, paid overage and further output discard it.
+An ordinary usage update without that key leaves it alone. Idle confirms
+the stop for background work. For a prompt, the response confirms it.
+Cancellation discards the candidate. A typed error takes precedence.
+This signal belongs to the turn and never updates Account limits.
+
+The Session keeps the reason in `session_failure` and the optional reset in
+`resets_at` (Unix seconds). A reset only changes the display. A new wake
+without progress or a visit to the buffer leaves the error visible.

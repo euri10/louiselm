@@ -32,11 +32,12 @@
 ---@field cached_write_tokens? number
 
 ---@class louiselm.session.SessionFailure
----@field id string Stable Agent-provided failure identifier.
+---@field id string Stable failure identifier.
 ---@field revision integer Monotonic revision for this identifier.
 ---@field severity "warning"|"error" Agent-provided urgency.
 ---@field title string Human-readable status title.
 ---@field category? string Recognized Agent-reported terminal failure category.
+---@field resets_at? number Validated usage limit reset in Unix seconds.
 
 ---@class louiselm.session.DiscoveredSession
 ---@field agent string Configured agent definition name.
@@ -450,7 +451,43 @@ function M.session_failure(value)
         and failure.category
       or nil,
     title = title,
+    resets_at = failure.severity == "error" and failure.category == "limit" and M.reset_time(failure.resetsAt) or nil,
   }
+end
+
+---Read a Claude rejection candidate. A later report supersedes it, while
+---ordinary usage frames carry no rate information and leave it alone.
+---@param meta unknown ACP usage update metadata.
+---@return louiselm.session.SessionFailure? candidate Only meaningful if work stops.
+---@return boolean reported Whether to replace the previous candidate.
+function M.claude_rejection(meta)
+  if type(meta) ~= "table" or meta["_claude/rateLimit"] == nil then
+    return nil, false
+  end
+  local info = meta["_claude/rateLimit"]
+  if
+    type(info) ~= "table"
+    or info.status ~= "rejected"
+    or (info.overageStatus ~= nil and info.overageStatus ~= "rejected")
+    or (info.isUsingOverage ~= nil and info.isUsingOverage ~= false)
+    or (info.overageInUse ~= nil and info.overageInUse ~= false)
+  then
+    return nil, true
+  end
+  local reset = info.resetsAt
+  -- Unix seconds through year 9999, never milliseconds or arbitrary date input.
+  if type(reset) ~= "number" or reset <= 0 or reset > 253402300799 or reset % 1 ~= 0 then
+    reset = nil
+  end
+  return {
+    id = "_claude/rateLimit",
+    revision = 1,
+    severity = "error",
+    category = "limit",
+    title = "Usage limit reached",
+    resets_at = reset,
+  },
+    true
 end
 
 local function finite_nonnegative(value)

@@ -61,6 +61,7 @@ local nvim = vim
 ---@field tool_inspect_windows table<integer, boolean> Floating raw-payload windows owned by this chat.
 ---@field setup_shown boolean Whether the initial options overview was offered.
 ---@field options_revision? integer Invalidates pending option-history pickers.
+---@field failure_timer? louiselm.ui.LimitsTimer Redraw this Session when retry becomes available.
 ---@field unread_turn boolean Whether a completed background response has not been focused.
 ---@field replay_active boolean Whether session/load history is still arriving.
 ---@field replay_user_open boolean Whether consecutive replayed user chunks belong to the current historical turn.
@@ -540,6 +541,41 @@ local function render_winbars(self)
       end
     end
   end
+end
+
+---@param view louiselm.ui.ChatView
+local function cancel_failure_timer(view)
+  local timer = view.failure_timer
+  view.failure_timer = nil
+  if timer and not timer:is_closing() then
+    timer:stop()
+    timer:close()
+  end
+end
+
+-- A reset changes the explanation only. Never resolve a turn or dispatch work.
+---@param self louiselm.ui.Chat
+---@param view louiselm.ui.ChatView
+---@param state louiselm.session.State
+local function schedule_failure_reset(self, view, state)
+  cancel_failure_timer(view)
+  local reset = state.session_failure and state.session_failure.resets_at
+  local now = os.time()
+  if not reset or reset <= now then
+    return
+  end
+  local timer
+  timer = nvim.defer_fn(function()
+    if view.failure_timer ~= timer or self.disposed then
+      return
+    end
+    view.failure_timer = nil
+    if nvim.api.nvim_buf_is_valid(view.renderer.buffer) then
+      view.renderer:header(view.session:inspect())
+      render_winbars(self)
+    end
+  end, math.ceil((reset - now) * 1000))
+  view.failure_timer = timer
 end
 
 local schedule_limits_expiry
@@ -1330,35 +1366,30 @@ local function handle_event(self, view, event, completed_state)
     or event.type == "usage_updated"
     or event.type == "recording_changed"
   then
-    view.renderer:header(view.session:inspect())
+    local state = view.session:inspect()
+    view.renderer:header(state)
+    if event.type == "state_changed" then
+      schedule_failure_reset(self, view, state)
+      local status = event.data.status
+      local stopped = state.session_failure and state.session_failure.severity == "error"
+      if self.attention and state.acp_session_id then
+        if status == "disposed" then
+          self.attention:session_disposed(state.acp_session_id)
+        elseif not stopped and (status == "prompting" or status == "running") then
+          self.attention:prompt_started(state.acp_session_id)
+        end
+      end
+      if not stopped and status == "ready" and event.data.previous_status == "running" then
+        local seen = nvim.api.nvim_get_current_buf() == view.renderer.buffer
+        view.unread_turn = not seen
+        if self.attention then
+          self.attention:turn_done(state, seen, require("louiselm.ui.chat.command").phone_control_subject(view.session))
+        end
+      end
+    end
     render_winbars(self)
   end
-  if self.attention ~= nil and event.type == "state_changed" then
-    if
-      (event.data.status == "prompting" or event.data.status == "running")
-      and view.session:inspect().acp_session_id ~= nil
-    then
-      self.attention:prompt_started(view.session:inspect().acp_session_id)
-    elseif event.data.status == "disposed" then
-      local state = view.session:inspect()
-      if state.acp_session_id ~= nil then
-        self.attention:session_disposed(state.acp_session_id)
-      end
-    end
-  end
   if event.type == "state_changed" and event.data.status == "ready" then
-    if event.data.previous_status == "running" then
-      local seen = nvim.api.nvim_get_current_buf() == view.renderer.buffer
-      view.unread_turn = not seen
-      if self.attention ~= nil then
-        self.attention:turn_done(
-          view.session:inspect(),
-          seen,
-          require("louiselm.ui.chat.command").phone_control_subject(view.session)
-        )
-      end
-      render_winbars(self)
-    end
     -- Load replay can end with a reasoning paragraph and no trailing answer, so
     -- the turn boundary only shows up here.
     view.renderer:close_reasoning()
@@ -1414,7 +1445,7 @@ local function handle_event(self, view, event, completed_state)
     local state = view.session:inspect()
     local can_continue = event.data.can_continue == true and state.status ~= "error" and state.status ~= "disposed"
     local message = field(event.data, "message") or "unknown session error"
-    view.renderer:error(message)
+    view.renderer:error(event.data.resets_at and Status.failure_text(message, event.data.resets_at) or message)
     if event.data.recovery ~= nil then
       view.renderer:append({
         "Economical turn failed; history and workspace changes are retained. The next authorized Auto submission uses baseline; a manual pin remains authoritative.",
@@ -1998,7 +2029,8 @@ local function attach_session(self, session, background)
       observe_view_event(self, view, interaction.event)
     end
   end
-  view.renderer:header(view.session:inspect())
+  view.renderer:header(state)
+  schedule_failure_reset(self, view, state)
   if not background then
     self:switch(state.id)
   end
@@ -2539,6 +2571,7 @@ function Chat:to_markdown(session_id, path, callback)
 end
 
 local function release_view(self, view, defer_retire)
+  cancel_failure_timer(view)
   local views = view.session.chat_views or {}
   views[view] = nil
   self.decisions.chat_owners = (self.decisions.chat_owners or 1) - 1

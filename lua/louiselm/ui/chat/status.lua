@@ -75,13 +75,44 @@ local function statusline_escape(value)
   end))
 end
 
+---Render a failure on one line, using local time for a known reset.
+---@param title string Sanitized diagnostic.
+---@param resets_at? number Unix seconds.
+---@return string text Plain text, without statusline escapes.
+function M.failure_text(title, resets_at)
+  if not resets_at then
+    return single_line(title)
+  end
+  if os.time() >= resets_at then
+    return "Usage limit reset, you can continue"
+  end
+  return single_line(title) .. ", resets " .. os.date("%H:%M", math.ceil(resets_at))
+end
+
+---@param state louiselm.session.State
+---@return string? text
+local function failure_label(state)
+  local failure = state.session_failure
+  if
+    failure
+    and (
+      failure.severity == "error"
+      or state.status == "ready"
+      or state.status == "running"
+      or state.status == "prompting"
+    )
+  then
+    return M.failure_text(failure.title, failure.resets_at)
+  end
+end
+
 ---@param state louiselm.session.State
 ---@return table<string, string>
 local function session_cells(state)
   local cells = {
     id = state.id,
     name = state.name ~= state.id and state.name or "",
-    status = state.status or "unknown",
+    status = failure_label(state) or state.status or "unknown",
     skills = state.skills_policy and "skills: " .. state.skills_policy or "",
     agent = state.agent,
     loaded = state.source == "loaded" and "loaded" or "",
@@ -120,13 +151,15 @@ local function session_option_column(option)
   return "option:" .. option.id
 end
 
----Pick the highlight group shared by a Session's window-bar entry and picker status cell.
+---Choose one colour for the Session list, picker and current turn.
 ---@param state louiselm.session.State
----@param unread_turn boolean Whether a completed response is unseen.
+---@param unread_turn? boolean Whether a completed response is unseen.
 ---@return string group
 local function session_group(state, unread_turn)
-  -- Errors outrank an unseen response, matching the window bar's precedence.
-  if unread_turn and state.status ~= "error" then
+  if state.status == "error" or (state.session_failure and state.session_failure.severity == "error") then
+    return STATUS_HIGHLIGHTS.error
+  end
+  if unread_turn or state.session_failure then
     return "LouiselmStatusWarning"
   end
   return STATUS_HIGHLIGHTS[state.status] or "LouiselmStatusWarning"
@@ -217,6 +250,10 @@ local function turn_label(state)
   if state.status == "disposed" and state.disposal_reason ~= nil then
     return single_line(state.disposal_reason)
   end
+  local failure = failure_label(state)
+  if failure then
+    return failure
+  end
   if state.recording_error ~= nil then
     return "Recording failed — retry to recover"
   end
@@ -227,9 +264,6 @@ local function turn_label(state)
     return "Confirming baseline"
   end
   if state.status == "ready" or state.status == "prompting" or state.status == "running" then
-    if state.session_failure ~= nil then
-      return single_line(state.session_failure.title)
-    end
     return state.status == "ready" and "Your turn" or "Model responding"
   end
   if state.status == "waiting_permission" then
@@ -248,18 +282,6 @@ local function turn_label(state)
     return "Error"
   end
   return "Unavailable"
-end
-
----@param state louiselm.session.State
----@return string group
-local function turn_highlight(state)
-  if
-    (state.status == "ready" or state.status == "prompting" or state.status == "running")
-    and state.session_failure ~= nil
-  then
-    return state.session_failure.severity == "error" and "LouiselmStatusError" or "LouiselmStatusWarning"
-  end
-  return STATUS_HIGHLIGHTS[state.status] or "LouiselmStatusWarning"
 end
 
 ---@param state louiselm.session.State
@@ -470,9 +492,10 @@ end
 ---@return louiselm.ui.HeaderHighlight[] highlights Empty where no values are reported.
 function M.session_header(state)
   local highlights = {}
+  local display_text = "display=" .. turn_label(state)
   local session_parts = {
     "status=" .. tostring(state.status or "unknown"),
-    "display=" .. turn_label(state),
+    display_text,
   }
   if state.skills_policy ~= nil then
     session_parts[#session_parts + 1] = "skills=" .. state.skills_policy
@@ -491,9 +514,8 @@ function M.session_header(state)
     session_parts[#session_parts + 1] = "recovery=" .. (state.auto_mode == "auto" and "baseline" or "pinned")
   end
   local session_line = "Session: " .. table.concat(session_parts, " · ")
-  local display_text = "display=" .. turn_label(state)
   local display_start = assert(session_line:find(display_text, 1, true)) - 1
-  add_header_highlight(highlights, 1, display_start, display_text, turn_highlight(state))
+  add_header_highlight(highlights, 1, display_start, display_text, session_group(state))
 
   local options_line = "ACP options:"
   for index, option in ipairs(state.config_options or {}) do
@@ -553,11 +575,17 @@ local function background_winbar_entry(view)
   local label = state.name ~= nil and state.name ~= "" and state.name or state.agent
   label = single_line(label)
   local group = session_group(state, view.unread_turn)
+  if group == STATUS_HIGHLIGHTS.error then
+    local reason = failure_label(state)
+    return {
+      id = state.id,
+      group = group,
+      text = "✗ " .. label .. (reason and " · " .. reason or ""),
+      attention = true,
+    }
+  end
   if state.status == "waiting_permission" then
     return { id = state.id, group = group, text = "! " .. label, attention = true }
-  end
-  if state.status == "error" then
-    return { id = state.id, group = group, text = "✗ " .. label, attention = true }
   end
   if view.unread_turn then
     return { id = state.id, group = group, text = "● " .. label, attention = true, overflow_glyph = "●" }
@@ -675,7 +703,7 @@ function M.session_winbar(state, limits, available)
   -- state is last; native truncation only handles physically impossible widths.
   for stage = 0, 8 do
     local agent_span
-    local fields = { winbar_segment(turn_highlight(state), turn_label(state)) }
+    local fields = { winbar_segment(session_group(state), turn_label(state)) }
     local function add(text, group, target)
       if text ~= nil then
         fields[#fields + 1] = target and clickable_winbar_segment(target, group, text) or winbar_segment(group, text)

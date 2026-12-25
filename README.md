@@ -318,6 +318,13 @@ requests and errors keep their labelled entries. Click any count to open the
 Session picker, or use `:LouiselmSessionSwitch`. Counts update as Sessions change
 state and when windows resize.
 
+A reported turn failure stays red even after you read the answer. The current
+label, background entry, picker and chat show the reason. A usage limit with
+a known reset shows local time. At reset the label changes to
+`Usage limit reset, you can continue`. Nothing is sent automatically.
+Dispatching a new prompt or receiving fresh Agent output clears the alert.
+Temporary warnings and unread answers are yellow.
+
 The Session picker aligns fields in columns, leaving blank cells for missing
 names or metadata. Agent and options precede the full Agent/ACP Session ID.
 Effort aligns by its ACP category; model settings such as Fast mode align by

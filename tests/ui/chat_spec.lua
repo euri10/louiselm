@@ -3865,6 +3865,37 @@ T["chat"]["shows a prompting session failure instead of the generic turn label"]
   chat:dispose()
 end
 
+T["chat"]["a wake without progress keeps failure Attention and disposal cancels the reset"] = function()
+  local session = fake_session("session-1", "mock")
+  session.state.acp_session_id = "mock-acp"
+  local chat = assert(Chat.new(fake_api(), { attention = true, attention_paste = paste_owner() }))
+  MiniTest.finally(function()
+    chat:dispose()
+    session:dispose()
+  end)
+  assert(chat:attach(session))
+  local notices = {}
+  for _, name in ipairs({ "prompt_started", "turn_done", "session_failed" }) do
+    chat.attention[name] = function()
+      notices[#notices + 1] = name
+    end
+  end
+  session.state.session_failure =
+    { id = "stop", revision = 1, title = "Limit", severity = "error", resets_at = os.time() + 60 }
+  session:emit({ type = "error", session_id = "session-1", data = { message = "Limit" } })
+  session:emit({ type = "state_changed", session_id = "session-1", data = { status = "running" } })
+  session:emit({
+    type = "state_changed",
+    session_id = "session-1",
+    data = { status = "ready", previous_status = "running" },
+  })
+  settle_decision_focus()
+  local timer = assert(chat.views["session-1"].failure_timer)
+  assert(chat:dispose())
+  assert(timer:is_closing())
+  MiniTest.expect.equality(notices, { "session_failed" })
+end
+
 T["chat"]["shows a recoverable turn failure and pauses queued follow-up work"] = function()
   local first = fake_session("session-1", "codex")
   local chat = assert(Chat.new(fake_api()))
@@ -8640,6 +8671,10 @@ T["chat"]["aligns Session picker columns with missing names and different option
   assert(chat:switch_session())
   MiniTest.expect.equality(rows[1]:find("A much longer name", 1, true) ~= nil, true)
   MiniTest.expect.equality(nvim.trim(nvim.split(rows[3], " · ", { plain = true })[2]), "")
+  choose(nil)
+  sessions[2].state.session_failure = { id = "turn", revision = 1, title = "No capacity", severity = "error" }
+  assert(chat:switch_session())
+  MiniTest.expect.equality(choices[2].chunks[2], { "No capacity", "LouiselmStatusError" })
   choose(choices[2])
   MiniTest.expect.equality(chat.current_id, "session-22")
   chat:dispose()

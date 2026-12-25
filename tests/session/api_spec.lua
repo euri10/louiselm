@@ -2144,6 +2144,11 @@ T["new"]["quota rejection ends only the turn and correlates the error with the c
     assert(completed[1].error:find("Quota exceeded", 1, true))
     assert(not completed[1].error:find("private", 1, true))
     MiniTest.expect.equality(session:inspect().status, "ready")
+    local failure = assert(session:inspect().session_failure)
+    MiniTest.expect.equality(
+      { failure.severity, failure.category, failure.resets_at },
+      { "error", "limit", case.expected.resets_at }
+    )
     local state = assert(api:inspect_agent_limits("agent"))
     MiniTest.expect.equality(state.quota_exceeded, case.expected)
     MiniTest.expect.equality(state.snapshot.buckets[1].state, nil)
@@ -4075,6 +4080,7 @@ T["new"]["keeps a bare Codex systemError from becoming a successful turn"] = fun
   MiniTest.expect.equality(session:inspect().status, "ready")
   MiniTest.expect.equality(completed.result, nil)
   MiniTest.expect.equality(completed.error, "Codex agent reported a system error for this turn")
+  MiniTest.expect.equality(session:inspect().session_failure.title, completed.error)
   MiniTest.expect.equality(process.closed, false)
   for _, event in ipairs(events) do
     MiniTest.expect.equality(event.type ~= "turn_done", true)
@@ -5787,6 +5793,162 @@ local function session_activity(process, state, session_id)
   })
 end
 
+-- Synthetic variants of the Claude background fixture, including unobserved prompt orderings.
+local function rate_limit(process, info)
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = { sessionUpdate = "usage_update", used = 1, size = 10, _meta = { ["_claude/rateLimit"] = info } },
+  })
+end
+
+T["new"]["only a terminal rejection without overage can stop a turn"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local errors = {}
+  session:on(function(event)
+    if event.type == "error" then
+      errors[#errors + 1] = event.data.message
+    end
+  end)
+  local rejected = { status = "rejected", resetsAt = 4102444800, overageStatus = "rejected", isUsingOverage = false }
+  rate_limit(process, rejected)
+  session_activity(process, "idle")
+  for _, info in ipairs({
+    "rejected",
+    { status = "allowed" },
+    { status = "allowed_warning" },
+    { status = "rejected", isUsingOverage = true },
+    { status = "rejected", overageInUse = true },
+    { status = "rejected", overageStatus = "allowed" },
+    { status = "rejected", overageStatus = "allowed_warning" },
+    { status = "rejected", isUsingOverage = "false" },
+    { status = "rejected", overageStatus = {} },
+  }) do
+    session_activity(process, "running")
+    rate_limit(process, rejected)
+    MiniTest.expect.equality(session:inspect().session_failure, nil)
+    rate_limit(process, info)
+    session_activity(process, "idle")
+    MiniTest.expect.equality(session:inspect().session_failure, nil)
+  end
+  session_activity(process, "running")
+  rate_limit(process, rejected)
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = { sessionUpdate = "agent_message_chunk", content = { type = "text", text = "continued" } },
+  })
+  session_activity(process, "idle")
+  local cancelled = assert(submit(session, "cancel"))
+  rate_limit(process, rejected)
+  assert(session:cancel())
+  respond(process, cancelled, { stopReason = "cancelled" })
+  MiniTest.expect.equality(errors, {})
+  local prompt = assert(submit(session, "limit"))
+  session_activity(process, "running")
+  rate_limit(process, rejected)
+  session_activity(process, "idle")
+  MiniTest.expect.equality(session:inspect().status, "prompting")
+  respond(process, prompt, { stopReason = "end_turn" })
+  MiniTest.expect.equality(errors, { "Usage limit reached" })
+  MiniTest.expect.equality(session:inspect().session_failure.resets_at, rejected.resetsAt)
+  for _, reset in ipairs({ "private", -1, 0.1, 1e30, {} }) do
+    local next_prompt = assert(submit(session, "retry"))
+    rate_limit(process, { status = "rejected", resetsAt = reset })
+    respond(process, next_prompt, { stopReason = "end_turn" })
+    local failure = assert(session:inspect().session_failure)
+    MiniTest.expect.equality(failure.resets_at, nil)
+    MiniTest.expect.equality(failure.title, "Usage limit reached")
+  end
+end
+
+T["new"]["AIR errors beat fallback and idle, and settle exactly once with or without a prompt response"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local errors, done = {}, 0
+  session:on(function(event)
+    if event.type == "error" then
+      errors[#errors + 1] = event.data.message
+    elseif event.type == "turn_done" then
+      done = done + 1
+    end
+  end)
+  local failure = {
+    id = "x",
+    revision = 1,
+    severity = "error",
+    category = "limit",
+    title = "Limit\nreached",
+    resetsAt = "2100-01-01T00:00:00Z",
+  }
+  local meta = { jetbrains = { air = { version = 1, sessionFailure = failure } } }
+  local function report()
+    notification(
+      process,
+      "session/update",
+      { sessionId = "agent-acp", update = { sessionUpdate = "session_info_update", _meta = meta } }
+    )
+  end
+  for index, mode in ipairs({ "background", "notification", "both", "result" }) do
+    local prompt = mode ~= "background" and assert(submit(session, "work"))
+    session_activity(process, "running")
+    rate_limit(process, { status = "rejected" })
+    if mode ~= "result" then
+      report()
+      report()
+    end
+    session_activity(process, "idle")
+    if prompt then
+      respond(process, prompt, { stopReason = "end_turn", _meta = mode ~= "notification" and meta or nil })
+    end
+    if mode == "background" then
+      local warning = { id = "warning", revision = 1, severity = "warning", title = "Reconnecting" }
+      notification(process, "session/update", {
+        sessionId = "agent-acp",
+        update = {
+          sessionUpdate = "session_info_update",
+          _meta = { jetbrains = { air = { version = 1, sessionFailure = warning } } },
+        },
+      })
+    end
+    MiniTest.expect.equality(#errors, index)
+    MiniTest.expect.equality(errors[index], "Limit reached")
+    MiniTest.expect.equality(done, 0)
+    MiniTest.expect.equality(session:inspect().session_failure.resets_at, 4102444800)
+    notification(process, "session/update", {
+      sessionId = "agent-acp",
+      update = { sessionUpdate = "agent_thought_chunk", content = { type = "text", text = "progress" } },
+    })
+    MiniTest.expect.equality(session:inspect().session_failure, nil)
+  end
+end
+
+T["new"]["a rejected retry admission keeps the previous stop until dispatch"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  session_activity(process, "running")
+  rate_limit(process, { status = "rejected" })
+  session_activity(process, "idle")
+  local failure = assert(session:inspect().session_failure)
+  local reason
+  assert(submit(
+    session,
+    "retry",
+    function(_, err)
+      reason = err
+    end,
+    nil,
+    nil,
+    function()
+      return false, "refused"
+    end
+  ))
+  MiniTest.expect.equality(reason, "refused")
+  MiniTest.expect.equality(session:inspect().session_failure, failure)
+end
+
 T["new"]["permissions after turn completion require running work"] = function()
   local processes = fake_processes()
   local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
@@ -5918,8 +6080,11 @@ T["new"]["activity preserves permissions and ignores replay and unsupported exte
   local process = processes[1]
   respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
   session_activity(process, "running")
+  rate_limit(process, { status = "rejected" })
+  session_activity(process, "idle")
   respond(process, 2, {})
   wait_ready(session)
+  MiniTest.expect.equality(session:inspect().session_failure, nil)
   MiniTest.expect.equality(session:inspect().status, "ready")
   notification(process, "session/update", {
     sessionId = "agent-acp",

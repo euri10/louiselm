@@ -1,4 +1,4 @@
-"""Offline ACP peer for session-control. All event ordering is synthetic."""
+"""Offline ACP peer for session-control. Synthetic content and identities."""
 
 import json
 import os
@@ -63,6 +63,30 @@ for line in sys.stdin:
             if task == "lose reply":
                 break
         pending = msg["id"]
+        if task == "background limit":
+            # Reduced sequence from 08:46–08:52 UTC on 2026-12-25 in
+            # ~/.local/state/acp-llm-adapter/proxy/sessions/147e9534-7691-4a57-a4cb-952720d951f0/log.jsonl.
+            # The preceding prompt and short reset interval are synthetic.
+            send(id=pending, result={"stopReason": "end_turn"})
+            pending = None
+            native("running")
+            update("agent_thought_chunk", content={"type": "text", "text": "working"})
+            update("usage_update", used=10, size=100, _meta={"_claude/model": "mock"})
+            update("usage_update", used=10, size=100, _meta={
+                "_claude/model": "mock", "_claude/rateLimit": {
+                    "status": "rejected", "rateLimitType": "five_hour",
+                    "resetsAt": int(time.time()) + 3, "overageStatus": "rejected",
+                    "overageDisabledReason": "out_of_credits", "isUsingOverage": False,
+                }
+            })
+            for cycle in ("one", "two"):
+                if cycle == "two":
+                    native("running")
+                update("usage_update", used=10, size=100, cost={"amount": 0, "currency": "USD"},
+                       _meta={"_claude/model": "mock", "_claude/origin": {
+                           "kind": "task-notification", "producer": "session-task", "runId": cycle}})
+                native("idle")
+            continue
         if task in ("busy", "quiet"):
             native("idle")
             if task == "busy":

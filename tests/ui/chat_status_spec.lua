@@ -390,4 +390,25 @@ T["colors the picker status cell with the winbar group for the same Session"] = 
   MiniTest.expect.equality(plain[1][2], { "ready", "LouiselmStatusReady" })
 end
 
+T["reported errors outrank unread and remain pinned, warnings are never red"] = function()
+  local state = snapshot("peer", "mock")
+  local title = "Capacity 100% %{1+1}"
+  state.session_failure = { id = "test", revision = 1, title = title, severity = "error" }
+  for _, severity in ipairs({ "error", "warning" }) do
+    state.session_failure.severity = severity
+    local group = severity == "error" and "LouiselmStatusError" or "LouiselmStatusWarning"
+    local _, chunks = Status.session_labels({ state }, { true })
+    MiniTest.expect.equality(chunks[1][2], { title, group })
+    local bar = Status.session_winbar(state)
+    assert(bar:find(group, 1, true))
+    assert(nvim.api.nvim_eval_statusline(bar, { maxwidth = 200 }).str:find(title, 1, true))
+    local background, targets = Status.layout_winbar("", nil, { { state = state, unread_turn = true } }, 0)
+    assert(background:find(group, 1, true))
+    if severity == "error" then
+      MiniTest.expect.equality(targets[1], state.id)
+      assert(nvim.api.nvim_eval_statusline(background, { maxwidth = 200 }).str:find(title, 1, true))
+    end
+  end
+end
+
 return T

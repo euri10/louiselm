@@ -357,6 +357,7 @@ string|table
 - `option_usage: fun(self: louiselm.session.Session, option_id: string, callback: fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.RecordingError))`
 - `options: louiselm.session.Options` -- Session options.
 - `owner: louiselm.session.Registry` -- Registry that owns this session.
+- `pending_limit: (louiselm.session.SessionFailure)?` -- Unconfirmed rejection for the current work only.
 - `permission_active: (louiselm.session.PermissionEntry)?` -- Permission request published for a decision.
 - `permission_event: (louiselm.session.PermissionEvent)?` -- Live request for newly attached views.
 - `permission_policy: louiselm.permission.Policy` -- Policy for agent-requested operations.
@@ -795,7 +796,8 @@ louiselm.session.LimitsStatus:
 ### louiselm.session.SessionFailure
 
 - `category: string?` -- Recognized Agent-reported terminal failure category.
-- `id: string` -- Stable Agent-provided failure identifier.
+- `id: string` -- Stable failure identifier.
+- `resets_at: number?` -- Validated usage limit reset in Unix seconds.
 - `revision: integer` -- Monotonic revision for this identifier.
 - `severity: "error"|"warning"` -- Agent-provided urgency.
 - `title: string` -- Human-readable status title.
@@ -1490,7 +1492,7 @@ louiselm.session.InteractionCancelled|louiselm.session.PlanReviewResponse|louise
 
 ### louiselm.session.ErrorEvent
 
-- `data: { message: string, recovery: (louiselm.session.RoutingRecovery)?, can_continue: boolean? }`
+- `data: { message: string, resets_at: number?, recovery: (louiselm.session.RoutingRecovery)?, can_continue: boolean? }`
 - `session_id: string` -- Local session identifier.
 - `type: "error"`
 
