@@ -11,7 +11,7 @@ use rustix::fs::{
     AtFlags, Dir, Mode, OFlags, RenameFlags, mkdirat, open, openat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -25,10 +25,10 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StopRecord {
-    version: u8,
+    pub(super) version: u8,
     pub(crate) key: AttentionKey,
     pub(crate) agent: String,
     pub(crate) working_dir: String,
@@ -66,6 +66,12 @@ fn read_record(
     name: &str,
     operation: &str,
 ) -> Option<(StopRecord, File, Vec<u8>)> {
+    let (file, bytes) = read_private(directory, name)?;
+    let record: StopRecord = serde_json::from_slice(&bytes).ok()?;
+    record.valid(operation).then_some((record, file, bytes))
+}
+
+pub(super) fn read_private(directory: &File, name: &str) -> Option<(File, Vec<u8>)> {
     let file = File::from(
         openat(
             directory,
@@ -101,36 +107,37 @@ fn read_record(
     {
         return None;
     }
-    let record: StopRecord = serde_json::from_slice(&bytes).ok()?;
-    let path = Path::new(&record.working_dir);
-    if record.version != 1
-        || record.key.subject_kind != AttentionSubjectKind::Session
-        || record.key.kind != AttentionKind::TurnReady
-        || record.key.source_operation_id != operation
-        || validate_key(&record.key).is_err()
-        || record.agent.is_empty()
-        || record.agent.len() > 256
-        || record.agent.chars().any(char::is_control)
-        || record.working_dir.len() > 8_192
-        || record.working_dir.chars().any(char::is_control)
-        || !path.is_absolute()
-        || path
-            .components()
-            .any(|part| matches!(part, Component::ParentDir))
-    {
-        return None;
-    }
-    Some((record, file, bytes))
+    Some((file, bytes))
 }
 
-fn absent(directory: &File, name: &str) -> bool {
+impl StopRecord {
+    pub(super) fn valid(&self, operation: &str) -> bool {
+        let path = Path::new(&self.working_dir);
+        self.version == 1
+            && self.key.subject_kind == AttentionSubjectKind::Session
+            && self.key.kind == AttentionKind::TurnReady
+            && self.key.source_operation_id == operation
+            && validate_key(&self.key).is_ok()
+            && !self.agent.is_empty()
+            && self.agent.len() <= 256
+            && !self.agent.chars().any(char::is_control)
+            && self.working_dir.len() <= 8_192
+            && !self.working_dir.chars().any(char::is_control)
+            && path.is_absolute()
+            && !path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+    }
+}
+
+pub(super) fn absent(directory: &File, name: &str) -> bool {
     matches!(
         statat(directory, name, AtFlags::SYMLINK_NOFOLLOW),
         Err(Errno::NOENT)
     )
 }
 
-fn publish(directory: &File, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn publish(directory: &File, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temporary = format!(".{}.tmp", Uuid::new_v4());
     let mut file = File::from(openat(
         directory,
@@ -337,12 +344,29 @@ impl AttentionStore {
         let Some(root) = self.stop_root() else {
             return Ok(());
         };
+        let current: std::collections::BTreeSet<_> = state
+            .items
+            .iter()
+            .map(|item| item.source_operation_id.as_str())
+            .collect();
         let mut operations = std::collections::BTreeSet::new();
         for entry in Dir::read_from(&root).map_err(io::Error::from)? {
             let entry = entry.map_err(io::Error::from)?;
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
+            if let Some(operation) = name.strip_suffix(".origin") {
+                // Capture owns these files and serializes their publication with
+                // the inbox. Collect only after the key is durably gone.
+                if validate_uuid(operation, "source_operation_id").is_ok()
+                    && !current.contains(operation)
+                    && super::origin::read_origin(&root, operation).is_some()
+                {
+                    // A leftover is inert and will be retried on the next load.
+                    let _ = unlinkat(&root, name, AtFlags::empty());
+                }
+                continue;
+            }
             let Some(operation) = name
                 .strip_suffix(".pending")
                 .or_else(|| name.strip_suffix(".received"))
@@ -377,22 +401,33 @@ impl AttentionStore {
         self.verified_stop(key).map(|(record, _)| record)
     }
 
-    pub(super) fn verified_stop(&self, key: &AttentionKey) -> Option<(StopRecord, [u8; 32])> {
+    pub(super) fn verified_stop(
+        &self,
+        key: &AttentionKey,
+    ) -> Option<(StopRecord, Option<[u8; 32]>)> {
         if key.subject_kind != AttentionSubjectKind::Session || key.kind != AttentionKind::TurnReady
         {
             return None;
         }
         let root = self.stop_root()?;
         let operation = &key.source_operation_id;
-        let directory = stopped_directory(&root)?;
-        if !handoff_absent(&root, operation)
-            || !absent(&directory, &format!("{operation}.retiring"))
-        {
+        if !handoff_absent(&root, operation) {
             return None;
         }
-        let (record, file, bytes) =
-            read_record(&directory, &format!("{operation}.json"), operation)?;
-        (record.key == *key).then_some((record, identity(&directory, &file, &bytes)?))
+        if !absent(&root, "stopped") {
+            let directory = stopped_directory(&root)?;
+            if !absent(&directory, &format!("{operation}.retiring")) {
+                return None;
+            }
+            let name = format!("{operation}.json");
+            if !absent(&directory, &name) {
+                let (record, file, bytes) = read_record(&directory, &name, operation)?;
+                return (record.key == *key)
+                    .then_some((record, Some(identity(&directory, &file, &bytes)?)));
+            }
+        }
+        self.previous_boot_turn(&root, key)
+            .map(|record| (record, None))
     }
 
     pub(super) fn reconcile_stopped(

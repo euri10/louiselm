@@ -25,6 +25,7 @@ T["first turns in separate Session incarnations have different Attention keys"] 
     streams[#streams + 1] = stream
     stream:write(nvim.json.encode({
       type = "snapshot",
+      local_turn = true,
       service = { component = "capture", version = "0.9.2", interfaces = { attention = 3 } },
       snapshot = { generation = 1, items = {} },
     }) .. "\n")
@@ -43,7 +44,7 @@ T["first turns in separate Session incarnations have different Attention keys"] 
           buffer = buffer:sub(#line + 2)
           local message = nvim.json.decode(line)
           if message.type == "upsert" then
-            upserts[#upserts + 1] = message.attention
+            upserts[#upserts + 1] = message
           end
           if message.request_id ~= nil and not stream:is_closing() then
             stream:write(nvim.json.encode({
@@ -83,6 +84,7 @@ T["first turns in separate Session incarnations have different Attention keys"] 
   local first = {
     status = "ready",
     agent = "codex",
+    working_dir = root,
     acp_session_id = "same-session",
     current_turn = 1,
     turn_id = string.rep("a", 32),
@@ -91,12 +93,22 @@ T["first turns in separate Session incarnations have different Attention keys"] 
   second.turn_id = string.rep("b", 32)
   attention:turn_done(first, false)
   attention:turn_done(second, false)
+  local supervised = nvim.deepcopy(first)
+  supervised.turn_id = string.rep("c", 32)
+  supervised.broker_session_id = "broker"
+  attention:turn_done(supervised, false)
   assert(nvim.wait(1000, function()
-    return #upserts == 2 or #errors > 0
+    return #upserts == 3 or #errors > 0
   end))
   MiniTest.expect.equality(errors, {})
-  MiniTest.expect.equality(#upserts, 2)
-  assert(upserts[1].source_operation_id ~= upserts[2].source_operation_id)
+  MiniTest.expect.equality(#upserts, 3)
+  assert(upserts[1].attention.source_operation_id ~= upserts[2].attention.source_operation_id)
+  local boot = nvim.fn.readfile("/proc/sys/kernel/random/boot_id")[1]
+  for i = 1, 2 do
+    MiniTest.expect.equality(upserts[i].local_turn, { agent = "codex", working_dir = root, boot = boot })
+    MiniTest.expect.equality(upserts[i].attention.boot, nil)
+  end
+  MiniTest.expect.equality(upserts[3].local_turn, nil)
 end
 
 T["editor exit retains unread turns and records only successful stops"] = function()
@@ -181,6 +193,7 @@ T["editor exit retains unread turns and records only successful stops"] = functi
   local upsert
   for _, message in ipairs(messages) do
     if message.type == "upsert" then
+      MiniTest.expect.equality(message.local_turn, nil) -- Installed v3 receiver without the extension.
       upsert = message.attention
     end
   end

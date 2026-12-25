@@ -596,7 +596,10 @@ dismissed. Check Read content, folders and Agents on the computer, then
 return to the inbox to refresh. Unknown Sessions and other Attention kinds
 are left alone. Both actions require signed Read content authority and do not
 require an Act period. A stale snapshot is refused; refresh first.
-The editor must observe process exit after local Disposal. For a Contained
+A restart of the same computer also confirms an ordinary turn from a
+previous kernel boot when the editor and receiver recorded its origin.
+Suspend and clock changes have no effect. Without this proof the editor
+must observe process exit after local Disposal. For a Contained
 Session it must also receive confirmation that the supervisor finished cleanup
 and the Control broker stored the signed Disposal for that exact launch.
 Missing or late confirmation leaves the turn unknown. A private workspace

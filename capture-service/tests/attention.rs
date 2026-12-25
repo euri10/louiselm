@@ -1007,3 +1007,121 @@ async fn attention_socket_requires_capability_and_retries_without_new_generation
     server.abort();
     let _ = tokio::time::timeout(Duration::from_secs(1), server).await;
 }
+
+async fn publish_local_turns(tmp: &tempfile::TempDir, store: &AttentionStore) -> Vec<AttentionKey> {
+    let socket_path = tmp.path().join("attention.sock");
+    let capability_path = tmp.path().join("capability");
+    let socket = AttentionSocket::bind(&socket_path, &capability_path, store.clone())
+        .await
+        .unwrap();
+    let capability = fs::read_to_string(capability_path).unwrap();
+    let server = tokio::spawn(socket.serve());
+    let mut lines = BufReader::new(UnixStream::connect(&socket_path).await.unwrap()).lines();
+    let hello: serde_json::Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(hello["local_turn"], true);
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let old = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let mut keys = Vec::new();
+    let mut turn = draft();
+    turn.linked_run_id = None;
+    turn.stage = None;
+    for index in 1..=5 {
+        turn.source_operation_id = uuid::Uuid::from_u128(index).to_string();
+        let request = serde_json::json!({"type":"upsert","request_id":"put","capability":capability,
+            "attention":turn,"local_turn":{"agent":"codex","working_dir":tmp.path(),"boot":if index == 5 { old } else { boot.trim() }}});
+        lines
+            .get_mut()
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let snapshot = mutation_result(&mut lines, "put").await;
+        assert!(snapshot.items.iter().all(|item| !item.stopped));
+        keys.push(AttentionKey {
+            subject_kind: turn.subject_kind,
+            subject_id: turn.subject_id.clone(),
+            kind: turn.kind,
+            source_operation_id: turn.source_operation_id.clone(),
+        });
+    }
+    drop(lines);
+    server.abort();
+    let _ = server.await;
+    keys
+}
+
+#[tokio::test]
+async fn crash_left_local_turns_require_exact_same_host_reboot_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("attention");
+    let store = AttentionStore::new(&root, None).unwrap();
+    let keys = publish_local_turns(&tmp, &store).await;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let old = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let before = store.snapshot().unwrap();
+    // Simulate a crash without exit handoffs. Move only three exact turns to the prior boot.
+    let origin = |index: usize| root.join(format!("{}.origin", keys[index].source_operation_id));
+    assert!(
+        !origin(4).exists(),
+        "a foreign kernel cannot report a local turn"
+    );
+    let bytes = fs::read(origin(0)).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record["boot"], boot.trim());
+    assert_eq!(
+        record["turn"]["key"],
+        serde_json::to_value(&keys[0]).unwrap()
+    );
+    record["boot"] = old.into();
+    for field in ["host", "boot", "extra"] {
+        let mut bad = record.clone();
+        bad[field] = "ab".repeat(32).into();
+        fs::write(origin(0), bad.to_string()).unwrap();
+        assert_eq!(store.snapshot().unwrap(), before);
+    }
+    fs::write(origin(1), record.to_string()).unwrap();
+    assert_eq!(store.snapshot().unwrap(), before);
+    for (index, key) in keys.iter().take(3).enumerate() {
+        record["turn"]["key"] = serde_json::to_value(key).unwrap();
+        fs::write(origin(index), record.to_string()).unwrap();
+    }
+    let reopened = AttentionStore::new(&root, None).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    assert_eq!(snapshot.generation, before.generation + 1);
+    assert_eq!(snapshot.items.iter().filter(|item| item.stopped).count(), 3);
+    assert!(
+        reopened
+            .clear_stopped(before.generation, &keys[..1])
+            .unwrap_err()
+            .to_string()
+            .contains("Attention changed")
+    );
+    // A resumed Session publishes another operation after the desktop selected the old ones.
+    let mut resumed = draft();
+    resumed.source_operation_id = uuid::Uuid::from_u128(6).to_string();
+    let refreshed = reopened.upsert(resumed.clone()).unwrap();
+    assert!(
+        reopened
+            .clear_stopped(snapshot.generation, &keys[..3])
+            .unwrap_err()
+            .to_string()
+            .contains("Attention changed")
+    );
+    assert_eq!(reopened.snapshot().unwrap(), refreshed);
+    let one = reopened
+        .clear_stopped(refreshed.generation, &keys[..1])
+        .unwrap();
+    assert_eq!(one.items.len(), 5);
+    let remaining = reopened.clear_stopped(one.generation, &keys[1..3]).unwrap();
+    assert_eq!(remaining.items.len(), 3);
+    assert!(remaining.items.iter().all(|item| !item.stopped));
+    assert!(
+        remaining
+            .items
+            .iter()
+            .any(|item| item.source_operation_id == resumed.source_operation_id)
+    );
+    assert_eq!(reopened.snapshot().unwrap(), remaining);
+    assert!(!origin(0).exists());
+    assert!(origin(3).exists());
+}

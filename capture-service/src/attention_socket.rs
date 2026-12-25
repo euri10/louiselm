@@ -50,6 +50,9 @@ pub enum AttentionSocketMessage {
     Snapshot {
         /// Identity and interface contract of the connected daemon.
         service: crate::compatibility::ServiceMetadata,
+        /// Accepts an ordinary editor turn origin alongside a local upsert.
+        #[serde(default)]
+        local_turn: bool,
         /// Complete current observer state.
         snapshot: AttentionSnapshot,
     },
@@ -80,7 +83,8 @@ enum ClientMessage {
     Snapshot,
     Upsert {
         request_id: String,
-        attention: AttentionDraft,
+        attention: Box<AttentionDraft>,
+        local_turn: Option<crate::attention::LocalTurn>,
         capability: String,
     },
     SetEligible {
@@ -203,6 +207,7 @@ async fn serve_client(
         &mut writer,
         &AttentionSocketMessage::Snapshot {
             service: crate::compatibility::metadata(),
+            local_turn: true,
             snapshot: initial,
         },
     )
@@ -217,7 +222,7 @@ async fn serve_client(
                     ClientMessage::Snapshot => {
                         let snapshot = read_snapshot(&store).await?;
                         known_generation = snapshot.generation;
-                        write_message(&mut writer, &AttentionSocketMessage::Snapshot { service: crate::compatibility::metadata(), snapshot }).await?;
+                        write_message(&mut writer, &AttentionSocketMessage::Snapshot { service: crate::compatibility::metadata(), local_turn: true, snapshot }).await?;
                     }
                     request => handle_mutation(&mut writer, &store, &operator_hash, request).await?,
                 }
@@ -299,7 +304,11 @@ async fn handle_mutation(
     }
     let store = store.clone();
     let result = tokio::task::spawn_blocking(move || match request {
-        ClientMessage::Upsert { attention, .. } => store.upsert(attention),
+        ClientMessage::Upsert {
+            attention,
+            local_turn,
+            ..
+        } => store.upsert_local(*attention, local_turn),
         ClientMessage::SetEligible { key, eligible, .. } => store.set_eligible(&key, eligible),
         ClientMessage::Clear { key, .. } => store.clear(&key),
         ClientMessage::ClearSeen {

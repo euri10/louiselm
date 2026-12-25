@@ -589,8 +589,8 @@ carry an optional inert `session_name` (nonblank, single-line, at most 256 UTF-8
 bytes), supplied by the trusted editor controller from the chosen name or local
 `session-N` fallback. This label never changes item identity or generic push
 payloads. It is stored with the condition; subsequent events use the current name.
-Attention and receiver interfaces are revision 2; deploy the editor, receiver and
-Android app together. Stored items without a name remain valid. Paired devices can
+The local Attention interface is revision 3 and the Android receiver interface
+is revision 2. Stored items without a name remain valid. Paired devices can
 `GET /v1/attention` with their pairing credential; that route is read-only.
 
 Dismissing verified stopped Session turns removes the entire selection in one
@@ -599,6 +599,26 @@ again. Capture keeps each dismissed Session ID and source operation UUID in
 `attention.json` indefinitely. Replaying that turn cannot recreate a card or
 trigger delivery. A new turn in the same Session remains eligible. Viewing a
 recorded result as seen does not record a dismissal.
+
+For ordinary local Sessions the editor sends the kernel boot UUID, Agent
+and working directory alongside an unseen turn when the local socket
+advertises `local_turn`. Capture checks the UUID against its own kernel and
+saves the exact key, Agent, resolved directory, boot and a machine-specific
+digest in a private `<operation>.origin` file. Capture rechecks the evidence
+on load and at dismissal. A different boot on that machine proves the turn
+stopped even if Neovim crashed. Suspend, clock changes, another host,
+missing evidence and broker-owned Sessions do not qualify. Keep the state
+local to a machine with a unique, stable Linux machine ID. Capture collects
+unused origin files on a subsequent load.
+
+The phone sees only the existing `stopped` flag. The inbox, stop handoff and
+dismissal formats are unchanged from `5046278f`. Either component can update
+first. Both the plugin and receiver must support origins when the turn is
+created. For an older unknown turn, use `:LouiselmResume!` once to open the
+matching Session and read it. If resumption is impossible, an operator who
+has independently verified the obsolete turn can use the authenticated
+local socket's `clear` on its exact Session and operation key. Never infer a
+stop from the card's age.
 
 The editor queues private `.pending` files even offline. Capture alone publishes
 permanent proofs under `stopped/`. It acknowledges a handoff after syncing the
@@ -609,8 +629,8 @@ project stays unacknowledged. Capture retains unmatched evidence indefinitely.
 After commit, Capture rechecks the selected file under a private name before
 removing it. An interrupted cleanup resumes on the next store load. Cleanup
 failure leaves the dismissal in effect. Earlier key-only decisions still block
-replay but cannot authorize cleanup or acknowledge a handoff. Older Capture
-versions reject the new fields. Use matching editor and Capture builds together.
+replay but cannot authorize cleanup or acknowledge a handoff. Capture builds
+predating dismissal receipts cannot read their additional fields.
 
 The Attention filesystem must support hard links, directory sync, no-replace
 rename and atomic rename exchange. If the dismissal directory sync fails,

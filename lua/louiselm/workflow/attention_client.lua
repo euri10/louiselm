@@ -15,7 +15,13 @@ Client.__index = Client
 ---@field on_error? fun(message: string)
 ---@field pipe_factory? fun(): table Test seam returning a `vim.uv` pipe-compatible handle.
 
+---@class louiselm.workflow.LocalTurn
+---@field agent string
+---@field working_dir string
+---@field boot string Local kernel boot UUID.
+
 ---@class louiselm.workflow.AttentionClient
+---@field local_turn? boolean Receiver accepts private turn origins.
 ---@field path string
 ---@field operator_capability? string
 ---@field on_snapshot fun(snapshot: table)
@@ -28,7 +34,7 @@ Client.__index = Client
 ---@field disposed boolean
 ---@field ready boolean
 ---@field dispose fun(self: louiselm.workflow.AttentionClient): boolean
----@field upsert fun(self: louiselm.workflow.AttentionClient, attention: table, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field upsert fun(self: louiselm.workflow.AttentionClient, attention: table, callback: fun(snapshot: table?, error_message?: string), origin?: louiselm.workflow.LocalTurn): boolean, string?
 ---@field set_eligible fun(self: louiselm.workflow.AttentionClient, key: table, eligible: boolean, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 ---@field clear fun(self: louiselm.workflow.AttentionClient, key: table, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 ---@field clear_seen fun(self: louiselm.workflow.AttentionClient, generation: integer, keys: table[], callback: fun(snapshot: table?, error_message?: string)): boolean, string?
@@ -76,6 +82,7 @@ local function handle_line(client, line)
       client:dispose()
       return
     end
+    client.local_turn = message.local_turn == true
     client.ready = true
     client.on_snapshot(message.snapshot)
     return
@@ -217,10 +224,15 @@ end
 ---@param self louiselm.workflow.AttentionClient
 ---@param attention table Attention draft matching the socket protocol.
 ---@param callback fun(snapshot: table?, error_message?: string)
+---@param origin? louiselm.workflow.LocalTurn Private local evidence sent only when advertised.
 ---@return boolean sent
 ---@return string? error_message
-function Client:upsert(attention, callback)
-  return send(self, { type = "upsert", attention = attention }, callback)
+function Client:upsert(attention, callback, origin)
+  local message = { type = "upsert", attention = attention }
+  if self.local_turn then
+    message.local_turn = origin
+  end
+  return send(self, message, callback)
 end
 
 ---Change eligibility for one Attention key.

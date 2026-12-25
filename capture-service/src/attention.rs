@@ -20,6 +20,12 @@ pub use projection::{BrokerProjection, ProjectionChange, ProjectionResult};
 #[path = "attention_runs.rs"]
 mod run_conditions;
 
+#[path = "phone_control/recovery_boot.rs"]
+mod kernel;
+#[path = "attention_origin.rs"]
+mod origin;
+pub(crate) use origin::LocalTurn;
+
 #[path = "attention_stopped.rs"]
 mod stopped;
 pub(crate) use stopped::StopRecord;
@@ -212,7 +218,7 @@ pub struct AttentionItem {
     pub created_at_ms: u64,
     /// Whether delivery may proceed for this item.
     pub eligible: bool,
-    /// The exact source Session was confirmed stopped at editor exit.
+    /// The exact source turn has verified exit or previous-boot evidence.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stopped: bool,
     /// Fixed display label derived from `kind`.
@@ -316,6 +322,7 @@ impl PersistedAttention {
 pub struct AttentionStore {
     root: PathBuf,
     runs: Option<RunStore>,
+    local_boot: Option<origin::LocalBoot>,
 }
 
 impl AttentionStore {
@@ -331,6 +338,7 @@ impl AttentionStore {
         let store = Self {
             root: root.as_ref().to_path_buf(),
             runs,
+            local_boot: origin::LocalBoot::current(),
         };
         // An exiting editor can observe the directory before permission repair.
         fs::DirBuilder::new()
@@ -398,6 +406,14 @@ impl AttentionStore {
     ///
     /// Rejects unbounded or contradictory fields before changing state.
     pub fn upsert(&self, draft: AttentionDraft) -> Result<AttentionSnapshot, AttentionError> {
+        self.upsert_local(draft, None)
+    }
+
+    pub(crate) fn upsert_local(
+        &self,
+        draft: AttentionDraft,
+        local: Option<LocalTurn>,
+    ) -> Result<AttentionSnapshot, AttentionError> {
         validate_draft(&draft)?;
         if draft.kind == AttentionKind::PromotionPending {
             return Err(AttentionError::Invalid(
@@ -444,6 +460,9 @@ impl AttentionStore {
                     true
                 }
             } else {
+                if let Some(local) = local {
+                    store.record_origin(&key, local)?;
+                }
                 state.items.push(item);
                 true
             };
@@ -636,9 +655,11 @@ impl AttentionStore {
                         ));
                     };
                     state.dismissed_proofs.insert(record.digest());
-                    state
-                        .retiring_stops
-                        .insert(key.source_operation_id.clone(), identity);
+                    if let Some(identity) = identity {
+                        state
+                            .retiring_stops
+                            .insert(key.source_operation_id.clone(), identity);
+                    }
                 }
             }
             if expected_records.is_some_and(|records| {

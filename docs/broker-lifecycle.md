@@ -1381,6 +1381,14 @@ card and `D` dismisses all confirmed stopped turns. Unknown Sessions and other
 Attention kinds are left alone. `R` displays matching older recorded results
 without starting a Session, then marks those exact displayed results seen if
 the records and inbox generation are still unchanged. `i` returns to the inbox.
+
+After a crash, an ordinary local turn recorded on a previous kernel boot of
+the same machine is also dismissible. The exact turn key protects any later
+turn after resume. This rule never substitutes for broker cleanup evidence.
+Suspend and wall-clock changes do not count as a reboot. For a legacy turn
+without proof, open the matching Session once with `:LouiselmResume!` to
+mark it seen.
+
 On editor exit, the editor retains unread turns and waits up to one second
 across all Sessions. Each needs local Disposal and observed process exit.
 For a Contained Session the installed launcher must also confirm the exact
@@ -1391,8 +1399,8 @@ launch request SHA-256 and the signed receipt SHA-256, separated by spaces.
 Both digests use 64 lowercase hex digits. The editor accepts only a complete
 matching frame and successful launcher exit. Capture receives the ordinary
 private handoff for that broker Session's exact unread ACP turn. Phone actions
-still require the approved project and Agent. Missing, stale, failed or late
-proof leaves that turn unknown without blocking confirmed peers.
+still require an approved root and Agent for dismissal. Missing, stale, failed
+or late broker proof leaves that turn unknown without blocking confirmed peers.
 
 `scripts/test-skill-requests` exercises trusted request and verified Admission
 handlers, dimension failures, waiver expiry/revocation and the Neovim view across

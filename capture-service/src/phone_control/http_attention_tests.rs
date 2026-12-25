@@ -585,6 +585,42 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
             .iter()
             .any(|item| item.kind == AttentionKind::PermissionRequired)
     );
+    // No exit proof. The two ordinary turns were created on this host's previous boot.
+    let machine = fs::read_to_string("/etc/machine-id").unwrap();
+    let host = lower_hex(&Sha256::digest(format!(
+        "louiselm-attention:{}",
+        machine.trim()
+    )));
+    for index in 11..=13 {
+        let id = uuid::Uuid::from_u128(index).to_string();
+        store
+            .upsert(draft("crashed", &id, AttentionKind::TurnReady))
+            .unwrap();
+        let path = attention_root.join(format!("{id}.origin"));
+        fs::write(
+            &path,
+            json!({"host":host,"boot":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "turn":{"version":1,"key":{"subject_kind":"session","subject_id":"crashed",
+            "kind":"turn_ready","source_operation_id":id},"agent":"codex","working_dir":nested}})
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let one = uuid::Uuid::from_u128(11).to_string();
+    for (operation, target, count) in [(108, Some(one.as_str()), 1), (109, None, 2)] {
+        let generation = store.snapshot().unwrap().generation;
+        let selection = signed_dismiss(&fixture, &grant, &period, generation, operation, target);
+        let (_, reply) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &selection.to_string(),
+        )
+        .await;
+        assert_eq!(reply["dismissed"], count, "{reply}");
+    }
+    assert_eq!(store.snapshot().unwrap().items, remaining.items);
     let escape = approved_root.join("escape");
     std::os::unix::fs::symlink(&foreign, &escape).unwrap();
     for (index, agent, cwd) in [

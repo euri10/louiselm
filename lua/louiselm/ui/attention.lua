@@ -270,7 +270,7 @@ local function enqueue_entry(self, entry)
   self.entries[id] = entry
   enqueue(self, {
     send = function(client, callback)
-      return client:upsert(entry.draft, callback)
+      return client:upsert(entry.draft, callback, entry.origin)
     end,
     after = function()
       if self.entries[id] == entry then
@@ -360,6 +360,28 @@ function M.new(options)
   return attention
 end
 
+-- Only an ordinary editor-owned process shares this kernel's lifetime.
+-- A missing boot ID must never prevent the normal Attention upsert.
+local function local_origin(state)
+  if
+    state.broker_session_id ~= nil
+    or type(state.agent) ~= "string"
+    or type(state.working_dir) ~= "string"
+    or state.working_dir:sub(1, 1) ~= "/"
+  then
+    return nil
+  end
+  local fd = nvim.uv.fs_open("/proc/sys/kernel/random/boot_id", "r", 0)
+  if not fd then
+    return nil
+  end
+  local bytes = nvim.uv.fs_read(fd, 38, 0)
+  if not nvim.uv.fs_close(fd) or not bytes or #bytes ~= 37 then
+    return nil
+  end
+  return { agent = state.agent, working_dir = state.working_dir, boot = bytes:sub(1, 36) }
+end
+
 ---Record a completed, currently unseen ready turn.
 ---@param self louiselm.ui.Attention
 ---@param state table Session state.
@@ -387,6 +409,7 @@ function Attention:turn_done(state, seen, phone_control)
     session_id = state.acp_session_id,
     broker_session_id = state.broker_session_id,
     turn_id = state.turn_id,
+    origin = local_origin(state),
     key = key_for(state),
     kind = "turn_ready",
     draft = {
