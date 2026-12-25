@@ -77,6 +77,10 @@ internal object PhoneScreenFixture {
     var error: ((Boolean) -> Unit)? = null
     var sends = 0
     var prompts = 0
+    var endReason: EnrollmentEnd? = null
+    var enrollmentFailure: PhoneControlOutcome? = null
+    var offerLifetimeMs = 120_000L
+    var enrollments = 0
     var loseEnrollmentReply = false
     var lastPeriod: PhoneControlPeriod? = null
     var lastActPeriod: PhoneControlPeriod? = null
@@ -175,6 +179,7 @@ internal object PhoneScreenFixture {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
         editorState = PhoneEditorState.RUNNING; listFailure = null; discovery.clear(); pageSize = 50
+        endReason = null; enrollmentFailure = null; enrollments = 0; offerLifetimeMs = 120_000L
         loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; hiddenCount = 0; staleRead = false; pairingBinding = "fixture"
         permission = null; failure = null; answerSeq = null
         unreadTurn = "ab".repeat(16); operateSessions = true; loseReceipt = false; receipts.clear()
@@ -271,7 +276,8 @@ class PhoneScreenClientFixture {
     @Implementation(methodName = "enroll")
     internal fun enroll(maySend: () -> Boolean): PhoneControlResult<PhoneControlPending> {
         if (!maySend()) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        val pending = PhoneControlPending("44".repeat(16), "00123456", "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH, System.currentTimeMillis() + 120_000)
+        PhoneScreenFixture.enrollments++
+        val pending = PhoneControlPending("44".repeat(16), "00123456", "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH, System.currentTimeMillis() + PhoneScreenFixture.offerLifetimeMs)
         PhoneScreenFixture.status = PhoneControlStatus.Pending(pending.copy(matchingCode = null))
         if (PhoneScreenFixture.loseEnrollmentReply) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         return PhoneControlResult.Value(pending)
@@ -280,6 +286,8 @@ class PhoneScreenClientFixture {
     @Implementation(methodName = "checkEnrollment")
     internal fun checkEnrollment(maySend: () -> Boolean): PhoneControlResult<PhoneControlStatus> {
         if (!maySend()) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.enrollmentFailure?.let { return PhoneControlResult.Failure(it) }
+        PhoneScreenFixture.endReason?.let { return PhoneControlResult.Value(PhoneControlStatus.Ended(it)) }
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         return PhoneControlResult.Value(PhoneScreenFixture.status)
     }
@@ -929,7 +937,7 @@ class PhoneControlActivityTest {
             PhoneControlSessionSummary("%032x".format(it), "Notes $it", "mock", "/work", "ready", false, false, "mock/$it")
         }
         showCards(rows)
-        val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single()
+        val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single { it.isShown }
         val main = shadowOf(Looper.getMainLooper())
         fun layout() = main.idleFor(Duration.ofMillis(100))
         fun top(view: View): Int {
@@ -1126,7 +1134,7 @@ class PhoneControlActivityTest {
         controller.close()
         create()
         openFixtureAccess()
-        val scroll = views(activity.window.decorView).filterIsInstance<android.widget.ScrollView>().single()
+        val scroll = views(activity.window.decorView).filterIsInstance<android.widget.ScrollView>().single { it.isShown }
         for (name in listOf("Aster", "Birch")) {
             val row = card(name)
             val bounds = android.graphics.Rect()
@@ -1150,7 +1158,7 @@ class PhoneControlActivityTest {
         create(intent)
         openFixtureAccess(act = false)
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
-        val page = views(content).filterIsInstance<ScrollView>().single()
+        val page = views(content).filterIsInstance<ScrollView>().single { it.isShown }
         page.isSmoothScrollingEnabled = false
         val input = replyInput()
         val baseInsets = WindowInsetsCompat.Builder()
@@ -3920,7 +3928,7 @@ class PhoneControlActivityTest {
     }
 
     private fun layoutSessionScroll(orientation: Int): ScrollView {
-        val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single()
+        val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single { it.isShown }
         val width = if (orientation == Configuration.ORIENTATION_LANDSCAPE) 640 else 360
         val height = if (orientation == Configuration.ORIENTATION_LANDSCAPE) 360 else 640
         scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -7733,6 +7741,7 @@ class PhoneControlActivityTest {
     @Test
     fun listDeliveryDistinguishesPairingApprovalTransportAndDenial() {
         assertTrue(visibleText(activity.getString(R.string.phone_disabled)))
+        assertTrue(visibleText("Your notes can upload. Approve access on your laptop to see Sessions."))
         PhoneScreenFixture.status = PhoneControlStatus.Unpaired
         controller.close()
         create()
@@ -8525,17 +8534,170 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun setupRotationRestartAndNetworkLossRecoverOnlyTheSavedRequest() {
+        button(R.string.home_setup).performClick()
+        shownButtonText("Continue").performClick()
+        drainBackground()
+        assertTrue(visibleText("0012 3456"))
+        PhoneScreenFixture.enrollmentFailure = PhoneControlOutcome.UNAVAILABLE
+        val saved = rotateSession(Configuration.ORIENTATION_LANDSCAPE, activity.pendingActionsStore)
+        assertFalse(saved.toString().contains("0012"))
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText("Connection lost"))
+        assertFalse(visibleText("0012 3456"))
+        controller.close()
+        create()
+        button(R.string.home_setup).performClick()
+        drainBackground()
+        assertTrue(visibleText("Connection lost"))
+        PhoneScreenFixture.enrollmentFailure = null
+        shownButtonText("Try again").performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText("Ready"))
+        controller.pause().stop().restart().start().resume()
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText("Ready"))
+        assertEquals(1, PhoneScreenFixture.enrollments)
+        assertEquals(0, PhoneScreenFixture.sends)
+    }
+
+    @Test
+    fun setupOnlyNamesReceiverDecisionsAndNeverResubmits() {
+        button(R.string.home_setup).performClick()
+        shownButtonText("Continue").performClick()
+        drainBackground()
+        shownButtonText("Codes differ").performClick()
+        assertTrue(visibleText("Type refuse on your laptop now."))
+        PhoneScreenFixture.enrollmentFailure = PhoneControlOutcome.UNAUTHENTICATED
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        drainBackground()
+        assertTrue(visibleText("Couldn’t confirm access"))
+        PhoneScreenFixture.enrollmentFailure = null
+        for ((reason, label) in listOf(EnrollmentEnd.EXPIRED to "Time is up",
+            EnrollmentEnd.CANCELLED to "Approval cancelled", EnrollmentEnd.REFUSED to "Approval refused")) {
+            PhoneScreenFixture.endReason = reason
+            controller.pause().stop().restart().start().resume()
+            repeat(3) { drainBackground() }
+            assertTrue(label, visibleText(label))
+            assertFalse(visibleText("0012 3456"))
+            assertNull(activity.authority.period)
+        }
+        assertEquals(1, PhoneScreenFixture.enrollments)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h568dp-port-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun setupStepsFitAtLargestTextAndReadDigitsIndividually() {
+        controller.close()
+        RuntimeEnvironment.setFontScale(2f)
+        PhoneScreenFixture.status = PhoneControlStatus.Unpaired
+        create()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        fun checkStep(step: Int, label: String) {
+            root.measure(View.MeasureSpec.makeMeasureSpec(root.dp(320), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(root.dp(512), View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+            assertTrue(visibleText("Step $step of 4"))
+            val area = views(activity.setup.panel).filterIsInstance<ScrollView>().single()
+            assertFalse("Step $step needs scrolling", area.canScrollVertically(1))
+            val action = views(activity.setup.panel).filterIsInstance<Button>().single { it.isShown }
+            assertEquals(label, action.text.toString())
+            assertTrue(action.height >= root.dp(48))
+        }
+        button(R.string.home_setup).performClick()
+        checkStep(1, "Scan QR code")
+        PhoneScreenFixture.status = PhoneControlStatus.Disabled
+        activity.pairingChanged()
+        repeat(3) { drainBackground() }
+        checkStep(2, "Continue")
+        shownButtonText("Continue").performClick()
+        drainBackground()
+        checkStep(3, "Codes differ")
+        val digits = shownText("0012 3456")
+        assertEquals("0 0 1 2 3 4 5 6", digits.contentDescription)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        repeat(2) { drainBackground() }
+        checkStep(4, "Open Sessions")
+    }
+
+    @Test
+    fun setupStorageShowsTheCurrentLimitAndLinksToSavedCopies() {
+        openWorkspaceTool("Settings")
+        button(R.string.setup_storage).performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText("Storage limit"))
+        assertTrue(visibleText("512 MiB"))
+        shownButtonText("Saved copies").performClick()
+        drainBackground()
+        assertTrue(activity.composer.showingSaved)
+        assertFalse(activity.showingSettings)
+    }
+
+    @Test
+    fun setupChecksOnceAtZeroBeforeConcludingTheOfferEnded() {
+        PhoneScreenFixture.offerLifetimeMs = 0
+        button(R.string.home_setup).performClick()
+        shownButtonText("Continue").performClick()
+        drainBackground()
+        assertFalse(visibleText("0012 3456"))
+        assertFalse(visibleText("Time is up"))
+        repeat(2) { drainBackground() }
+        assertTrue(visibleText("Ready"))
+        assertEquals(1, PhoneScreenFixture.enrollments)
+        assertEquals(0, PhoneScreenFixture.sends)
+    }
+
+    @Test
+    fun setupChecksAutomaticallyAndOnlyShowsReadyAfterReadUnlock() {
+        button(R.string.home_setup).performClick()
+        assertTrue(visibleText("Step 2 of 4"))
+        shownButtonText("Continue").performClick()
+        drainBackground()
+        assertTrue(visibleText("Step 3 of 4"))
+        assertTrue(visibleText("0012 3456"))
+        assertFalse(visibleText("Check approval"))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        drainBackground()
+        assertFalse(visibleText("Ready"))
+        drainBackground()
+        assertTrue(visibleText("Ready"))
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sends)
+        shownButtonText("Open Sessions").performClick()
+        assertFalse(activity.showingSettings)
+    }
+
+    @Test
+    fun setupBackAndLockRemoveComparisonAndFenceAQueuedDecision() {
+        button(R.string.home_setup).performClick()
+        shownButtonText("Continue").performClick()
+        drainBackground()
+        assertTrue(visibleText("0012 3456"))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        button(R.string.phone_sessions).performClick()
+        drainBackground()
+        assertFalse(visibleText("0012 3456"))
+        assertNull(activity.authority.period)
+        assertTrue(PhoneScreenFixture.status is PhoneControlStatus.Pending)
+        button(R.string.home_setup).performClick()
+        screenOff()
+        drainBackground()
+        assertFalse(visibleText("0012 3456"))
+        assertFalse(visibleText("Ready"))
+    }
+
+    @Test
     fun enrollmentAndActPeriodSurviveAppSwitchScreenOffAndActivityRecreation() {
         openWorkspaceTool(activity.getString(R.string.home_settings))
         assertTrue(button(R.string.phone_enable).isShown)
         button(R.string.phone_enable).performClick()
+        shownButtonText("Continue").performClick()
         drain()
-        val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(labels.toString(), labels.any { it.contains("00123456") })
-        assertTrue(button(R.string.phone_check).isShown)
-        button(R.string.phone_check).performClick()
-        drain()
-        button(R.string.phone_sessions).performClick()
+        assertTrue(visibleText("0012 3456"))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        repeat(3) { drainBackground() }
+        shownButtonText("Open Sessions").performClick()
         openFixtureAccess()
         assertTrue(activity.authority.actPeriod != null)
         assertEquals(1, PhoneScreenFixture.sends)
@@ -8558,11 +8720,12 @@ class PhoneControlActivityTest {
         openWorkspaceTool(activity.getString(R.string.home_settings))
         assertTrue(button(R.string.phone_enable).isShown)
         button(R.string.phone_enable).performClick()
+        shownButtonText("Continue").performClick()
         drain()
         drain()
-        assertTrue(button(R.string.phone_check).isEnabled)
-        assertEquals(View.VISIBLE, button(R.string.phone_check).visibility)
-        assertTrue(hasText(R.string.phone_unavailable))
+        assertFalse(visibleText("0012 3456"))
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText("Ready"))
     }
 
     @Test
@@ -8633,13 +8796,20 @@ class PhoneControlActivityTest {
         openWorkspaceTool(activity.getString(R.string.home_settings))
         assertTrue(button(R.string.phone_enable).isShown)
         button(R.string.phone_enable).performClick()
+        shownButtonText("Continue").performClick()
         val request = requireNotNull(shadowOf(activity).lastRequestedPermission)
         assertEquals(listOf(Manifest.permission.ACCESS_LOCAL_NETWORK), request.requestedPermissions.toList())
         activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(-1))
-        assertTrue(hasText(R.string.local_network_denied))
-        button(R.string.phone_enable).performClick()
-        val status = views(activity.window.decorView).filterIsInstance<TextView>()
-            .single { it.text.toString() == activity.getString(R.string.local_network_denied) }
+        assertTrue(visibleText("Local network blocked"))
+        shownButtonText("Open app settings").performClick()
+        val intent = shadowOf(activity).nextStartedActivity
+        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, intent.action)
+        assertEquals("package:${activity.packageName}", intent.dataString)
+        assertEquals(0, PhoneScreenFixture.enrollments)
+        controller.pause().stop().restart().start().resume()
+        drainBackground()
+        shownButtonText("Continue").performClick()
+        val status = shownText("Start approval")
         status.text = "unchanged after destruction"
         val before = status.text.toString()
         controller.close()

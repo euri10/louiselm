@@ -80,7 +80,7 @@ attention list
 attention status
 phone-control start --device-id DEVICE_UUID
 phone-control inspect --device-id DEVICE_UUID
-phone-control cancel --device-id DEVICE_UUID --enrollment-id HEX16
+phone-control cancel --device-id DEVICE_UUID --enrollment-id HEX16 [--refuse]
 phone-control approve --device-id DEVICE_UUID --enrollment-id HEX16 --enrolled-key HEX65 --read-key HEX65 --project /absolute/project --agent AGENT --group read
 phone-control project-roots [--after HEX16]
 phone-control projects [--after HEX16]
@@ -100,7 +100,7 @@ Phone control also requires `LOUISELM_PHONE_CONTROL_ENABLED=true` and the
 receiver opt-in. Its routes and local sockets are absent when unset. Pairing a
 device lets it upload recordings and read the Attention inbox if enabled.
 For Session access, start enrollment on the computer for that paired device.
-Compare the eight-digit code with the phone, inspect the submitted
+Wait for both keys. Compare the eight-digit code with the phone, inspect the submitted
 public keys (`enrolled_key` for acting and `read_key` for unlocked-device
 reading), then approve both exact, distinct keys and the intended project roots,
 Agent names and permission groups. Old one-key grants no longer authorize

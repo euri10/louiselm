@@ -70,7 +70,7 @@ class MainActivityTest {
         assertTrue(labels.contains("Saved"))
         assertTrue(labels.contains("Settings"))
         assertFalse(labels.contains("New Session"))
-        assertFalse(button(R.string.pair_receiver).isShown)
+        assertFalse(activity.capture.pairButton.isShown)
     }
 
     @Test
@@ -291,13 +291,14 @@ class MainActivityTest {
         assertFalse(button(R.string.start_capture).isShown)
         activity.onBackPressed()
         assertTrue(button(R.string.start_capture).isShown)
-        assertFalse(button(R.string.pair_receiver).isShown)
+        assertFalse(activity.capture.pairButton.isShown)
         assertFalse(activity.isFinishing)
     }
 
     private fun scan(): Pair<Int, File> {
         // Refresh FileProvider’s cached root for this isolated Robolectric application.
         Robolectric.setupContentProvider(androidx.core.content.FileProvider::class.java)
+        if (!activity.capture.pairButton.isShown) button(R.string.setup_pairing).performClick()
         button(R.string.pair_receiver).performClick()
         drainStatus()
         val request = shadowOf(activity).nextStartedActivityForResult
@@ -356,20 +357,25 @@ class MainActivityTest {
     private fun settings() {
         button(R.string.phone_tools_more).performClick()
         button(R.string.home_settings).performClick()
-        assertTrue(button(R.string.pair_receiver).isShown)
-        assertTrue(button(R.string.sync_now).isShown)
-        assertTrue(button(R.string.attention_enable).isShown)
+        assertFalse(activity.capture.pairButton.isShown)
+        assertFalse(activity.capture.syncButton.isShown)
+        assertFalse(activity.capture.notificationButton.isShown)
+        for (row in listOf("Pairing", "Recording uploads", "Notifications", "Phone access", "Action history", "Offline storage")) {
+            assertTrue(row, views(activity.window.decorView).filterIsInstance<Button>().any { it.isShown && it.text.toString() == row })
+        }
     }
 
     @Test
     @Config(sdk = [30, 34, 37])
     fun notificationConfigurationAndPermissionNeverPreventRecording() {
         settings()
-        button(R.string.attention_enable).performClick()
+        button(R.string.setup_notify).performClick()
+        if (BuildConfig.FIREBASE_ENABLED) button(R.string.attention_enable).performClick()
         if (!BuildConfig.FIREBASE_ENABLED) {
+            assertFalse(activity.capture.notificationButton.isShown)
             assertEquals(null, shadowOf(activity).lastRequestedPermission)
             assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-                .any { it.text.toString() == activity.getString(R.string.attention_not_configured) })
+                .any { it.isShown && it.text.toString() == activity.getString(R.string.setup_no_alerts) })
         } else if (android.os.Build.VERSION.SDK_INT >= 33) {
             val request = shadowOf(activity).lastRequestedPermission
             assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), request.requestedPermissions.toList())
@@ -389,16 +395,22 @@ class MainActivityTest {
     @Config(sdk = [37])
     fun receiverPermissionCancellationLeavesControlsUsable() {
         settings()
-        val status = statusView()
         assertEquals(null, shadowOf(activity).lastRequestedPermission)
         for (label in listOf(R.string.pair_receiver, R.string.sync_now)) {
+            val status = activity.capture.statusView
+            button(if (label == R.string.pair_receiver) R.string.setup_pairing else R.string.setup_uploads).performClick()
             button(label).performClick()
             val request = shadowOf(activity).lastRequestedPermission
             assertTrue(request != null)
             assertEquals(listOf(Manifest.permission.ACCESS_LOCAL_NETWORK), request.requestedPermissions.toList())
             activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf())
             assertEquals(activity.getString(R.string.local_network_denied), status.text.toString())
-            assertTrue(button(label).isEnabled)
+            if (label == R.string.pair_receiver) {
+                assertTrue(activity.capture.pairButton.isEnabled)
+                assertTrue(views(activity.window.decorView).filterIsInstance<Button>()
+                    .any { it.isShown && it.text.toString() == "Open app settings" })
+            } else assertTrue(button(label).isEnabled)
+            button(R.string.phone_sessions).performClick()
         }
     }
 
@@ -406,6 +418,7 @@ class MainActivityTest {
     @Config(sdk = [30, 34])
     fun olderAndroidSyncDoesNotRequestReceiverPermission() {
         settings()
+        button(R.string.setup_uploads).performClick()
         val status = statusView()
         button(R.string.sync_now).performClick()
         assertEquals(null, shadowOf(activity).lastRequestedPermission)
@@ -416,6 +429,7 @@ class MainActivityTest {
     @Config(sdk = [37])
     fun syncRequestsLocalNetworkPermissionBeforeQueueingWork() {
         settings()
+        button(R.string.setup_uploads).performClick()
         val status = statusView()
         button(R.string.sync_now).performClick()
         val request = shadowOf(activity).lastRequestedPermission
@@ -431,6 +445,7 @@ class MainActivityTest {
     @Config(sdk = [37])
     fun grantedNetworkPermissionContinuesSyncOnce() {
         settings()
+        button(R.string.setup_uploads).performClick()
         val status = statusView()
         button(R.string.sync_now).performClick()
         val request = shadowOf(activity).lastRequestedPermission
@@ -447,6 +462,7 @@ class MainActivityTest {
     @Config(sdk = [37])
     fun disposedActivityIgnoresPendingNetworkPermission() {
         settings()
+        button(R.string.setup_uploads).performClick()
         val status = statusView()
         button(R.string.sync_now).performClick()
         val request = shadowOf(activity).lastRequestedPermission
@@ -639,6 +655,7 @@ class MainActivityTest {
             it.isShown && it.text.contains("1 upload needs attention") && it.text.contains("Settings")
         })
         settings()
+        button(R.string.setup_uploads).performClick()
         assertTrue(statusView().isShown)
         val status = statusView().text
         assertTrue(status.contains("Pending: 1"))
@@ -687,8 +704,7 @@ class MainActivityTest {
     private fun button(text: Int): Button = views(activity.window.decorView)
         .filterIsInstance<Button>().single { it.text == activity.getString(text) }
 
-    private fun statusView(): TextView = views(activity.window.decorView)
-        .filterIsInstance<TextView>().single { it.text.contains("Pending:") }
+    private fun statusView(): TextView = activity.capture.statusView
 
     private fun views(root: View): Sequence<View> = sequence {
         yield(root)

@@ -35,6 +35,7 @@ internal sealed class PhoneControlResult<out T> {
 internal sealed class PhoneControlStatus {
     data object Unpaired : PhoneControlStatus()
     data object Disabled : PhoneControlStatus()
+    data class Ended(val reason: EnrollmentEnd) : PhoneControlStatus()
     data class Pending(val value: PhoneControlPending) : PhoneControlStatus()
     data class Granted(val value: PhoneControlGrant) : PhoneControlStatus()
 }
@@ -141,10 +142,14 @@ internal class PhoneControlClient(
             store.clear()
             return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
         }
-        val body = message("enrollment_status").put("enrollment_id", pending.enrollmentId)
+        val body = message("enrollment_status").put("v", 2).put("enrollment_id", pending.enrollmentId)
         val reply = transport(config, "enrollment/status", body, maySend)
         if (!maySend() || !stillPending(pending)) return@guarded unavailable()
         when (reply) {
+            is PhoneControlReply.EndedOffer -> {
+                if (reply.enrollmentId != pending.enrollmentId) return@guarded malformed()
+                PhoneControlResult.Value(PhoneControlStatus.Ended(reply.reason))
+            }
             is PhoneControlReply.Pending -> {
                 if (!confirms(reply, pending)) return@guarded malformed()
                 PhoneControlResult.Value(PhoneControlStatus.Pending(pending.copy(matchingCode = reply.matchingCode)))

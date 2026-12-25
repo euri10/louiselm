@@ -212,7 +212,7 @@ fn decode<T: DeserializeOwned>(body: &[u8], kind: &str) -> Result<T, Refusal> {
     let value: Value = serde_json::from_slice(body).map_err(|_| Refusal::Malformed)?;
     match value.get("v").and_then(Value::as_u64) {
         Some(version) if version > MAX_INTEGER => return Err(Refusal::Malformed),
-        Some(1) => {}
+        Some(version) if version == if kind == "enrollment_status" { 2 } else { 1 } => {}
         Some(_) => return Err(Refusal::Unsupported),
         None => return Err(Refusal::Malformed),
     }
@@ -901,6 +901,8 @@ fn process(authority: &Authority, device: &str, path: &str, body: &[u8]) -> Resu
                     read_key: Some(read),
                 } => pending_reply(&offer.enrollment_id, &offer.matching_code, &act, &read),
                 EnrollmentStatus::Pending { .. } => Err(Refusal::Unauthenticated),
+                EnrollmentStatus::Ended(reason) => Ok(json!({"v":2,"type":"enrollment_ended",
+                    "enrollment_id":request.enrollment_id, "reason":reason})),
                 EnrollmentStatus::Granted(grant) => {
                     let key = fixed::<65>(&grant.enrolled_key).map_err(|_| Refusal::Unavailable)?;
                     let read_key =
@@ -1046,6 +1048,37 @@ mod tests {
         fixed, prefix,
     };
     use crate::{PairingRegistry, hex::lower_hex};
+
+    #[test]
+    fn enrollment_final_reason_is_short_lived_and_exact() {
+        let root = tempfile::tempdir().unwrap();
+        let authority = Authority::open(&root.path().join("grants"), &"01".repeat(32)).unwrap();
+        let now = Instant::now();
+        let id = authority.start("phone", now, 1000).unwrap().enrollment_id;
+        authority.cancel("phone", &id, false).unwrap();
+        let status = |device, id: &str| {
+            super::process(
+                &authority,
+                device,
+                "/v1/phone-control/enrollment/status",
+                &serde_json::to_vec(&json!({"v":2,"type":"enrollment_status","enrollment_id":id}))
+                    .unwrap(),
+            )
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                status("phone", &id),
+                Ok(
+                    json!({"v":2,"type":"enrollment_ended","enrollment_id":id,"reason":"cancelled"})
+                )
+            );
+        }
+        assert_eq!(status("other", &id), Err(super::Refusal::Unauthenticated));
+        assert_eq!(
+            status("phone", &"ab".repeat(16)),
+            Err(super::Refusal::Unauthenticated)
+        );
+    }
 
     pub(super) fn unhex(text: &str) -> Vec<u8> {
         text.as_bytes()
@@ -2456,7 +2489,7 @@ mod tests {
             app.clone(),
             "/v1/phone-control/enrollment/status",
             &phone.credential,
-            &json!({"v":1,"type":"enrollment_status","enrollment_id":offer.enrollment_id})
+            &json!({"v":2,"type":"enrollment_status","enrollment_id":offer.enrollment_id})
                 .to_string(),
         )
         .await;
@@ -2476,7 +2509,7 @@ mod tests {
                 now,
             )
             .unwrap();
-        let status = json!({"v":1,"type":"enrollment_status","enrollment_id":offer.enrollment_id});
+        let status = json!({"v":2,"type":"enrollment_status","enrollment_id":offer.enrollment_id});
         let (_, granted) = post(
             app.clone(),
             "/v1/phone-control/enrollment/status",

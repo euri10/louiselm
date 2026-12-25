@@ -216,6 +216,9 @@ pub(super) enum PhoneControl {
     },
     /// Cancel an exact pending enrollment.
     Cancel {
+        /// Record an explicit operator refusal instead of cancellation.
+        #[arg(long)]
+        refuse: bool,
         #[arg(long)]
         device_id: String,
         #[arg(long)]

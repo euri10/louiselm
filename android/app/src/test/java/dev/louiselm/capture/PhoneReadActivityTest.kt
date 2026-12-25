@@ -175,7 +175,7 @@ class PhoneReadActivityTest {
                 .any { it.text.toString().contains(text) }
             assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString() == "silent conversation 1" && it.contentDescription == activity.getString(R.string.phone_agent_message, "silent conversation 1") })
-            val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single()
+            val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single { it.isShown }
             fun layout() {
                 scroll.measure(View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY))

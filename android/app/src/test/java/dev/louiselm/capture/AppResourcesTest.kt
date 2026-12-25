@@ -21,18 +21,17 @@ class AppResourcesTest {
     fun countMessagesUseSingularAndPluralGrammar() {
         val application = RuntimeEnvironment.getApplication()
         val resources = application.resources
-        for (name in listOf("confirm_first_pair", "confirm_receiver_migration", "upload_failures")) {
-            val id = resources.getIdentifier(name, "plurals", application.packageName)
-            assertTrue("$name must be a quantity resource", id != 0)
+        for (id in listOf(R.plurals.setup_destination, R.plurals.setup_upload, R.plurals.setup_transfer,
+            R.plurals.setup_waiting, R.plurals.upload_failures)) {
+            val name = resources.getResourceEntryName(id)
             for (count in listOf(0, 1, 2)) {
-                val text = resources.getQuantityString(id, count, count, "https://receiver.invalid")
-                val phrase = if (name == "upload_failures") {
+                val text = resources.getQuantityString(id, count, count)
+                val phrase = if (id == R.plurals.upload_failures) {
                     if (count == 1) "1 upload needs" else "$count uploads need"
                 } else {
-                    val adjective = if (name == "confirm_first_pair") "unowned pending" else "pending"
-                    "$count $adjective " + if (count == 1) "capture to" else "captures to"
+                    if (count == 1) "1 note" else "$count notes"
                 }
-                assertTrue("$name ($count): $text", text.contains(phrase))
+                assertTrue("$name ($count): $text", Regex("""\b${Regex.escape(phrase)}\b""").containsMatchIn(text))
             }
         }
     }

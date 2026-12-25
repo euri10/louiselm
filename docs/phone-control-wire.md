@@ -92,10 +92,20 @@ millisecond timestamp; the computer enforces expiry using its monotonic clock.
 | --- | --- | --- |
 | `/v1/phone-control/enrollment/offer` | `{v,type:"enrollment_offer"}` | `{v,type:"enrollment_offer",enrollment_id:hex16,matching_code:string,receiver_identity:hex32,expires_at_ms:integer}` |
 | `/v1/phone-control/enrollment/submit` | `{v,type:"enrollment_submit",enrollment_id:hex16,matching_code:string,enrolled_key:hex65,read_key:hex65}` | `{v:2,type:"enrollment_pending",enrollment_id:hex16,matching_code:string,enrolled_key_hash:hex32,read_key_hash:hex32}` |
-| `/v1/phone-control/enrollment/status` | `{v,type:"enrollment_status",enrollment_id:hex16}` | `{v,type:"enrollment_granted",enrollment_id:hex16,grant_id:hex16,grant_revision:integer,enrolled_key_hash:hex32,read_key_hash:hex32,receiver_identity:hex32}` or `{v:2,type:"enrollment_pending",enrollment_id:hex16,matching_code:string,enrolled_key_hash:hex32,read_key_hash:hex32}` |
+| `/v1/phone-control/enrollment/status` | `{v:2,type:"enrollment_status",enrollment_id:hex16}` | `{v,type:"enrollment_granted",enrollment_id:hex16,grant_id:hex16,grant_revision:integer,enrolled_key_hash:hex32,read_key_hash:hex32,receiver_identity:hex32}` or `{v:2,type:"enrollment_pending",enrollment_id:hex16,matching_code:string,enrolled_key_hash:hex32,read_key_hash:hex32}` |
 | `/v1/phone-control/challenge` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer}` | `{v,type:"challenge",grant_id:hex16,grant_revision:integer,receiver_identity:hex32,challenge_id:hex16,challenge:hex32,expires_at_ms:integer}` |
 | `/v1/phone-control/unlock` | `{v,type:"unlock",proof:Proof}` | `{v,type:"unlocked",grant_id:hex16,grant_revision:integer,period_id:hex16,idle_expires_at_ms:integer,absolute_expires_at_ms:integer,send_supported:boolean}` |
 | `/v1/phone-control/end` | `{v,type:"end",grant_id:hex16,grant_revision:integer,period_id:hex16}` | `{v,type:"ended",period_id:hex16}` |
+
+Status can also return exactly `{v:2,type:"enrollment_ended",enrollment_id:hex16,reason:string}`.
+Local `cancel` v2 takes the device ID, enrollment ID and required boolean
+`refuse`. True records `refused`, false records `cancelled`. Its v2
+`enrollment_cancelled` reply echoes those three fields. At the deadline
+`expired` wins. Keep only the last final reason per pairing in memory for
+at most 120 seconds after the decision or deadline. A new offer, revocation
+or restart can erase it earlier. Return it only for that authenticated
+pairing and exact ID. Missing, invalidated, replaced or unknown offers
+provide no evidence of a decision.
 
 The paired receiver advertises Send availability on the authenticated unlock
 response for that authority period. Read-key proofs always return `false`.

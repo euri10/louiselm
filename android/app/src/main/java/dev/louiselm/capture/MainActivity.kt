@@ -13,7 +13,6 @@ import android.provider.MediaStore
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.Chronometer
@@ -46,7 +45,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     private val captureStore by lazy { CaptureStore(app) }
     private val pairingStore = PairingStore(app)
     private val worker get() = activity.captureExecutor
-    private val statusView = TextView(activity).apply { textSize = 16f }
+    val statusView = TextView(activity).apply { textSize = 16f }
     private val failures = TextView(activity).apply { visibility = View.GONE }
     private val notice = TextView(activity).apply { visibility = View.GONE }
     private val timer = Chronometer(activity).apply { visibility = View.GONE }
@@ -73,8 +72,35 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
             addView(captureButton, LinearLayout.LayoutParams(0, -2, 1f))
         })
     }
-    private lateinit var notificationStatusView: TextView
-    private lateinit var pairButton: Button
+    val notificationStatusView = TextView(activity).apply { label(16) }
+    val pairButton = Button(activity).apply {
+        setText(R.string.pair_receiver)
+        pill()
+        buttonGlyph(R.drawable.ic_scan, ink = 0xffffff)
+        setOnClickListener { withReceiverNetworkAccess { launchQrCamera() } }
+    }
+    val syncButton = Button(activity).apply {
+        setText(R.string.sync_now)
+        pill()
+        buttonGlyph(R.drawable.ic_refresh, ink = 0xffffff)
+        setOnClickListener {
+            withReceiverNetworkAccess {
+                UploadWorker.enqueue(app, replaceExisting = true)
+                statusView.text = activity.getString(R.string.sync_queued)
+            }
+        }
+    }
+    val notificationButton = Button(activity).apply {
+        setText(R.string.attention_enable)
+        pill()
+        setOnClickListener { enableNotifications() }
+    }
+    var uploadSummary = activity.getString(R.string.setup_loading)
+        private set
+    var address: String? = null
+        private set
+    var notificationsOn = false
+        private set
     private var microphoneRequested = false
     @Volatile private var preparation: Any? = null
     private var saving = false
@@ -126,36 +152,6 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         uploadWorkLiveData?.removeObserver(uploadObserver)
         uploadWorkLiveData = null
     }
-
-    fun addSettings(content: LinearLayout) {
-        val padding = (12 * activity.resources.displayMetrics.density).toInt()
-        content.addView(statusView, matchWidth())
-        pairButton = Button(activity).apply {
-            text = activity.getString(R.string.pair_receiver)
-            setOnClickListener { withReceiverNetworkAccess { launchQrCamera() } }
-        }
-        content.addView(pairButton, matchWidth())
-        content.addView(Button(activity).apply {
-            text = activity.getString(R.string.sync_now)
-            setOnClickListener {
-                withReceiverNetworkAccess {
-                    UploadWorker.enqueue(app, replaceExisting = true)
-                    statusView.text = activity.getString(R.string.sync_queued)
-                }
-            }
-        }, matchWidth(topMargin = padding / 2))
-        content.addView(Button(activity).apply {
-            text = activity.getString(R.string.attention_enable)
-            setOnClickListener { enableNotifications() }
-        }, matchWidth())
-        notificationStatusView = TextView(activity).apply { textSize = 16f }
-        content.addView(notificationStatusView, matchWidth())
-    }
-
-    private fun matchWidth(topMargin: Int = 0) = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-    ).apply { setMargins(0, topMargin, 0, 0) }
 
     private fun toggleRecording() {
         if (preparation != null || saving || microphoneRequested || !activity.foreground) return
@@ -280,6 +276,9 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    // EXTRA_OUTPUT is write-only. Granting read to satisfy a general URI lint would
+    // also let the camera read the pairing image. Keep the explicit ClipData grant.
+    @android.annotation.SuppressLint("MissingExplicitUriGrant")
     private fun launchQrCamera() {
         if (qrPhoto != null || recording) return
         setPairingBusy(true)
@@ -298,7 +297,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
             }
             app.mainExecutor.execute launch@{
                 if (activity.isDestroyed || activity.isFinishing) return@launch
-                if (output == null || !activity.foreground || !activity.deviceUsable()) {
+                if (output == null || !activity.foreground || !activity.deviceUsable() || !pairButton.isShown) {
                     cameraFailed()
                     return@launch
                 }
@@ -325,7 +324,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
 
     private fun cameraFailed() {
         setPairingBusy(false)
-        statusView.setText(R.string.camera_missing)
+        activity.setup.pairingError(R.string.setup_camera)
     }
 
     private fun retirePhoto() {
@@ -343,7 +342,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
             cancelPairing()
             return
         }
-        statusView.setText(R.string.pairing_decode)
+        activity.setup.pairingBusy(R.string.setup_qr_busy)
         worker.execute {
             val image = try {
                 InputImage.fromFilePath(app, Uri.fromFile(photo))
@@ -379,7 +378,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         if (activity.isDestroyed || activity.isFinishing) return
         if (payload == null || !activity.foreground || !activity.deviceUsable()) {
             setPairingBusy(false)
-            refreshStatus(activity.getString(R.string.qr_not_found))
+            activity.setup.pairingError(R.string.setup_no_qr)
         } else {
             pair(payload)
         }
@@ -405,19 +404,19 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                 if (activity.isDestroyed) return@runOnUiThread
                 result.onSuccess { plan ->
                     confirmPairing(plan)
-                }.onFailure { error ->
+                }.onFailure {
                     setPairingBusy(false)
-                    refreshStatus(activity.getString(R.string.pairing_failed, error.message ?: "receiver unavailable"))
+                    activity.setup.pairingError(pairingFailure(it, scanning = true))
                 }
             }
         }
     }
 
     private fun confirmPairing(plan: PairingPlan) {
-        showPairingConfirmation(
-            activity, plan.transition, plan.affectedCaptureCount, plan.offer.receiverUrl,
-            onConfirm = { if (!activity.isDestroyed && !activity.isFinishing) executePairing(plan.copy(transition = it)) },
-            onCancel = ::cancelPairing,
+        activity.setup.confirmPairing(
+            plan.transition, plan.affectedCaptureCount, plan.offer.receiverUrl,
+            accept = { if (!activity.isDestroyed && !activity.isFinishing) executePairing(plan.copy(transition = it)) },
+            decline = ::cancelPairing,
         )
     }
 
@@ -465,8 +464,8 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                     )
                     refreshStatus()
                     activity.pairingChanged()
-                }.onFailure { error ->
-                    refreshStatus(activity.getString(R.string.pairing_failed, error.message ?: "receiver unavailable"))
+                }.onFailure {
+                    activity.setup.pairingError(pairingFailure(it, scanning = false))
                 }
             }
         }
@@ -483,6 +482,8 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     }
 
     private fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80)
+
+    private data class UploadStatus(val summary: String, val count: Int, val brief: String, val address: String?, val alerts: Boolean)
 
     private fun refreshStatus(message: String? = null, reconcileUploads: Boolean = false) {
         worker.execute {
@@ -508,11 +509,18 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                     queue.latestFailure ?: activity.getString(R.string.none_status),
                 )
                 val summary = if (message == null) durableStatus else "$durableStatus\n$message"
-                summary to queue.attention
+                val brief = if (queue.pending > 0) app.resources.getQuantityString(R.plurals.setup_waiting, queue.pending, queue.pending)
+                    else app.getString(R.string.setup_sync, formatSyncTime(queue.lastSyncAtMs))
+                UploadStatus(summary, queue.attention, brief, pairing?.receiverUrl?.removePrefix("https://"),
+                    BuildConfig.FIREBASE_ENABLED && AttentionState(app).readyOwner() != null)
             }
             activity.runOnUiThread {
                 if (activity.isDestroyed || recording || saving) return@runOnUiThread
-                status.onSuccess { (summary, count) ->
+                status.onSuccess { (summary, count, brief, receiver, enabled) ->
+                    address = receiver
+                    uploadSummary = brief
+                    notificationsOn = enabled
+                    if (activity.showingSettings) activity.setup.refresh(activity.authority.period != null)
                     statusView.text = summary
                     failures.visibility = if (count > 0) View.VISIBLE else View.GONE
                     if (count > 0) failures.text = activity.resources.getQuantityString(R.plurals.upload_failures, count, count)
@@ -591,6 +599,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                 action()
             } else {
                 statusView.text = activity.getString(R.string.local_network_denied)
+                if (activity.showingSettings && pairButton.isShown) activity.setup.pairingError(R.string.local_network_denied)
             }
             return
         }
@@ -626,4 +635,11 @@ private fun nextCameraRequest(context: android.content.Context): Int {
 private fun removePhoto(photo: File) {
     // Cleanup is best effort. A leftover is private cache data and its URI is never issued again.
     photo.delete()
+}
+
+internal fun pairingFailure(error: Throwable, scanning: Boolean): Int = when {
+    error is ExpiredPairingOffer -> R.string.setup_old_code
+    scanning -> R.string.setup_bad_qr
+    PinnedHttps.hasCertificateCause(error) || error is SecurityException -> R.string.setup_unverified
+    else -> R.string.setup_pair_failed
 }

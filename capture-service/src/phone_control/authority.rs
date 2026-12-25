@@ -366,6 +366,21 @@ pub(super) enum EnrollmentStatus {
         read_key: Option<String>,
     },
     Granted(Box<StoredGrant>),
+    Ended(EndReason),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EndReason {
+    Cancelled,
+    Refused,
+    Expired,
+}
+
+struct EndedOffer {
+    id: String,
+    reason: EndReason,
+    at: Instant,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -434,6 +449,7 @@ struct State {
     damaged_preserved: bool,
     grants: BTreeMap<String, StoredGrant>,
     revisions: BTreeMap<String, u64>,
+    ended: BTreeMap<String, EndedOffer>,
     enrollments: BTreeMap<String, PendingEnrollment>,
     challenges: BTreeMap<String, PendingChallenge>,
     periods: BTreeMap<String, WorkingLease>,
@@ -443,6 +459,29 @@ struct State {
 }
 
 impl State {
+    fn end_offer(&mut self, device: &str, reason: EndReason, at: Instant) {
+        if let Some(pending) = self.enrollments.remove(device) {
+            self.ended.insert(
+                device.to_owned(),
+                EndedOffer {
+                    id: pending.offer.enrollment_id,
+                    reason,
+                    at,
+                },
+            );
+        }
+    }
+
+    fn expire_offer(&mut self, device: &str, now: Instant) -> bool {
+        if let Some(offer) = self.enrollments.get(device)
+            && now >= offer.deadline
+        {
+            self.end_offer(device, EndReason::Expired, offer.deadline);
+            return true;
+        }
+        false
+    }
+
     fn lease_mut(&mut self, device: &str, period_id: &str) -> Option<&mut WorkingLease> {
         self.periods
             .get_mut(device)
@@ -769,6 +808,7 @@ impl Authority {
             expires_at_ms,
         };
         let mut state = self.lock()?;
+        state.ended.remove(device);
         state.enrollments.insert(
             device.to_owned(),
             PendingEnrollment {
@@ -793,14 +833,13 @@ impl Authority {
     ) -> Result<(), Refusal> {
         let started = Instant::now();
         let mut state = self.lock()?;
+        if state.expire_offer(device, elapsed_now(now, started)?) {
+            return Err(Refusal::Expired);
+        }
         let offer = state
             .enrollments
             .get_mut(device)
             .ok_or(Refusal::Unauthenticated)?;
-        if elapsed_now(now, started)? >= offer.deadline {
-            state.enrollments.remove(device);
-            return Err(Refusal::Expired);
-        }
         let malformed = code.len() != 8
             || !code.bytes().all(|byte| byte.is_ascii_digit())
             || enrolled_keys(enrolled_key, read_key).is_err();
@@ -862,14 +901,13 @@ impl Authority {
         }
         validate_scope(&scope)?;
         let mut state = self.lock()?;
+        if state.expire_offer(device, elapsed_now(now, started)?) {
+            return Err(Refusal::Expired);
+        }
         let offer = state
             .enrollments
             .get(device)
             .ok_or(Refusal::Unauthenticated)?;
-        if elapsed_now(now, started)? >= offer.deadline {
-            state.enrollments.remove(device);
-            return Err(Refusal::Expired);
-        }
         if offer.offer.enrollment_id != enrollment_id
             || offer.enrolled_key.as_deref() != Some(enrolled_key)
             || offer.read_key.as_deref() != Some(read_key)
@@ -939,6 +977,7 @@ impl Authority {
         state.grants = grants;
         state.revisions = revisions;
         state.enrollments.remove(device);
+        state.ended.remove(device);
         state.challenges.remove(device);
         state.remove_periods(device);
         Ok(grant)
@@ -1439,12 +1478,18 @@ impl Authority {
         self.persist_or_seal(&mut state, &grants, &revisions)?;
         state.grants = grants;
         state.enrollments.remove(device);
+        state.ended.remove(device);
         state.challenges.remove(device);
         state.remove_periods(device);
         Ok(())
     }
 
-    pub(super) fn cancel(&self, device: &str, enrollment_id: &str) -> Result<(), Refusal> {
+    pub(super) fn cancel(
+        &self,
+        device: &str,
+        enrollment_id: &str,
+        refuse: bool,
+    ) -> Result<(), Refusal> {
         let mut state = self.lock()?;
         if state
             .enrollments
@@ -1453,7 +1498,19 @@ impl Authority {
         {
             return Err(Refusal::Unauthenticated);
         }
-        state.enrollments.remove(device);
+        let now = Instant::now();
+        if state.expire_offer(device, now) {
+            return Err(Refusal::Expired);
+        }
+        state.end_offer(
+            device,
+            if refuse {
+                EndReason::Refused
+            } else {
+                EndReason::Cancelled
+            },
+            now,
+        );
         Ok(())
     }
 
@@ -1465,18 +1522,24 @@ impl Authority {
     ) -> Result<EnrollmentStatus, Refusal> {
         let started = Instant::now();
         let mut state = self.lock()?;
-        if let Some(offer) = state.enrollments.get(device) {
-            if elapsed_now(now, started)? >= offer.deadline {
-                state.enrollments.remove(device);
-                return Err(Refusal::Expired);
-            }
-            if enrollment_id.is_none_or(|id| id == offer.offer.enrollment_id) {
-                return Ok(EnrollmentStatus::Pending {
-                    offer: offer.offer.clone(),
-                    enrolled_key: offer.enrolled_key.clone(),
-                    read_key: offer.read_key.clone(),
-                });
-            }
+        let now = elapsed_now(now, started)?;
+        state.expire_offer(device, now);
+        state
+            .ended
+            .retain(|_, end| now.saturating_duration_since(end.at) < OFFER_LIFETIME);
+        if let Some(end) = state.ended.get(device)
+            && enrollment_id == Some(end.id.as_str())
+        {
+            return Ok(EnrollmentStatus::Ended(end.reason));
+        }
+        if let Some(offer) = state.enrollments.get(device)
+            && enrollment_id.is_none_or(|id| id == offer.offer.enrollment_id)
+        {
+            return Ok(EnrollmentStatus::Pending {
+                offer: offer.offer.clone(),
+                enrolled_key: offer.enrolled_key.clone(),
+                read_key: offer.read_key.clone(),
+            });
         }
         if let Some(grant) = state.grants.get(device)
             && enrollment_id == Some(grant.enrollment_id.as_str())
@@ -1508,6 +1571,7 @@ impl Authority {
             }
         }
         state.enrollments.remove(device);
+        state.ended.remove(device);
         state.challenges.remove(device);
         state.remove_periods(device);
         pairing.revoke(device).map_err(|_| Refusal::Unavailable)?;
@@ -3390,13 +3454,48 @@ mod tests {
             Authority::open(&temporary.path().join("grants"), &"01".repeat(32)).unwrap();
         let grant = approved(&authority, temporary.path(), now);
         let offer = authority.start("phone", now, 1_000).unwrap();
-        authority.cancel("phone", &offer.enrollment_id).unwrap();
+        authority
+            .cancel("phone", &offer.enrollment_id, false)
+            .unwrap();
+        assert!(matches!(
+            authority.enrollment("phone", Some(&offer.enrollment_id), now),
+            Ok(super::EnrollmentStatus::Ended(super::EndReason::Cancelled))
+        ));
         assert_eq!(
-            authority
-                .enrollment("phone", Some(&offer.enrollment_id), now)
-                .err(),
-            Some(Refusal::Unauthenticated)
+            authority.cancel("phone", &offer.enrollment_id, true),
+            Err(Refusal::Unauthenticated)
         );
+        let next = authority.start("phone", now, 1_000).unwrap();
+        assert_eq!(
+            authority.cancel("phone", &offer.enrollment_id, false),
+            Err(Refusal::Unauthenticated)
+        );
+        authority
+            .cancel("phone", &next.enrollment_id, true)
+            .unwrap();
+        assert!(matches!(
+            authority.enrollment("phone", Some(&next.enrollment_id), now),
+            Ok(super::EnrollmentStatus::Ended(super::EndReason::Refused))
+        ));
+        assert!(matches!(
+            authority.enrollment(
+                "phone",
+                Some(&next.enrollment_id),
+                now + Duration::from_secs(121)
+            ),
+            Err(Refusal::Unauthenticated)
+        ));
+        let last = authority.start("phone", now, 1_000).unwrap();
+        for elapsed in [120, 121] {
+            assert!(matches!(
+                authority.enrollment(
+                    "phone",
+                    Some(&last.enrollment_id),
+                    now + Duration::from_secs(elapsed)
+                ),
+                Ok(super::EnrollmentStatus::Ended(super::EndReason::Expired))
+            ));
+        }
         assert!(
             authority
                 .challenge("phone", &grant.grant_id, grant.grant_revision, now, 1_000)

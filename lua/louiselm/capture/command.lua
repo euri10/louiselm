@@ -5,6 +5,7 @@ local Capture = require("louiselm.capture")
 
 local M = {}
 local configured ---@type louiselm.capture.Instance?
+local phone_service, phone_agents, close_phone
 
 ---@param message string
 ---@param level integer
@@ -95,6 +96,11 @@ function M.configure(config)
   if value == nil then
     return false, error_message
   end
+  if close_phone then
+    close_phone()
+  end
+  phone_service = capture_config and nvim.deepcopy(capture_config.service)
+  phone_agents = nvim.tbl_keys(config and config.agents or {})
   configured = value
   return true
 end
@@ -113,6 +119,10 @@ function M.register()
   if capture == nil then
     return false, "capture commands require configuration"
   end
+  if close_phone then
+    close_phone()
+  end
+  close_phone = require("louiselm.capture.phone").register(phone_service, phone_agents or {})
   nvim.api.nvim_create_user_command("LouiselmCapture", function()
     if capture:is_recording() then
       local stopping, error_message = capture:stop()

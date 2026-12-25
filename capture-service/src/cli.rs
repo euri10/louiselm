@@ -438,10 +438,11 @@ fn phone_control_enrollment_request(
             "enrollment_inspection",
         ),
         PhoneControl::Cancel {
+            refuse,
             device_id,
             enrollment_id,
         } => (
-            serde_json::json!({"v":1,"type":"cancel","capability":capability,"device_id":device_id,"enrollment_id":enrollment_id}),
+            serde_json::json!({"v":2,"type":"cancel","refuse":refuse,"capability":capability,"device_id":device_id,"enrollment_id":enrollment_id}),
             "enrollment_cancelled",
         ),
         PhoneControl::Approve {
@@ -538,7 +539,11 @@ fn phone_control_admin_response(
         1
     } else if matches!(
         expected,
-        "enrollment_approved" | "grant_inspection" | "enrollment_started" | "enrollment_inspection"
+        "enrollment_cancelled"
+            | "enrollment_approved"
+            | "grant_inspection"
+            | "enrollment_started"
+            | "enrollment_inspection"
     ) {
         2
     } else {

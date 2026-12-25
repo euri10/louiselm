@@ -90,6 +90,10 @@ and disable phone actions in this editor. This also skips the **Phone Send
 helper** check. The check runs the helper's help command. A warning does
 not block local chat. Neither the connection nor the check grants phone access.
 
+Run `:LouiselmPhone` to pair a phone and manage its Session access. This
+uses the configured local capture command. See the [phone setup steps](android/README.md#phone-control-workspace)
+for the receiver requirements, comparison and recovery.
+
 Every Agent must declare its access/quota `provider`, independently of the Model
 manufacturer: a Model reached through GitHub Copilot has Provider `GitHub Copilot`.
 For an Agent whose advertised option values identify services by namespace,

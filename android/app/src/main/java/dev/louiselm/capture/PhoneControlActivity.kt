@@ -62,7 +62,7 @@ open class PhoneControlActivity : Activity() {
     private var sheetScroll: ScrollView? = null
     internal val sheetVisible get() = sheetScroll != null
     private lateinit var homeTitle: TextView
-    private lateinit var settings: LinearLayout
+    internal lateinit var setup: PhoneSetup
     private lateinit var newSession: Button
     internal var showingSettings = false
         private set
@@ -104,7 +104,6 @@ open class PhoneControlActivity : Activity() {
     internal lateinit var voiceStore: PhoneVoiceStore
     internal lateinit var statusView: TextView
     private lateinit var recovery: LinearLayout
-    private lateinit var introView: TextView
     private lateinit var homeMenu: LinearLayout
     private lateinit var menuButton: Button
     private var menuOpen = false
@@ -212,6 +211,9 @@ open class PhoneControlActivity : Activity() {
             else attention.readIntent(intent)
         }
         capture = HomeCapture(this)
+        setup = PhoneSetup(this)
+        showingSettings = savedInstanceState?.getBoolean("setup") == true
+        if (showingSettings) setup.restore(savedInstanceState?.getBoolean("access") == true)
         client = PhoneControlClient(applicationContext)
         voiceJobs = PhoneVoiceJobClient(applicationContext, client)
         pendingActionsStore = PendingPhoneActionStore(applicationContext)
@@ -243,6 +245,7 @@ open class PhoneControlActivity : Activity() {
             isSaveFromParentEnabled = false
             addView(bar)
             addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(setup.panel, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(sessionDock)
             addView(sendDock)
             addView(capture.footer)
@@ -337,7 +340,10 @@ open class PhoneControlActivity : Activity() {
         if (!localData.localLoadAttempted) localData.openLocalData()
         if (showingSettings) {
             val current = authority.period
-            if (current == null) render() else authority.recheckOnResume(current) { render() }
+            if (current == null && setup.access && !busy) authority.initializeStatus()
+            else if (current == null) render() else authority.recheckOnResume(current) {
+                if (setup.access) setup.ready() else render()
+            }
             return
         }
         if (restoreLocalPosition()) return
@@ -396,8 +402,19 @@ open class PhoneControlActivity : Activity() {
 
     private fun handlesBack() = foreground && deviceUsable() && (!atHome() || menuOpen || sheetVisible)
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("setup", showingSettings)
+        outState.putBoolean("access", setup.access)
+    }
+
     internal fun pairingChanged() {
+        val resume = showingSettings
         lockWorkspace(preserveAct = false)
+        if (resume) {
+            showingSettings = true
+            setup.restore(true)
+        }
         authority.initializeStatus()
     }
 
@@ -406,16 +423,25 @@ open class PhoneControlActivity : Activity() {
         if (!handlesBack()) return
         when {
             sheetVisible || menuOpen -> closeMenu()
+            showingSettings && setup.back() -> render()
             !showingSettings && sessionScreen.canCloseReply -> sessionScreen.closeReply()
             else -> returnToSessions()
         }
     }
 
-    private fun returnToSessions() {
+    internal fun showSavedCopies() {
+        if (!showingSettings || busy || !foreground || !deviceUsable()) return
+        setup.leave()
+        showingSettings = false
+        saved.show()
+    }
+
+    internal fun returnToSessions() {
         if (!handlesBack()) return
         if (menuOpen) {
             closeMenu()
         } else if (!busy || showingSettings) {
+            if (showingSettings) setup.leave()
             showingSettings = false
             sessionScreen.showSessions()
             render()
@@ -447,7 +473,7 @@ open class PhoneControlActivity : Activity() {
     override fun onPause() {
         if (!screenSuspended) pausedScroll = sessionScreen.readingPosition()
         closeMenu()
-        settings.visibility = View.GONE
+        setup.pause()
         dismissReview()
         voice.stopVoicePlayback()
         foreground = false
@@ -526,19 +552,12 @@ open class PhoneControlActivity : Activity() {
         fun add(view: View) = column.addView(view, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
-        settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun setting(view: View) = settings.addView(view)
         homeTitle = TextView(this).apply {
             setText(R.string.phone_sessions)
             textSize = 28f
             isAccessibilityHeading = true
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-        introView = TextView(this).apply { text = getString(R.string.phone_intro); textSize = 16f }
-        settings.section(R.string.home_laptop)
-        capture.addSettings(settings)
-        settings.section(R.string.phone_sessions)
-        setting(introView)
         statusView = TextView(this).apply { textSize = 18f; setPadding(0, padding / 2, 0, padding / 2) }
         add(statusView)
         recovery = LinearLayout(this).apply {
@@ -548,7 +567,7 @@ open class PhoneControlActivity : Activity() {
         add(recovery)
         offline.addPinWarning(::add)
         localData.addRetryControl(::add)
-        authority.addEnrollmentControls(::setting, ::add)
+        authority.addActStatus(::add)
         bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             isBaselineAligned = false
@@ -559,7 +578,7 @@ open class PhoneControlActivity : Activity() {
         }
         sessionsButton = Button(this).apply {
             tool(R.string.phone_sessions, R.drawable.ic_back)
-            setOnClickListener { returnToSessions() }
+            setOnClickListener { if (showingSettings) goBack() else returnToSessions() }
         }
         addBarButton(sessionsButton)
         subtitle = TextView(this).apply { label(15, ink = MUTED) }
@@ -632,16 +651,14 @@ open class PhoneControlActivity : Activity() {
         saved.addTool(::addTool)
         addTool(Button(this).apply { setText(R.string.home_settings) }, ::openSettings)
         actionHistory.addHistoryTool { button, action ->
-            setting(button)
+            setup.addHistory(button)
             button.setOnClickListener {
                 showingSettings = false
                 action()
             }
         }
-        setting(TextView(this).apply { setText(R.string.phone_admin) })
         voice.addPlaybackControl(::add)
         offline.addOfflineControls(::add)
-        add(settings)
         olderButton = Button(this).apply { text = getString(R.string.phone_load_older); setOnClickListener { withNetwork { sessionScreen.readTarget(older = true) } } }
         add(olderButton)
         actionHistory.addHistoryPaging(::add)
@@ -681,6 +698,7 @@ open class PhoneControlActivity : Activity() {
 
     private fun openSettings() {
         showingSettings = true
+        setup.settings()
         sessionScreen.cancelRefresh()
         conversation.removeAllViews()
         scroll.scrollTo(0, 0)
@@ -689,12 +707,12 @@ open class PhoneControlActivity : Activity() {
 
     private fun renderRecovery() {
         val ended = statusView.text == getString(R.string.notification_session_ended)
-        val setup = atHome() && statusView.text == getString(R.string.phone_disabled)
+        val offerSetup = atHome() && (authority.currentStatus !is PhoneControlStatus.Granted && !busy)
         val state = sessionScreen.browsePage?.state
         val refresh = atHome() && state in setOf(PhoneListState.STOPPED, PhoneListState.OFFLINE, PhoneListState.STALE)
         val icon = when {
             ended -> R.drawable.ic_gone
-            setup -> R.drawable.ic_lock
+            offerSetup -> R.drawable.ic_lock
             else -> null
         }
         if (icon != null) statusView.placeholder(icon) else {
@@ -704,18 +722,26 @@ open class PhoneControlActivity : Activity() {
         }
         recovery.removeAllViews()
         if (!foreground || !deviceUsable()) return
-        if (ended) recovery.addView(TextView(this).apply {
-            setText(R.string.home_ended_note)
+        val instructions = when {
+            ended -> R.string.home_ended_note
+            !offerSetup -> null
+            statusView.text == getString(R.string.phone_unpaired) -> R.string.setup_first
+            statusView.text == getString(R.string.phone_disabled) -> R.string.setup_off_note
+            statusView.text == getString(R.string.phone_revoked) -> R.string.setup_after_revocation
+            else -> null
+        }
+        if (instructions != null) recovery.addView(TextView(this).apply {
+            setText(instructions)
             label(18, ink = MUTED)
             gravity = Gravity.CENTER
             pad(0, 10)
         })
-        if (setup || ended) recovery.addView(Button(this).apply {
+        if (offerSetup || ended) recovery.addView(Button(this).apply {
             setText(if (ended) R.string.home_session_gone else R.string.home_setup)
             pill(outline = true)
             buttonGlyph(if (ended) R.drawable.ic_back else R.drawable.ic_settings)
             isEnabled = !busy
-            setOnClickListener { if (ended) returnToSessions() else openSettings() }
+            setOnClickListener { if (ended) returnToSessions() else { openSettings(); setup.begin(fromHome = true) } }
         }, -2, -2)
         if (refresh && refreshButton.parent === bar) {
             bar.removeView(refreshButton)
@@ -794,7 +820,8 @@ open class PhoneControlActivity : Activity() {
             newSession.visibility = View.GONE
         }
         renderHeader(home)
-        settings.visibility = if (showingSettings && foreground && deviceUsable()) View.VISIBLE else View.GONE
+        scroll.visibility = if (showingSettings) View.GONE else View.VISIBLE
+        setup.panel.visibility = if (showingSettings && foreground && deviceUsable()) View.VISIBLE else View.GONE
         capture.footer.visibility = if (home || capture.recording || notification.waiting) View.VISIBLE else View.GONE
         if (menuOpen) showSheet(homeMenu) else if (sheetVisible && homeMenu.parent === sheetScroll) hideSheet()
         menuButton.visibility = if (home && deviceUsable()) View.VISIBLE else View.GONE
@@ -814,7 +841,7 @@ open class PhoneControlActivity : Activity() {
         val source = sessionScreen.selectedSource.takeIf { live }
         val title = when {
             home -> getString(R.string.phone_sessions)
-            showingSettings -> getString(R.string.home_settings)
+            showingSettings -> getString(setup.title)
             composer.showingSaved -> getString(R.string.phone_saved)
             sessionSelection.showingSelection -> getString(R.string.phone_selection)
             live -> source?.name?.ifBlank { null } ?: getString(R.string.phone_open_session)
@@ -877,7 +904,6 @@ open class PhoneControlActivity : Activity() {
         val draftAvailable = composer.draftKey?.isAvailable() == true && composer.draftsReady
         localData.renderRetry(offlineAvailable, draftAvailable)
         queueControls.renderRecovery()
-        introView.visibility = if (unlocked) View.GONE else View.VISIBLE
         renderMenu()
         val showComposer = composer.renderComposer(unlocked, draftAvailable)
         textDrafts.render()
@@ -885,7 +911,6 @@ open class PhoneControlActivity : Activity() {
         stopControls.updateStopControl()
         settingControls.updateSettingControl()
         queueControls.updateQueueControls()
-        authority.renderEnrollment()
         saved.renderTool()
         voice.renderVoiceControls(showComposer)
         offline.renderOfflineControls(unlocked, offlineAvailable)
@@ -898,7 +923,7 @@ open class PhoneControlActivity : Activity() {
         olderButton.visibility = if (unlocked && !offline.showingOffline && !actionHistory.showingActionHistory && (sessionScreen.sessionPage?.nextBefore ?: 0) != 0L) View.VISIBLE else View.GONE
         olderButton.isEnabled = !busy
         actionHistory.renderHistoryPaging(unlocked)
-        authority.renderEnrollmentEnabled()
+        setup.refresh(unlocked)
         renderRecovery()
     }
 
@@ -940,7 +965,7 @@ open class PhoneControlActivity : Activity() {
             pendingNetworkAction = null
             if (action == null || isDestroyed || isFinishing || !deviceUsable()) return
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && hasReceiverNetworkAccess(this)) action()
-            else render(R.string.local_network_denied)
+            else if (showingSettings) setup.denied() else render(R.string.local_network_denied)
         }
     }
 
@@ -1057,7 +1082,8 @@ open class PhoneControlActivity : Activity() {
 
     internal fun lockWorkspace(reopenLocal: Boolean = true, screenOff: Boolean = false, preserveAct: Boolean = true) {
         closeMenu()
-        showingSettings = false
+        if (showingSettings) setup.pause()
+        if (!screenOff) showingSettings = false
         generation.incrementAndGet()
         stopControls.clearReplacement()
         queueControls.clearEdit()

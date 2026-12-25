@@ -302,7 +302,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         return budget
     }
 
-    private fun changeOfflineBudget() {
+    fun changeOfflineBudget() {
         val input = EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(String.format(Locale.ROOT, "%d", offlineBudget() / MEBIBYTE))
@@ -313,6 +313,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                 val amount = input.text.toString().toLongOrNull()
                 if (amount == null || amount <= 0 || amount > Long.MAX_VALUE / MEBIBYTE) {
                     activity.render(R.string.phone_offline_budget_invalid)
+                    activity.setup.budgetChanged(R.string.phone_offline_budget_invalid)
                 } else saveOfflineBudget(amount * MEBIBYTE)
             }.create()
         activity.showSecureDialog(dialog)
@@ -330,9 +331,15 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                 throw IOException("offline limit could not be stored")
             }
             PhoneControlResult.Value(result)
-        } }, { if (activity.foreground) activity.render(R.string.phone_offline_failed) }) { result, _ ->
+        } }, {
+            if (activity.foreground) {
+                activity.render(R.string.phone_offline_failed)
+                activity.setup.budgetChanged(R.string.phone_offline_failed)
+            }
+        }) { result, _ ->
             activity.busy = false
             activity.render(offlineSaveMessage(result))
+            activity.setup.budgetChanged(offlineSaveMessage(result))
         }
     }
 

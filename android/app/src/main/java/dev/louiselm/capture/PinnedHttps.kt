@@ -18,6 +18,8 @@ import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
+internal class ExpiredPairingOffer : IllegalArgumentException("pairing QR has expired")
+
 internal data class PairingOffer(
     val receiverUrl: String,
     val receiverIdentitySha256: String,
@@ -38,7 +40,7 @@ internal data class PairingOffer(
             require(validReceiverUrl(offer.receiverUrl)) { "pairing receiver URL is invalid" }
             require(decodeSha256(offer.receiverIdentitySha256) != null) { "pairing receiver identity is invalid" }
             require(offer.token.isNotBlank() && offer.token.length <= 256) { "pairing token is invalid" }
-            require(offer.expiresAtMs >= System.currentTimeMillis()) { "pairing QR has expired" }
+            if (offer.expiresAtMs < System.currentTimeMillis()) throw ExpiredPairingOffer()
             return offer
         }
 
@@ -419,7 +421,7 @@ internal object PinnedHttps {
         return output.toByteArray()
     }
 
-    private fun hasCertificateCause(error: Throwable): Boolean {
+    fun hasCertificateCause(error: Throwable): Boolean {
         var current: Throwable? = error
         while (current != null) {
             if (current is CertificateException) return true

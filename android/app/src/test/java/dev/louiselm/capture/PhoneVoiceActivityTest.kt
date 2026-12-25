@@ -477,7 +477,7 @@ class PhoneVoiceActivityTest {
         val metadata = File(activity.filesDir, "phone-voice-v1/$id.voice")
         val recordMetadata = metadata.readBytes()
         val original = File(activity.filesDir, "voice-captures-v1/$id/audio.m4a")
-        val scroll = views().filterIsInstance<ScrollView>().single()
+        val scroll = views().filterIsInstance<ScrollView>().single { it.isShown }
         fun layout() {
             // The header and Send occupy part of the window, outside the scrolling content.
             val window = activity.window.decorView

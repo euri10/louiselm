@@ -173,7 +173,7 @@ impl Desktop {
         ]);
         let granted = post(
             "status",
-            &json!({"v":1,"type":"enrollment_status","enrollment_id":enrollment}),
+            &json!({"v":2,"type":"enrollment_status","enrollment_id":enrollment}),
         );
         assert_eq!(granted["type"], "enrollment_granted");
         assert_eq!(approved["grant_id"], granted["grant_id"]);

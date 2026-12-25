@@ -15,7 +15,10 @@ internal enum class PhoneControlOutcome {
 
 internal enum class PhoneEditorState { RUNNING, STOPPED, UNKNOWN }
 
+internal enum class EnrollmentEnd { REFUSED, CANCELLED, EXPIRED }
+
 internal sealed class PhoneControlReply {
+    data class EndedOffer(val enrollmentId: String, val reason: EnrollmentEnd) : PhoneControlReply()
     /** [notTransmitted] is local transport proof, never decoded from a receiver reply. */
     data class Failure(val outcome: PhoneControlOutcome, val notTransmitted: Boolean = false,
         val transportFailure: Boolean = false) : PhoneControlReply()
@@ -398,7 +401,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         val version = when (type) {
             "session_page" -> if (offline) 2L else 4L
             "session_list" -> 3L
-            "controller_list", "action_excluded", "action_history", "action_history_page", "enrollment_pending" -> 2L
+            "controller_list", "action_excluded", "action_history", "action_history_page", "enrollment_pending", "enrollment_ended" -> 2L
             else -> 1L
         }
         if (number("v") != version) throw UnsupportedReply()
@@ -491,6 +494,11 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 val code = string("matching_code")
                 require(code.length == 8 && code.all { it in '0'..'9' })
                 PhoneControlReply.Offer(hex("enrollment_id", 16), code, hex("receiver_identity", 32), number("expires_at_ms"))
+            }
+            "enrollment_ended" -> {
+                keys("enrollment_id", "reason")
+                val reason = requireNotNull(EnrollmentEnd.entries.singleOrNull { it.name.lowercase() == string("reason") })
+                PhoneControlReply.EndedOffer(hex("enrollment_id", 16), reason)
             }
             "enrollment_pending" -> {
                 keys("enrollment_id", "matching_code", "enrolled_key_hash", "read_key_hash")

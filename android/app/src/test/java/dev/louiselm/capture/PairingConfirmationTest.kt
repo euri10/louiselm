@@ -1,11 +1,13 @@
 package dev.louiselm.capture
 
-import android.app.Activity
-import android.content.DialogInterface
-import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,77 +20,73 @@ import org.robolectric.shadows.ShadowAlertDialog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en")
 class PairingConfirmationTest {
+    private fun views(root: View): Sequence<View> = sequence {
+        yield(root)
+        if (root is ViewGroup) for (index in 0 until root.childCount) yieldAll(views(root.getChildAt(index)))
+    }
+
+    private fun confirm(transition: PairingTransition, vararg presses: String): List<PairingTransition> {
+        val confirmed = mutableListOf<PairingTransition>()
+        Robolectric.buildActivity(PhoneControlActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val root = activity.window.decorView
+            fun click(label: String) {
+                views(root).filterIsInstance<Button>().single { it.isShown && it.text.toString() == label }.performClick()
+            }
+            shadowOf(activity.getSystemService(android.app.KeyguardManager::class.java)).setIsDeviceLocked(false)
+            click(activity.getString(R.string.phone_tools_more))
+            click("Settings")
+            var cancelled = false
+            activity.setup.confirmPairing(transition, 1, "https://laptop.example:7393", confirmed::add) { cancelled = true }
+            assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            assertNull(ShadowAlertDialog.getLatestAlertDialog())
+            assertTrue(views(root).filterIsInstance<TextView>().any { it.isShown && it.text == "laptop.example:7393" })
+            assertTrue(confirmed.isEmpty())
+            for (press in presses) {
+                assertTrue(confirmed.isEmpty())
+                click(press)
+            }
+            if (presses.isEmpty()) controller.pause()
+            assertEquals(confirmed.isEmpty(), cancelled)
+            assertFalse(views(root).filterIsInstance<TextView>().any { it.isShown && it.text == "laptop.example:7393" })
+        }
+        return confirmed
+    }
+
+    @Test
+    fun expiredCodesAndUnverifiedLaptopsHaveDistinctSafeRecovery() {
+        val payload = org.json.JSONObject().put("v", 2).put("u", "https://laptop.example:7391")
+            .put("i", "ab".repeat(32)).put("t", "fixture").put("e", 1L).toString()
+        val expired = requireNotNull(runCatching { PairingOffer.parse(payload) }.exceptionOrNull())
+        assertEquals(R.string.setup_old_code, pairingFailure(expired, scanning = true))
+        assertEquals(R.string.setup_bad_qr, pairingFailure(IllegalArgumentException(), scanning = true))
+        val certificate = javax.net.ssl.SSLHandshakeException("fixture").apply {
+            initCause(java.security.cert.CertificateException())
+        }
+        assertEquals(R.string.setup_unverified, pairingFailure(certificate, scanning = false))
+        assertEquals(R.string.setup_pair_failed, pairingFailure(java.io.IOException(), scanning = false))
+    }
+
     @Test
     fun sameReceiverOffersExplicitCredentialRenewalWithoutAutomaticMutation() {
-        // C11 / louiselm-ltzy: fresh same-SPKI QR retained a revoked credential.
-        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
-            val confirmed = mutableListOf<PairingTransition>()
-            showPairingConfirmation(
-                controller.get(), PairingTransition.ENDPOINT_UPDATE, 1, "https://192.0.2.1:7393",
-                onConfirm = confirmed::add, onCancel = {},
-            )
-            val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            assertNotNull("A same-receiver QR must offer credential recovery", dialog)
-            assertTrue("Scanning alone must not change pairing", confirmed.isEmpty())
-            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
-            shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(listOf("CREDENTIAL_RENEWAL"), confirmed.map { it.name })
-        }
+        assertEquals(listOf(PairingTransition.CREDENTIAL_RENEWAL),
+            confirm(PairingTransition.ENDPOINT_UPDATE, "Renew pairing", "Renew pairing"))
     }
 
     @Test
     fun keepPairingSelectsEndpointUpdateInsteadOfReplacingCredential() {
-        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
-            val confirmed = mutableListOf<PairingTransition>()
-            showPairingConfirmation(
-                controller.get(), PairingTransition.ENDPOINT_UPDATE, 1, "https://192.0.2.1:7393",
-                onConfirm = confirmed::add, onCancel = {},
-            )
-            val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            assertTrue(confirmed.isEmpty())
-            val keep = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
-            assertEquals(controller.get().getString(R.string.keep_pairing), keep.text.toString())
-            keep.performClick()
-            shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(listOf(PairingTransition.ENDPOINT_UPDATE), confirmed)
-        }
+        assertEquals(listOf(PairingTransition.ENDPOINT_UPDATE), confirm(PairingTransition.ENDPOINT_UPDATE, "Update address"))
     }
 
     @Test
     fun cancelOrDismissDoesNotAuthorizeAnyPairingChange() {
-        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
-            for (dismiss in listOf(false, true)) {
-                val confirmed = mutableListOf<PairingTransition>()
-                var cancellations = 0
-                showPairingConfirmation(
-                    controller.get(), PairingTransition.ENDPOINT_UPDATE, 1, "https://192.0.2.1:7393",
-                    onConfirm = confirmed::add, onCancel = { cancellations++ },
-                )
-                val dialog = ShadowAlertDialog.getLatestAlertDialog()
-                if (dismiss) dialog.cancel() else dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
-                shadowOf(Looper.getMainLooper()).idle()
-                assertTrue(confirmed.isEmpty())
-                assertEquals(1, cancellations)
-            }
-        }
+        assertTrue(confirm(PairingTransition.ENDPOINT_UPDATE, "Sessions").isEmpty())
+        assertTrue(confirm(PairingTransition.FIRST_PAIR).isEmpty())
     }
 
     @Test
     fun firstPairAndReceiverMigrationStillRequireTheirOwnConfirmation() {
-        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
-            for (transition in listOf(PairingTransition.FIRST_PAIR, PairingTransition.RECEIVER_MIGRATION)) {
-                val confirmed = mutableListOf<PairingTransition>()
-                showPairingConfirmation(
-                    controller.get(), transition, 1, "https://192.0.2.1:7393",
-                    onConfirm = confirmed::add, onCancel = {},
-                )
-                val dialog = ShadowAlertDialog.getLatestAlertDialog()
-                assertTrue(confirmed.isEmpty())
-                assertFalse(dialog.getButton(DialogInterface.BUTTON_NEUTRAL).isShown)
-                dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-                shadowOf(Looper.getMainLooper()).idle()
-                assertEquals(listOf(transition), confirmed)
-            }
-        }
+        assertEquals(listOf(PairingTransition.FIRST_PAIR), confirm(PairingTransition.FIRST_PAIR, "Pair and upload 1 note"))
+        assertEquals(listOf(PairingTransition.RECEIVER_MIGRATION), confirm(PairingTransition.RECEIVER_MIGRATION, "Move 1 note"))
     }
 }

@@ -1803,6 +1803,7 @@ enum AdminRequest {
         project_root_ids: Vec<String>,
     },
     Cancel {
+        refuse: bool,
         v: u64,
         capability: String,
         device_id: String,
@@ -1826,6 +1827,7 @@ impl AdminRequest {
             self,
             Self::Approve { .. }
                 | Self::InspectGrant { .. }
+                | Self::Cancel { .. }
                 | Self::Start { .. }
                 | Self::Inspect { .. }
         ) {
@@ -2141,7 +2143,9 @@ fn process_admin(
                 "device_id":device_id,"enrollment_id":offer.enrollment_id,"matching_code":if enrolled_key.is_some() && read_key.is_some() { Some(offer.matching_code) } else { None },
                 "enrolled_key":enrolled_key.unwrap_or_default(),"read_key":read_key.unwrap_or_default(),
                 "expires_at_ms":offer.expires_at_ms})),
-                EnrollmentStatus::Granted(_) => Err(Refusal::Unauthenticated),
+                EnrollmentStatus::Granted(_) | EnrollmentStatus::Ended(_) => {
+                    Err(Refusal::Unauthenticated)
+                }
             }
         }
         AdminRequest::Approve {
@@ -2180,11 +2184,12 @@ fn process_admin(
         AdminRequest::Cancel {
             device_id,
             enrollment_id,
+            refuse,
             ..
         } => {
-            authority.cancel(&device_id, &enrollment_id)?;
+            authority.cancel(&device_id, &enrollment_id, refuse)?;
             Ok(
-                json!({"v":1,"type":"enrollment_cancelled","device_id":device_id,"enrollment_id":enrollment_id}),
+                json!({"v":2,"type":"enrollment_cancelled","refuse":refuse,"device_id":device_id,"enrollment_id":enrollment_id}),
             )
         }
         AdminRequest::Forget { device_id, .. } => {

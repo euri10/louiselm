@@ -28,8 +28,6 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
 
     private val pendingPreparation = AtomicReference<PendingPreparation?>()
     private val pendingPeriod = AtomicReference<PendingPeriod?>()
-    private lateinit var enableButton: Button
-    private lateinit var checkButton: Button
     private lateinit var actStatusView: TextView
     private lateinit var lockButton: Button
     var currentStatus: PhoneControlStatus = PhoneControlStatus.Disabled
@@ -91,7 +89,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         period = null
     }
 
-    private fun updateStatus(status: PhoneControlStatus) {
+    fun updateStatus(status: PhoneControlStatus) {
         // A confirmed different or absent grant cannot authorize End for the old period.
         if (status !is PhoneControlStatus.Granted || actState.current()?.grant != status.value) actState.lock()
         currentStatus = status
@@ -100,11 +98,15 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     fun markDisabled() = updateStatus(PhoneControlStatus.Disabled)
 
     fun initializeStatus() {
-        task({ activity.client.status() }) { status, _ ->
+        task({ activity.client.status() }, { outcome ->
+            if (activity.foreground && activity.showingSettings && activity.setup.access) activity.setup.readFailed(outcome)
+            else activity.showFailure(outcome)
+        }) { status, _ ->
             updateStatus(status)
             activity.busy = false
             activity.render(if (attention.invalidTarget()) R.string.phone_stale else null)
-            if (!attention.invalidTarget()) openReadIfNeeded()
+            if (activity.showingSettings && activity.setup.access) activity.setup.resumed()
+            else if (!attention.invalidTarget()) openReadIfNeeded()
         }
     }
 
@@ -132,17 +134,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         }
     }
 
-    fun addEnrollmentControls(add: (View) -> Unit, status: (View) -> Unit) {
-        enableButton = Button(activity).apply {
-            text = activity.getString(R.string.phone_enable)
-            setOnClickListener { activity.withNetwork { beginEnrollment() } }
-        }
-        add(enableButton)
-        checkButton = Button(activity).apply {
-            text = activity.getString(R.string.phone_check)
-            setOnClickListener { activity.withNetwork { checkEnrollment() } }
-        }
-        add(checkButton)
+    fun addActStatus(status: (View) -> Unit) {
         actStatusView = TextView(activity).apply { textSize = 18f }
         status(actStatusView)
     }
@@ -161,9 +153,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 message != null -> activity.getString(message)
                 activity.busy -> activity.getString(R.string.phone_busy)
                 period?.isActive(SystemClock.elapsedRealtime()) == true -> ""
-                currentStatus is PhoneControlStatus.Pending -> (currentStatus as PhoneControlStatus.Pending).value.matchingCode?.let {
-                    activity.getString(R.string.phone_pending, it)
-                } ?: activity.getString(R.string.phone_unavailable)
+                currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.setup_review)
                 currentStatus is PhoneControlStatus.Granted && !hasReceiverNetworkAccess(activity) -> activity.getString(R.string.local_network_denied)
                 currentStatus is PhoneControlStatus.Granted -> activity.getString(R.string.phone_locked)
                 currentStatus == PhoneControlStatus.Unpaired -> activity.getString(R.string.phone_unpaired)
@@ -177,11 +167,6 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
             }
             activity.statusView.visibility = if (activity.statusView.text.isEmpty()) View.GONE else View.VISIBLE
         }
-    }
-
-    fun renderEnrollment() {
-        enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted || currentStatus == PhoneControlStatus.Unpaired) View.GONE else View.VISIBLE
-        checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
     }
 
     fun renderLockControl() {
@@ -201,12 +186,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         if (visible && remaining > 0) activity.handler.postDelayed(actTick, (remaining - 1L) % 60_000L + 1L)
     }
 
-    fun renderEnrollmentEnabled() {
-        enableButton.isEnabled = !activity.busy
-        checkButton.isEnabled = !activity.busy
-    }
-
-    private fun lockActions() {
+    fun lockActions() {
         activity.generation.incrementAndGet()
         val ended = actState.lock()
         cancelOpening()
@@ -229,31 +209,8 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         } else reconciliation.scheduleReconciliation(0)
     }
 
-    private fun beginEnrollment() {
-        task({ maySend -> activity.client.enroll(maySend) }, { outcome ->
-            task({ activity.client.status() }) { status, _ ->
-                updateStatus(status)
-                activity.busy = false
-                activity.showFailure(outcome)
-            }
-        }) { pending, _ ->
-            updateStatus(PhoneControlStatus.Pending(pending))
-            activity.busy = false
-            activity.render()
-        }
-    }
-
-    private fun checkEnrollment() {
-        task({ maySend -> activity.client.checkEnrollment(maySend) }) { status, _ ->
-            updateStatus(status)
-            activity.busy = false
-            activity.render()
-            openReadIfNeeded()
-        }
-    }
-
     fun openReadIfNeeded() {
-        if (activity.showingSettings || !activity.foreground || !activity.deviceUsable() || activity.busy || period != null || currentStatus !is PhoneControlStatus.Granted ||
+        if ((activity.showingSettings && !activity.setup.access) || !activity.foreground || !activity.deviceUsable() || activity.busy || period != null || currentStatus !is PhoneControlStatus.Granted ||
             offline.showingOffline || composer.showingDrafts || voice.showingVoice || !hasReceiverNetworkAccess(activity)) return
         val token = activity.generation.incrementAndGet()
         activity.busy = true
@@ -261,7 +218,8 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         activity.networkExecutor.execute {
             val result = activity.client.openRead { activity.foreground && activity.active(token) }
             deliverPeriod(token, result, { outcome ->
-                if (result is PhoneControlResult.Failure && result.transportFailure) activity.render(R.string.notification_offline)
+                if (activity.showingSettings && activity.setup.access) activity.setup.readFailed(outcome)
+                else if (result is PhoneControlResult.Failure && result.transportFailure) activity.render(R.string.notification_offline)
                 else activity.showFailure(outcome)
             }) { opened ->
                 if (!opened.readOnly || !activity.foreground) {
@@ -276,7 +234,8 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 offline.schedulePinRefresh()
                 if (!activity.acceptRestoredHistory(opened.grant)) return@deliverPeriod
                 activity.render()
-                if (!activity.notification.open() && !activity.showingSettings) {
+                if (activity.showingSettings && activity.setup.access) activity.setup.ready()
+                else if (!activity.notification.open() && !activity.showingSettings) {
                     reconciliation.scheduleReconciliation(0)
                     if (activity.actionHistory.showingActionHistory) activity.actionHistory.readActionHistory()
                     else if (sessionScreen.target != null && sessionScreen.restoringHistory) {

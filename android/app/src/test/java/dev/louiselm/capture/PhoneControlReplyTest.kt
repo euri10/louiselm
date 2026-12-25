@@ -13,6 +13,17 @@ class PhoneControlReplyTest {
     private fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
 
     @Test
+    fun enrollmentDecisionsAreClosedAndVersioned() {
+        val final = """{"v":2,"type":"enrollment_ended","enrollment_id":"${"01".repeat(16)}","reason":"refused"}"""
+        for (reason in listOf("refused", "expired", "cancelled")) {
+            assertTrue(parse(final.replace("refused", reason)) !is PhoneControlReply.Failure)
+        }
+        assertTrue(parse(final.replace("refused", "approved")) is PhoneControlReply.Failure)
+        assertTrue(parse(final.replace(":2,", ":1,")) is PhoneControlReply.Failure)
+        assertTrue(parse(final.dropLast(1) + ""","device":"other"}""") is PhoneControlReply.Failure)
+    }
+
+    @Test
     fun enrollmentApprovalRequiresBothDistinctKeyHashes() {
         val old = """{"v":1,"type":"enrollment_granted","enrollment_id":"${"01".repeat(16)}","grant_id":"${"02".repeat(16)}","grant_revision":2,"enrolled_key_hash":"${"03".repeat(32)}","receiver_identity":"${"04".repeat(32)}"}"""
         assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED), parse(old))

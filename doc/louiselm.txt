@@ -561,6 +561,10 @@ Commands                                                   *louiselm-commands*
     Inspect and revoke remembered louiselm permissions
     Arguments: none
 
+:LouiselmPhone                                                *:LouiselmPhone*
+    Pair a phone and review Session access
+    Arguments: none
+
 :LouiselmPickFile                                          *:LouiselmPickFile*
     Pick a file to queue as louiselm context
     Arguments: optional

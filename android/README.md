@@ -108,19 +108,19 @@ behavior has not been physically verified. See
 [Android backup rules](https://developer.android.com/identity/data/autobackup).
 
 Configure one private receiver profile before running
-`:LouiselmCapturePair`; the receiver refuses pairing while it is loopback-only.
+`:LouiselmPhone`. The receiver refuses pairing while it is loopback-only.
 The Android app does not support version-1 exact-certificate pairing offers.
 
 Each pending capture records its receiver-key owner separately from the
 immutable audio and capture manifest. Captures made before pairing remain
 unowned until the first-pair confirmation states their count. Scanning a QR
-with the same receiver identity offers **Keep pairing** or **Renew pairing**.
-Keep pairing verifies `/v1/health` through the existing pin and changes only the
+with the same receiver identity offers **Update address** or **Renew pairing**.
+Update address verifies `/v1/health` through the existing pin and changes only the
 endpoint, preserving the device credential and queue. After revocation, scan a
 fresh QR and choose Renew pairing: it exchanges the one-use offer for a new
 credential and immediately retries pending uploads without moving ownership or
 changing original recordings/capture IDs. A rejected or expired offer leaves
-the saved pairing and recordings unchanged; Cancel performs neither operation.
+the saved pairing and recordings unchanged. Back cancels the confirmation.
 Moving pending captures to a different receiver identity requires a separate
 confirmation that states the affected count; reassignment resets upload retry
 state but never changes or removes the original audio or capture UUID.
@@ -131,7 +131,7 @@ WorkManager waits for connectivity. If the app stops between saving and
 scheduling, reopening the capture screen restores missing work for the paired
 receiver without replacing an existing retry.
 
-**Settings** shows the current endpoint, pending count and oldest age, last
+**Settings** → **Recording uploads** shows the endpoint, pending count and oldest age, last
 successful sync, and the latest actionable upload failure. **Sync now** remains
 the manual WorkManager retry path.
 
@@ -148,15 +148,33 @@ For long sessions, stop and save shorter recordings separately.
 Phone control requires an already-paired receiver that supports the phone-control
 protocol. For the computer settings and enrollment groups that enable Send,
 see [Send from a personal desktop](../capture-service/README.md#send-from-a-personal-desktop).
-Start enrollment on the computer, open
-**Settings** from the Sessions menu and choose **Enable phone control**. Compare the eight-digit
-code on both devices and approve both submitted public keys and the phone's
-scope on the computer. Existing one-key phone-control enrollments are refused:
-re-enroll the phone (capture pairing and recordings do not need to be replaced).
-This approval covers current and future Sessions in the selected projects
-and Agents, including after you restart Neovim.
-**Check approval** completes enrollment;
-capture pairing alone does not grant workspace access.
+Use the matching receiver, Neovim plugin and phone build. Update the
+receiver and its local command first, then the plugin, then the phone.
+
+1. Open `:LouiselmPhone` and choose **Pair phone**. On the phone choose **Set
+   up access** and scan the QR code. Check the address and the destination of
+   any waiting notes before confirming. The QR works once for up to ten
+   minutes, even if you close the view. Pairing grants no Session access.
+2. Select the phone by name and pairing time. Stop if uncertain. Use the
+   arrow keys and Enter to review folders, Agents and permissions. Space
+   toggles a choice. The starting folder is Neovim’s working directory.
+   **Read content** is required. **Operate Sessions** is separate. This
+   covers current and future Sessions in those folders for the selected Agents.
+   At the final review press `s` to start the two minutes. On an already paired
+   phone open **Settings** → **Phone access**. Tap **Continue** once.
+3. Compare all eight digits on the unlocked phone and laptop. Only for a
+   match, type `approve` and press Enter in Neovim. Type `refuse` and press
+   Enter for a mismatch. Esc cancels an active offer. Closing the window or
+   losing focus clears its private display. After a lost reply check the
+   selected phone on the laptop before starting another offer.
+4. Keep the phone unlocked. It checks automatically and opens reading before
+   showing **Ready**. Tap **Open Sessions**. After a disconnect, return to
+   **Phone access** to check the saved request.
+
+To approve again, choose the phone and **Turn off Session access**. Type
+`off` and press Enter. Refresh on the phone and check that live Sessions
+are gone. Repeat from step 2. Uploads and pairing are kept. **Forget phone**
+requires typing `forget` and ends both pairing and Session access.
 
 With **Read content** (`read`) approved, unlock the phone and open **Sessions**. You can read without another prompt. The separate Android
 Keystore read key only works while the phone is unlocked. It can read
