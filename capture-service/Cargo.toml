@@ -15,7 +15,7 @@ fs2 = "0.4"
 httpdate = "=1.0.3"
 http-body-util = "0.1"
 pem = "4"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rcgen = "0.14"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "multipart", "rustls"] }
 rustix = { version = "=1.1.5", features = ["event", "fs", "net", "process"] }
