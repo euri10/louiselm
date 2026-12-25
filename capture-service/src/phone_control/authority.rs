@@ -128,6 +128,30 @@ pub(super) struct StoredGrant {
 }
 
 impl StoredGrant {
+    fn check_history_scope(
+        &self,
+        request: &Request,
+        evidence: &ActionEvidence,
+    ) -> Result<(), Refusal> {
+        let identity = &evidence.identity;
+        if identity.receiver_identity != self.receiver_identity
+            || identity.controller_id != request.controller_id
+            || identity.subject_id != request.subject_id
+        {
+            return Err(Refusal::StaleSubject);
+        }
+        if !self.scope.agents.contains(&identity.agent)
+            || !self
+                .scope
+                .projects
+                .iter()
+                .any(|project| Path::new(&identity.project).starts_with(project))
+        {
+            return Err(Refusal::OutOfScope);
+        }
+        Ok(())
+    }
+
     fn verify_proof(&self, proof: &Proof) -> Result<KeyRole, Refusal> {
         verify_enrolled_proof(proof, &self.enrolled_key, &self.read_key).map_err(refusal)
     }
@@ -391,6 +415,12 @@ pub(super) struct ReadPermit {
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum History {
+    Excluded {
+        operation_id: String,
+        receiver: String,
+        at_ms: u64,
+        evidence: String,
+    },
     Record(Box<ActionEvidence>),
     Page {
         records: Vec<ActionEvidence>,
@@ -1343,24 +1373,27 @@ impl Authority {
         }
         let result = match query {
             HistoryQuery::One(operation_id) => {
-                let evidence = store
-                    .lookup(&operation_id)
-                    .map_err(|_| Refusal::Unavailable)?;
-                let identity = &evidence.identity;
-                if identity.receiver_identity != self.receiver_identity
-                    || identity.controller_id != request.controller_id
-                    || identity.subject_id != request.subject_id
-                {
-                    return Err(Refusal::StaleSubject);
-                }
-                if !scope.agents.contains(&identity.agent)
-                    || !scope
-                        .projects
-                        .iter()
-                        .any(|project| Path::new(&identity.project).starts_with(project))
-                {
-                    return Err(Refusal::OutOfScope);
-                }
+                let Ok(evidence) = store.lookup(&operation_id) else {
+                    if operation_id == request.operation_id
+                        || grant.require_action_group(3).is_err()
+                    {
+                        return Err(Refusal::Unavailable);
+                    }
+                    // Release authority before entering the native barrier.
+                    // Exclusion checks both stores again. confirm_history
+                    // rechecks the lease, grant and pairing before delivery.
+                    drop(state);
+                    let (at_ms, evidence) = store
+                        .exclude_unreserved(&operation_id)
+                        .map_err(|_| Refusal::Unavailable)?;
+                    return Ok(History::Excluded {
+                        operation_id,
+                        receiver: self.receiver_identity.clone(),
+                        at_ms,
+                        evidence,
+                    });
+                };
+                grant.check_history_scope(request, &evidence)?;
                 History::Record(Box::new(evidence))
             }
             HistoryQuery::Page { after, limit } => {

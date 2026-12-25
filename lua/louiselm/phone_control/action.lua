@@ -540,7 +540,8 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
           end
         else
           local completed = { end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true }
-          phases:completed(err == nil and type(result) == "table" and completed[result.stopReason] == true)
+          local reason = err == nil and type(result) == "table" and result.stopReason
+          phases:completed(completed[reason] == true, reason == "cancelled")
         end
       end, identity)
       if turn_id == "queued" then

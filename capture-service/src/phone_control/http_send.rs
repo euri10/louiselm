@@ -35,22 +35,60 @@ async fn dispatch_send(
     permit: &ReadPermit,
     request: &Request,
 ) -> Result<Value, Refusal> {
+    let store = state
+        .evidence
+        .as_ref()
+        .as_ref()
+        .map_err(|_| Refusal::Unavailable)?;
+    let delivery = store
+        .delivering(&request.operation_id)
+        .map_err(|_| Refusal::Unavailable)?;
     let (identity, reservation) = if request.action == 51 {
-        reserve_for_creation(state, credential, permit, request).await?
+        reserve_for_creation(state, credential, permit, request).await
     } else {
-        reserve_for_send(state, credential, permit, request).await?
-    };
+        reserve_for_send(state, credential, permit, request).await
+    }
+    .inspect_err(|_| eprintln!("phone action failed at reservation"))?;
     if reservation == ActionReservation::Existing {
         return send_receipt(state, credential, permit, &identity, None).await;
     }
     // The reservation is durable before any prompt-bearing frame leaves capture.
-    preflight_send(state, credential, permit, &identity).await?;
-    let outcome = if let Some(fenced) = prepare_owner(state, permit, request, &identity).await? {
-        fenced
-    } else {
-        commit_owner(state, credential, permit, request, &identity).await?
+    let outcome = async {
+        preflight_send(state, credential, permit, &identity)
+            .await
+            .inspect_err(|_| eprintln!("phone action failed at preflight"))?;
+        if let Some(fenced) = prepare_owner(state, permit, request, &identity)
+            .await
+            .inspect_err(|_| eprintln!("phone action failed at prepare"))?
+        {
+            Ok(fenced)
+        } else {
+            commit_owner(state, credential, permit, request, &identity).await
+        }
+    }
+    .await;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            drop(delivery);
+            let archive = state.evidence.clone();
+            tokio::task::spawn_blocking(move || {
+                archive
+                    .as_ref()
+                    .as_ref()
+                    .map_err(|_| Refusal::Unavailable)?
+                    .recover_missing(&identity)
+                    .map_err(|_| Refusal::Unavailable)
+            })
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+            .inspect_err(|_| eprintln!("phone action failed at recovery"))?;
+            return Err(error);
+        }
     };
-    send_receipt(state, credential, permit, &identity, Some(outcome)).await
+    send_receipt(state, credential, permit, &identity, Some(outcome))
+        .await
+        .inspect_err(|_| eprintln!("phone action failed at receipt"))
 }
 
 async fn reserve_for_creation(
@@ -169,11 +207,12 @@ async fn reserve_for_send(
     })
     .await
     .map_err(|_| Refusal::Unavailable)??;
-    let independent = if unknown.is_empty() {
-        Vec::new()
-    } else {
-        owner_independence(state, request, &unknown).await?
-    };
+    // Bound each controller frame, not the number of unrelated Sessions
+    // retained in the archive. Reservation rechecks every blocker atomically.
+    let mut independent = Vec::new();
+    for batch in unknown.chunks(50) {
+        independent.extend(owner_independence(state, request, batch).await?);
+    }
     let state = state.clone();
     let credential = credential.to_owned();
     let permit = permit.clone();
@@ -281,6 +320,7 @@ async fn commit_owner(
     let gate_id = match super::super::authority::random_hex(16) {
         Ok(gate_id) => gate_id,
         Err(error) => {
+            eprintln!("phone action failed at gate");
             cut(state, &request.controller_id)?;
             return Err(error);
         }
@@ -323,6 +363,7 @@ async fn commit_owner(
     let remaining = match remaining {
         Ok(remaining) => remaining,
         Err(error) => {
+            eprintln!("phone action failed at gate");
             cut(state, &request.controller_id)?;
             return Err(error);
         }
@@ -331,6 +372,7 @@ async fn commit_owner(
         "controller_id":request.controller_id,"operation_id":request.operation_id,
         "gate_id":gate_id,"remaining_ms":remaining}))
     else {
+        eprintln!("phone action failed at commit encoding");
         cut(state, &request.controller_id)?;
         return Err(Refusal::Unavailable);
     };
@@ -342,9 +384,11 @@ async fn commit_owner(
     if let Ok(outcome) = outcome {
         state
             .controllers
-            .settle_gate(&request.controller_id, &gate_id)?;
+            .settle_gate(&request.controller_id, &gate_id)
+            .inspect_err(|_| eprintln!("phone action failed at gate settlement"))?;
         return Ok(outcome);
     }
+    eprintln!("phone action failed at commit");
     cut(state, &request.controller_id)?;
     Err(Refusal::Unavailable)
 }
@@ -645,6 +689,7 @@ pub(super) fn archive_owner_phases(
     if matches!(
         archived.outcome,
         ActionOutcome::Completed { .. }
+            | ActionOutcome::Interrupted { .. }
             | ActionOutcome::Rejected { .. }
             | ActionOutcome::FencedNoEffect { .. }
             | ActionOutcome::Removed { .. }
@@ -677,6 +722,7 @@ pub(super) fn refresh_history(
     history: &mut History,
 ) -> Result<(), Refusal> {
     let records = match history {
+        History::Excluded { .. } => return Ok(()),
         History::Record(record) => std::slice::from_mut(record.as_mut()),
         History::Page { records, .. } => records.as_mut_slice(),
     };
@@ -688,6 +734,7 @@ pub(super) fn refresh_history(
                 && !matches!(
                     record.outcome,
                     ActionOutcome::Completed { .. }
+                        | ActionOutcome::Interrupted { .. }
                         | ActionOutcome::Rejected { .. }
                         | ActionOutcome::FencedNoEffect { .. }
                         | ActionOutcome::Removed { .. }
@@ -712,8 +759,17 @@ pub(super) fn refresh_history(
         Err(ActionEvidenceError::Unavailable) => return Ok(()),
         Err(_) => return Err(Refusal::Unavailable),
     };
-    for ((index, _), owner) in pending.into_iter().zip(owners) {
+    for ((index, identity), owner) in pending.into_iter().zip(owners) {
         let Some(owner) = owner else {
+            if records[index].outcome == ActionOutcome::Unknown && records[index].phases.is_empty()
+            {
+                store
+                    .recover_missing(&identity)
+                    .map_err(|_| Refusal::Unavailable)?;
+                records[index] = store
+                    .lookup(&identity.operation_id)
+                    .map_err(|_| Refusal::Unavailable)?;
+            }
             continue;
         };
         let archived = &mut records[index];

@@ -4170,6 +4170,56 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun interruptedSendRequiresDeliberateRecovery() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.sendOutcome = PhoneControlOutcome.UNAVAILABLE
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "The park route is ready.", false))
+        val store = openTextDraftSession(textDraftIntent())
+        val instruction = "Add the lake loop to my trip."
+        val input = replyInput()
+        input.setText(instruction)
+        repeat(4) { drainBackground() }
+        submitTextAction { button(R.string.phone_send).performClick() }
+        val operation = store.pending().single().operationId
+        PhoneScreenFixture.evidenceState = PhoneActionState.UNKNOWN
+        PhoneScreenFixture.previouslyDispatched.add(operation)
+        fun checkHistory() {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+            repeat(6) { drainBackground() }
+            submittedCard(instruction)
+            assertEquals(1, PhoneScreenFixture.sendCalls)
+        }
+        checkHistory()
+        assertFalse(visibleText("Send again"))
+        assertFalse(visibleText("Drop it"))
+        assertTrue(visibleText("It may still run. Check this Session on your laptop."))
+        PhoneScreenFixture.evidenceState = PhoneActionState.valueOf("INTERRUPTED")
+        checkHistory()
+        assertTrue(visibleText("It may have run. Sending again could repeat the work."))
+        shownButtonText("Send again").performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertEquals(instruction, input.text.toString())
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertFalse(visibleText("Clear the next instruction before copying this text."))
+        assertFalse(visibleText("Saved on this phone. Not sent."))
+        shownButtonText("Drop it").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(6) { drainBackground() }
+        assertFalse(visibleText("Previous instruction"))
+        assertEquals(instruction, input.text.toString())
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertTrue(store.pending().isEmpty())
+        button(R.string.phone_send).performClick()
+        repeat(6) { drainBackground() }
+        assertEquals(2, PhoneScreenFixture.sendCalls)
+        assertTrue(store.pending().single().operationId != operation)
+    }
+
+    @Test
     fun unknownSendCanBePutBackWithoutAnActionOrHidingTheOutcome() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
@@ -8137,6 +8187,25 @@ class PhoneControlActivityTest {
         assertNull(PhoneScreenFixture.prompt)
         assertEquals(0, PhoneScreenFixture.sendCalls)
         assertTrue(pending.pendingForAdmission().isEmpty())
+    }
+
+    @Test
+    fun staleOperatorRefreshResumesPollingTheSameSession() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
+            .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
+        controller.close()
+        create(intent)
+        openFixtureAccess()
+        button(R.string.phone_refresh).performClick()
+        runBackground()
+        activity.authority.task({ PhoneControlResult.Value(Unit) }) { _, _ -> activity.busy = false }
+        repeat(4) { drainBackground() }
+        val before = PhoneScreenFixture.reads
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        repeat(4) { drainBackground() }
+        assertTrue("lost next refresh", PhoneScreenFixture.reads > before)
     }
 
     @Test

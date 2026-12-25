@@ -263,6 +263,7 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         }
 
     private fun historyState(record: PhoneActionRecord): Int = when (record.state) {
+        PhoneActionState.INTERRUPTED -> R.string.phone_send_interrupted
         PhoneActionState.UNKNOWN -> when {
             record.dispatchedEvidence.isNotEmpty() -> R.string.phone_action_dispatched_unknown
             record.acceptedEvidence.isNotEmpty() -> R.string.phone_action_accepted_unknown
@@ -299,6 +300,7 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
         }), row, activity.getString(R.string.phone_session_identity, controllerId, subjectId))
 
     private fun previousSendState(record: PhoneActionRecord): Int = when (record.state) {
+        PhoneActionState.INTERRUPTED -> R.string.phone_send_interrupted
         PhoneActionState.UNKNOWN -> when {
             record.action != 10 && record.dispatchedEvidence.isNotEmpty() -> R.string.phone_submission_sent_unknown
             record.action == 10 && record.acceptedEvidence.isNotEmpty() -> R.string.phone_submission_stop_unknown

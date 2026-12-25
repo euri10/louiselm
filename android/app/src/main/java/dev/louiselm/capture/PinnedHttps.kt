@@ -76,6 +76,7 @@ internal object PinnedHttps {
             }
             val endpoint = if (audio == null) "request" else "voice"
             val connection = connection("${config.receiverUrl}/v1/phone-control/$endpoint", config.receiverIdentitySha256).apply {
+                if (audio == null) readTimeout = CONNECT_TIMEOUT_MS
                 requestMethod = if (audio == null) "POST" else "PUT"
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer ${config.credential}")
@@ -140,6 +141,10 @@ internal object PinnedHttps {
             require(bytes.size <= PHONE_CONTROL_MAX_RESPONSE) { "phone-control request too large" }
             if (!maySend()) return failed(PhoneControlOutcome.UNAVAILABLE)
             val connection = connection("${config.receiverUrl}/v1/phone-control/$endpoint", config.receiverIdentitySha256).apply {
+                // Limit foreground reads on the shared worker. A write can span
+                // several controller exchanges and must keep its own budget.
+                val action = body.optJSONObject("request")?.optInt("action")
+                if (action !in 3..11 && action != 13 && action != 51) readTimeout = CONNECT_TIMEOUT_MS
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer ${config.credential}")

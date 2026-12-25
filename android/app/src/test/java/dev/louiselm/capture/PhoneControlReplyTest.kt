@@ -123,6 +123,14 @@ class PhoneControlReplyTest {
     }
 
     @Test
+    fun excludedOperationNeedsAnExactProof() {
+        val response = """{"v":2,"type":"action_excluded","request_id":"${"01".repeat(16)}","operation_id":"${"02".repeat(16)}","receiver_identity":"${"03".repeat(32)}","at_ms":10,"evidence":"${"04".repeat(32)}"}"""
+        assertTrue(parse(response) !is PhoneControlReply.Failure)
+        assertTrue(parse(response.replace("04".repeat(32), "")) is PhoneControlReply.Failure)
+        assertTrue(parse(response.replace("02".repeat(16), "")) is PhoneControlReply.Failure)
+    }
+
+    @Test
     fun queueAdmissionIsDistinctFromAgentCompletion() {
         val evidence = "05".repeat(32)
         val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"06".repeat(32)}","grant_id":"${"07".repeat(16)}","grant_revision":1,"period_id":"${"09".repeat(16)}","expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"queued","evidence":"$evidence","accepted_evidence":"$evidence","dispatched_evidence":"","completed_evidence":""}}"""
@@ -135,6 +143,11 @@ class PhoneControlReplyTest {
         val admitted = "05".repeat(32)
         val removed = "06".repeat(32)
         val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":3,"payload_hash":"${"07".repeat(32)}","grant_id":"${"08".repeat(16)}","grant_revision":1,"period_id":"${"09".repeat(16)}","expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"removed","evidence":"$removed","accepted_evidence":"$admitted","dispatched_evidence":"","completed_evidence":""}}"""
+        val interrupted = response.replace("removed", "interrupted")
+            .replace("\"dispatched_evidence\":\"\"", "\"dispatched_evidence\":\"$removed\"")
+        assertEquals(PhoneActionState.INTERRUPTED, (parse(interrupted) as PhoneControlReply.ActionHistory).record.state)
+        assertTrue(parse(response.replace("removed", "interrupted")) is PhoneControlReply.Failure)
+        assertTrue(parse(interrupted.replace("\"action\":3", "\"action\":10")) is PhoneControlReply.Failure)
         assertEquals("REMOVED", (parse(response) as PhoneControlReply.ActionHistory).record.state.name)
         assertTrue(parse(response.replace("\"action\":3", "\"action\":4")) is PhoneControlReply.Failure)
         assertTrue(parse(response.replace("\"dispatched_evidence\":\"\"", "\"dispatched_evidence\":\"$removed\"")) is PhoneControlReply.Failure)

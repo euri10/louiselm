@@ -5,6 +5,7 @@
 //! admission. A report of `fenced_no_effect` requires the living owner to have
 //! independently proved no effect and excluded any outstanding native gate.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -44,6 +45,7 @@ pub(super) enum Fence {
 /// Separate native-owner evidence, never the capture-side archive.
 pub(super) struct OwnerJournal {
     store: ActionEvidenceStore,
+    excluded: BTreeMap<String, u64>,
 }
 
 pub(super) fn inspect_existing(
@@ -208,7 +210,7 @@ fn tls_directory(path: &Path) -> Result<PathBuf, ActionEvidenceError> {
 
 // A report for a retained identity still belongs in the native journal when
 // the archive is unavailable. Begin and fence require both stores.
-fn with_generation<T>(
+pub(super) fn with_generation<T>(
     path: &Path,
     admission_generation: Option<&str>,
     operation: impl FnOnce(&OwnerJournal) -> Result<T, ActionEvidenceError>,
@@ -228,11 +230,11 @@ fn with_generation<T>(
         .map_err(|_| ActionEvidenceError::Unavailable)?;
     barrier
         .with_generation(&generation, || {
-            let journal =
+            let mut journal =
                 OwnerJournal::open_for_generation(path, &receiver, &generation, &binding)?;
             if admission_generation.is_some() {
                 let capture = tls.parent().ok_or(ActionEvidenceError::Unavailable)?;
-                super::evidence::check_archive_under_barrier(
+                journal.excluded = super::evidence::check_archive_under_barrier(
                     capture,
                     &receiver,
                     &generation,
@@ -261,6 +263,7 @@ impl OwnerJournal {
     ) -> Result<Self, ActionEvidenceError> {
         let tls = tls_directory(path)?;
         Ok(Self {
+            excluded: BTreeMap::new(),
             store: ActionEvidenceStore::open_bound_under_barrier(
                 path,
                 &tls.join("phone-action-owner.json"),
@@ -275,6 +278,7 @@ impl OwnerJournal {
     #[cfg(test)]
     pub(super) fn create_fixture(path: impl AsRef<Path>) -> Result<Self, ActionEvidenceError> {
         Ok(Self {
+            excluded: BTreeMap::new(),
             store: ActionEvidenceStore::create_fixture(path)?,
         })
     }
@@ -286,6 +290,7 @@ impl OwnerJournal {
         let receiver = crate::TlsIdentity::existing_public_key_sha256(&tls)
             .map_err(|_| ActionEvidenceError::Unavailable)?;
         Ok(Self {
+            excluded: BTreeMap::new(),
             store: ActionEvidenceStore::open_bound(
                 path,
                 tls.join("phone-action-owner.json"),
@@ -298,6 +303,7 @@ impl OwnerJournal {
     #[cfg(test)]
     pub(super) fn open(path: impl AsRef<Path>) -> Result<Self, ActionEvidenceError> {
         Ok(Self {
+            excluded: BTreeMap::new(),
             store: ActionEvidenceStore::open_existing(path.as_ref())?,
         })
     }
@@ -311,7 +317,14 @@ impl OwnerJournal {
         Ok(record)
     }
 
+    pub(super) fn is_reserved(&self, id: &str) -> Result<bool, ActionEvidenceError> {
+        self.store.is_reserved(id)
+    }
+
     pub(super) fn begin(&self, identity: &ActionIdentity) -> Result<Begin, ActionEvidenceError> {
+        if self.excluded.contains_key(&identity.operation_id) {
+            return Err(ActionEvidenceError::Conflict);
+        }
         match self.store.reserve_owner(identity)? {
             ActionReservation::New => Ok(Begin::New),
             ActionReservation::Existing => Ok(Begin::Existing(

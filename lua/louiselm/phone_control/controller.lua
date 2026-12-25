@@ -611,7 +611,24 @@ local function action_independence(self, message, line, callback)
   for _, item in ipairs(message.unknowns) do
     local previous = self.seen_subjects[item.subject_id]
     local prior = previous and previous.controller_id == item.controller_id and self.sessions[previous.session] or nil
-    if prior ~= nil and prior.id ~= nil and current(self, prior.id) == prior and prior.session ~= target.session then
+    -- Each live Session keeps all bindings ever allocated to it, including
+    -- through controller replacement. A foreign editor cannot own this object.
+    local bindings = target.session.phone_subjects
+    local foreign = previous == nil
+      and item.controller_id ~= self.controller_id
+      and bindings ~= nil
+      and bindings[message.subject_id] == self.controller_id
+      and bindings[item.subject_id] == nil
+    local ended = previous ~= nil
+      and previous.controller_id == item.controller_id
+      and previous.session == nil
+      and bindings ~= nil
+      and bindings[item.subject_id] == nil
+    if
+      foreign
+      or ended
+      or (prior ~= nil and prior.id ~= nil and current(self, prior.id) == prior and prior.session ~= target.session)
+    then
       independent[#independent + 1] = item.operation_id
     end
   end
@@ -949,6 +966,12 @@ local function allocate(self, subject, requested)
   if id == nil or id == string.rep("0", 32) or self.seen_subjects[id] then
     return nil, err or "subject identity collision"
   end
+  local bindings = subject.session.phone_subjects or {}
+  if bindings[id] ~= nil then
+    return nil, "subject identity collision"
+  end
+  bindings[id] = self.controller_id
+  subject.session.phone_subjects = bindings
   self.seen_subjects[id] = { controller_id = self.controller_id, session = subject.session }
   subject.identities = subject.identities or {}
   subject.identities[#subject.identities + 1] = id

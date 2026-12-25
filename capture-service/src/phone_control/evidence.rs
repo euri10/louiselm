@@ -94,6 +94,11 @@ pub struct ReplacementLink {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ActionOutcome {
+    /// Direct Send ended with a matching cancellation reply. Past effects are unknown.
+    Interrupted {
+        /// Digest of the terminal native observation.
+        evidence: String,
+    },
     /// Delivery or admission is not proven.
     Unknown,
     /// The owner reports acceptance, with an opaque evidence digest.
@@ -215,6 +220,9 @@ pub enum ActionEvidenceKind {
 struct Snapshot {
     v: u8,
     actions: BTreeMap<String, ActionEvidence>,
+    // No action identity exists if a request never reached reservation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    excluded: BTreeMap<String, u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -276,11 +284,132 @@ pub struct ActionEvidenceStore {
     directory: PathBuf,
     lock: StoreLock,
     failed: Mutex<bool>,
+    delivering: Mutex<std::collections::BTreeSet<String>>,
     guard: Option<GuardBinding>,
     guard_lock: Option<StoreLock>,
 }
 
+// Enrol before publishing the reservation. The archive is exclusively held
+// for the receiver lifetime, so a restart cannot inherit a live delivery.
+pub(super) struct Delivery<'a> {
+    store: &'a ActionEvidenceStore,
+    operation: &'a str,
+}
+
+impl Drop for Delivery<'_> {
+    fn drop(&mut self) {
+        self.store
+            .delivering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(self.operation);
+    }
+}
+
 impl ActionEvidenceStore {
+    pub(super) fn delivering<'a>(
+        &'a self,
+        operation: &'a str,
+    ) -> Result<Delivery<'a>, ActionEvidenceError> {
+        if !self
+            .delivering
+            .lock()
+            .map_err(|_| ActionEvidenceError::Unavailable)?
+            .insert(operation.to_owned())
+        {
+            return Err(ActionEvidenceError::Conflict);
+        }
+        Ok(Delivery {
+            store: self,
+            operation,
+        })
+    }
+
+    // A signed lookup of a never-reserved ID can only return no effect
+    // after excluding both a delayed HTTP request and native admission.
+    pub(super) fn exclude_unreserved(
+        &self,
+        id: &str,
+    ) -> Result<(u64, String), ActionEvidenceError> {
+        fixed::<16>(id).map_err(|_| ActionEvidenceError::Malformed)?;
+        if self
+            .delivering
+            .lock()
+            .map_err(|_| ActionEvidenceError::Unavailable)?
+            .contains(id)
+        {
+            return Err(ActionEvidenceError::Unresolved);
+        }
+        let path = self
+            .owner_journal_path()
+            .ok_or(ActionEvidenceError::Unavailable)?;
+        let generation = self
+            .bound_generation()
+            .ok_or(ActionEvidenceError::Unavailable)?;
+        let at = owner_journal::with_generation(&path, Some(generation), |journal| {
+            if journal.is_reserved(id)? {
+                return Err(ActionEvidenceError::Conflict);
+            }
+            self.access(|snapshot| {
+                if snapshot.actions.contains_key(id) {
+                    return Err(ActionEvidenceError::Conflict);
+                }
+                if let Some(at) = snapshot.excluded.get(id) {
+                    return Ok((*at, false));
+                }
+                let at = crate::time::now_ms();
+                snapshot.excluded.insert(id.to_owned(), at);
+                Ok((at, true))
+            })
+        })?;
+        let mut digest = Sha256::new();
+        digest.update(b"louiselm-phone-excluded-v1\0");
+        digest.update(generation);
+        digest.update(id);
+        digest.update(at.to_be_bytes());
+        Ok((at, lower_hex(&digest.finalize())))
+    }
+
+    pub(super) fn recover_missing(
+        &self,
+        identity: &ActionIdentity,
+    ) -> Result<(), ActionEvidenceError> {
+        if self
+            .delivering
+            .lock()
+            .map_err(|_| ActionEvidenceError::Unavailable)?
+            .contains(&identity.operation_id)
+        {
+            return Ok(());
+        }
+        let path = self
+            .owner_journal_path()
+            .ok_or(ActionEvidenceError::Unavailable)?;
+        let generation = self
+            .bound_generation()
+            .ok_or(ActionEvidenceError::Unavailable)?;
+        // No authority, registry, delivery or journal mutex held on entry.
+        // Match native begin's generation barrier and retain it through both writes.
+        owner_journal::with_generation(&path, Some(generation), |journal| {
+            let current = self.lookup(&identity.operation_id)?;
+            if current.outcome != ActionOutcome::Unknown
+                || !current.phases.is_empty()
+                || !same_identity(identity, &current.identity)
+            {
+                return Ok(());
+            }
+            let at = crate::time::now_ms().max(current.updated_at_ms);
+            if let owner_journal::Fence::Fenced(evidence) = journal.fence(identity, at)? {
+                self.report_under_barrier(
+                    identity,
+                    &ActionOutcome::FencedNoEffect { evidence },
+                    at,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn bound_generation(&self) -> Option<&str> {
         self.guard.as_ref().map(|guard| guard.generation.as_str())
     }
@@ -433,6 +562,7 @@ impl ActionEvidenceStore {
             &snapshot_bytes(&Snapshot {
                 v: 1,
                 actions: BTreeMap::new(),
+                excluded: BTreeMap::new(),
             })?,
         )?;
         Self::open_existing(directory)
@@ -457,6 +587,7 @@ impl ActionEvidenceStore {
             directory: directory.to_owned(),
             lock,
             failed: Mutex::new(false),
+            delivering: Mutex::default(),
             guard: None,
             guard_lock: None,
         })
@@ -653,6 +784,9 @@ impl ActionEvidenceStore {
         validate_identity(identity)?;
         self.check_receiver(&identity.receiver_identity)?;
         self.access(|snapshot| {
+            if snapshot.excluded.contains_key(&identity.operation_id) {
+                return Err(ActionEvidenceError::Conflict);
+            }
             if let Some(existing) = snapshot.actions.get(&identity.operation_id) {
                 return if same_identity(&existing.identity, identity)
                     && existing.replacement.as_ref() == replacement
@@ -688,9 +822,13 @@ impl ActionEvidenceStore {
             }) {
                 return Err(ActionEvidenceError::Unresolved);
             }
-            let project = fs::canonicalize(&identity.project).map_err(unavailable)?;
-            if project != Path::new(&identity.project) || !project.is_dir() {
-                return Err(ActionEvidenceError::Malformed);
+            // A fence only excludes an exact identity. Its project may
+            // already have disappeared since the archive reservation.
+            if !matches!(reservation, Reservation::Fence { .. }) {
+                let project = fs::canonicalize(&identity.project).map_err(unavailable)?;
+                if project != Path::new(&identity.project) || !project.is_dir() {
+                    return Err(ActionEvidenceError::Malformed);
+                }
             }
             let (outcome, updated_at_ms) = match reservation {
                 Reservation::Fence { evidence, at_ms } => (
@@ -800,7 +938,13 @@ impl ActionEvidenceStore {
 
     pub(super) fn is_reserved(&self, operation_id: &str) -> Result<bool, ActionEvidenceError> {
         fixed::<16>(operation_id).map_err(|_| ActionEvidenceError::Malformed)?;
-        self.access(|snapshot| Ok((snapshot.actions.contains_key(operation_id), false)))
+        self.access(|snapshot| {
+            Ok((
+                snapshot.actions.contains_key(operation_id)
+                    || snapshot.excluded.contains_key(operation_id),
+                false,
+            ))
+        })
     }
 
     pub(super) fn unresolved(
@@ -815,12 +959,8 @@ impl ActionEvidenceStore {
                 .filter(|record| {
                     record.identity.receiver_identity == receiver && blocks_prompt(record)
                 })
-                .take(51)
                 .cloned()
                 .collect();
-            if records.len() > 50 {
-                return Err(ActionEvidenceError::Unresolved);
-            }
             Ok((records, false))
         })
     }
@@ -931,6 +1071,7 @@ impl ActionEvidenceStore {
             if matches!(
                 record.outcome,
                 ActionOutcome::Completed { .. }
+                    | ActionOutcome::Interrupted { .. }
                     | ActionOutcome::Rejected { .. }
                     | ActionOutcome::FencedNoEffect { .. }
                     | ActionOutcome::Removed { .. }
@@ -954,6 +1095,10 @@ impl ActionEvidenceStore {
                     return Err(ActionEvidenceError::Conflict);
                 }
                 record.phases.push(outcome.clone());
+            } else if matches!(outcome, ActionOutcome::Interrupted { .. }) {
+                if !direct_dispatch(record) {
+                    return Err(ActionEvidenceError::Conflict);
+                }
             } else if matches!(outcome, ActionOutcome::Removed { .. }) {
                 if identity.action != 3
                     || !matches!(
@@ -1071,7 +1216,7 @@ pub(super) fn check_archive_under_barrier(
     receiver: &str,
     generation: &str,
     binding: &BarrierBinding,
-) -> Result<(), ActionEvidenceError> {
+) -> Result<BTreeMap<String, u64>, ActionEvidenceError> {
     let directory = capture.join("phone-control/action-evidence");
     let guard = capture.join("tls/phone-action-evidence.json");
     FileIdentity::at(&directory.with_extension("lock")).map_err(|_| damaged(&guard))?;
@@ -1083,11 +1228,12 @@ pub(super) fn check_archive_under_barrier(
         // Only the archive owner can finish a proven staged update.
         return Err(ActionEvidenceError::Unavailable);
     }
-    let (_, current) = load_bound(&directory, &guard, receiver, ActionEvidenceKind::Archive)?;
+    let (snapshot, current) =
+        load_bound(&directory, &guard, receiver, ActionEvidenceKind::Archive)?;
     if current.generation != generation || current.barrier.as_ref() != Some(binding) {
         return Err(damaged(&guard));
     }
-    Ok(())
+    Ok(snapshot.excluded)
 }
 
 fn load_bound(
@@ -1450,6 +1596,7 @@ fn validate_outcome(outcome: &ActionOutcome) -> Result<(), ActionEvidenceError> 
         | ActionOutcome::Queued { evidence }
         | ActionOutcome::Dispatched { evidence }
         | ActionOutcome::Completed { evidence }
+        | ActionOutcome::Interrupted { evidence }
         | ActionOutcome::Removed { evidence }
         | ActionOutcome::Rejected { evidence }
         | ActionOutcome::FencedNoEffect { evidence } => fixed::<32>(evidence)
@@ -1509,6 +1656,17 @@ pub(super) fn phase_evidence(record: &ActionEvidence) -> (&str, &str, &str) {
     (accepted, dispatched, completed)
 }
 
+fn direct_dispatch(record: &ActionEvidence) -> bool {
+    record.identity.action == 3
+        && matches!(
+            record.phases.as_slice(),
+            [
+                ActionOutcome::Accepted { .. },
+                ActionOutcome::Dispatched { .. }
+            ]
+        )
+}
+
 fn valid_phases(record: &ActionEvidence) -> bool {
     if !valid_replacement(&record.identity, record.replacement.as_ref()) {
         return false;
@@ -1534,6 +1692,7 @@ fn valid_phases(record: &ActionEvidence) -> bool {
     }
     match &record.outcome {
         ActionOutcome::Unknown => previous < 3,
+        ActionOutcome::Interrupted { .. } => direct_dispatch(record),
         ActionOutcome::DetailsRemoved => {
             removable_action(record.identity.action) && record.phases.is_empty()
         }
@@ -1613,6 +1772,9 @@ fn parse_snapshot(bytes: &[u8]) -> Result<Snapshot, ActionEvidenceError> {
     let snapshot: Snapshot =
         serde_json::from_slice(bytes).map_err(|_| ActionEvidenceError::Unavailable)?;
     if snapshot.v != 1
+        || snapshot.excluded.iter().any(|(id, at)| {
+            fixed::<16>(id).is_err() || *at > MAX_INTEGER || snapshot.actions.contains_key(id)
+        })
         || snapshot.actions.iter().any(|(id, record)| {
             id != &record.identity.operation_id
                 || validate_identity(&record.identity).is_err()

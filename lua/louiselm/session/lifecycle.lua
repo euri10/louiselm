@@ -178,6 +178,7 @@ local nvim = vim
 ---@field set_name fun(self: louiselm.session.Session, name: string): boolean, string? Rename the session.
 ---@field prompt fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, before_dispatch?: fun(turn_id: string): boolean, string?): string?, string?
 ---@field prompt_phone fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string), identity?: table): string?, string? Admit phone text through the registered one-use gate.
+---@field phone_subjects? table<string, string> Every phone subject and controller bound to this live Session.
 ---@field phone_queue_authorizers? table<table, fun(entry: table, deliver: fun(gate: table?, done?: fun(sent: boolean))): boolean> Live receiver checks for an admitted phone queue entry.
 ---@field answer_phone fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: integer|string, gate: table): string, string? Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
 ---@field queue_inspect fun(self: louiselm.session.Session): louiselm.session.QueueState

@@ -226,6 +226,10 @@ impl Authority {
                     }
                     std::slice::from_ref(record.as_ref())
                 }
+                History::Excluded { .. } => {
+                    grant.require_action_group(3)?;
+                    &[]
+                }
                 History::Page { records, .. } => records.as_slice(),
             };
             if records.iter().any(|record| {

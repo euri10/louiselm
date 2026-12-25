@@ -109,7 +109,7 @@ class PhoneDraftSendEndToEndTest {
                 if (posts == 1) Files.writeString(directory.resolve("first-operation"), request.getString("operation_id"))
                 if (posts == 2) Files.writeString(directory.resolve("second-operation"), request.getString("operation_id"))
                 if (posts == 2) PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE) else reply
-            } else if (holdHistory && reply is PhoneControlReply.ActionHistory) {
+            } else if (holdHistory && (reply is PhoneControlReply.ActionHistory || reply is PhoneControlReply.ActionExcluded)) {
                 PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
             } else reply
         }

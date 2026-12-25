@@ -284,6 +284,7 @@ fn create_stores(
     let snapshot = serde_json::to_vec(&Snapshot {
         v: 1,
         actions: BTreeMap::new(),
+        excluded: BTreeMap::new(),
     })
     .map_err(io::Error::other)?;
     let snapshot_sha256 = lower_hex(&Sha256::digest(&snapshot));

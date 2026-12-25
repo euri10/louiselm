@@ -717,6 +717,17 @@ internal class PhoneControlClient(
         if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
         val currentConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
         if (currentGrant(currentConfig) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+        if (reply is PhoneControlReply.ActionExcluded) {
+            // The receiver excluded the entire ID before it knew the payload.
+            // Only the matching local attempt can supply the other fields.
+            if (reply.requestId != operationId || reply.operationId != pending.operationId ||
+                reply.receiverIdentity != pending.receiverIdentity) return@guarded malformed()
+            return@guarded PhoneControlResult.Value(PhoneActionRecord(
+                pending.operationId, pending.receiverIdentity, pending.controllerId, pending.subjectId, pending.action,
+                pending.payloadHash, pending.grantId, pending.grantRevision, pending.periodId, pending.expectedRevision,
+                reply.atMs, reply.atMs, PhoneActionState.FENCED_NO_EFFECT, reply.evidence, "", "", "",
+            ))
+        }
         if (reply !is PhoneControlReply.ActionHistory) return@guarded refusal(reply)
         val record = reply.record
         if (reply.requestId != operationId || record.operationId != pending.operationId ||

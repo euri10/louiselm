@@ -22,6 +22,8 @@ import org.robolectric.annotation.Implements
 class PhoneControlConnectionFixture {
     companion object {
         var failBeforeWrite = false
+        var stall = false
+        var observedTimeout = 0
         var opened = 0
         var writes = 0
 
@@ -30,6 +32,11 @@ class PhoneControlConnectionFixture {
         fun connection(@Suppress("UNUSED_PARAMETER") url: String, @Suppress("UNUSED_PARAMETER") pin: String): HttpsURLConnection {
             opened++
             return object : HttpsURLConnection(URL("https://example.invalid")) {
+                init { readTimeout = 180_000 }
+                override fun getResponseCode(): Int {
+                    observedTimeout = readTimeout
+                    throw java.net.SocketTimeoutException()
+                }
                 override fun connect() = Unit
                 override fun disconnect() = Unit
                 override fun usingProxy() = false
@@ -37,6 +44,7 @@ class PhoneControlConnectionFixture {
                 override fun getLocalCertificates(): Array<Certificate>? = null
                 override fun getServerCertificates(): Array<Certificate> = error("unused")
                 override fun getOutputStream(): OutputStream {
+                    if (stall) return java.io.ByteArrayOutputStream()
                     if (failBeforeWrite) throw IOException("fixture could not open output")
                     return object : OutputStream() {
                         override fun write(value: Int) {
@@ -53,6 +61,21 @@ class PhoneControlConnectionFixture {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [PhoneControlConnectionFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
 class PinnedHttpsPhoneControlTest {
+    @Test
+    fun stalledSessionReadReleasesSharedWorkerWithinTwoPollIntervals() {
+        val config = PairingConfig("invalid", "aa".repeat(32), "fixture", "dummy")
+        PhoneControlConnectionFixture.stall = true
+        try {
+            val reply = PinnedHttps.phoneControl(config, "request", JSONObject().put("v", 1).put("type", "request")
+                .put("request", JSONObject().put("action", 1))) { true }
+            assertTrue(reply is PhoneControlReply.Failure && reply.transportFailure)
+            assertTrue("read timeout ${PhoneControlConnectionFixture.observedTimeout}",
+                PhoneControlConnectionFixture.observedTimeout in 1..10_000)
+        } finally {
+            PhoneControlConnectionFixture.stall = false
+        }
+    }
+
     @Test
     fun openingOutputFailureIsDifferentFromAnAttemptedBodyWrite() {
         // Invalid URL ensures no real socket can open even if shadow wiring fails.

@@ -1034,7 +1034,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 if (outcome == PhoneControlOutcome.UNAVAILABLE) scheduleRefresh()
             }
         }, stale = {
-            if (!interaction && activity.foreground && !activity.isDestroyed && !activity.isFinishing && stillViewingTarget()) scheduleRefresh()
+            if (activity.foreground && !activity.isDestroyed && !activity.isFinishing && stillViewingTarget()) scheduleRefresh()
         }, showBusy = interaction) { result, _ ->
             activity.busy = false
             if (!activity.foreground || (!interaction && !stillViewingTarget())) return@task

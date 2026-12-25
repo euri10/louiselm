@@ -81,7 +81,7 @@ class PhoneSendUpgradeEndToEndTest {
         var posted = 0
         var submittedAction: PendingPhoneAction? = null
         lateinit var chosenRow: PhoneControlTarget
-        val unavailableHistory = mutableSetOf<String>()
+        val excludedHistory = mutableSetOf<String>()
         val support = mutableListOf<Boolean?>()
         val transport: PhoneControlTransport = { pairing, endpoint, body, maySend ->
             assertFalse("transport must run off the main thread", Looper.getMainLooper().thread == Thread.currentThread())
@@ -100,9 +100,11 @@ class PhoneSendUpgradeEndToEndTest {
                 assertEquals(chosenRow, PhoneControlTarget(request.getString("controller_id"), request.getString("subject_id")))
                 submittedAction = pendingStore().pending().single { it.operationId == record.operationId }
             }
-            if (enabled && request?.optInt("action") == 2 && reply is PhoneControlReply.Failure &&
-                reply.outcome == PhoneControlOutcome.UNAVAILABLE) {
-                oldIds.filterTo(unavailableHistory) { request.optString("payload") == "00$it" }
+            if (enabled && request?.optInt("action") == 2 && reply is PhoneControlReply.ActionExcluded) {
+                assertEquals("00" + reply.operationId, request.getString("payload"))
+                assertEquals(request.getString("operation_id"), reply.requestId)
+                assertEquals(grant.receiverIdentity, reply.receiverIdentity)
+                excludedHistory.add(reply.operationId)
             }
             reply
         }
@@ -247,12 +249,13 @@ class PhoneSendUpgradeEndToEndTest {
         screen { activity, drain, controls ->
             arrangeFixtureAct(activity, drain); drain()
             assertEquals(true, support.last())
-            assertEquals(oldIds.toSet(), unavailableHistory)
+            assertEquals(oldIds.toSet(), excludedHistory)
             select(controls, "Phone Send target"); drain()
             button(activity, controls, R.string.phone_reply).performClick()
             val input = controls().filterIsInstance<EditText>().single()
             input.setText(oldText); drain()
-            assertFalse("missing old history is not a no-effect fence", button(activity, controls, R.string.phone_send).isEnabled)
+            assertEquals(PhoneActionState.FENCED_NO_EFFECT, activity.reconciliation.evidence.getValue(oldIds.first()).state)
+            assertFalse("a fence still requires fresh review", button(activity, controls, R.string.phone_send).isEnabled)
             assertEquals(0, posted)
             assertEquals(original, pendingStore().pending())
             input.setText(savedText); drain()

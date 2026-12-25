@@ -114,6 +114,13 @@
     <string name="phone_replacement_delivery_unknown">Replacement send outcome unknown.</string>
     <string name="phone_replacement_dispatch_fenced">Replacement not sent. Earlier attempt cannot run.</string>
     <string name="phone_replacement_completed">Replacement completed.</string>
+    <string name="phone_send_interrupted">It may have run. Sending again could repeat the work.</string>
+    <string name="phone_send_still_possible">It may still run. Check this Session on your laptop.</string>
+    <string name="phone_send_saved_for_review">Saved for review.</string>
+    <string name="phone_send_again">Send again</string>
+    <string name="phone_send_again_review">Review the text in the box, then tap Send.</string>
+    <string name="phone_drop_send">Drop it</string>
+    <string name="phone_drop_send_warning">Remove the saved instruction? This won’t undo any work it did.</string>
     <string name="phone_submission_heading">Previous instruction</string>
     <string name="phone_submission_unknown">Not sure if it was sent.</string>
     <string name="phone_submission_accepted_unknown">Accepted. Not sure if it was sent to Agent.</string>

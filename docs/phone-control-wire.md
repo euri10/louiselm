@@ -309,8 +309,9 @@ After recording the native owner's proven result, success uses the existing
 `{v:2,type:"action_history",request_id:hex16,record:ActionRecord}` response.
 Both `request_id` and `record.operation_id` are the original Send operation ID.
 An `accepted` result is not a completed turn. A missing or invalid owner reply,
-or a failed archive write, leaves the action unknown; it never permits an
-automatic resend. Signed action-2 history reconciles later durable owner phases.
+or a failed archive write, cannot prove delivery. Never automatically resend.
+The receiver can recover a reservation before native begin as described below.
+Signed action-2 history reconciles later durable owner phases.
 Before reserving another prompt, the receiver also refreshes nonterminal owner
 evidence. An unknown dependent operation remains a blocker until a terminal
 owner report or a native proof of independence. A distinct Send may join the
@@ -720,7 +721,23 @@ replay guard and each retained operation's locally established project and
 Agent scope before delivery. A replacement phone with a matching current read
 grant may discover and inspect history; a revoked or out-of-scope phone cannot.
 
-One-record success is `{v:2,type:"action_history",request_id:hex16,record:ActionRecord}`.
+A retained record returns `{v:2,type:"action_history",request_id:hex16,record:ActionRecord}`.
+If an attempt never reached reservation, even before an upgrade, the signed
+one-record lookup can instead return
+`{v:2,type:"action_excluded",request_id:hex16,receiver_identity:hex32,operation_id:hex16,at_ms:integer,evidence:hex32}`.
+This requires a current grant with both `read` and `operate_sessions`. There
+is no recorded project, Agent or payload to return. The receiver checks for
+active delivery, then rechecks both journals under the generation barrier.
+If neither contains the action, the archive durably excludes the entire ID.
+Every future reservation and native begin checks that exclusion. A repeated
+lookup returns its original timestamp and digest. Exclusions do not appear in
+history pages. A lookup failure, including missing or damaged storage, grants
+no such proof.
+
+Match the request ID, receiver and original pending operation ID before using
+the exclusion as `fenced_no_effect` for that local attempt. Keep the text for
+review. A fresh Send still requires a Session refresh and explicit submission.
+
 A page is `{v:2,type:"action_history_page",request_id:hex16,records:[ActionRecord],
 next_after:hex16-or-empty-string}`. `request_id` is the lookup's operation ID.
 Records are ordered by their original operation IDs; `next_after` is the last
@@ -736,7 +753,7 @@ dispatched_evidence:hex32-or-empty-string,completed_evidence:hex32-or-empty-stri
 Its operation and period IDs are those of the original write, not the current
 history read. A phone compares both with its pending identity before using the
 outcome.
-State is `unknown`, `accepted`, `queued`, `dispatched`, `completed`, `removed`, `rejected`,
+State is `unknown`, `accepted`, `queued`, `dispatched`, `interrupted`, `completed`, `removed`, `rejected`,
 `fenced_no_effect`, or `details_removed`. Empty evidence is used for `unknown`
 and `details_removed`; the other states carry the native owner's
 opaque evidence digest. `queued` is durable admission to the Session queue,
@@ -744,9 +761,22 @@ not a claim about its current contents or Agent delivery; consult the queue for
 its current state. `removed` means the exact admitted Send was removed from the
 queue before dispatch; its admission evidence remains present. Acceptance does not mean dispatch; dispatch records
 local transport acceptance, not peer receipt. Completion is a successful
-native Session callback with a recognized non-cancelled stop reason. Cancelled,
-failed or malformed callbacks are recorded as unknown; this format has no
-separate cancellation result. If that report fails or no callback arrives, the
+native Session callback with a recognized non-cancelled stop reason.
+
+`interrupted` means the Agent gave a terminal cancellation reply for this
+direct action 3 after acceptance and dispatch. Both evidence fields and the
+interruption digest are required. Completion evidence must be empty. This
+operation cannot execute again. Earlier effects remain unknown. Show the
+retained instruction and warn that it may have run. Send again restores it
+for review in an empty composer. Only an explicit Send with fresh authority,
+revision and operation ID can submit it. Drop it removes the local copy after
+confirmation and leaves the history and any newer text intact.
+
+Never infer interruption from a timeout, a crash, an unknown result after
+dispatch, or a queue or replacement state. Failed or malformed callbacks
+and cancellations without that proof stay unknown. Explain that an unresolved
+instruction may still run and withhold both choices.
+If a report fails or no callback arrives, the
 last proven phase remains and the terminal outcome is unresolved. The archive
 retains each known phase's evidence even when the current outcome becomes
 unknown. A living owner retries its
@@ -756,8 +786,22 @@ For a queued Send, the Session commits payload-free reports with queue changes
 and retries journal delivery after interruption or editor restart. Unsettled
 dispatch remains unknown; recovery never resends the instruction.
 `fenced_no_effect` may be archived only after the native owner has proved no
-effect and durably fenced late execution. Capture-service neither supplies
-that proof nor authorizes a new attempt. Missing or damaged evidence returns
+effect and durably fenced late execution. The receiver tracks delivery before
+reservation through the last exchange. A concurrent history check cannot
+fence an active delivery. After a failed exchange, on signed history reads
+and before probing independence on a new Session action, it may ask the
+same native journal to fence an exact phase-free unknown. Under the shared
+generation barrier the journal atomically excludes begin or finds an existing
+reservation. Only a winning or already durable fence can be archived as no
+effect. A begun operation stays unresolved until the owner reports its result.
+If the archive write fails, a later check can import the original proof.
+
+This covers every write using native begin (3–11, 13 and 51). For 10 it
+excludes reserving the replacement and requesting Stop. For 11 it excludes
+only the exact dispatch, without settling the linked Stop or releasing the
+replacement. Creation retains its separate project and Agent guard. Reads,
+voice and notification operations do not use this journal.
+Missing or damaged evidence returns
 `unavailable`, never a claim that the operation was not sent. The journal holds
 no payload or result copy. Its size is bounded; exhaustion refuses new evidence
 instead of evicting existing records.
@@ -1098,11 +1142,15 @@ For unresolved earlier actions, the receiver may ask this live owner
 `{v:1,type:"action_independence",controller_id:hex16,subject_id:hex16,operation_id:hex16,unknowns:[{operation_id:hex16,controller_id:hex16,subject_id:hex16}]}`.
 The list contains at most 50 distinct archived operations. The closed reply
 echoes the controller, target subject and new operation and contains
-`independent:[hex16]`. It lists only operations whose old and new subjects are
-both exact, distinct live Sessions owned by that controller. The same living
-owner retains its own prior controller/subject bindings across reconnect; it
-does not infer independence from a different random ID or an unavailable,
-foreign or replaced owner. Disposed Sessions cannot supply that proof.
+`independent:[hex16]`. The target owner checks the exact live Session.
+Each Session retains every controller and subject binding allocated over its
+lifetime, including reconnects and controller rebuilds. The owner can prove
+a distinct live Session, a retired binding of another Session, or a foreign
+controller binding outside the target’s complete binding history independent.
+An earlier binding of the target itself remains dependent. For more than 50
+operations, repeat this exchange in batches before atomically rechecking
+every unresolved operation at reservation. A receiver must
+never infer independence just from changed IDs or a lost connection.
 
 After that reservation, the receiver forwards the signed `send_prompt` or
 `answer_question` frame
@@ -1180,7 +1228,7 @@ The journal helper alone does not authorize Send or recovery.
 `recorded_at_ms`, using the bounds and encodings above. The project and Agent
 come from the native owner, never phone claims. `OwnerOutcome` is exactly
 `"unknown"`, `{accepted:{evidence:hex32}}`, `{queued:{evidence:hex32}}`, `{dispatched:{evidence:hex32}}`,
-`{completed:{evidence:hex32}}`, `{removed:{evidence:hex32}}`, `{rejected:{evidence:hex32}}`, or
+`{completed:{evidence:hex32}}`, `{interrupted:{evidence:hex32}}`, `{removed:{evidence:hex32}}`, `{rejected:{evidence:hex32}}`, or
 `{fenced_no_effect:{evidence:hex32}}`. The fence form is permitted only after
 the living native owner proves that a begun attempt had no effect and cannot
 execute later; its durable begin prevents another begin but does not invalidate

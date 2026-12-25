@@ -412,19 +412,21 @@ T["registered Send enters the real Session once and keeps its later evidence and
     return dispatched
   end))
   assert(cancelled:cancel())
+  local cancelled_phases
   assert(nvim.wait(6000, function()
-    return controller.uncertain_sessions[cancelled] == true
-  end))
-  local cancelled_phases = {}
-  for _, report in ipairs(owner_reports(directory)) do
-    if report.outcome and report.identity.operation_id == cancelled_message.request.operation_id then
-      cancelled_phases[#cancelled_phases + 1] = report.outcome
+    cancelled_phases = {}
+    for _, report in ipairs(owner_reports(directory)) do
+      if report.outcome and report.identity.operation_id == cancelled_message.request.operation_id then
+        cancelled_phases[#cancelled_phases + 1] = report.outcome
+      end
     end
-  end
+    return #cancelled_phases == 3
+  end))
   MiniTest.expect.equality(#cancelled_phases, 3)
   MiniTest.expect.equality(type(cancelled_phases[1].accepted), "table")
   MiniTest.expect.equality(type(cancelled_phases[2].dispatched), "table")
-  MiniTest.expect.equality(cancelled_phases[3], "unknown")
+  MiniTest.expect.equality(type(cancelled_phases[3].interrupted), "table")
+  MiniTest.expect.equality(controller.uncertain_sessions[cancelled], nil)
 
   local fenced = nvim.deepcopy(message)
   fenced.controller_id = controller.controller_id

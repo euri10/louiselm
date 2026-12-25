@@ -3,7 +3,6 @@ package dev.louiselm.capture
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputFilter
@@ -26,7 +25,7 @@ private const val MAX_DRAFTS = 128
 private const val DRAFT_CONTEXT_PAGE_SIZE = 8
 private val WORKING_SESSION_STATES = setOf("admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling")
 private val ACCEPTED_SEND_STATES = setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
-private val KNOWN_SEND_STATES = ACCEPTED_SEND_STATES + setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REMOVED)
+private val KNOWN_SEND_STATES = ACCEPTED_SEND_STATES + setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REMOVED, PhoneActionState.INTERRUPTED)
 
 internal data class PhoneSendChoices(val requiresChoice: Boolean, val ordinaryBlocked: Int?, val interruptionBlocked: Int?) {
     val enabled: Boolean get() = ordinaryBlocked == null || requiresChoice && interruptionBlocked == null
@@ -466,7 +465,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         // The editor's durable state and the reason Send cannot act are different
         // facts. In particular, saving the next text must not hide an older unknown.
         val hasNextText = sendInput.text.isNotEmpty() || draftContexts[currentDraftKey].orEmpty().isNotEmpty()
-        val localMessage = sendNotice.takeIf { it == R.string.phone_draft_limit } ?: draftSaveNotice ?: R.string.phone_next_draft_saved.takeIf {
+        val savedLabel = if (sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.INTERRUPTED })
+            R.string.phone_send_saved_for_review else R.string.phone_next_draft_saved
+        val localMessage = sendNotice.takeIf { it == R.string.phone_draft_limit } ?: draftSaveNotice ?: savedLabel.takeIf {
             hasNextText && saved && !activity.busy && (reconciliation.reconciliationLoaded || !unlocked)
         }
         val recovery = evidenceBlock != null
@@ -699,6 +700,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             PhoneActionState.QUEUED -> R.string.phone_submission_queued
             PhoneActionState.DISPATCHED -> if (reservation?.status == "uncertain") R.string.phone_submission_sent_unknown
                 else R.string.phone_submission_sent
+            PhoneActionState.INTERRUPTED -> R.string.phone_send_interrupted
             PhoneActionState.REMOVED -> R.string.phone_submission_removed
             PhoneActionState.REJECTED -> R.string.phone_submission_rejected
             PhoneActionState.FENCED_NO_EFFECT -> R.string.phone_submission_fenced
@@ -724,18 +726,19 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         if (submittedViews.keys.toList() != visible.keys.toList()) {
             clearSubmittedViews()
             for ((reference, draft) in visible) {
+                val direct = related.any { it.draft == reference && it.action == 3 }
                 val card = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(spacing, spacing, spacing, spacing)
-                    background = GradientDrawable().apply {
-                        cornerRadius = spacing.toFloat()
-                        setColor(Color.TRANSPARENT)
-                        setStroke(maxOf(1, spacing / 8), TextView(activity).currentTextColor)
-                    }
+                    background = shape(PALE, 20)
                 }
                 submittedPanel.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = spacing })
                 card.addView(TextView(activity).apply {
+                    if (direct) {
+                        label(16, true, MUTED)
+                        pad(8, 8)
+                    }
                     setText(R.string.phone_submission_heading)
                     setTypeface(typeface, Typeface.BOLD)
                     isAccessibilityHeading = true
@@ -747,6 +750,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 val guidance = TextView(activity).apply { setTypeface(typeface, Typeface.BOLD) }
                 card.addView(guidance)
                 val body = TextView(activity).apply {
+                    if (direct) {
+                        label(18)
+                        pad(8, 14)
+                    }
                     text = requireNotNull(draft.submitted).text
                     isSaveEnabled = false
                     setTextIsSelectable(true)
@@ -765,6 +772,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     minHeight = (48 * activity.resources.displayMetrics.density).toInt()
                     setOnClickListener { putBackInBox(reference) }
                 }
+                if (direct) putBack.pill()
                 card.addView(putBack)
                 val notice = TextView(activity).apply { setText(R.string.phone_submission_box_not_empty) }
                 card.addView(notice)
@@ -776,7 +784,9 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     minHeight = (48 * activity.resources.displayMetrics.density).toInt()
                     setOnClickListener { confirmDiscardSubmission(reference) }
                 }
-                card.addView(discard)
+                if (direct) discard.pill(outline = true)
+                card.addView(discard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (direct) topMargin = spacing })
                 submittedViews[reference] = SubmittedViews(status, body, guidance, history, putBack, discard, notice, discardNotice)
             }
         }
@@ -797,11 +807,28 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             views.guidance.visibility = if (views === card) View.VISIBLE else View.GONE
             views.history.visibility = views.guidance.visibility
             views.history.isEnabled = checkPreviousSendButton.isEnabled
-            val message = activity.getString(submissionStatus(reference, related))
+            val status = submissionStatus(reference, related)
+            val interrupted = status == R.string.phone_send_interrupted
+            val uncertain = related.any { it.draft == reference && it.action == 3 && reconciliation.evidence[it.operationId]?.state == PhoneActionState.UNKNOWN }
+            val message = activity.getString(status)
+            if (related.any { it.draft == reference && it.action == 3 }) {
+                views.status.label(16, true, if (uncertain || interrupted) 0xAD061A else INK)
+                views.status.pad(8, 8)
+            }
+            views.status.background = if (uncertain || interrupted) views.status.shape(0xFFDDDD, 14) else null
+            if (uncertain || interrupted) {
+                views.guidance.visibility = View.VISIBLE
+                views.guidance.label(16)
+                views.guidance.pad(8, 6)
+                views.guidance.setText(if (interrupted) R.string.phone_send_again_review else R.string.phone_send_still_possible)
+            }
+            views.copy.setText(if (interrupted) R.string.phone_send_again else R.string.phone_submission_put_back)
+            views.discard.setText(if (interrupted) R.string.phone_drop_send else R.string.phone_submission_discard)
             if (views.status.text.toString() != message) views.status.text = message
-            views.copy.visibility = sendInput.visibility
+            val reviewing = interrupted && key != null && visible[reference]?.let { matchesDraft(key, it) } == true
+            views.copy.visibility = if (reviewing) View.GONE else sendInput.visibility
             views.copy.isEnabled = empty && sendInput.isEnabled && !activity.busy && writesSettled
-            views.copyNotice.visibility = if (empty) View.GONE else View.VISIBLE
+            views.copyNotice.visibility = if (empty || reviewing) View.GONE else View.VISIBLE
             // If the identity is missing, this snapshot may itself be the only
             // durable local guard. Do not delete it to make another Send possible.
             val missingIdentity = reconciliation.reconciliationLoaded &&
@@ -830,10 +857,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private fun confirmDiscardSubmission(reference: PhoneSubmittedDraft) {
         val local = draftKey ?: return
         if (reference !in submissions || submittedViews[reference]?.discard?.isEnabled != true || activity.busy || !writesSettled) return
-        val dialog = AlertDialog.Builder(activity).setTitle(R.string.phone_submission_discard)
-            .setMessage(R.string.phone_submission_discard_warning)
+        val interrupted = submissionStatus(reference, relatedPendingActions()) == R.string.phone_send_interrupted
+        val title = if (interrupted) R.string.phone_drop_send else R.string.phone_submission_discard
+        val dialog = AlertDialog.Builder(activity).setTitle(title)
+            .setMessage(if (interrupted) R.string.phone_drop_send_warning else R.string.phone_submission_discard_warning)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.phone_submission_discard) { _, _ ->
+            .setPositiveButton(title) { _, _ ->
                 authority.task({ mayContinue ->
                     // This is a local check, not a history read or an Act operation.
                     // It also protects the offline and restarted-process cases.

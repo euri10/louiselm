@@ -63,6 +63,7 @@ private object VoiceScreenFixture {
     var voiceSubmissions = 0
     var voiceCancellations = 0
     var voiceRetries = 0
+    var sessionReads = 0
     var backgroundReads = 0
 }
 
@@ -149,6 +150,7 @@ class VoiceScreenClient {
     internal fun readSession(period: PhoneControlPeriod, target: PhoneControlTarget, now: Long, before: Long,
         limit: Int, expectedRevision: Long, interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        VoiceScreenFixture.sessionReads++
         return PhoneControlResult.Value(PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "99".repeat(16), 1,
             "ready", emptyList(), 0, true, PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false), operateSessions = true))
     }
@@ -365,6 +367,18 @@ class PhoneVoiceActivityTest {
         assertEquals("synthetic transcript", saved.text)
         assertEquals("synthetic transcript", views().filterIsInstance<android.widget.EditText>().single().text.toString())
         assertTrue(VoiceScreenFixture.backgroundReads > 0)
+        views().filterIsInstance<android.widget.EditText>().single().text.clear()
+        drain()
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
+        screen.pause().stop()
+        drain()
+        shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        screen.restart().start().resume()
+        drain()
+        val reads = VoiceScreenFixture.sessionReads
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        drain()
+        assertTrue(VoiceScreenFixture.sessionReads > reads)
         assertEquals(0, VoiceScreenFixture.sends)
     }
 

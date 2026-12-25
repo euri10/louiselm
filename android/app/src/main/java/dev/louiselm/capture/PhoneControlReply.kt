@@ -59,6 +59,8 @@ internal sealed class PhoneControlReply {
     data class NotificationCheck(val requestId: String, val cleared: Map<WakeReference, PhoneControlTarget>) : PhoneControlReply()
     data class AttentionRecorded(val requestId: String, val generation: Long, val items: List<PhoneRecordedAttention>) : PhoneControlReply()
     data class AttentionSeen(val requestId: String, val generation: Long, val cleared: Long) : PhoneControlReply()
+    data class ActionExcluded(val requestId: String, val operationId: String, val receiverIdentity: String,
+        val atMs: Long, val evidence: String) : PhoneControlReply()
     data class ActionHistory(val requestId: String, val record: PhoneActionRecord) : PhoneControlReply()
     data class ActionHistoryPage(val requestId: String, val records: List<PhoneActionRecord>, val nextAfter: String) : PhoneControlReply()
     data class VoiceHistory(val requestId: String, val records: List<PhoneVoiceRow>, val nextAfter: String) : PhoneControlReply()
@@ -88,7 +90,7 @@ internal data class PhoneControlSessionSummary(
 
 internal data class PhoneSelectionProject(val id: String, val path: String)
 
-internal enum class PhoneActionState { UNKNOWN, ACCEPTED, QUEUED, DISPATCHED, COMPLETED, REMOVED, REJECTED, FENCED_NO_EFFECT, DETAILS_REMOVED }
+internal enum class PhoneActionState { UNKNOWN, INTERRUPTED, ACCEPTED, QUEUED, DISPATCHED, COMPLETED, REMOVED, REJECTED, FENCED_NO_EFFECT, DETAILS_REMOVED }
 
 internal data class PhoneReplacementLink(val targetTurnId: String, val entryId: String?, val originalOperationId: String?)
 
@@ -208,6 +210,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     listOf(accepted, dispatched, completed).filter { it.isNotEmpty() }.forEach { phoneControlHex(it, 32) }
     when (state) {
         PhoneActionState.UNKNOWN -> require(completed.isEmpty())
+        PhoneActionState.INTERRUPTED -> require(accepted.isNotEmpty() && dispatched.isNotEmpty() && completed.isEmpty())
         PhoneActionState.ACCEPTED, PhoneActionState.QUEUED -> require(evidence == accepted && dispatched.isEmpty() && completed.isEmpty())
         PhoneActionState.DISPATCHED -> require(evidence == dispatched && completed.isEmpty())
         PhoneActionState.COMPLETED -> require(evidence == completed)
@@ -219,6 +222,7 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     val grantRevision = record.wireNumber("grant_revision")
     val recorded = record.wireNumber("recorded_at_ms")
     val updated = record.wireNumber("updated_at_ms")
+    require(state != PhoneActionState.INTERRUPTED || action == 3L)
     require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state !in setOf(PhoneActionState.QUEUED, PhoneActionState.REMOVED) || action == 3L) &&
         (state != PhoneActionState.DETAILS_REMOVED || action in 3L..9L || action == 51L))
     val replacement = record["replacement"]?.let { value ->
@@ -394,7 +398,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         val version = when (type) {
             "session_page" -> if (offline) 2L else 4L
             "session_list" -> 3L
-            "controller_list", "action_history", "action_history_page" -> 2L
+            "controller_list", "action_excluded", "action_history", "action_history_page" -> 2L
             else -> 1L
         }
         if (number("v") != version) throw UnsupportedReply()
@@ -705,6 +709,11 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 }
                 PhoneControlReply.SelectionList(controller, hex("operation_id", 16), agents, projects, next,
                     fields.wireBoolean("operate_sessions"))
+            }
+            "action_excluded" -> {
+                keys("request_id", "operation_id", "receiver_identity", "at_ms", "evidence")
+                PhoneControlReply.ActionExcluded(hex("request_id", 16), hex("operation_id", 16),
+                    hex("receiver_identity", 32), number("at_ms"), hex("evidence", 32))
             }
             "action_history" -> {
                 keys("request_id", "record")

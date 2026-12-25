@@ -1393,10 +1393,36 @@ async fn history_imports_durable_native_phases_for_the_original_action() {
         agent: "codex".into(),
         recorded_at_ms: crate::time::now_ms(),
     };
+    let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
+    for action in (3..=11).chain([13, 51]) {
+        let mut orphan = identity.clone();
+        orphan.operation_id = format!("{action:02x}").repeat(16);
+        orphan.action = action;
+        if action == 51 {
+            archive
+                .reserve_session_creation(&generation, &orphan)
+                .unwrap();
+        } else {
+            archive
+                .reserve_session_prompt(&generation, &orphan, &[])
+                .unwrap();
+        }
+        let lookup = signed_history(&fixture, &grant, &period, &orphan, 200 + u128::from(action));
+        let (_, history) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &lookup.to_string(),
+        )
+        .await;
+        assert_eq!(
+            history["record"]["state"], "fenced_no_effect",
+            "action {action}"
+        );
+    }
     archive
         .reserve_session_prompt(&generation, &identity, &[])
         .unwrap();
-    let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
     let owner = ActionEvidenceStore::open_bound(
         &owner_path,
         tls.join("phone-action-owner.json"),
@@ -1517,21 +1543,8 @@ async fn history_imports_durable_native_phases_for_the_original_action() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "One disposable receiver sequence covers admission, lost reply, and replay."
-)]
 async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
-    use crate::phone_control::{
-        ActionEvidenceError, ActionEvidenceKind, ActionEvidenceStore, ActionIdentity,
-        ActionOutcome, barrier::Barrier, personal_startup, socket::ControllerSocket,
-    };
-    use tokio::{
-        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-        net::UnixStream,
-    };
-
-    for scenario in [
+    send_scenarios(&[
         "accepted",
         "queued",
         "send_prior_accepted",
@@ -1560,11 +1573,49 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         "create_changed",
         "create_cutoff",
         "independent",
-        "dependent",
         "prior_completed",
         "damaged",
         "revoked",
-    ] {
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn refused_before_reservation_can_be_excluded_by_signed_lookup() {
+    send_scenarios(&["dependent"]).await;
+}
+
+#[tokio::test]
+async fn lost_prior_editor_recovers_before_independence() {
+    send_scenarios(&["orphan", "old_begun"]).await;
+}
+
+#[tokio::test]
+async fn lost_prepare_timeout_excludes_late_begin() {
+    send_scenarios(&["prepare_timeout"]).await;
+}
+
+#[tokio::test]
+async fn lost_prepare_gate_failure_excludes_late_begin() {
+    send_scenarios(&["gate_failure"]).await;
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "One disposable receiver sequence covers admission, lost reply, and replay."
+)]
+async fn send_scenarios(scenarios: &[&str]) {
+    use crate::phone_control::owner_journal::{self, Begin};
+    use crate::phone_control::{
+        ActionEvidenceError, ActionEvidenceKind, ActionEvidenceStore, ActionIdentity,
+        ActionOutcome, barrier::Barrier, personal_startup, socket::ControllerSocket,
+    };
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixStream,
+    };
+
+    'scenario: for &scenario in scenarios {
         let lose_reply = matches!(
             scenario,
             "lost"
@@ -1726,7 +1777,9 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         let old_operation = "09".repeat(16);
         if matches!(
             scenario,
-            "independent"
+            "orphan"
+                | "old_begun"
+                | "independent"
                 | "dependent"
                 | "prior_completed"
                 | "send_prior_accepted"
@@ -1736,7 +1789,11 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             let old = ActionIdentity {
                 operation_id: old_operation.clone(),
                 receiver_identity: receiver.clone(),
-                controller_id: controller.clone(),
+                controller_id: if matches!(scenario, "orphan" | "old_begun") {
+                    "ab".repeat(16)
+                } else {
+                    controller.clone()
+                },
                 subject_id: if matches!(
                     scenario,
                     "dependent"
@@ -1766,6 +1823,38 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             archive
                 .reserve_session_prompt(&generation, &old, &[])
                 .unwrap();
+            if matches!(scenario, "independent" | "dependent" | "old_begun") {
+                let owner = ActionEvidenceStore::open_bound(
+                    root.path().join("louiselm/workflow/phone-action-owner"),
+                    tls.join("phone-action-owner.json"),
+                    &receiver,
+                    ActionEvidenceKind::Owner,
+                )
+                .unwrap();
+                Barrier::existing(&tls, &receiver, owner.bound_barrier().unwrap().clone())
+                    .unwrap()
+                    .with_generation(&generation, || owner.reserve_owner(&old))
+                    .unwrap()
+                    .unwrap();
+            }
+            if scenario == "old_begun" {
+                let mut independent = vec![old.operation_id.clone()];
+                for index in 100..150 {
+                    let mut another = old.clone();
+                    another.operation_id = format!("{index:02x}").repeat(16);
+                    another.subject_id.clone_from(&another.operation_id);
+                    archive
+                        .reserve_session_prompt(&generation, &another, &independent)
+                        .unwrap();
+                    owner_journal::with_generation(
+                        &root.path().join("louiselm/workflow/phone-action-owner"),
+                        Some(&generation),
+                        |journal| journal.begin(&another),
+                    )
+                    .unwrap();
+                    independent.push(another.operation_id);
+                }
+            }
             if matches!(
                 scenario,
                 "prior_completed"
@@ -1868,17 +1957,39 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 .await
                 .unwrap();
         }
-        if matches!(scenario, "independent" | "dependent") {
+        let probes = match scenario {
+            "independent" | "dependent" => 1,
+            "old_begun" => 2,
+            _ => 0,
+        };
+        for page in 0..probes {
             line.clear();
-            reader.read_line(&mut line).await.unwrap();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                reader.read_line(&mut line),
+            )
+            .await
+            .unwrap()
+            .unwrap();
             let probe: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(probe["type"], "action_independence");
-            assert_eq!(probe["unknowns"][0]["operation_id"], old_operation);
-            let independent = if scenario == "independent" {
-                vec![old_operation.clone()]
-            } else {
-                Vec::new()
-            };
+            let records = probe["unknowns"].as_array().unwrap();
+            if page == 0 {
+                assert_eq!(records[0]["operation_id"], old_operation);
+            }
+            assert_eq!(
+                records.len(),
+                if scenario == "old_begun" && page == 0 {
+                    50
+                } else {
+                    1
+                }
+            );
+            let independent: Vec<_> = records
+                .iter()
+                .filter(|_| scenario != "dependent")
+                .map(|item| &item["operation_id"])
+                .collect();
             let proof = json!({"v":1,"type":"action_independence","controller_id":controller,
                 "subject_id":subject,"operation_id":request.operation_id,"independent":independent});
             reader
@@ -1890,8 +2001,41 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
                 let (_, denied) = pending.await.unwrap();
                 assert_eq!(denied["code"], "unavailable");
                 assert!(!archive.is_reserved(&request.operation_id).unwrap());
+                let mut late = archive.lookup(&old_operation).unwrap().identity;
+                late.operation_id.clone_from(&request.operation_id);
+                late.payload_hash.clone_from(&request.payload_hash);
+                late.expected_revision = 7;
+                for sequence in [124, 125] {
+                    let lookup = signed_history(&fixture, &grant, &period, &late, sequence);
+                    let (_, result) = post(
+                        app.clone(),
+                        "/v1/phone-control/request",
+                        &phone.credential,
+                        &lookup.to_string(),
+                    )
+                    .await;
+                    assert_eq!(result["type"], "action_excluded");
+                    assert_eq!(result["operation_id"], late.operation_id);
+                    assert_eq!(result["evidence"].as_str().unwrap().len(), 64);
+                }
+                assert!(archive.is_reserved(&late.operation_id).unwrap());
+                assert_eq!(
+                    archive.reserve_session_prompt(
+                        &generation,
+                        &late,
+                        std::slice::from_ref(&old_operation)
+                    ),
+                    Err(ActionEvidenceError::Conflict)
+                );
+                let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
+                assert!(
+                    owner_journal::with_generation(&owner_path, Some(&generation), |journal| {
+                        journal.begin(&late)
+                    })
+                    .is_err()
+                );
                 server_task.abort();
-                continue;
+                continue 'scenario;
             }
         }
         if !is_create {
@@ -1899,6 +2043,20 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             reader.read_line(&mut line).await.unwrap();
         }
         let frame: Value = serde_json::from_str(&line).unwrap();
+        if scenario == "orphan" {
+            assert!(
+                matches!(
+                    archive.lookup(&old_operation).unwrap().outcome,
+                    ActionOutcome::FencedNoEffect { .. }
+                ),
+                "prior editor still blocks dispatch"
+            );
+        } else if scenario == "old_begun" {
+            assert_eq!(
+                archive.lookup(&old_operation).unwrap().outcome,
+                ActionOutcome::Unknown
+            );
+        }
         assert_eq!(
             frame["type"],
             if is_create {
@@ -1943,6 +2101,82 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
         assert_eq!(reserved.identity.project, project);
         assert_eq!(reserved.identity.agent, "codex");
         let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
+        let prepared = json!({"v":1,"type":"action_prepared","controller_id":controller,
+            "subject_id":subject,"operation_id":request.operation_id});
+        if matches!(scenario, "prepare_timeout" | "gate_failure") {
+            let lookup = signed_history(&fixture, &grant, &period, &reserved.identity, 124);
+            let (_, history) = post(
+                app.clone(),
+                "/v1/phone-control/request",
+                &phone.credential,
+                &lookup.to_string(),
+            )
+            .await;
+            assert_eq!(history["record"]["state"], "unknown");
+            if scenario == "gate_failure" {
+                service
+                    .authority
+                    .end_act_period(
+                        &phone.device_id,
+                        &grant.grant_id,
+                        grant.grant_revision,
+                        &period,
+                    )
+                    .unwrap();
+                reader
+                    .get_mut()
+                    .write_all(format!("{prepared}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let (_, denied) = tokio::time::timeout(std::time::Duration::from_secs(15), pending)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(denied["type"], "action_history");
+            line.clear();
+            assert_eq!(reader.read_line(&mut line).await.unwrap(), 0, "no commit");
+            assert!(
+                matches!(
+                    archive.lookup(&request.operation_id).unwrap().outcome,
+                    ActionOutcome::FencedNoEffect { .. }
+                ),
+                "{scenario}: archive stayed unknown"
+            );
+            if scenario == "prepare_timeout" {
+                assert!(
+                    reader
+                        .get_mut()
+                        .write_all(format!("{prepared}\n").as_bytes())
+                        .await
+                        .is_err()
+                );
+            }
+
+            // Fresh journal opens model reattach and restart. A second
+            // editor cannot reuse the operation against another subject.
+            for controller_id in [&controller, &"fe".repeat(16)] {
+                let mut late = reserved.identity.clone();
+                late.recorded_at_ms += 1;
+                late.controller_id.clone_from(controller_id);
+                let result =
+                    owner_journal::with_generation(&owner_path, Some(&generation), |journal| {
+                        journal.begin(&late)
+                    });
+                if controller_id == &controller {
+                    assert_eq!(
+                        result,
+                        Ok(Begin::Existing(
+                            archive.lookup(&request.operation_id).unwrap().outcome
+                        ))
+                    );
+                } else {
+                    assert_eq!(result, Err(ActionEvidenceError::Conflict));
+                }
+            }
+            server_task.abort();
+            continue;
+        }
         let owner = ActionEvidenceStore::open_bound(
             &owner_path,
             tls.join("phone-action-owner.json"),
@@ -1961,8 +2195,6 @@ async fn signed_send_reserves_before_dispatch_and_recovers_a_lost_reply() {
             std::fs::rename(&project_path, root.path().join("old-project")).unwrap();
             std::fs::create_dir(&project_path).unwrap();
         }
-        let prepared = json!({"v":1,"type":"action_prepared","controller_id":controller,
-            "subject_id":subject,"operation_id":request.operation_id});
         reader
             .get_mut()
             .write_all(format!("{prepared}\n").as_bytes())

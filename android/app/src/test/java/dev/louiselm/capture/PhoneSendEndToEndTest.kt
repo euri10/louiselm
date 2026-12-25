@@ -80,6 +80,8 @@ class PhoneSendEndToEndTest {
             if (create) created = true
             if (created) key else null
         }
+        var refused: JSONObject? = null
+        var excluded = false
         var posted = 0
         var lostAcknowledgements = 0
         var loseAcknowledgement = false
@@ -93,10 +95,25 @@ class PhoneSendEndToEndTest {
         var reconciled = false
         var historyReads = 0
         val authorizedHistoryReads = mutableMapOf<String, Int>()
-        val transport: PhoneControlTransport = { pairing, endpoint, body, maySend ->
+        val transport: PhoneControlTransport = transport@{ pairing, endpoint, body, maySend ->
             assertFalse("phone transport must run off the main thread", Looper.getMainLooper().thread == Thread.currentThread())
-            val reply = PinnedHttps.phoneControl(pairing, endpoint, body, maySend)
             val request = body.optJSONObject("request")
+            if (request?.optInt("action") == 3 && refused == null) {
+                // Refuse the envelope before reservation. Retain the intact
+                // signed request to simulate a delayed copy after recovery.
+                refused = JSONObject(body.toString())
+                val invalid = JSONObject(body.toString()).put("v", 99)
+                val failure = PinnedHttps.phoneControl(pairing, endpoint, invalid, maySend)
+                check(failure is PhoneControlReply.Failure && !failure.notTransmitted)
+                return@transport failure
+            }
+            val reply = PinnedHttps.phoneControl(pairing, endpoint, body, maySend)
+            if (reply is PhoneControlReply.ActionExcluded && !excluded) {
+                val late = requireNotNull(refused)
+                assertEquals(late.getJSONObject("request").getString("operation_id"), reply.operationId)
+                assertTrue(PinnedHttps.phoneControl(pairing, endpoint, late, maySend) is PhoneControlReply.Failure)
+                excluded = true
+            }
             if (loseAcknowledgement && request?.optInt("action") == 2) {
                 historyReads++
                 assertTrue("history requires current foreground authority", maySend())
@@ -273,6 +290,27 @@ class PhoneSendEndToEndTest {
                 input.setText(text)
                 drain()
                 val send = button(R.string.phone_send)
+                if (refused == null) {
+                    assertTrue(send.performClick())
+                    drain()
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+                    drain()
+                    assertTrue("signed history excluded the refused operation", excluded)
+                    assertTrue(controls().filterIsInstance<TextView>().any {
+                        it.text == activity.getString(R.string.phone_submission_fenced)
+                    })
+                    assertEquals(0, posted)
+                    button(R.string.phone_submission_put_back).performClick()
+                    drain()
+                    assertEquals(text, input.text.toString())
+                    button(R.string.phone_refresh).performClick()
+                    drain()
+                    button(R.string.phone_submission_discard).performClick()
+                    org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                        .getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+                    drain()
+                    assertEquals(0, posted)
+                }
                 assertTrue("reviewed instruction is ready", send.isEnabled)
                 assertTrue(send.performClick())
                 drain()

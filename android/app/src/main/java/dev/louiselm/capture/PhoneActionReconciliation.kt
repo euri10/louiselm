@@ -251,7 +251,8 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 }
                 for (action in pending.orEmpty()) {
                     val record = prior[action.operationId] ?: continue
-                    if (action.operationId in reviewed && record.state == PhoneActionState.FENCED_NO_EFFECT && !retainsSubmission(action)) {
+                    if ((action.operationId in reviewed && record.state == PhoneActionState.FENCED_NO_EFFECT ||
+                            record.state == PhoneActionState.INTERRUPTED) && !retainsSubmission(action)) {
                         resolved.add(action to record)
                     }
                 }

@@ -923,6 +923,14 @@ fn process(authority: &Authority, device: &str, path: &str, body: &[u8]) -> Resu
 
 fn history_response(history: &History, request_id: &str) -> Value {
     match history {
+        History::Excluded {
+            operation_id,
+            receiver,
+            at_ms,
+            evidence,
+        } => json!({
+            "v":2,"type":"action_excluded","request_id":request_id,
+            "receiver_identity":receiver,"operation_id":operation_id,"at_ms":at_ms,"evidence":evidence}),
         History::Record(record) => json!({"v":2,"type":"action_history",
             "request_id":request_id,"record":history_record(record)}),
         History::Page { records, next } => json!({"v":2,"type":"action_history_page",
@@ -946,6 +954,7 @@ fn history_record(record: &ActionEvidence) -> Value {
     let (accepted, dispatched, completed) = super::evidence::phase_evidence(record);
     let (state, evidence) = match &record.outcome {
         ActionOutcome::Unknown => ("unknown", ""),
+        ActionOutcome::Interrupted { evidence } => ("interrupted", evidence.as_str()),
         ActionOutcome::Accepted { evidence } => ("accepted", evidence.as_str()),
         ActionOutcome::Queued { evidence } => ("queued", evidence.as_str()),
         ActionOutcome::Dispatched { evidence } => ("dispatched", evidence.as_str()),

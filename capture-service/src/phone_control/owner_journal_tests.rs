@@ -233,3 +233,72 @@ fn malformed_owner_commands_do_not_initialize_storage() {
         assert!(!path.exists());
     }
 }
+
+#[test]
+fn interrupted_requires_direct_dispatch_and_never_proves_no_effect() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("owner");
+    let owner = OwnerJournal::create_fixture(&path).unwrap();
+    let interrupted: ActionOutcome =
+        serde_json::from_value(serde_json::json!({"interrupted":{"evidence":"45".repeat(32)}}))
+            .unwrap();
+    for queued in [true, false] {
+        let request = identity(temp.path(), u8::from(queued) + 1);
+        assert_eq!(owner.begin(&request), Ok(Begin::New));
+        assert_eq!(
+            owner.report(&request, &interrupted, 1100),
+            Err(ActionEvidenceError::Conflict)
+        );
+        let evidence = "46".repeat(32);
+        owner
+            .report(
+                &request,
+                &if queued {
+                    ActionOutcome::Queued { evidence }
+                } else {
+                    ActionOutcome::Accepted { evidence }
+                },
+                1200,
+            )
+            .unwrap();
+        owner
+            .report(
+                &request,
+                &ActionOutcome::Dispatched {
+                    evidence: "47".repeat(32),
+                },
+                1300,
+            )
+            .unwrap();
+        let result = owner.report(&request, &interrupted, 1400);
+        if queued {
+            assert_eq!(result, Err(ActionEvidenceError::Conflict));
+        } else {
+            result.unwrap();
+            assert_eq!(
+                owner.report(&request, &ActionOutcome::Unknown, 1500),
+                Err(ActionEvidenceError::Conflict)
+            );
+            assert_eq!(
+                owner.begin(&request),
+                Ok(Begin::Existing(interrupted.clone()))
+            );
+        }
+        assert_eq!(owner.fence(&request, 1600), Ok(Fence::Uncertain));
+    }
+}
+
+#[test]
+fn vanished_project_does_not_prevent_excluding_a_late_begin() {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = OwnerJournal::create_fixture(temp.path().join("owner")).unwrap();
+    let mut request = identity(temp.path(), 1);
+    request.project.push_str("/ended");
+    let result = owner.fence(&request, 1100).unwrap();
+    assert!(matches!(result, Fence::Fenced(_)));
+    fs::create_dir(&request.project).unwrap();
+    assert!(matches!(
+        owner.begin(&request),
+        Ok(Begin::Existing(ActionOutcome::FencedNoEffect { .. }))
+    ));
+}
