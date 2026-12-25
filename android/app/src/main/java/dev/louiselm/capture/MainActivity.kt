@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.text.format.DateFormat
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -52,27 +53,26 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     private val timer = Chronometer(activity).apply { visibility = View.GONE }
     private val captureButton = Button(activity).apply {
         setText(R.string.start_capture)
-        isAllCaps = false
-        textSize = 18f
-        val density = resources.displayMetrics.density
-        minHeight = (56 * density).toInt()
-        setPadding((20 * density).toInt(), 0, (44 * density).toInt(), 0)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_note, 0, 0, 0)
-        background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(0xff17212b.toInt())
-            cornerRadius = 32 * density
-        }
-        setTextColor(android.graphics.Color.WHITE)
+        pill()
+        buttonGlyph(R.drawable.ic_note, ink = 0xFFFFFF)
         setOnClickListener { toggleRecording() }
     }
     val footer = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        val padding = (12 * resources.displayMetrics.density).toInt()
-        setPadding(padding, 0, padding, padding)
+        pad(20, 10, 20, 16)
         addView(failures)
         addView(notice)
-        addView(timer)
-        addView(captureButton, matchWidth())
+        addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            background = shape(INK, 32)
+            timer.label(18, ink = 0xFFFFFF)
+            timer.pad(20, 0, 0)
+            timer.setCompoundDrawablesRelative(shape(0xFF7780, 6).apply { setBounds(0, 0, dp(10), dp(10)) }, null, null, null)
+            timer.compoundDrawablePadding = dp(8)
+            addView(timer, LinearLayout.LayoutParams(-2, -2))
+            addView(captureButton, LinearLayout.LayoutParams(0, -2, 1f))
+        })
     }
     private lateinit var notificationStatusView: TextView
     private lateinit var pairButton: Button
@@ -200,6 +200,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                     timer.start()
                     captureButton.isEnabled = true
                     captureButton.setText(R.string.stop_capture)
+                    captureButton.buttonGlyph(R.drawable.ic_pause, ink = 0xFFFFFF)
                     activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             } catch (_: IOException) {
@@ -272,6 +273,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         timer.visibility = View.GONE
         captureButton.isEnabled = true
         captureButton.text = activity.getString(R.string.start_capture)
+        captureButton.buttonGlyph(R.drawable.ic_note, ink = 0xFFFFFF)
         activity.render(preserveStatus = true)
         pairButton.isEnabled = true
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

@@ -579,7 +579,7 @@ class PhoneActActivityTest {
         }
         if (actCards().any()) select()
         assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
-            .any { it.text.toString() == activity.getString(R.string.phone_agent_message, "Ready") })
+            .any { it.text.toString() == "Ready" && it.contentDescription == activity.getString(R.string.phone_agent_message, "Ready") })
     }
 
     private fun assertSecondSendUsesOriginalActPeriod() {

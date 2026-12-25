@@ -1,0 +1,130 @@
+package dev.louiselm.capture
+
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
+import android.graphics.Rect
+import android.text.SpannableString
+import android.text.method.TransformationMethod
+import android.text.style.ImageSpan
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.roundToInt
+
+internal const val INK = 0x17202A
+internal const val MUTED = 0x434C55
+internal const val PAPER = 0xFCFCFC
+internal const val PALE = 0xEDF0F3
+
+internal fun View.dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+
+internal fun View.pad(x: Int, top: Int, right: Int = x, bottom: Int = top) {
+    setPaddingRelative(dp(x), dp(top), dp(right), dp(bottom))
+}
+
+internal fun View.shape(fill: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
+    setColor(Color.BLACK or fill)
+    cornerRadius = dp(radius).toFloat()
+    if (stroke != null) setStroke(dp(1), Color.BLACK or stroke)
+}
+
+internal fun TextView.label(size: Int, bold: Boolean = false, ink: Int = INK) {
+    textSize = size.toFloat()
+    includeFontPadding = false
+    typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    setLineSpacing(0f, 1.10f)
+    setTextColor(Color.BLACK or ink)
+}
+
+internal fun Button.pill(outline: Boolean = false) {
+    label(if (outline) 17 else 18, true)
+    val enabled = intArrayOf(android.R.attr.state_enabled)
+    setTextColor(ColorStateList(arrayOf(enabled, intArrayOf()), intArrayOf(
+        if (outline) Color.BLACK or INK else Color.WHITE, Color.BLACK or MUTED)))
+    background = RippleDrawable(ColorStateList.valueOf(0x337F8994), StateListDrawable().apply {
+        addState(enabled, if (outline) shape(PAPER, 32, 0x78838D) else shape(INK, 32))
+        addState(intArrayOf(), shape(0xE2E6EA, 32))
+    }, null)
+    gravity = Gravity.CENTER
+    minHeight = dp(if (outline) 52 else 58)
+    pad(16, 10)
+}
+
+/** The span replaces the visual label only. Keep the full name for accessibility. */
+internal fun Button.tool(label: Int, icon: Int) {
+    val name = context.getString(label)
+    contentDescription = name
+    text = name
+    tooltipText = name
+    buttonGlyph(icon, replaceLabel = true)
+    minHeight = dp(48)
+    minimumHeight = dp(48)
+    includeFontPadding = false
+    background = RippleDrawable(ColorStateList.valueOf(0x2017202A), null, shape(PAPER, 24))
+    pad(0, 0)
+    gravity = Gravity.CENTER
+}
+
+/** Center the icon and label as one unit, including on a full-width button. */
+internal fun Button.buttonGlyph(icon: Int, replaceLabel: Boolean = false, ink: Int = INK) {
+    val glyph = requireNotNull(androidx.core.content.ContextCompat.getDrawable(context, icon))
+    glyph.setTint(Color.BLACK or ink)
+    glyph.setBounds(0, 0, dp(24), dp(24))
+    transformationMethod = object : TransformationMethod {
+        override fun getTransformation(source: CharSequence, view: View): CharSequence {
+            val value = if (replaceLabel) source else "\uFFFC  $source"
+            return SpannableString(value).apply {
+                setSpan(ImageSpan(glyph, ImageSpan.ALIGN_CENTER), 0, if (replaceLabel) length else 1, 0)
+            }
+        }
+
+        override fun onFocusChanged(view: View, source: CharSequence, focused: Boolean, direction: Int, rect: Rect?) = Unit
+    }
+
+}
+
+internal fun Button.menuRow(icon: Int, destructive: Boolean = false) {
+    val ink = if (destructive) 0xA41025 else INK
+    label(18, ink = ink)
+    minHeight = dp(58)
+    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+    background = RippleDrawable(ColorStateList.valueOf(0x2017202A), null, shape(PAPER, 18))
+    setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+    androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(this, ColorStateList.valueOf(Color.BLACK or ink))
+    compoundDrawablePadding = dp(18)
+    pad(10, 10)
+}
+
+internal fun LinearLayout.section(title: Int) {
+    addView(TextView(context).apply {
+        setText(title)
+        label(17, true, MUTED)
+        isAccessibilityHeading = true
+        pad(6, 22, 6, 10)
+    })
+}
+
+internal fun TextView.placeholder(icon: Int) {
+    val glyph = requireNotNull(androidx.core.content.ContextCompat.getDrawable(context, icon))
+    glyph.setTint(Color.BLACK or MUTED)
+    val badge = android.graphics.drawable.LayerDrawable(arrayOf(shape(PALE, 34), glyph))
+    badge.setLayerInset(1, dp(23), dp(23), dp(23), dp(23))
+    badge.setBounds(0, 0, dp(90), dp(90))
+    setCompoundDrawables(null, badge, null, null)
+    compoundDrawablePadding = dp(26)
+    label(26, true)
+    gravity = Gravity.CENTER
+    pad(8, 12)
+}
+
+internal fun String.agentLabel() = when (this) {
+    "codex" -> "Codex"
+    "claude" -> "Claude"
+    else -> this
+}

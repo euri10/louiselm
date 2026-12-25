@@ -232,14 +232,14 @@ class PhoneSendUpgradeEndToEndTest {
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
-                it.text.toString().contains(oldController) && it.text.toString().contains(oldOtherSubject)
+                it.contentDescription?.toString().orEmpty().contains(oldController) && it.contentDescription?.toString().orEmpty().contains(oldOtherSubject)
             }.performClick(); drain()
             assertEquals("ambiguous instruction remains editable", oldText, controls().filterIsInstance<EditText>().single().text.toString())
             activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
-                it.text.toString().contains(oldController) && it.text.toString().contains(oldSubject)
+                it.contentDescription?.toString().orEmpty().contains(oldController) && it.contentDescription?.toString().orEmpty().contains(oldSubject)
             }.performClick(); drain()
             savedText = controls().filterIsInstance<EditText>().single().text.toString()
             assertEquals(text, savedText)
@@ -296,11 +296,13 @@ class PhoneSendUpgradeEndToEndTest {
             val newerRevision = requireNotNull(drafts.revision(newer, key))
             for (attempt in 1..12) {
                 button(activity, controls, R.string.phone_refresh).performClick(); drain()
-                if (controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_agent_message, text) }) break
+                if (controls().filterIsInstance<TextView>().any { it.text.toString() == text && it.contentDescription == activity.getString(R.string.phone_agent_message, text) }) break
             }
-            button(activity, controls, R.string.phone_earlier).performClick()
-            assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_user_message, text) })
-            assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == activity.getString(R.string.phone_agent_message, text) })
+            controls().filterIsInstance<Button>().singleOrNull {
+                it.text == activity.getString(R.string.phone_earlier)
+            }?.performClick()
+            assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == text && it.contentDescription == activity.getString(R.string.phone_user_message, text) })
+            assertTrue(controls().filterIsInstance<TextView>().any { it.text.toString() == text && it.contentDescription == activity.getString(R.string.phone_agent_message, text) })
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11)); drain()
             val completed = activity.reconciliation.evidence.getValue(action.operationId)
             assertEquals(PhoneActionState.COMPLETED, completed.state)
@@ -325,7 +327,7 @@ class PhoneSendUpgradeEndToEndTest {
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
-                it.text.toString().contains(oldController) && it.text.toString().contains(oldOtherSubject)
+                it.contentDescription?.toString().orEmpty().contains(oldController) && it.contentDescription?.toString().orEmpty().contains(oldOtherSubject)
             }.performClick(); drain()
             assertEquals(oldText, controls().filterIsInstance<EditText>().single().text.toString())
         }

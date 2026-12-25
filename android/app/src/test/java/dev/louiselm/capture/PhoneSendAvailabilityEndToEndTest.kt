@@ -89,7 +89,7 @@ class PhoneSendAvailabilityEndToEndTest {
                         .single { it.text.toString() == activity.getString(R.string.phone_saved) }.performClick()
                     repeat(10) { drain() }
                     views(activity.window.decorView).filterIsInstance<Button>()
-                        .single { it.text.toString().contains(controller) && it.text.toString().contains(subject) }.performClick()
+                        .single { it.contentDescription?.toString().orEmpty().contains(controller) && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
                     drain()
                 } else {
                     arrangeFixtureAct(activity, ::drain)

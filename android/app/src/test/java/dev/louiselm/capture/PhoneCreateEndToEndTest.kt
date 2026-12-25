@@ -87,6 +87,10 @@ class PhoneCreateEndToEndTest {
         fun drain() = repeat(12) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.isShown && it.text.toString() == text }
+        fun idle() = views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == activity.getString(R.string.phone_card_idle) &&
+                it.contentDescription == activity.getString(R.string.phone_session_state, activity.getString(R.string.phone_state_ready))
+        }
         fun text() = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }
             .joinToString("\n") { it.text.toString() }
         try {
@@ -122,13 +126,12 @@ class PhoneCreateEndToEndTest {
             assertTrue(first.getBoolean("attached"))
             assertEquals(original.subjectId, first.getJSONObject("identity").getString("subject_id"))
             repeat(12) {
-                if (!text().contains(activity.getString(R.string.phone_session_state, activity.getString(R.string.phone_state_ready)))) {
+                if (!idle()) {
                     button(activity.getString(R.string.phone_refresh)).performClick()
                     drain()
                 }
             }
-            assertTrue("phone must open the created Session", text().contains(
-                activity.getString(R.string.phone_session_state, activity.getString(R.string.phone_state_ready))))
+            assertTrue("phone must open the created Session", idle())
             assertEquals(PhoneControlTarget(original.controllerId, original.subjectId), activity.sessionScreen.target)
             button(activity.getString(R.string.phone_sessions)).performClick()
             drain()

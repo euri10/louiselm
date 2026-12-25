@@ -123,6 +123,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     fun addKeepControl(menu: LinearLayout) {
         menu.addView(Button(activity).apply {
             tag = R.string.phone_offline_keep
+            menuRow(R.drawable.ic_saved)
             text = activity.getString(R.string.phone_offline_keep)
             setOnClickListener { activity.withNetwork { keepOffline() } }
         })
@@ -130,7 +131,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     private fun renderKeepControl(available: Boolean) {
-        val button = activity.conversation.findViewWithTag<Button>(R.string.phone_offline_keep) ?: return
+        val button = activity.sessionMenu.findViewWithTag<Button>(R.string.phone_offline_keep) ?: return
         button.visibility = if (available) View.VISIBLE else View.GONE
         button.isEnabled = !activity.busy
     }

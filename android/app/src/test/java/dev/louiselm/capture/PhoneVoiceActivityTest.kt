@@ -465,9 +465,11 @@ class PhoneVoiceActivityTest {
         val original = File(activity.filesDir, "voice-captures-v1/$id/audio.m4a")
         val scroll = views().filterIsInstance<ScrollView>().single()
         fun layout() {
-            scroll.measure(View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+            // The header and Send occupy part of the window, outside the scrolling content.
+            val window = activity.window.decorView
+            window.measure(View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY))
-            scroll.layout(0, 0, 500, 400)
+            window.layout(0, 0, 500, 400)
         }
         layout()
         scroll.scrollTo(0, 50)
@@ -525,6 +527,7 @@ class PhoneVoiceActivityTest {
         val identity = "named session"
         assertTrue("same Session must return silently, status: ${activity.statusView.text}",
             views().filterIsInstance<TextView>().any { it.isShown && it.text.toString() == identity })
+        assertTrue(scroll.getChildAt(0).height >= scroll.height + 50)
         assertEquals(50, scroll.scrollY)
         assertTrue(input.isShown && input.isEnabled)
         assertEquals("retained draft", input.text.toString())

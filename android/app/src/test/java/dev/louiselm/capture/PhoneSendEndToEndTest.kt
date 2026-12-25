@@ -159,7 +159,7 @@ class PhoneSendEndToEndTest {
             fun rows(name: String) = controls().filterIsInstance<PhoneSessionCard>()
                 .filter { views(it).showsSessionName(name) }
             fun lines(resource: Int) = controls().filterIsInstance<TextView>()
-                .count { it.text.toString() == activity.getString(resource, text) }
+                .count { it.text.toString() == text && it.contentDescription == activity.getString(resource, text) }
             fun transcript(expected: Int) {
                 controls().filterIsInstance<Button>().singleOrNull {
                     it.text == activity.getString(R.string.phone_earlier)

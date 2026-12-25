@@ -169,12 +169,23 @@ class PhoneControlEndToEndTest {
             // Keep the other same-name Session unread, including when returning to the list.
             val unread = requireNotNull(phoneActivity.sessionScreen.sessionPage)
             assertTrue(unread.hasIntactAnswer())
-            val scroll = phoneActivity.scroll
-            scroll.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
-            scroll.layout(0, 0, 480, 960)
+            // Use the Activity window size. A taller artificial layout places a bottom-aligned
+            // answer outside the actual window even when the scroll view reports it in bounds.
+            val content = phoneActivity.window.decorView
+            val width = content.width
+            val height = content.height
+            assertTrue("Activity window ${width}x$height", width > 0 && height > 0)
+            content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            content.layout(0, 0, width, height)
             phone.windowFocusChanged(true)
             val answer = requireNotNull(phoneActivity.conversation.findViewWithTag<TextView>(R.string.phone_agent_message))
+            val viewport = phoneActivity.scroll
+            val bounds = android.graphics.Rect()
+            answer.getDrawingRect(bounds)
+            viewport.offsetDescendantRectToMyCoords(answer, bounds)
+            assertTrue("Window ${width}x$height, viewport ${viewport.width}x${viewport.height} at ${viewport.scrollY}, answer $bounds",
+                answer.getLocalVisibleRect(android.graphics.Rect()))
             answer.draw(Canvas())
             assertTrue(phoneActivity.sessionScreen.drawnAnswer() === unread)
             val sent = FutureTask { receipts.runAll() }

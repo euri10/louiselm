@@ -48,7 +48,10 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
             it.status == "acknowledged" && it.cancellation == "acknowledged"
         }?.targetTurnId
         if (selected != null && turn != null) {
-            val button = Button(activity).apply { setText(R.string.phone_stop) }
+            val button = Button(activity).apply {
+                setText(R.string.phone_stop)
+                menuRow(R.drawable.ic_pause, destructive = true)
+            }
             val status = TextView(activity)
             val card = PhoneStopCard(selected, page.revision, turn, button, status)
             stopCard = card

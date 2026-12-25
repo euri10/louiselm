@@ -229,7 +229,7 @@ class PhoneDraftSendEndToEndTest {
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_tools_more) }.performClick()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_saved) }.performClick()
             drain2()
-            controls2().filterIsInstance<Button>().single { it.text.contains("Source ") && it.text.contains("Phone Send target") }.performClick()
+            controls2().filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains("Phone Send target") }.performClick()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_draft_destination) }.performClick()
             drain2()
             val row = controls2().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("Phone Send target") }
@@ -284,7 +284,7 @@ class PhoneDraftSendEndToEndTest {
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_tools_more) }.performClick()
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_saved) }.performClick()
             drain3()
-            controls3().filterIsInstance<Button>().single { it.text.contains("Source ") && it.text.contains("Phone Send target") }.performClick()
+            controls3().filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains("Phone Send target") }.performClick()
             drain3()
             assertEquals("", controls3().filterIsInstance<EditText>().single().text.toString())
             assertTrue(controls3().filterIsInstance<TextView>().any {

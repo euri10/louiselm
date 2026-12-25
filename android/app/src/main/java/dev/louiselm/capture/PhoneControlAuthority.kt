@@ -186,7 +186,9 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         activity.handler.removeCallbacks(actTick)
         val visible = currentStatus is PhoneControlStatus.Granted && activity.foreground && activity.deviceUsable()
         val remaining = actPeriod?.remainingMs(SystemClock.elapsedRealtime()) ?: 0
-        val showStatus = remaining > 0 || endUnconfirmed || activity.showingSettings || sessionScreen.sessionPage?.operateSessions == true
+        val page = sessionScreen.sessionPage
+        val showStatus = remaining > 0 || endUnconfirmed || activity.showingSettings || sessionScreen.replying ||
+            (page?.operateSessions == true && page.currentInteractions != null)
         actStatusView.visibility = if (visible && showStatus) View.VISIBLE else View.GONE
         actStatusView.text = when {
             remaining > 0 -> activity.getString(R.string.phone_act_remaining, (remaining + 59_999L) / 60_000L)

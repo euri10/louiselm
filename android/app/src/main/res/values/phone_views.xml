@@ -1,0 +1,16 @@
+<resources>
+    <string name="home_laptop">Laptop</string>
+    <string name="home_empty_note">Neovim is running on your laptop.</string>
+    <string name="home_stopped_note">Open Neovim on your laptop.</string>
+    <string name="home_setup">Set up access</string>
+    <string name="home_ended_note">Go back to see which Sessions are still open.</string>
+    <string name="home_session_gone">Show Sessions</string>
+    <string name="home_choose">Choose an option to answer.</string>
+    <string name="home_on_phone">On this phone</string>
+    <string name="home_error_note">Open this Session in Neovim to check what happened.</string>
+    <string name="home_agent">Agent</string>
+    <string name="home_create_note">This opens an empty Session.</string>
+    <string name="home_voice_route">Voice via your laptop to OpenAI</string>
+    <string name="home_source">Source details</string>
+    <string name="home_draft">Draft</string>
+</resources>

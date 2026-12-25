@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -65,6 +66,11 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private lateinit var editorHeading: TextView
     private lateinit var composerPanel: LinearLayout
     private lateinit var draftContextView: LinearLayout
+    private lateinit var composerHeading: TextView
+    private lateinit var editorRow: LinearLayout
+    lateinit var editorBox: FrameLayout
+        private set
+    val inlineVoice get() = !showingDrafts && !offline.showingOffline && submittedViews.isEmpty() && sendInput.isShown
     private lateinit var sendInput: EditText
     private lateinit var sendButton: Button
     private lateinit var submittedPanel: LinearLayout
@@ -249,12 +255,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             visibility = View.GONE
         }
         fun add(view: View) = composerPanel.addView(view)
-        add(TextView(activity).apply {
+        composerHeading = TextView(activity).apply {
             setText(R.string.phone_composer_heading)
-            textSize = 18f
-            setTypeface(typeface, Typeface.BOLD)
+            label(18, true)
             isAccessibilityHeading = true
-        })
+        }
+        add(composerHeading)
         submittedPanel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         add(submittedPanel)
         replacementStatus = TextView(activity)
@@ -264,7 +270,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             setTypeface(typeface, Typeface.BOLD)
             isAccessibilityHeading = true
         }
-        add(editorHeading)
+        editorHeading.label(16, true)
+        editorRow = LinearLayout(activity).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            addView(editorHeading, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        add(editorRow)
         draftContextView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         add(draftContextView)
         draftDestinationButton = Button(activity).apply {
@@ -286,10 +298,16 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     ""
                 } else null
             })
-            minLines = 3
+            minLines = 2
+            label(18)
+            background = shape(PAPER, 20, 0x78838D)
+            pad(16, 12)
         }
-        add(sendInput)
+        editorBox = FrameLayout(activity).apply { addView(sendInput, -1, -2) }
+        add(editorBox)
         draftStatus = TextView(activity).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        draftStatus.label(16, ink = MUTED)
+        draftStatus.pad(0, 8)
         add(draftStatus)
         checkPreviousSendButton = Button(activity).apply {
             setText(R.string.phone_check_previous_send)
@@ -297,6 +315,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             minHeight = (48 * activity.resources.displayMetrics.density).toInt()
             setOnClickListener { checkPreviousSend() }
         }
+        checkPreviousSendButton.pill(outline = true)
+        checkPreviousSendButton.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_history, 0, 0, 0)
         add(checkPreviousSendButton)
         sendStatus = TextView(activity).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         add(sendStatus)
@@ -304,13 +324,15 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             text = activity.getString(R.string.phone_send)
             setOnClickListener { sendPrompt() }
         }
-        add(sendButton)
+        sendButton.pill()
+        activity.sendDock.addView(sendButton, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(spacing, spacing / 2, spacing, spacing)
+        })
         draftDiscardButton = Button(activity).apply {
-            setText(R.string.phone_draft_discard)
-            isAllCaps = false
+            tool(R.string.phone_draft_discard, R.drawable.ic_close)
             setOnClickListener { confirmDiscardDraft() }
         }
-        add(draftDiscardButton)
+        editorRow.addView(draftDiscardButton, editorRow.dp(48), editorRow.dp(48))
         sendInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -335,6 +357,28 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         addToColumn(composerPanel)
     }
 
+    private var lastPanelHeight = 0
+
+    /** Keep the draft and delivery warning visible after resizing, without moving a reader on a poll. */
+    fun revealEditor(scroll: ScrollView, resized: Boolean) {
+        if (!resized && lastPanelHeight == composerPanel.height) return
+        lastPanelHeight = composerPanel.height
+        if (!sendInput.hasFocus() || !sendInput.isShown || !activity.foreground || !activity.deviceUsable()) return
+        val bounds = android.graphics.Rect()
+        if (sendInput.height > scroll.height) sendInput.getFocusedRect(bounds)
+        else {
+            sendInput.getDrawingRect(bounds)
+            // Include delivery warnings when they fit with the whole input.
+            val remaining = composerPanel.height - editorBox.top
+            if (remaining <= scroll.height) bounds.bottom = remaining
+        }
+        scroll.offsetDescendantRectToMyCoords(sendInput, bounds)
+        when {
+            bounds.bottom > scroll.scrollY + scroll.height -> scroll.scrollTo(0, bounds.bottom - scroll.height)
+            bounds.top < scroll.scrollY -> scroll.scrollTo(0, bounds.top)
+        }
+    }
+
     fun focusReply() {
         if (!sendInput.isShown || !sendInput.isEnabled) return
         sendInput.requestFocus()
@@ -349,7 +393,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val selected = activity.foreground && activity.deviceUsable() && !sessionSelection.showingSelection && draftSource != null
         val showComposer = selected && (local || sessionScreen.replying && !readOnly)
         if (!showComposer && sendInput.hasFocus()) sendInput.clearFocus()
-        editorHeading.visibility = if (showComposer) View.VISIBLE else View.GONE
+        editorRow.visibility = if (showComposer) View.VISIBLE else View.GONE
         sendInput.visibility = if (showComposer) View.VISIBLE else View.GONE
         val currentDraftKey = if (draftReceiver != null && draftTarget != null) requireNotNull(draftReceiver) to requireNotNull(draftTarget) else null
         sendInput.isEnabled = draftAvailable && !voice.voicePreparing && !voiceArchive.voiceApplying && (currentDraftKey == null || currentDraftKey != discardingDraft)
@@ -418,6 +462,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         checkPreviousSendButton.isEnabled = unlocked && !activity.busy && reconciliation.reconciliationLoaded
         renderSubmittedCards((reading || showComposer) && draftAvailable, related, currentDraftKey)
         composerPanel.visibility = if (showComposer || reading && (recovery || submittedViews.isNotEmpty())) View.VISIBLE else View.GONE
+        composerHeading.visibility = if (recovery || submittedViews.isNotEmpty() || local) View.VISIBLE else View.GONE
+        sendInput.pad(16, 12, if (inlineVoice) 56 else 16, 12)
         val reason = when {
             !choices.enabled && choices.requiresChoice && choices.ordinaryBlocked != choices.interruptionBlocked ->
                 activity.getString(R.string.phone_send_both_blocked,
@@ -976,7 +1022,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val sources = draftSources + submissions.values.associate { it.source.receiver to it.source.target to it.source }
         for (source in sources.values) {
             add(source, Button(activity).apply {
-                text = activity.getString(R.string.phone_draft_row, source.name, source.agent, source.project,
+                setText(R.string.home_draft)
+                contentDescription = activity.getString(R.string.phone_draft_row, source.name, source.agent, source.project,
                     source.receiver, source.target.controllerId, source.target.subjectId)
                 setOnClickListener {
                     if (!activity.saved.canOpen(this) || draftKey?.isAvailable() != true) return@setOnClickListener
@@ -1030,7 +1077,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         displayedContext = context
         draftContextView.removeAllViews()
         if (detached) draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_detached) })
-        draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_copy_notice) })
+        if (detached || selections.isNotEmpty()) draftContextView.addView(TextView(activity).apply { setText(R.string.phone_offline_copy_notice) })
         val end = minOf(draftContextOffset + DRAFT_CONTEXT_PAGE_SIZE, selections.size)
         if (selections.isNotEmpty()) draftContextView.addView(TextView(activity).apply {
             text = activity.getString(R.string.phone_draft_context_range, draftContextOffset + 1, end, selections.size)

@@ -37,6 +37,8 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     private var voiceJobsRunning = false
     private var voiceJobsAgain = false
     private val voiceRetry = Runnable { resumeVoiceJobs() }
+    private lateinit var voiceHeading: TextView
+    private lateinit var route: TextView
     private lateinit var voicePanel: LinearLayout
     private lateinit var voiceStatus: TextView
     private lateinit var voiceButton: Button
@@ -81,16 +83,18 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             setPadding(0, spacing, 0, 0)
             visibility = View.GONE
         }
-        voicePanel.addView(TextView(activity).apply {
+        voiceHeading = TextView(activity).apply {
             setText(R.string.phone_voice_heading)
-            textSize = 18f
-            setTypeface(typeface, Typeface.BOLD)
+            label(18, true)
             isAccessibilityHeading = true
-        })
-        voicePanel.addView(TextView(activity).apply { setText(R.string.phone_voice_route) })
+        }
+        voicePanel.addView(voiceHeading)
+        route = TextView(activity).apply { label(15, ink = MUTED) }
+        voicePanel.addView(route)
         voiceStatus = TextView(activity)
         voicePanel.addView(voiceStatus)
         voiceButton = Button(activity).apply {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
             setOnClickListener { if (voiceRecorder != null) stopVoice(true) else requestVoiceRecording() }
         }
         voicePanel.addView(voiceButton)
@@ -102,7 +106,27 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         val eligibleVoice = voiceEligible()
         val showVoiceControls = activity.foreground && (showComposer || voiceRecorder != null)
         voicePanel.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
-        val label = activity.getString(if (voiceRecorder != null) R.string.phone_voice_stop else R.string.phone_voice_start)
+        val inline = showComposer && composer.inlineVoice && !recording
+        voiceHeading.visibility = if (inline) View.GONE else View.VISIBLE
+        route.setText(if (inline) R.string.home_voice_route else R.string.phone_voice_route)
+        voiceStatus.visibility = if (voiceStatus.text.isEmpty()) View.GONE else View.VISIBLE
+        if (inline && voiceButton.parent === voicePanel) {
+            voicePanel.removeView(voiceButton)
+            voiceButton.setCompoundDrawables(null, null, null, null)
+            voiceButton.tool(R.string.phone_voice_start, R.drawable.ic_mic)
+            val size = voiceButton.dp(48)
+            composer.editorBox.addView(voiceButton, android.widget.FrameLayout.LayoutParams(size, size,
+                android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = voiceButton.dp(4) })
+        } else if (!inline && voiceButton.parent === composer.editorBox) {
+            composer.editorBox.removeView(voiceButton)
+            voiceButton.transformationMethod = null
+            voiceButton.contentDescription = null
+            voiceButton.tooltipText = null
+            voiceButton.pill(outline = true)
+            voiceButton.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
+            voicePanel.addView(voiceButton, -1, -2)
+        }
+        val label = activity.getString(if (recording) R.string.phone_voice_stop else R.string.phone_voice_start)
         if (voiceButton.text != label) voiceButton.text = label
         voiceButton.isEnabled = voiceRecorder != null || (eligibleVoice && !activity.busy && !voicePreparing && !voiceSaving &&
             composer.writesSettled)

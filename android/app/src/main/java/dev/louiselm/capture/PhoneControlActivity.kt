@@ -15,7 +15,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
@@ -25,10 +27,12 @@ import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnNextLayout
+import androidx.core.view.isVisible
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -46,6 +50,17 @@ open class PhoneControlActivity : Activity() {
     internal val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     internal lateinit var capture: HomeCapture
         private set
+    private lateinit var root: FrameLayout
+    private lateinit var bar: LinearLayout
+    private lateinit var body: LinearLayout
+    private lateinit var subtitle: TextView
+    private lateinit var sessionMenuButton: Button
+    internal lateinit var sessionMenu: LinearLayout
+    internal lateinit var sessionDock: LinearLayout
+    internal lateinit var sendDock: LinearLayout
+    private lateinit var shade: FrameLayout
+    private var sheetScroll: ScrollView? = null
+    internal val sheetVisible get() = sheetScroll != null
     private lateinit var homeTitle: TextView
     private lateinit var settings: LinearLayout
     private lateinit var newSession: Button
@@ -88,6 +103,7 @@ open class PhoneControlActivity : Activity() {
     internal lateinit var draftKeyStore: PhoneLocalKeyStore
     internal lateinit var voiceStore: PhoneVoiceStore
     internal lateinit var statusView: TextView
+    private lateinit var recovery: LinearLayout
     private lateinit var introView: TextView
     private lateinit var homeMenu: LinearLayout
     private lateinit var menuButton: Button
@@ -207,6 +223,18 @@ open class PhoneControlActivity : Activity() {
         draftStore = PhoneDraftStore(draftRoot)
         draftKeyStore = PhoneLocalKeyStore(applicationContext, draftRoot, "phone-draft-key-v1", draft = true)
         voiceStore = PhoneVoiceStore(applicationContext)
+        root = FrameLayout(this).apply {
+            isSaveFromParentEnabled = false
+            setBackgroundColor(android.graphics.Color.BLACK or PAPER)
+        }
+        shade = FrameLayout(this).apply {
+            setBackgroundColor(0x55071521)
+            visibility = View.GONE
+            setOnClickListener { closeMenu() }
+        }
+        sessionMenu = menuPanel()
+        sessionDock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sendDock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val page = contentView()
         scroll = page
         // Resize the actual scroll viewport so native focus scrolling keeps the editor above the IME.
@@ -214,8 +242,10 @@ open class PhoneControlActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             // Never let Android serialize or restore the protected View hierarchy.
             isSaveFromParentEnabled = false
+            addView(bar)
             addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(homeMenu)
+            addView(sessionDock)
+            addView(sendDock)
             addView(capture.footer)
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -223,9 +253,12 @@ open class PhoneControlActivity : Activity() {
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
                 WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            shade.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
-        setContentView(safeArea)
+        root.addView(safeArea)
+        root.addView(shade)
+        setContentView(root)
         configureSessionBack()
         val lockEvents = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -238,13 +271,15 @@ open class PhoneControlActivity : Activity() {
         authority.initializeStatus()
     }
 
-    internal fun showConversationStart() {
+    internal fun showConversationStart(anchor: View) {
         scroll.doOnNextLayout {
             if (foreground && conversation.isShown && sessionScreen.sessionPage != null && !sessionScreen.replying) {
                 val bounds = android.graphics.Rect()
-                conversation.getDrawingRect(bounds)
-                scroll.offsetDescendantRectToMyCoords(conversation, bounds)
-                scroll.scrollTo(0, bounds.top)
+                if (anchor.isAttachedToWindow) {
+                    anchor.getDrawingRect(bounds)
+                    scroll.offsetDescendantRectToMyCoords(anchor, bounds)
+                    scroll.scrollTo(0, bounds.top - scroll.dp(12))
+                }
             }
         }
     }
@@ -416,6 +451,7 @@ open class PhoneControlActivity : Activity() {
         offline.cancelPinRefresh()
         reconciliation.cancelPoll()
         conversation.visibility = View.GONE
+        clearSessionLayout()
         actionHistory.renderPreviousSend(unlocked = false)
         if (sessionSelection.showingSelection) {
             sessionSelection.resetChoice()
@@ -475,6 +511,7 @@ open class PhoneControlActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(padding, padding, padding, padding)
         }
+        body = content
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         workspaceContent = column
         fun add(view: View) = column.addView(view, LinearLayout.LayoutParams(
@@ -489,24 +526,46 @@ open class PhoneControlActivity : Activity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         introView = TextView(this).apply { text = getString(R.string.phone_intro); textSize = 16f }
+        settings.section(R.string.home_laptop)
         capture.addSettings(settings)
+        settings.section(R.string.phone_sessions)
         setting(introView)
         statusView = TextView(this).apply { textSize = 18f; setPadding(0, padding / 2, 0, padding / 2) }
         add(statusView)
+        recovery = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        add(recovery)
         offline.addPinWarning(::add)
         localData.addRetryControl(::add)
         authority.addEnrollmentControls(::setting, ::add)
-        val workspaceBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun addBarButton(view: Button) {
-            view.isAllCaps = false
-            view.minWidth = 0
-            view.setPadding(padding / 4, 0, padding / 4, 0)
-            workspaceBar.addView(view, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            pad(6, 4, 6, 4)
         }
-        workspaceBar.addView(homeTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f))
-        authority.addLockControl(::addBarButton)
+        fun addBarButton(view: Button) {
+            bar.addView(view, LinearLayout.LayoutParams(view.dp(48), view.dp(48)))
+        }
+        sessionsButton = Button(this).apply {
+            tool(R.string.phone_sessions, R.drawable.ic_back)
+            setOnClickListener { returnToSessions() }
+        }
+        addBarButton(sessionsButton)
+        subtitle = TextView(this).apply { label(15, ink = MUTED) }
+        bar.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            pad(6, 0)
+            addView(homeTitle)
+            addView(subtitle)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        authority.addLockControl {
+            it.tool(R.string.phone_lock, R.drawable.ic_lock)
+            addBarButton(it)
+        }
         refreshButton = Button(this).apply {
-            text = getString(R.string.phone_refresh)
+            tool(R.string.phone_refresh, R.drawable.ic_refresh)
             setOnClickListener {
                 if (screenSuspended) {
                     resumeScreenIfReady()
@@ -538,26 +597,31 @@ open class PhoneControlActivity : Activity() {
             }
         }
         addBarButton(menuButton)
-        column.addView(workspaceBar, 0)
-        homeMenu = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sessionMenuButton = Button(this).apply {
+            tool(R.string.phone_session_menu, R.drawable.ic_more)
+            setOnClickListener {
+                if (sheetVisible) closeMenu() else showSheet(sessionMenu)
+            }
+        }
+        addBarButton(sessionMenuButton)
+        homeMenu = menuPanel()
         fun addTool(view: Button, action: () -> Unit) {
             view.isAllCaps = false
             view.setOnClickListener {
                 closeMenu()
                 action()
             }
+            view.menuRow(when (view.text.toString()) {
+                getString(R.string.phone_selection) -> R.drawable.ic_plus
+                getString(R.string.phone_saved) -> R.drawable.ic_copies
+                else -> R.drawable.ic_settings
+            })
             homeMenu.addView(view)
         }
         newSession = Button(this).apply { setText(R.string.phone_selection); visibility = View.GONE }
         addTool(newSession) { withNetwork { sessionSelection.showSelection() } }
         saved.addTool(::addTool)
-        addTool(Button(this).apply { setText(R.string.home_settings) }) {
-            showingSettings = true
-            sessionScreen.cancelRefresh()
-            conversation.removeAllViews()
-            scroll.scrollTo(0, 0)
-            render(preserveStatus = true)
-        }
+        addTool(Button(this).apply { setText(R.string.home_settings) }, ::openSettings)
         actionHistory.addHistoryTool { button, action ->
             setting(button)
             button.setOnClickListener {
@@ -568,8 +632,6 @@ open class PhoneControlActivity : Activity() {
         setting(TextView(this).apply { setText(R.string.phone_admin) })
         voice.addPlaybackControl(::add)
         offline.addOfflineControls(::add)
-        sessionsButton = Button(this).apply { text = getString(R.string.phone_sessions); setOnClickListener { returnToSessions() } }
-        add(sessionsButton)
         add(settings)
         olderButton = Button(this).apply { text = getString(R.string.phone_load_older); setOnClickListener { withNetwork { sessionScreen.readTarget(older = true) } } }
         add(olderButton)
@@ -584,11 +646,75 @@ open class PhoneControlActivity : Activity() {
         content.addView(column)
         actionHistory.addPreviousSendView(content)
         return object : ScrollView(this) {
+            override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+                super.onLayout(changed, left, top, right, bottom)
+                composer.revealEditor(this, changed)
+            }
+
             // A queued IME request can arrive after screen-off but before its broadcast.
             // Keep the reader's position until the unlocked screen owns focus again.
             override fun requestChildRectangleOnScreen(child: View, rect: android.graphics.Rect, immediate: Boolean) =
-                this@PhoneControlActivity.foreground && deviceUsable() && super.requestChildRectangleOnScreen(child, rect, immediate)
-        }.apply { addView(content) }
+                this@PhoneControlActivity.foreground && deviceUsable() && super.requestChildRectangleOnScreen(child, rect, true)
+        }.apply {
+            isFillViewport = true
+            // A queued scroll to the old caret can otherwise finish after an IME resize.
+            isSmoothScrollingEnabled = false
+            addView(content)
+        }
+    }
+
+    private fun openSettings() {
+        showingSettings = true
+        sessionScreen.cancelRefresh()
+        conversation.removeAllViews()
+        scroll.scrollTo(0, 0)
+        render(preserveStatus = true)
+    }
+
+    private fun renderRecovery() {
+        val ended = statusView.text == getString(R.string.notification_session_ended)
+        val setup = atHome() && statusView.text == getString(R.string.phone_disabled)
+        val state = sessionScreen.browsePage?.state
+        val refresh = atHome() && state in setOf(PhoneListState.STOPPED, PhoneListState.OFFLINE, PhoneListState.STALE)
+        val icon = when {
+            ended -> R.drawable.ic_gone
+            setup -> R.drawable.ic_lock
+            else -> null
+        }
+        if (icon != null) statusView.placeholder(icon) else {
+            statusView.setCompoundDrawables(null, null, null, null)
+            statusView.gravity = Gravity.START
+            statusView.label(18)
+        }
+        recovery.removeAllViews()
+        if (!foreground || !deviceUsable()) return
+        if (ended) recovery.addView(TextView(this).apply {
+            setText(R.string.home_ended_note)
+            label(18, ink = MUTED)
+            gravity = Gravity.CENTER
+            pad(0, 10)
+        })
+        if (setup || ended) recovery.addView(Button(this).apply {
+            setText(if (ended) R.string.home_session_gone else R.string.home_setup)
+            pill(outline = true)
+            buttonGlyph(if (ended) R.drawable.ic_back else R.drawable.ic_settings)
+            isEnabled = !busy
+            setOnClickListener { if (ended) returnToSessions() else openSettings() }
+        }, -2, -2)
+        if (refresh && refreshButton.parent === bar) {
+            bar.removeView(refreshButton)
+            refreshButton.transformationMethod = null
+            refreshButton.pill(outline = true)
+            refreshButton.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_refresh, 0, 0, 0)
+            refreshButton.compoundDrawablePadding = refreshButton.dp(10)
+            workspaceContent.addView(refreshButton, workspaceContent.indexOfChild(conversation) + 1,
+                LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        } else if (!refresh && refreshButton.parent !== bar) {
+            workspaceContent.removeView(refreshButton)
+            refreshButton.setCompoundDrawables(null, null, null, null)
+            refreshButton.tool(R.string.phone_refresh, R.drawable.ic_refresh)
+            bar.addView(refreshButton, bar.indexOfChild(menuButton), LinearLayout.LayoutParams(bar.dp(48), bar.dp(48)))
+        }
     }
 
     internal fun refreshMenu() {
@@ -598,7 +724,45 @@ open class PhoneControlActivity : Activity() {
         }
     }
 
-    private fun closeMenu() {
+    private fun menuPanel() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = shape(PAPER, 26)
+        pad(20, 20)
+        isClickable = true
+        shade.addView(this)
+    }
+
+    private fun showSheet(panel: LinearLayout) {
+        if (sheetVisible) return
+        window.insetsController?.hide(android.view.WindowInsets.Type.ime())
+        homeMenu.visibility = if (panel === homeMenu) View.VISIBLE else View.GONE
+        sessionMenu.visibility = if (panel === sessionMenu) View.VISIBLE else View.GONE
+        shade.removeView(panel)
+        val sheet = ScrollView(this)
+        sheet.addView(panel)
+        shade.addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        shade.visibility = View.VISIBLE
+        shade.contentDescription = getString(R.string.phone_tools_hide)
+        shade.accessibilityPaneTitle = getString(if (panel === homeMenu) R.string.phone_tools_show else R.string.phone_session_menu)
+        root.getChildAt(0).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        sheetScroll = sheet
+        sessionScreen.cancelPendingReceipt()
+    }
+
+    private fun hideSheet() {
+        val sheet = sheetScroll ?: return
+        val panel = sheet.getChildAt(0)
+        sheet.removeView(panel)
+        shade.removeView(sheet)
+        shade.addView(panel)
+        shade.visibility = View.GONE
+        root.getChildAt(0).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        sheetScroll = null
+        conversation.findViewWithTag<View>(R.string.phone_agent_message)?.invalidate()
+    }
+
+    internal fun closeMenu() {
+        hideSheet()
         menuOpen = false
         sessionSelection.cancelCheck()
         newSession.visibility = View.GONE
@@ -613,20 +777,77 @@ open class PhoneControlActivity : Activity() {
             sessionSelection.cancelCheck()
             newSession.visibility = View.GONE
         }
-        homeTitle.visibility = if (home || showingSettings) View.VISIBLE else View.GONE
-        val title = getString(if (showingSettings) R.string.home_settings else R.string.phone_sessions)
-        if (homeTitle.text != title) homeTitle.text = title
+        renderHeader(home)
         settings.visibility = if (showingSettings && foreground && deviceUsable()) View.VISIBLE else View.GONE
         capture.footer.visibility = if (home || capture.recording || notification.waiting) View.VISIBLE else View.GONE
-        homeMenu.visibility = if (home && menuOpen && !capture.recording) View.VISIBLE else View.GONE
+        if (menuOpen) showSheet(homeMenu) else if (sheetVisible && homeMenu.parent === sheetScroll) hideSheet()
         menuButton.visibility = if (home && deviceUsable()) View.VISIBLE else View.GONE
         menuButton.isEnabled = !capture.recording
         newSession.isEnabled = !busy && authority.canRequestSessionActions
-        val label = getString(if (menuOpen) R.string.phone_tools_less else R.string.phone_tools_more)
-        if (menuButton.text != label) {
-            menuButton.text = label
+        val label = if (menuOpen) R.string.phone_tools_less else R.string.phone_tools_more
+        if (menuButton.text.toString() != getString(label)) {
+            menuButton.tool(label, if (menuOpen) R.drawable.ic_close else R.drawable.ic_more)
             menuButton.contentDescription = getString(if (menuOpen) R.string.phone_tools_hide else R.string.phone_tools_show)
             menuButton.stateDescription = getString(if (menuOpen) R.string.phone_tools_expanded else R.string.phone_tools_collapsed)
+        }
+    }
+
+    private fun renderHeader(home: Boolean) {
+        val live = sessionScreen.sessionPage != null && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice &&
+            workspaceContent.isVisible && foreground && deviceUsable()
+        val source = sessionScreen.selectedSource.takeIf { live }
+        val title = when {
+            home -> getString(R.string.phone_sessions)
+            showingSettings -> getString(R.string.home_settings)
+            composer.showingSaved -> getString(R.string.phone_saved)
+            sessionSelection.showingSelection -> getString(R.string.phone_selection)
+            live -> source?.name?.ifBlank { null } ?: getString(R.string.phone_open_session)
+            else -> ""
+        }
+        homeTitle.label(if (home) 34 else 23, true)
+        homeTitle.letterSpacing = -0.02f
+        homeTitle.pad(if (home) 10 else 0, 0)
+        homeTitle.maxLines = 2
+        homeTitle.ellipsize = android.text.TextUtils.TruncateAt.END
+        if (homeTitle.text != title) homeTitle.text = title
+        val sub = when {
+            source != null -> getString(R.string.phone_session_project, source.project.substringAfterLast('/'), source.agent.agentLabel())
+            composer.showingSaved -> getString(R.string.home_on_phone)
+            else -> ""
+        }
+        subtitle.maxLines = 1
+        subtitle.ellipsize = android.text.TextUtils.TruncateAt.END
+        subtitle.text = sub
+        subtitle.visibility = if (sub.isEmpty()) View.GONE else View.VISIBLE
+        bar.visibility = workspaceContent.visibility
+        bar.minimumHeight = bar.dp(if (home) 72 else 78)
+        bar.background = if (home) null else android.graphics.drawable.LayerDrawable(arrayOf(
+            0xffdbe0e6.toInt().toDrawable(),
+            0xfffcfcfc.toInt().toDrawable(),
+        )).apply { setLayerInsetBottom(1, bar.dp(1)) }
+        sessionMenuButton.visibility = if (live) View.VISIBLE else View.GONE
+        sessionDock.visibility = if (live && !sessionScreen.replying) View.VISIBLE else View.GONE
+        sendDock.visibility = workspaceContent.visibility
+        if (!live) clearSessionLayout()
+        body.gravity = when {
+            live || sessionSelection.showingSelection -> Gravity.BOTTOM
+            home && sessionScreen.browsePage?.rows.isNullOrEmpty() || statusView.text == getString(R.string.notification_session_ended) -> Gravity.CENTER_VERTICAL
+            else -> Gravity.TOP
+        }
+        body.pad(if (live) 22 else 16, if (live) 18 else 0, if (live) 22 else 16, if (live) 6 else 12)
+    }
+
+    private fun clearSessionLayout() {
+        if (sheetVisible && sessionMenu.parent === sheetScroll) hideSheet()
+        if (sessionScreen.sessionPage == null) {
+            sessionMenu.removeAllViews()
+            sessionDock.removeAllViews()
+        }
+        sessionDock.visibility = View.GONE
+        sessionMenuButton.visibility = View.GONE
+        if (!foreground || !deviceUsable()) {
+            homeTitle.text = ""
+            subtitle.text = ""
         }
     }
 
@@ -653,15 +874,16 @@ open class PhoneControlActivity : Activity() {
         voice.renderVoiceControls(showComposer)
         offline.renderOfflineControls(unlocked, offlineAvailable)
         authority.renderLockControl()
-        sessionsButton.visibility = if (!atHome() && deviceUsable()) View.VISIBLE else View.GONE
+        sessionsButton.visibility = if (workspaceContent.isVisible && !atHome() && deviceUsable()) View.VISIBLE else View.GONE
         sessionsButton.isEnabled = !busy || showingSettings
         actionHistory.renderHistoryTool(unlocked)
-        refreshButton.visibility = if (!showingSettings && authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice) View.VISIBLE else View.GONE
+        refreshButton.visibility = if (workspaceContent.isVisible && !showingSettings && authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice) View.VISIBLE else View.GONE
         refreshButton.isEnabled = !busy
         olderButton.visibility = if (unlocked && !offline.showingOffline && !actionHistory.showingActionHistory && (sessionScreen.sessionPage?.nextBefore ?: 0) != 0L) View.VISIBLE else View.GONE
         olderButton.isEnabled = !busy
         actionHistory.renderHistoryPaging(unlocked)
         authority.renderEnrollmentEnabled()
+        renderRecovery()
     }
 
     internal fun active(token: Long): Boolean = generation.get() == token && !isDestroyed && !isFinishing && deviceUsable()

@@ -58,6 +58,8 @@ kotlin {
 }
 
 tasks.withType<Test>().configureEach {
+    // Keep room for the 8 MiB draft boundary test alongside Robolectric's SDK sandboxes.
+    maxHeapSize = "768m"
     // Robolectric's API37 ApplicationSharedMemory setup accesses SharedSecrets.
     jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
 }

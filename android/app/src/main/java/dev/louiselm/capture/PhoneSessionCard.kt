@@ -21,7 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.roundToInt
 
-private enum class CardColour(val surface: Int, val badge: Int, val ink: Int) {
+internal enum class CardColour(val surface: Int, val badge: Int, val ink: Int) {
     RED(0xffffdddd.toInt(), 0xffd62c3f.toInt(), 0xffa90e22.toInt()),
     YELLOW(0xfffff0b8.toInt(), 0xffffce19.toInt(), 0xff704e00.toInt()),
     BLUE(0xffddebff.toInt(), 0xff246ada.toInt(), 0xff104cb8.toInt()),
@@ -144,8 +144,9 @@ internal class PhoneSessionCard(
             cornerRadius = dp(22).toFloat()
             setColor(colour.surface)
         }
-        symbol.background = GradientDrawable().apply {
-            cornerRadius = dp(if (colour == CardColour.RED) 13 else 21).toFloat()
+        if (colour == CardColour.RED) symbol.setBackgroundResource(R.drawable.phone_octagon)
+        else symbol.background = GradientDrawable().apply {
+            cornerRadius = dp(21).toFloat()
             setColor(colour.badge)
         }
         symbol.setImageResource(icon)

@@ -213,8 +213,8 @@ Agent. Tap the copy button beside the name or ID to copy the full value
 without opening the Session or reading its answer. A disabled button means
 that field is missing or incomplete. Tap elsewhere on the card to open it.
 
-The list refreshes while visible. Use **Refresh** to check again or **Back**
-or **Sessions** to return from a Session. Refresh never extends an Act period.
+The list refreshes while visible. Tap the circular arrow (**Refresh**) to check
+again. Use Back or the **Sessions** arrow to return from a Session. Refresh never extends an Act period.
 Open **Settings** for **Action history**. **Lock actions** stays
 available while an Act period is open.
 
@@ -228,7 +228,10 @@ Session never redirects you to a replacement.
 Open a row or tap its notification to read the current request or newest
 answer. Back or **Sessions** returns to the list without answering. A
 disconnected or replaced controller or an ended Session never redirects you
-to another Session. Expand **Earlier messages** for the rest of the page.
+to another Session. Short exchanges appear together. Your messages are on
+the right. The Agent’s name appears above its replies. Markdown appears as
+selectable plain text. Expand **Earlier messages** when present to read the
+rest of the page.
 **Load older messages** fetches more history when available. The phone keeps
 up to 500 entries and reports any gaps after a refresh.
 
@@ -239,9 +242,11 @@ copy and older or truncated messages leave it unread. Permission requests
 stay pending. The phone checks with Neovim for the updated state, including
 when a receipt reply is lost. Reading in Neovim updates the next fresh list.
 
-Open **Session menu** for **Details and settings**, **Keep offline** and,
+Open the three-dot **Session menu** for **Details and settings**, **Keep offline** and,
 when available, **Stop Session**. Confirm Stop to request cancellation.
-Changes already made stay in place. Details shows the controller and Session IDs.
+Changes already made stay in place. Details shows the controller and Session IDs,
+queue and archive availability, voice routing and copy guidance. A gap in
+the conversation still appears inline.
 Rotating the phone silently reopens the same authorized live Session and
 restores its loaded history and scroll where possible. Draft text and Submitted
 instruction cards reload from encrypted local storage; rotation never resends
@@ -464,7 +469,10 @@ instruction only. At most 128 saved records (including submitted copies),
 8 MiB per record and 64 MiB total are retained; sending needs room to retain the
 reviewed text before transmission, and freeing space requires a discard.
 
-Use **Add to draft** beside an authorized live or saved offline entry to freeze
+Open **Reply** to see the plus buttons beside live messages. If a permission
+request has the bottom button, **Reply** is in the Session menu. Read-only
+and offline views keep the plus buttons available for local drafts.
+Use a plus button (**Add to draft**) to freeze
 that entry and its source in the current draft. Later refreshes and removal of a
 downloaded copy do not change the selection. **Saved** reopens saved work
 offline, including work detached from a missing or revoked source. Detached

@@ -123,7 +123,12 @@ class PhoneSettingsEndToEndTest {
             assertTrue(queueEntry("Desktop second", "1 · Paused until Continue queue"))
             assertTrue(queueEntry("Desktop first", "2 · Paused until Continue queue"))
             assertFalse(visible(activity.getString(R.string.phone_queue_unavailable)))
-            assertFalse(visible("Desktop active"))
+            // The dispatched text also appears in the transcript. Only history may retain it.
+            assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
+                it.isShown && it.text.toString() == "Desktop active" &&
+                    it.contentDescription != activity.getString(R.string.phone_user_message, it.text)
+            })
+            assertFalse(queueEntry("Desktop active", "Active · dispatched"))
             button(activity.getString(R.string.phone_sessions)).performClick()
             repeat(3) { drain() }
             select(requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")))

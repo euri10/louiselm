@@ -56,8 +56,15 @@ class PhonePermissionEndToEndTest {
         fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == text }
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == text }
+        fun choice(label: String) = views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == label && it.contentDescription == "Offered choice: $label"
+        }
+        fun requestVisible() = views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text.toString() == "Edit mock file" &&
+                it.contentDescription == "Current permission request: Edit mock file"
+        }
         fun canTap(label: String) = views(activity.window.decorView).filterIsInstance<Button>().any {
-            it.isShown && it.isEnabled && it.text.contains(label)
+            it.isShown && it.isEnabled && (it.text.contains(label) || it.contentDescription?.contains(label) == true)
         }
         try {
             screen.setup()
@@ -68,9 +75,9 @@ class PhonePermissionEndToEndTest {
                 .single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }.performClick()
             repeat(3) { drain() }
             repeat(8) { drain() }
-            assertTrue(visible("Current permission request: Edit mock file"))
-            assertTrue(visible("Offered choice: Allow once"))
-            assertTrue(visible("Offered choice: Reject"))
+            assertTrue(requestVisible())
+            assertTrue(choice("Allow once"))
+            assertTrue(choice("Reject"))
             assertFalse(canTap("Offered choice:"))
             assertFalse(canTap(activity.getString(R.string.phone_answer)))
             val draft = views(activity.window.decorView).filterIsInstance<EditText>().single()
@@ -82,9 +89,9 @@ class PhonePermissionEndToEndTest {
             assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("mock.txt") })
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(visible("Current permission request: Edit mock file"))
-            assertFalse(visible("Offered choice: Allow once"))
-            assertFalse(visible("Offered choice: Reject"))
+            assertFalse(requestVisible())
+            assertFalse(choice("Allow once"))
+            assertFalse(choice("Reject"))
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
 
             repeat(12) { drain() }
@@ -94,7 +101,7 @@ class PhonePermissionEndToEndTest {
                 .single { it.target.subjectId == requireNotNull(System.getenv("LOUISELM_E2E_SUBJECT")) }.performClick()
             repeat(3) { drain() }
             repeat(8) { drain() }
-            assertTrue(visible("Offered choice: Allow once"))
+            assertTrue(choice("Allow once"))
             Socket("127.0.0.1", requireNotNull(System.getenv("LOUISELM_E2E_PERMISSION_PORT")).toInt()).use { socket ->
                 socket.soTimeout = 30_000
                 socket.getOutputStream().write("resolve\n".toByteArray())
@@ -102,14 +109,14 @@ class PhonePermissionEndToEndTest {
             }
             button(activity.getString(R.string.phone_refresh)).performClick()
             repeat(3) { drain() }
-            assertFalse(visible("Current permission request: Edit mock file"))
-            assertFalse(visible("Offered choice: Allow once"))
-            assertFalse(visible("Offered choice: Reject"))
+            assertFalse(requestVisible())
+            assertFalse(choice("Allow once"))
+            assertFalse(choice("Reject"))
             assertFalse(visible(activity.getString(R.string.phone_answer)))
             assertFalse(button(activity.getString(R.string.phone_send)).isEnabled)
             shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(false)
             shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(visible("Offered choice: Reject"))
+            assertFalse(choice("Reject"))
         } finally {
             screen.close()
             executor.runAll()

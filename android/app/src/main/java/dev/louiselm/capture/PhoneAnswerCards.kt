@@ -124,7 +124,11 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 if (page.operateSessions && current != null && !current.incomplete && !entry.truncated && selected != null) {
                     val choices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
                     for (label in listOf(R.string.phone_plan_approve, R.string.phone_plan_changes, R.string.phone_plan_abandon)) {
-                        choices.addView(RadioButton(activity).apply { id = View.generateViewId(); setText(label) })
+                        choices.addView(RadioButton(activity).apply {
+                            id = View.generateViewId()
+                            minHeight = dp(48)
+                            setText(label)
+                        })
                     }
                     val feedback = EditText(activity).apply {
                         setHint(R.string.phone_plan_feedback)
@@ -132,14 +136,19 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                     }
                     val editor = activity.textDrafts.bind(feedback,
                         activity.textDrafts.template(selected, PhoneDraftEditor(PhoneDraftInput.PLAN, entry.seq.toString())))
-                    val answer = Button(activity).apply { setText(R.string.phone_answer) }
+                    val answer = Button(activity).apply { setText(R.string.phone_answer); pill() }
                     val card = PhonePlanCard(selected, page.revision, entry, choices, feedback, answer)
                     planCards.add(card)
                     choices.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
                     answer.setOnClickListener { activity.withNetwork { answerPlan(card) } }
-                    activity.conversation.addView(choices)
-                    activity.conversation.addView(editor)
-                    activity.conversation.addView(answer)
+                    activity.conversation.addView(LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = shape(0xFFF1B7, 20)
+                        pad(16, 16)
+                        addView(choices)
+                        addView(editor)
+                        addView(answer)
+                    })
                 }
             }
             else -> Unit // The validated current-state field admits only questions and plans.
@@ -147,16 +156,25 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     }
 
     private fun addQuestionSet(page: PhoneControlReply.SessionPage, questions: List<PhoneControlEntry.Question>, selected: PhoneControlTarget) {
-        val panel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(0xFFF1B7, 20)
+            pad(16, 16)
+        }
         val inputs = mutableListOf<PhoneQuestionInput>()
         for (question in questions) {
-            panel.addView(TextView(activity).apply { text = activity.getString(R.string.phone_question, question.seq, question.question); textSize = 16f })
+            panel.addView(TextView(activity).apply {
+                text = activity.getString(R.string.phone_question, question.seq, question.question)
+                label(18, true)
+                setTextIsSelectable(true)
+            })
             if (question.multiSelect) panel.addView(TextView(activity).apply { setText(R.string.phone_question_multiple) })
             val choices = mutableListOf<CompoundButton>()
             val group = if (question.multiSelect) null else RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
             for (option in question.options) {
                 val choice: CompoundButton = if (question.multiSelect) CheckBox(activity) else RadioButton(activity)
                 choice.id = View.generateViewId()
+                choice.minHeight = choice.dp(48)
                 choice.text = activity.getString(R.string.phone_option, option.label, option.description, option.preview)
                 choice.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
                 choices.add(choice)
@@ -177,7 +195,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 ::updateAnswerControls))
             inputs.add(PhoneQuestionInput(question, choices, notes, clear))
         }
-        val answer = Button(activity).apply { setText(R.string.phone_answer) }
+        val answer = Button(activity).apply { setText(R.string.phone_answer); pill() }
         val unanswered = Button(activity).apply { setText(R.string.phone_question_unanswered) }
         val cancel = Button(activity).apply { setText(R.string.phone_question_cancel) }
         val partial = if (questions.first().mode == "plan") listOf(
@@ -206,24 +224,69 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     fun addCurrentInteractions(page: PhoneControlReply.SessionPage, line: (String) -> Unit) {
         fun value(text: String) = text.ifEmpty { activity.getString(R.string.phone_setting_unavailable) }
         page.currentPermission?.let { permission ->
-            line(activity.getString(R.string.phone_current_permission, value(permission.title)))
+            val panel = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = shape(0xFFF1B7, 22)
+                pad(18, 18)
+                addView(TextView(activity).apply {
+                    setText(R.string.phone_card_permission)
+                    label(16, true, 0x725000)
+                    val key = requireNotNull(androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_session_key))
+                    val badge = android.graphics.drawable.LayerDrawable(arrayOf(shape(0xFFCE19, 16), key))
+                    badge.setLayerInset(1, dp(6), dp(6), dp(6), dp(6))
+                    badge.setBounds(0, 0, dp(32), dp(32))
+                    setCompoundDrawablesRelative(badge, null, null, null)
+                    compoundDrawablePadding = dp(10)
+                })
+            }
+            fun note(value: String) = TextView(activity).apply {
+                text = value
+                label(18)
+                pad(0, 12)
+                setTextIsSelectable(true)
+                panel.addView(this)
+            }
+            note(value(permission.title)).apply {
+                contentDescription = activity.getString(R.string.phone_current_permission, text)
+                label(21, true)
+            }
+            activity.conversation.addView(panel)
             val selected = sessionScreen.target
             if (page.operateSessions && selected != null && !permission.incomplete &&
                 permission.options.size in 1..50) {
                 val choices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
                 for (option in permission.options) choices.addView(RadioButton(activity).apply {
                     id = View.generateViewId()
-                    text = activity.getString(R.string.phone_permission_option, value(option))
+                    text = value(option)
+                    contentDescription = activity.getString(R.string.phone_permission_option, text)
+                    label(17)
+                    buttonTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.BLACK or MUTED)
+                    minHeight = dp(54)
+                    background = shape(0xFFFCED, 16)
+                    pad(8, 8)
+                    layoutParams = RadioGroup.LayoutParams(-1, -2).apply { topMargin = dp(8) }
                 })
-                val answer = Button(activity).apply { setText(R.string.phone_answer) }
+                val answer = Button(activity).apply { setText(R.string.phone_answer); pill() }
                 val card = PhonePermissionCard(selected, page.revision, permission, choices, answer)
                 permissionCards.add(card)
-                choices.setOnCheckedChangeListener { _, _ -> updateAnswerControls() }
+                val hint = TextView(activity).apply {
+                    setText(R.string.home_choose)
+                    label(16, ink = MUTED)
+                    gravity = android.view.Gravity.CENTER
+                    pad(0, 8)
+                }
+                choices.setOnCheckedChangeListener { _, checked ->
+                    hint.visibility = if (checked == View.NO_ID) View.VISIBLE else View.GONE
+                    updateAnswerControls()
+                }
                 answer.setOnClickListener { activity.withNetwork { answerPermission(card) } }
-                activity.conversation.addView(choices)
-                activity.conversation.addView(answer)
-            } else for (option in permission.options) line(activity.getString(R.string.phone_permission_option, value(option)))
-            if (permission.incomplete) line(activity.getString(R.string.phone_permission_incomplete))
+                panel.addView(choices)
+                activity.conversation.addView(hint)
+                activity.sessionDock.addView(answer)
+            } else for (option in permission.options) note(value(option)).apply {
+                contentDescription = activity.getString(R.string.phone_permission_option, text)
+            }
+            if (permission.incomplete) note(activity.getString(R.string.phone_permission_incomplete))
         }
         page.currentInteractions?.let { current ->
             line(activity.getString(R.string.phone_current_interactions))
@@ -306,6 +369,12 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             card.partial.forEach { it.isEnabled = available && fits }
         }
         for (card in permissionCards) {
+            // Send owns the bottom edge while editing. Keep the existing choice
+            // and its Answer button together when the operator opens Reply.
+            if (sessionScreen.replying && card.button.parent === activity.sessionDock) {
+                activity.sessionDock.removeView(card.button)
+                (card.choices.parent as LinearLayout).addView(card.button)
+            }
             val available = permissionAvailable(card)
             for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available
             card.button.isEnabled = available && card.choices.checkedRadioButtonId != View.NO_ID

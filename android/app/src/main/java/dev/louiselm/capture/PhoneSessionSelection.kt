@@ -206,8 +206,15 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
                 setText(R.string.phone_selection_open_created)
                 setOnClickListener { openCreatedSession(created, selectedProject, selectedAgent) }
             })
+            activity.conversation.addView(TextView(activity).apply {
+                setText(R.string.home_create_note)
+                label(16, ink = MUTED)
+                pad(8, 18)
+                gravity = android.view.Gravity.CENTER
+            })
             activity.conversation.addView(Button(activity).apply {
                 setText(R.string.phone_selection_create)
+                pill()
                 isEnabled = !activity.busy && !unresolved && reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && authority.canRequestSessionActions
                 setOnClickListener { createSelectedSession(page.controllerId, selectedProject, selectedAgent) }
             })

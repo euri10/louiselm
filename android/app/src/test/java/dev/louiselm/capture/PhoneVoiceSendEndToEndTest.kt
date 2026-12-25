@@ -207,7 +207,7 @@ class PhoneVoiceSendEndToEndTest {
             nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_saved).performClick()
             drainNext()
-            val savedRow = visible().filterIsInstance<Button>().singleOrNull { it.text.contains("Source ") && it.text.contains("Phone Send target") }
+            val savedRow = visible().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains("Phone Send target") }
                 ?: error("Missing saved draft; buttons=${visible().filterIsInstance<Button>().map { it.text }.toList()}")
             savedRow.performClick()
             nextButton(R.string.phone_draft_destination).performClick()

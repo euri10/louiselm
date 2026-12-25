@@ -77,7 +77,9 @@ class PhoneControlBrowseEndToEndTest {
             first.performClick()
             repeat(2) { drain() }
             repeat(8) { drain() }
-            fun message() = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+            fun message() = views(activity.window.decorView).filterIsInstance<TextView>()
+                .filter { it.contentDescription == activity.getString(R.string.phone_user_message, it.text) }
+                .map { it.contentDescription.toString() }
                 .single { it == "You: fixture request" || it == "You: other fixture request" }
             val firstMessage = message()
             assertEquals("You: other fixture request", firstMessage)
@@ -97,7 +99,7 @@ class PhoneControlBrowseEndToEndTest {
                 repeat(5) { drain() }
                 buttons().single { row ->
                     row.text.contains("Offline copy") && views(row.parent as ViewGroup).filterIsInstance<Button>()
-                        .none { it.text.startsWith("Draft ·") }
+                        .none { it.contentDescription?.toString().orEmpty().startsWith("Draft ·") }
                 }.performClick()
                 repeat(5) { drain() }
                 return views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }

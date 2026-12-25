@@ -174,7 +174,7 @@ class PhoneReadActivityTest {
             fun contains(text: String) = views(activity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains(text) }
             assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-                .any { it.text.toString() == activity.getString(R.string.phone_agent_message, "silent conversation 1") })
+                .any { it.text.toString() == "silent conversation 1" && it.contentDescription == activity.getString(R.string.phone_agent_message, "silent conversation 1") })
             val scroll = views(activity.window.decorView).filterIsInstance<ScrollView>().single()
             fun layout() {
                 scroll.measure(View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
@@ -213,7 +213,7 @@ class PhoneReadActivityTest {
             assertEquals(2, opens)
             assertEquals(PhoneControlTarget(controllerId, subjectId), activity.sessionScreen.target)
             assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-                .any { it.text.toString() == activity.getString(R.string.phone_agent_message, "fresh conversation 1") })
+                .any { it.text.toString() == "fresh conversation 1" && it.contentDescription == activity.getString(R.string.phone_agent_message, "fresh conversation 1") })
             assertFalse(contains("stale pre-lock response"))
             assertTrue(readInteractions.size > readsBeforeUnlock)
             assertTrue(readInteractions.drop(readsBeforeUnlock).all { it == 0 })

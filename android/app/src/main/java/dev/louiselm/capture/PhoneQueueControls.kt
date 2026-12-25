@@ -43,6 +43,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     }
 
     fun addQueue(page: PhoneControlReply.SessionPage) {
+        val queue = page.queue ?: return
         val density = activity.resources.displayMetrics.density
         val spacing = (8 * density).roundToInt()
         val section = LinearLayout(activity).apply {
@@ -52,18 +53,17 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         }
         activity.conversation.addView(section)
         fun line(parent: LinearLayout, value: String, size: Float = 16f): TextView {
-            val view = TextView(activity).apply { text = value; textSize = size; setTextIsSelectable(true) }
+            val view = TextView(activity).apply {
+                text = value
+                label(size.toInt(), ink = MUTED)
+                setTextIsSelectable(true)
+            }
             parent.addView(view)
             return view
         }
         fun heading(parent: LinearLayout, value: String, size: Float = 18f) = line(parent, value, size).apply {
             setTypeface(typeface, Typeface.BOLD)
             isAccessibilityHeading = true
-        }
-        val queue = page.queue
-        if (queue == null) {
-            line(section, activity.getString(R.string.phone_queue_unavailable))
-            return
         }
         fun themeColor(attribute: Int): Int {
             val color = activity.obtainStyledAttributes(intArrayOf(attribute))
@@ -77,8 +77,8 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
         val replacementBorder = themeColor(android.R.attr.colorAccent)
         fun block(replacement: Boolean = false): LinearLayout {
             val border = GradientDrawable().apply {
-                cornerRadius = spacing.toFloat()
-                setColor(Color.TRANSPARENT)
+                cornerRadius = spacing * 2f
+                setColor(Color.BLACK or PALE)
                 setStroke(maxOf(1, ((if (replacement) 2 else 1) * density).roundToInt()),
                     if (replacement) replacementBorder else normalBorder)
             }

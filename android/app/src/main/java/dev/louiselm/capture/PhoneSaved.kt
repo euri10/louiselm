@@ -102,13 +102,30 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                 setPadding(0, spacing, 0, spacing)
                 addView(TextView(activity).apply {
                     text = source.name.ifBlank { activity.getString(R.string.phone_voice_unnamed_session) }
-                    textSize = 20f
+                    label(21, true)
                     isAccessibilityHeading = true
+                })
+                addView(TextView(activity).apply {
+                    text = activity.getString(R.string.phone_session_project, source.project.substringAfterLast('/'), source.agent.agentLabel())
+                    label(16, ink = MUTED)
+                    pad(0, 5, 0, 10)
                 })
                 content.addView(this)
                 if (complete) groups[key] = this
             }
+            if (row is Button) {
+                row.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                row.pad(16, 14)
+            }
             group.addView(row)
+            if (row is Button && row.text == activity.getString(R.string.home_draft)) {
+                activity.addDetails(group, label = R.string.home_source).addView(TextView(activity).apply {
+                    text = row.contentDescription
+                    label(16, ink = MUTED)
+                    pad(12, 8)
+                    setTextIsSelectable(true)
+                })
+            }
         }
         val start = content.childCount
         if (activity.textDrafts.available) composer.addDraftRows(::add) else line(R.string.phone_draft_unavailable)

@@ -681,6 +681,10 @@ class PhoneControlActivityTest {
     private fun shownText(text: String) = views(activity.window.decorView).filterIsInstance<TextView>()
         .single { it.isShown && it.text.toString() == text }
 
+    private fun agentMessage(value: String) = views(activity.conversation).filterIsInstance<TextView>().filter {
+        it.isShown && it.text.toString() == value && it.contentDescription == activity.getString(R.string.phone_agent_message, value)
+    }
+
     private fun visibleLabels(root: View): List<String> = views(root).filterIsInstance<TextView>()
         .filter { it.isShown }.map { it.text.toString() }.filter { it.isNotBlank() }.toList()
 
@@ -1150,11 +1154,12 @@ class PhoneControlActivityTest {
             view.getDrawingRect(this)
             content.offsetDescendantRectToMyCoords(view, this)
         }
-        fun viewport() = bounds(page).apply {
-            left += page.paddingLeft
-            top += page.paddingTop
-            right -= page.paddingRight
-            bottom -= page.paddingBottom
+        val safeArea = page.parent as View
+        fun viewport() = bounds(safeArea).apply {
+            left += safeArea.paddingLeft
+            top += safeArea.paddingTop
+            right -= safeArea.paddingRight
+            bottom -= safeArea.paddingBottom
         }
         layout(baseInsets)
         assertEquals(Rect(12, 32, 344, 592), viewport())
@@ -1164,7 +1169,8 @@ class PhoneControlActivityTest {
         drainBackground()
         layout(baseInsets)
         // Start where the Pixel composer was visible with the keyboard closed.
-        page.scrollBy(0, bounds(input).bottom - viewport().bottom)
+        page.scrollBy(0, bounds(input).bottom - bounds(page).bottom)
+        assertTrue(bounds(page).contains(bounds(input)))
         assertTrue(viewport().contains(bounds(input)))
         assertTrue("The original editor position would be covered by the IME", bounds(input).top >= 400)
 
@@ -1173,6 +1179,7 @@ class PhoneControlActivityTest {
         assertTrue(input.hasFocus())
         assertTrue("Focused composer is still behind the keyboard: ${bounds(input)}", bounds(input).bottom <= 400)
         assertEquals(Rect(12, 32, 344, 400), viewport())
+        assertTrue(bounds(page).contains(bounds(input)))
         assertTrue(viewport().contains(bounds(input)))
         assertEquals("Draft instruction", input.text.toString())
         assertEquals(input.length(), input.selectionEnd)
@@ -1194,6 +1201,7 @@ class PhoneControlActivityTest {
         layout(keyboard(280))
         assertEquals(Rect(12, 32, 344, 360), viewport())
         assertTrue(viewport().contains(caretBounds()))
+        assertTrue(bounds(page).contains(caretBounds()))
         assertEquals("Draft instruction$typed", input.text.toString())
         assertEquals(input.length(), input.selectionEnd)
         assertTrue(input.hasFocus())
@@ -1203,7 +1211,7 @@ class PhoneControlActivityTest {
         layout(baseInsets)
         assertEquals(Rect(12, 32, 344, 592), viewport())
         val send = button(R.string.phone_send)
-        page.scrollBy(0, bounds(send).bottom - viewport().bottom)
+        assertTrue(bounds(send).top >= bounds(page).bottom)
         assertTrue(viewport().contains(bounds(send)))
         screenOff()
         layout(keyboard(280))
@@ -2264,7 +2272,7 @@ class PhoneControlActivityTest {
             openWorkspaceTool("Saved")
             repeat(3) { drainBackground() }
             views(activity.window.decorView).filterIsInstance<Button>().single {
-                it.isShown && it.text.contains("Source ") && !it.text.contains("Queue replacement")
+                it.isShown && it.contentDescription?.toString().orEmpty().contains("Source ") && !it.contentDescription?.toString().orEmpty().contains("Queue replacement")
             }.performClick()
             assertTrue(visibleText(activity.getString(R.string.phone_draft_detached)))
             val picker = recoverQueueDialog().listView
@@ -3819,7 +3827,7 @@ class PhoneControlActivityTest {
         val store = openRotationSession()
         button(R.string.phone_load_older).performClick()
         repeat(6) { drainBackground() }
-        assertTrue(visibleText(activity.getString(R.string.phone_agent_message, "private history 1")))
+        assertTrue(agentMessage("private history 1").any())
         val input = replyInput()
         input.setText(submitted)
         repeat(5) { drainBackground() }
@@ -3852,7 +3860,7 @@ class PhoneControlActivityTest {
             assertEquals("Rotation lost the selected Session", target, activity.sessionScreen.target)
             assertTrue("Rotation must display the selected Session, not the list",
                 visibleText("Selected Session"))
-            assertTrue(visibleText(activity.getString(R.string.phone_agent_message, "private history 1")))
+            assertTrue(agentMessage("private history 1").any())
             assertEquals(350, scroll.scrollY)
             assertEquals(next, replyInput().text.toString())
             submittedCard(submitted)
@@ -3937,7 +3945,9 @@ class PhoneControlActivityTest {
         repeat(8) { drainBackground() }
         assertEquals(listOf(Triple(target, 50, false)), PhoneScreenFixture.sessionReadTargets.drop(readsBefore))
         assertTrue(visibleText(activity.getString(R.string.phone_stale)))
-        assertFalse(visibleText(activity.getString(R.string.phone_agent_message, "private session text")))
+        assertFalse(visibleText("private session text"))
+        assertFalse(views(activity.window.decorView).any { it.isShown &&
+            it.contentDescription == activity.getString(R.string.phone_agent_message, "private session text") })
         assertFalse(button(R.string.phone_send).isEnabled)
         assertEquals(0, PhoneScreenFixture.prompts)
         assertTrue(store.pendingForAdmission().isEmpty())
@@ -3955,7 +3965,9 @@ class PhoneControlActivityTest {
         assertEquals(readsBefore, PhoneScreenFixture.sessionReadTargets.size)
         assertTrue(visibleText(activity.getString(R.string.phone_stale)))
         assertNull(activity.sessionScreen.target)
-        assertFalse(visibleText(activity.getString(R.string.phone_agent_message, "private session text")))
+        assertFalse(visibleText("private session text"))
+        assertFalse(views(activity.window.decorView).any { it.isShown &&
+            it.contentDescription == activity.getString(R.string.phone_agent_message, "private session text") })
         assertFalse(button(R.string.phone_send).isShown)
         assertEquals(0, PhoneScreenFixture.prompts)
         assertTrue(store.pendingForAdmission().isEmpty())
@@ -4055,9 +4067,7 @@ class PhoneControlActivityTest {
             if (nonLive) "\nThis Session is no longer live." else ""
         val label = shownText(reason)
         val check = buttonText("Check previous send")
-        val siblings = (send.parent as ViewGroup).let { group ->
-            (0 until group.childCount).map(group::getChildAt).filter { it.isShown }
-        }
+        val siblings = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
         assertFalse(send.isEnabled)
         assertFalse(send.createAccessibilityNodeInfo().isEnabled)
         assertSame(label, siblings[siblings.indexOf(send) - 1])
@@ -4258,10 +4268,13 @@ class PhoneControlActivityTest {
             val viewport = Rect(0, scroll.scrollY, scroll.width, scroll.scrollY + scroll.height)
             assertTrue("${bounds(view)} outside $viewport", viewport.contains(bounds(view)))
         }
-        // Bring Send just into view before review. No scrolling after submission.
+        // Start at the composer with Send pinned below the scroll area. No scrolling after submission.
         val send = button(R.string.phone_send)
-        scroll.scrollTo(0, bounds(send).bottom - scroll.height)
-        assertInViewport(send)
+        scroll.scrollTo(0, scroll.getChildAt(0).height)
+        val visible = Rect()
+        assertTrue(send.getGlobalVisibleRect(visible))
+        assertEquals(send.height, visible.height())
+        assertEquals(send.width, visible.width())
         submitTextAction { chooseReplacement() }
         val original = store.pending().single()
         assertEquals(10, original.action)
@@ -4940,14 +4953,14 @@ class PhoneControlActivityTest {
         val input = replyInput()
         val send = button(R.string.phone_send)
         val voice = button(R.string.phone_voice_start)
-        val panel = input.parent as ViewGroup
+        val panel = input.parent.parent as ViewGroup
         fun assertComposerOrder(draftLabel: String) {
             val card = submittedCard("reviewed replacement")
             val dispatch = shownText("Sent to Agent. Result not known yet.")
             assertSame(card, dispatch.parent)
             assertSame(panel, card.parent.parent)
             val draft = shownText(draftLabel)
-            val siblings = (0 until panel.childCount).map(panel::getChildAt).filter { it.isShown }
+            val siblings = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
             assertEquals("Next editor, draft status and Send must be contiguous",
                 listOf(input, draft, send), siblings.drop(siblings.indexOf(input)).take(3))
             assertFalse("Voice must have its own section", views(panel).any { it === voice })
@@ -5640,8 +5653,8 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         val send = button(R.string.phone_send)
         assertTrue(send.isEnabled)
-        val parent = send.parent as ViewGroup
-        assertTrue((parent.getChildAt(parent.indexOfChild(send) - 1) as TextView).text.toString().contains("Continue"))
+        val controls = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
+        assertTrue(controls[controls.indexOf(send) - 1].text.toString().contains("Continue"))
         submitTextAction { send.performClick() }
         assertEquals(3, store.pending().single().action)
         assertEquals(queue, PhoneScreenFixture.sessionQueue)
@@ -5665,8 +5678,8 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         val send = button(R.string.phone_send)
         assertFalse(send.isEnabled)
-        val parent = send.parent as ViewGroup
-        val reason = parent.getChildAt(parent.indexOfChild(send) - 1) as TextView
+        val controls = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
+        val reason = controls[controls.indexOf(send) - 1]
         assertTrue(reason.isShown && reason.text.toString().contains("20 waiting instructions"))
         assertTrue(reason.text.toString().contains("The earlier stop-and-send is still in progress."))
         assertTrue(button(R.string.phone_stop).isEnabled)
@@ -5982,7 +5995,7 @@ class PhoneControlActivityTest {
         button(R.string.phone_tools_more).performClick()
         button(R.string.phone_saved).performClick()
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("Old Session") }.performClick()
+        views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Old Session") }.performClick()
         assertEquals("detached work", replyInput().text.toString())
         assertFalse(button(R.string.phone_send).isEnabled)
         buttonText("Choose destination").performClick()
@@ -6035,7 +6048,7 @@ class PhoneControlActivityTest {
         button(R.string.phone_tools_more).performClick()
         button(R.string.phone_saved).performClick()
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("Old Session") }.performClick()
+        views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Old Session") }.performClick()
         replyInput().setText("edited later")
         repeat(3) { drainBackground() }
         buttonText("Choose destination").performClick()
@@ -6830,14 +6843,14 @@ class PhoneControlActivityTest {
         repeat(4) { drainBackground() }
         controller.windowFocusChanged(true)
         layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
-        shownText(activity.getString(R.string.phone_agent_message, "older")).draw(android.graphics.Canvas())
+        agentMessage("older").single().draw(android.graphics.Canvas())
         assertNull(activity.sessionScreen.drawnAnswer())
         PhoneScreenFixture.revision++
         PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(2, "assistant", "partial", true))
         button(R.string.phone_refresh).performClick()
         repeat(4) { drainBackground() }
         layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
-        shownText(activity.getString(R.string.phone_agent_message, "partial")).draw(android.graphics.Canvas())
+        agentMessage("partial").single().draw(android.graphics.Canvas())
         assertNull(activity.sessionScreen.drawnAnswer())
         PhoneScreenFixture.staleRead = true
         button(R.string.phone_refresh).performClick()
@@ -6864,7 +6877,7 @@ class PhoneControlActivityTest {
         repeat(4) { drainBackground() }
         assertTrue(activity.offline.showingOffline)
         layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
-        shownText(activity.getString(R.string.phone_agent_message, "private session text")).draw(android.graphics.Canvas())
+        agentMessage("private session text").single().draw(android.graphics.Canvas())
         assertNull(activity.sessionScreen.drawnAnswer())
         finishReceipts()
         assertTrue(PhoneScreenFixture.receipts.isEmpty())
@@ -6883,7 +6896,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.failure = "usage_limit"
         openRotationSession()
         val scroll = layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
-        val answer = shownText(activity.getString(R.string.phone_agent_message, full))
+        val answer = agentMessage(full).single()
         val bounds = Rect()
         assertTrue("Beginning of the answer must be visible", answer.getLocalVisibleRect(bounds) && bounds.top == 0)
         controller.windowFocusChanged(true)
@@ -6897,7 +6910,7 @@ class PhoneControlActivityTest {
         assertNull(activity.sessionScreen.drawnAnswer())
         shownButtonText("Earlier messages").performClick()
         assertTrue(visibleText("Selected Session"))
-        assertTrue(visibleLabels(scroll).any { it.contains("/work") && it.contains("mock") })
+        assertTrue(visibleText("work · mock"))
         assertTrue(visibleText("Usage limit reached"))
         assertFalse(button(R.string.phone_send).isShown)
         assertFalse(button(R.string.phone_voice_start).isShown)
@@ -6908,7 +6921,9 @@ class PhoneControlActivityTest {
         assertTrue(button(R.string.phone_offline_keep).isShown)
         shownButtonText("Details and settings").performClick()
         assertTrue(button(R.string.phone_setting_change).isShown)
-        assertTrue(visibleLabels(scroll).any { it.contains("auto-approve") })
+        assertTrue(visibleLabels(activity.sessionMenu).any { it.contains("auto-approve") })
+        assertTrue(visibleText("/work · mock"))
+        shownButtonText("Session menu").performClick()
         assertFalse(visibleText("Answer"))
         shownButtonText("Reply").performClick()
         val input = replyInput()
@@ -6952,7 +6967,7 @@ class PhoneControlActivityTest {
         assertFalse(button(R.string.phone_stop).isShown)
         shownButtonText("Session menu").performClick()
         assertTrue(button(R.string.phone_stop).isShown)
-        shownButtonText("Offered choice: Allow").performClick()
+        shownButtonText("Allow").performClick()
         assertTrue(answer.isEnabled)
         backFromSession()
         assertTrue("Permission needed · work" in visibleLabels(card("Selected Session")))
@@ -6966,7 +6981,7 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.sessionStatus = "waiting_permission"
         PhoneScreenFixture.permission = PhoneCurrentPermission("Old request", listOf("Allow", "Reject"), false)
         openRotationSession()
-        shownButtonText("Offered choice: Allow").performClick()
+        shownButtonText("Allow").performClick()
         val old = shownButtonText("Answer")
         assertTrue(old.isEnabled)
         PhoneScreenFixture.permission = PhoneCurrentPermission("Replacement", listOf("Allow", "Reject"), false)
@@ -7958,10 +7973,10 @@ class PhoneControlActivityTest {
         button(R.string.phone_saved).performClick()
         repeat(3) { drainBackground() }
         val row = views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.text.contains("Source ") && it.text.contains(activity.getString(R.string.phone_open_session)) }
+            .single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains(activity.getString(R.string.phone_open_session)) }
         shadowOf(Looper.getMainLooper()).idle()
         assertSame(row, views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.text.contains("Source ") && it.text.contains(activity.getString(R.string.phone_open_session)) })
+            .single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains(activity.getString(R.string.phone_open_session)) })
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("new update") })
     }
 
@@ -8387,4 +8402,109 @@ class PhoneControlActivityTest {
         assertEquals("author without a local prompt", input.text.toString())
     }
 
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h912dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun pixelConversationShowsBothSpeakersAndPinsActions() {
+        val answer = "First paragraph.\n\n```\n" + "unbroken".repeat(120) + "\n```"
+        PhoneScreenFixture.latest = listOf(
+            PhoneControlEntry.Message(1, "user", "Which maps?", false),
+            PhoneControlEntry.Message(2, "assistant", answer, false),
+        )
+        PhoneScreenFixture.answerSeq = 2
+        openRotationSession()
+        val user = shownText("Which maps?")
+        assertTrue(user.isTextSelectable && user.background != null)
+        assertEquals("You: Which maps?", user.contentDescription)
+        val message = shownText(answer)
+        assertTrue(message.isTextSelectable)
+        assertEquals("Agent: $answer", message.contentDescription)
+        assertTrue(shownText("mock").typeface.isBold)
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        fun bounds(view: View) = Rect().apply {
+            view.getDrawingRect(this)
+            root.offsetDescendantRectToMyCoords(view, this)
+        }
+        fun checkDock(action: Button) {
+            root.measure(View.MeasureSpec.makeMeasureSpec(412, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(912, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, 412, 912)
+            val button = bounds(action)
+            assertTrue(button.height() >= 48 && button.bottom <= 912 && button.top >= bounds(activity.scroll).bottom)
+            activity.scroll.scrollTo(0, 2000)
+            assertEquals(button, bounds(action))
+        }
+        val reply = shownButtonText("Reply")
+        checkDock(reply)
+        assertFalse(visibleText("Add to draft"))
+        assertFalse(visibleText("Session queue unavailable."))
+        assertFalse(visibleText("Desktop archive history is unavailable."))
+        assertTrue(bounds(user).right > bounds(user).left + 48)
+        assertEquals(bounds(message).right, bounds(user).right)
+        reply.performClick()
+        checkDock(shownButtonText("Send"))
+        assertTrue(visibleText("Add to draft"))
+        assertSame(replyInput().parent, shownButtonText("Record voice instruction").parent)
+        screenOff()
+        assertFalse(visibleText("Selected Session"))
+        assertFalse(visibleText("Send"))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h560dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun pixelPermissionKeepsAnswerBelowChoicesAndAboveInsets() {
+        RuntimeEnvironment.setFontScale(1.6f)
+        PhoneScreenFixture.permission = PhoneCurrentPermission("Rename photos?", listOf("Allow once", "Deny"), false)
+        PhoneScreenFixture.sessionStatus = "waiting_permission"
+        openRotationSession()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+        val answer = shownButtonText("Answer")
+        val choice = shownButtonText("Allow once")
+        assertEquals("Offered choice: Allow once", choice.contentDescription)
+        assertFalse(visibleText("Reply"))
+        assertFalse(views(choice.parent.parent as ViewGroup).any { it is TextView && it.text == "Choose an option to answer." })
+        assertTrue(choice.height >= 48 && choice.background != null)
+        assertTrue(answer.top >= 0 && answer.height >= 48)
+        assertFalse(answer.isEnabled)
+        assertTrue(answer.getGlobalVisibleRect(Rect()))
+        assertFalse(views(activity.scroll).contains(answer))
+        choice.performClick()
+        assertTrue(answer.isEnabled)
+        shownButtonText("Session menu").performClick()
+        shownButtonText("Reply").performClick()
+        assertFalse(activity.sheetVisible)
+        assertTrue(answer.isShown && answer.isEnabled)
+        assertTrue(shownButtonText("Send").isShown)
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h560dp-port-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun pixelWideHeaderLeavesControlsAndHidesTheAnswerUnderTheMenu() {
+        RuntimeEnvironment.setFontScale(1.6f)
+        val name = "Wide Session name ".repeat(10)
+        PhoneScreenFixture.answerSeq = 1
+        showCards(listOf(PhoneControlSessionSummary("11".repeat(16), name, "mock", "/demo", "ready", false, false)))
+        card(name).performClick()
+        repeat(6) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+        for (id in listOf(R.string.phone_sessions, R.string.phone_session_menu, R.string.phone_refresh, R.string.phone_reply)) {
+            val visible = Rect()
+            assertTrue(button(id).getGlobalVisibleRect(visible))
+            assertTrue(visible.width() >= 48 && visible.height() >= 48)
+        }
+        assertTrue(shownText(name).width > 0)
+        val answer = drawLiveAnswer()
+        button(R.string.phone_session_menu).performClick()
+        assertNull(activity.sessionScreen.drawnAnswer())
+        finishReceipts()
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        button(R.string.phone_session_menu).performClick()
+        answer.draw(android.graphics.Canvas())
+        finishReceipts()
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+    }
 }
