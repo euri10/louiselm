@@ -400,9 +400,15 @@ test('CI classifies every displayed check and separates shared interfaces from c
   assert.match(commands('capture-release'), /test-capture-release.py/);
   assert.match(commands('plugin-version'), /generate-plugin-version --check/);
   assert.deepEqual(jobs.test.strategy.matrix, {neovim: ['stable', 'nightly']});
-  const names = Object.values(jobs).flatMap(job => job.strategy
-    ? job.strategy.matrix.neovim.map(version => job.name.replace('${{ matrix.neovim }}', version))
-    : job.name);
+  // A matrix job shows one check per entry, named by its only placeholder.
+  const displayed = ({name, strategy}) => {
+    if (!strategy) return [name];
+    const [placeholder, key] = name.match(/\$\{\{ matrix\.(\w+) \}\}/);
+    const values = strategy.matrix[key] ?? strategy.matrix.include.map(entry => entry[key]);
+    return values.map(value => name.replace(placeholder, value));
+  };
+  const names = Object.values(jobs).flatMap(displayed);
+  assert.equal(displayed(jobs['phone-integration']).length, 3);
   const owners = JSON.parse(readFileSync('scripts/release-checks.json'));
   assert.deepEqual([...new Set(Object.values(owners).flat())].sort(), ['android', 'capture', 'plugin']);
   assert.deepEqual(names.sort(), Object.keys(owners).sort());
@@ -411,7 +417,7 @@ test('CI classifies every displayed check and separates shared interfaces from c
     'qualification-preview': [], 'usage-cli': [],
     'phone-integration': ['plugin', 'capture', 'android'], 'capture-neovim': ['plugin', 'capture'],
     'plugin-release-contract': ['plugin', 'capture', 'android'],
-  })) assert.deepEqual(owners[jobs[id].name], components, id);
+  })) for (const name of displayed(jobs[id])) assert.deepEqual(owners[name], components, name);
 });
 
 test('a pending peer PR cannot suppress a checked proposal or become its draft', async () => {
