@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.DialogInterface
@@ -139,6 +140,8 @@ internal object PhoneScreenFixture {
     var staleOlder = false
     var olderOutcome: PhoneControlOutcome? = null
     val readRequests = mutableListOf<Triple<Long, Long, Boolean>>()
+    var clearedAlerts = emptyMap<WakeReference, PhoneControlTarget>()
+    var duringCheck: () -> Unit = {}
     var notificationBatch: PhoneControlResult<List<WakeReference>> =
         PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
     var pairingBinding: String? = "fixture"
@@ -183,6 +186,7 @@ internal object PhoneScreenFixture {
         sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
         evidenceOperationIds.clear(); evidenceRequests.clear(); evidenceFailures.clear()
         evidenceStates.clear(); evidenceUpdatedAt.clear(); previouslyDispatched.clear()
+        clearedAlerts = emptyMap(); duringCheck = {}
         notificationBatch = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         historyFailure = null; attentionDismissals.clear()
         dismissed = 1L
@@ -215,6 +219,15 @@ class PhoneScreenClientFixture {
     internal fun notificationReferences(generation: Long): PhoneControlResult<List<WakeReference>> {
         assertEquals(42L, generation)
         return PhoneScreenFixture.notificationBatch
+    }
+
+    @Implementation(methodName = "checkNotifications")
+    internal fun checkNotifications(period: PhoneControlPeriod, references: List<String>, now: Long,
+        maySend: () -> Boolean): PhoneControlResult<Map<WakeReference, PhoneControlTarget>> {
+        assertFalse(Looper.getMainLooper().isCurrentThread)
+        assertTrue(period.readOnly && maySend() && period.isActive(now))
+        PhoneScreenFixture.duringCheck()
+        return PhoneControlResult.Value(PhoneScreenFixture.clearedAlerts.filterKeys { it.reference in references })
     }
 
     @Implementation(methodName = "resolveNotification")
@@ -1461,6 +1474,144 @@ class PhoneControlActivityTest {
         assertTrue(state.registered("fixture"))
         val nonce = requireNotNull(state.notificationNonce("fixture"))
         return notificationIntent(activity, NotificationTap(nonce, 42, "12".repeat(16)))
+    }
+
+    private fun postAlerts(): Pair<NotificationTap, NotificationTap> {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val a = requireNotNull(notificationTap(notificationIntent()))
+        val b = a.copy(generation = 43, reference = "34".repeat(16))
+        assertTrue(showAttentionNotification(activity, a))
+        assertTrue(showAttentionNotification(activity, b))
+        val target = PhoneControlTarget(PhoneScreenFixture.controllerId, "bb".repeat(16))
+        PhoneScreenFixture.clearedAlerts = mapOf(
+            WakeReference(42, requireNotNull(a.reference)) to target,
+            WakeReference(43, requireNotNull(b.reference)) to target.copy(controllerId = "ff".repeat(16)),
+        )
+        return a to b
+    }
+
+    private fun alertTags() = activity.getSystemService(NotificationManager::class.java)
+        .activeNotifications.map { it.tag }.toSet()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun notificationAfterPhoneReadNeedsOwnerRefreshAndKeepsOtherEditor() {
+        PhoneScreenFixture.answerSeq = 1
+        openRotationSession()
+        val (a, b) = postAlerts()
+        drawLiveAnswer()
+        finishReceipts()
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        PhoneScreenFixture.answerSeq = null
+        PhoneScreenFixture.revision++
+        repeat(4) { drainBackground() }
+        finishReceipts()
+        assertEquals(setOf(b.tag), alertTags())
+        assertEquals(1, PhoneScreenFixture.receipts.size)
+        assertTrue(PhoneScreenFixture.attentionSeen.isEmpty())
+    }
+
+    @Test
+    fun notificationOnReopenNeedsCurrentReadAndProtectsNewerAnswersAndRequests() {
+        val (a, b) = postAlerts()
+        val row = PhoneControlSessionSummary("bb".repeat(16), "read", "mock", "/work", "ready", false, false)
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(row.copy(unreadTurnId = "99".repeat(16)))
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        finishReceipts()
+        fun poll() {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+            repeat(4) { drainBackground() }
+            finishReceipts()
+        }
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        PhoneScreenFixture.sessionRows = listOf(row.copy(status = "waiting_permission"))
+        poll()
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        PhoneScreenFixture.sessionRows = listOf(row)
+        PhoneScreenFixture.unchecked = true
+        poll()
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        PhoneScreenFixture.unchecked = false
+        PhoneScreenFixture.listFailure = PhoneControlOutcome.UNAVAILABLE
+        poll()
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        PhoneScreenFixture.listFailure = null
+        poll()
+        assertEquals(setOf(b.tag), alertTags())
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun notificationStaysForAnOpenQuestionOrUnknownGeneration() {
+        openRotationSession()
+        val (a, b) = postAlerts()
+        fun refresh() {
+            PhoneScreenFixture.revision++
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+            repeat(4) { drainBackground() }
+            finishReceipts()
+        }
+        val question = PhoneControlEntry.Question(2, "request", "Which?", emptyList(), false, false, "default")
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(listOf(question), false)
+        refresh()
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        PhoneScreenFixture.currentInteractions = null
+        val proof = PhoneScreenFixture.clearedAlerts
+        PhoneScreenFixture.clearedAlerts = proof.mapKeys { it.key.copy(generation = 41) }
+        refresh()
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        PhoneScreenFixture.clearedAlerts = proof
+        refresh()
+        assertEquals(setOf(b.tag), alertTags())
+        assertEquals(0, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    fun notificationCheckRevalidatesAccessAndCannotCancelARacingReplacement() {
+        openRotationSession()
+        val (a, b) = postAlerts()
+        val period = requireNotNull(activity.authority.period)
+        val target = requireNotNull(activity.sessionScreen.target)
+        val keyguard = shadowOf(activity.getSystemService(KeyguardManager::class.java))
+        fun checkWhile(change: () -> Unit) {
+            var checked = false
+            PhoneScreenFixture.duringCheck = { checked = true; change() }
+            activity.notification.reconcile(period, setOf(target))
+            finishReceipts()
+            assertTrue(checked)
+            assertEquals(setOf(a.tag, b.tag), alertTags())
+        }
+        activity.notification.reconcile(period, setOf(target))
+        controller.pause().resume()
+        finishReceipts()
+        assertEquals(setOf(a.tag, b.tag), alertTags())
+        checkWhile { keyguard.setIsDeviceLocked(true) }
+        keyguard.setIsDeviceLocked(false)
+        checkWhile { PhoneScreenFixture.pairingBinding = "second" }
+        PhoneScreenFixture.pairingBinding = "fixture"
+        checkWhile { PhoneControlStore(activity).saveGrant(PhoneScreenFixture.grant) }
+        val newer = a.copy(generation = 44)
+        PhoneScreenFixture.duringCheck = {
+            val state = AttentionState(activity)
+            assertTrue(state.deliver("fixture", 44) { true })
+            assertTrue(publishWake(activity, state, "fixture", 44, listOf(WakeReference(44, requireNotNull(a.reference)))))
+        }
+        activity.notification.reconcile(period, setOf(target))
+        finishReceipts()
+        assertEquals(setOf(newer.tag, b.tag), alertTags())
+        PhoneScreenFixture.duringCheck = {}
+        PhoneScreenFixture.clearedAlerts = mapOf(
+            WakeReference(44, requireNotNull(a.reference)) to target,
+            WakeReference(43, requireNotNull(b.reference)) to target.copy(controllerId = "ff".repeat(16)),
+        )
+        activity.notification.reconcile(period, setOf(target, target.copy(controllerId = "ff".repeat(16))))
+        finishReceipts()
+        assertTrue(alertTags().isEmpty())
+        assertTrue(PhoneScreenFixture.receipts.isEmpty())
     }
 
     @Test

@@ -37,7 +37,7 @@ internal data class ConversationRow(val seq: Long, val group: Boolean = false, v
 internal data class ScrollPosition(val scrollY: Int, val row: ConversationRow? = null, val offset: Int = 0)
 
 private const val SCAN_TIMEOUT_MS = 30_000L
-private const val LIST_LIFETIME_MS = 15_000L
+internal const val LIST_LIFETIME_MS = 15_000L
 private const val HISTORY_WINDOW = 500
 private const val REFRESH_INTERVAL_MS = 5_000L
 
@@ -676,6 +676,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (!activity.foreground || !activity.deviceUsable()) return
         composer.closeDraftList()
         showingList = true
+        activity.notification.cancelCheck()
         activity.handler.removeCallbacks(refreshPoll)
         if (!hasReceiverNetworkAccess(activity)) {
             activeScan = null
@@ -684,6 +685,11 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
         scanSessions(current, interaction, { showingList }) { page ->
             displayList(current, page)
+            if (page.state == PhoneListState.CURRENT) {
+                activity.notification.reconcile(current, page.rows.filter {
+                    it.summary.unreadTurnId == null && it.summary.status !in setOf("waiting_permission", "disposing")
+                }.mapTo(mutableSetOf()) { it.target })
+            }
         }
     }
 
@@ -1076,6 +1082,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 sessionPage = page
                 newerOmitted = false
             }
+            if (!older && page.unreadTurnId == null && page.currentPermission == null &&
+                page.currentInteractions == null && page.status !in setOf("waiting_permission", "disposing")) {
+                activity.notification.reconcile(current, setOf(requested))
+            }
             selectedSource = result.source
             if (!page.operateSessions) replying = false
             if (interaction) openedPages = result.pages
@@ -1125,6 +1135,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun cancelRefresh() {
+        activity.notification.cancelCheck()
         cancelPendingReceipt()
         leaveList()
         activity.handler.removeCallbacks(refreshPoll)

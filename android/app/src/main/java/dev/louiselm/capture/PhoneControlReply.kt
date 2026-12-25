@@ -56,6 +56,7 @@ internal sealed class PhoneControlReply {
         val operateSessions: Boolean) : PhoneControlReply()
     data class AttentionDismissed(val requestId: String, val generation: Long, val dismissed: Long) : PhoneControlReply()
     data class NotificationTarget(val requestId: String, val target: PhoneControlTarget) : PhoneControlReply()
+    data class NotificationCheck(val requestId: String, val cleared: Map<WakeReference, PhoneControlTarget>) : PhoneControlReply()
     data class AttentionRecorded(val requestId: String, val generation: Long, val items: List<PhoneRecordedAttention>) : PhoneControlReply()
     data class AttentionSeen(val requestId: String, val generation: Long, val cleared: Long) : PhoneControlReply()
     data class ActionHistory(val requestId: String, val record: PhoneActionRecord) : PhoneControlReply()
@@ -398,6 +399,20 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         }
         if (number("v") != version) throw UnsupportedReply()
         when (type) {
+            "notification_check" -> {
+                keys("request_id", "cleared")
+                val cleared = mutableMapOf<WakeReference, PhoneControlTarget>()
+                val references = mutableSetOf<String>()
+                for (raw in fields.wireArray("cleared")) {
+                    val row = requireNotNull(raw).wireObject()
+                    row.wireKeys("generation", "reference", "controller_id", "subject_id")
+                    fun id(name: String) = row.wireHex(name, 16).also { require(it != "00".repeat(16)) }
+                    val wake = WakeReference(row.wireNumber("generation"), id("reference"))
+                    require(wake.generation > 0 && references.add(wake.reference))
+                    cleared[wake] = PhoneControlTarget(id("controller_id"), id("subject_id"))
+                }
+                PhoneControlReply.NotificationCheck(hex("request_id", 16), cleared)
+            }
             "notification_target" -> {
                 keys("request_id", "controller_id", "subject_id")
                 val target = PhoneControlTarget(hex("controller_id", 16), hex("subject_id", 16))

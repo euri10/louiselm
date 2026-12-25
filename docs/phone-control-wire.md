@@ -661,6 +661,21 @@ subsequent signed `read_session`. The editor checks the exact live incarnation,
 project and Agent before returning content. Neither resolution nor delivery
 acknowledges an answer or decides a request.
 
+The passive form of action `90` checks alerts after a current foreground
+read. Use the same signed read authority and zero routing keys, with
+`interaction=0`, `expected_revision=0` and payload `02` followed by 1–50
+distinct nonzero 16-byte references. The closed reply is
+`{v:1,type:"notification_check",request_id:hex16,cleared:[{reference:hex16,generation:G,controller_id:hex16,subject_id:hex16}]}`.
+For each supplied reference, Capture reports only its latest unexpired
+binding with an exact target, and only if a later Attention snapshot has
+no outstanding operation for that reference or target, including items
+with delivery disabled. An omitted reference proves nothing.
+
+The phone also requires the same pairing, generation and target in a
+fresh authorized view with no unread answer or pending request. It can
+then cancel that alert locally. This check never changes Attention, sends
+a receipt, extends a period or wakes a closed app.
+
 ### Recorded Attention and dismissal
 
 Actions `86`–`88` operate on a current Attention generation. All require a

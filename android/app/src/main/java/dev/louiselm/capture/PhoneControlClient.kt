@@ -360,6 +360,20 @@ internal class PhoneControlClient(
         PhoneControlResult.Value(reply.target)
     }
 
+    /** Passive foreground check. An omitted or failed lookup grants no cancellation. */
+    fun checkNotifications(period: PhoneControlPeriod, references: List<String>, nowMs: Long,
+        maySend: () -> Boolean): PhoneControlResult<Map<WakeReference, PhoneControlTarget>> = guarded {
+        if (!period.readOnly) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.OUT_OF_SCOPE)
+        if (references.size !in 1..50) return@guarded malformed()
+        val payload = phoneControlHex("02" + references.joinToString(""))
+        val result = ownerRead(period, nowMs, "00".repeat(16), payload, 0, 90, false, maySend)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, operationId) = result.value
+        if (reply !is PhoneControlReply.NotificationCheck) return@guarded refusal(reply)
+        if (reply.requestId != operationId || reply.cleared.keys.any { it.reference !in references }) return@guarded malformed()
+        PhoneControlResult.Value(reply.cleared)
+    }
+
     /** Dismiss verified-stopped Attention in the current approved project and Agent scope. */
     fun dismissStoppedAttention(period: PhoneControlPeriod, generation: Long, operationId: String?, nowMs: Long,
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionDismissed> = guarded {

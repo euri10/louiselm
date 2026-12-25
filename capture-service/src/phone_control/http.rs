@@ -465,6 +465,39 @@ fn end_period(state: &HttpState, device: &str, body: &[u8]) -> Result<Started, R
     ))
 }
 
+// begin_read validated the signed variant and reference bytes. Release both
+// stores before finish_read_delivery takes authority then pairing.
+fn notification_reply(
+    state: &HttpState,
+    device: &str,
+    request: &Request,
+) -> Result<Value, Refusal> {
+    let references = &request.payload[2..];
+    if request.interaction == 0 {
+        let snapshot = state
+            .attention
+            .as_ref()
+            .ok_or(Refusal::Unavailable)?
+            .snapshot()
+            .map_err(|_| Refusal::Unavailable)?;
+        let cleared = state
+            .pairing
+            .cleared_notifications(device, references, &snapshot, now_ms())
+            .map_err(|_| Refusal::Unavailable)?;
+        return Ok(
+            json!({"v":1,"type":"notification_check","request_id":request.operation_id,"cleared":cleared}),
+        );
+    }
+    let target = state
+        .pairing
+        .notification_target(device, request.expected_revision, references, now_ms())
+        .map_err(|_| Refusal::Unavailable)?
+        .ok_or(Refusal::StaleSubject)?;
+    Ok(json!({"v":1,"type":"notification_target",
+        "request_id":request.operation_id,"controller_id":target.controller_id,
+        "subject_id":target.subject_id}))
+}
+
 fn begin_http(
     state: &HttpState,
     credential: &str,
@@ -531,30 +564,15 @@ fn begin_http(
                 .authority
                 .begin_read(&device, &signed.request, Instant::now())?;
             if signed.request.action == 90 {
-                // begin_read validated the signed version byte, generation and reference.
-                // Release the registry before finish_read_delivery takes authority then pairing.
-                let request = &signed.request;
-                let target = state.pairing.notification_target(
-                    &device,
-                    request.expected_revision,
-                    &request.payload[2..],
-                    now_ms(),
-                );
+                let result = notification_reply(state, &device, &signed.request);
                 state.authority.finish_read_delivery(
                     &permit,
-                    matches!(target, Ok(Some(_))),
+                    result.is_ok(),
                     &state.pairing,
                     credential,
-                    || !matches!(target, Ok(None)),
+                    || !matches!(result, Err(Refusal::StaleSubject)),
                 )?;
-                let target = target
-                    .map_err(|_| Refusal::Unavailable)?
-                    .ok_or(Refusal::StaleSubject)?;
-                return Ok(Started::Response(
-                    json!({"v":1,"type":"notification_target",
-                    "request_id":request.operation_id,"controller_id":target.controller_id,
-                    "subject_id":target.subject_id}),
-                ));
+                return result.map(Started::Response);
             }
             return Ok(Started::Read {
                 permit: Box::new(permit),

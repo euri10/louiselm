@@ -10,7 +10,8 @@ internal const val NOTIFICATION_ACTION = "dev.louiselm.capture.OPEN_NOTIFICATION
 
 /** Private routing only. A null reference is the immediate alert before the worker reaches Capture. */
 internal data class NotificationTap(val nonce: String, val generation: Long, val reference: String? = null, val after: Long = 0) {
-    val tag get() = "$ATTENTION_CHANNEL/$nonce/" + (reference ?: "pending/$generation")
+    // Android cancellation is by tag and id. Never reuse either pair for a later event.
+    val tag get() = "$ATTENTION_CHANNEL/$nonce/${reference ?: "pending"}/$generation"
 }
 
 /** A fresh non-exported Activity works from cold and warm tasks without reusing another Session's state. */
@@ -64,6 +65,44 @@ internal class NotificationNavigation(private val activity: PhoneControlActivity
     }
 
     val waiting get() = invalid || pending != null
+
+    // A passive Home scan does not advance the Activity token. The UI thread
+    // invalidates prior checks on the next scan or when the view goes away.
+    @Volatile private var checkVersion = 0L
+
+    fun cancelCheck() {
+        checkVersion++
+    }
+
+    /** Only accepted live reads supply targets. No cancellation from a wake, tap or receipt alone. */
+    fun reconcile(period: PhoneControlPeriod, targets: Set<PhoneControlTarget>) {
+        if (targets.isEmpty() || !period.readOnly) return
+        val owner = PairingStore(activity).binding() ?: return
+        val unchanged = PhoneControlStore(activity).grantGuard()
+        val token = activity.generation.get()
+        val started = SystemClock.elapsedRealtime()
+        val version = checkVersion
+        activity.receiptExecutor.execute {
+            val state = AttentionState(activity)
+            val nonce = state.registeredNonce(owner) ?: return@execute
+            fun current(): Boolean {
+                val now = SystemClock.elapsedRealtime()
+                return checkVersion == version && activity.foreground && activity.active(token) && period.isActive(now) &&
+                    now - started < LIST_LIFETIME_MS && unchanged() && state.registeredNonce(owner) == nonce
+            }
+            if (!current()) return@execute
+            val manager = activity.getSystemService(NotificationManager::class.java)
+            val alerts = activeWakeAlerts(manager, nonce)
+            val references = alerts.keys.map { it.reference }.distinct()
+            if (references.isEmpty()) return@execute
+            val result = activity.client.checkNotifications(period, references, SystemClock.elapsedRealtime(), ::current)
+            if (result !is PhoneControlResult.Value) return@execute
+            for ((wake, target) in result.value) {
+                val tag = alerts[wake] ?: continue
+                if (target in targets && current()) manager.cancel(tag, 1)
+            }
+        }
+    }
 
     fun open(): Boolean {
         if (invalid) {
@@ -131,6 +170,23 @@ internal class NotificationNavigation(private val activity: PhoneControlActivity
     }
 }
 
+/** Only expanded children have a provable event. Android owns the automatic group summary. */
+private fun activeWakeAlerts(manager: NotificationManager, nonce: String): Map<WakeReference, String> {
+    val prefix = "$ATTENTION_CHANNEL/$nonce/"
+    val alerts = mutableMapOf<WakeReference, String>()
+    for (alert in manager.activeNotifications) {
+        val tag = alert.tag ?: continue
+        if (alert.id != 1 || alert.notification.channelId != ATTENTION_CHANNEL || !tag.startsWith(prefix)) continue
+        val reference = tag.removePrefix(prefix).substringBefore('/')
+        if (!reference.matches(Regex("[0-9a-f]{32}")) || reference == "00".repeat(16)) continue
+        val generation = tag.substringAfterLast('/').toLongOrNull() ?: continue
+        if (generation > 0 && tag == "$prefix$reference/$generation") {
+            alerts[WakeReference(generation, reference)] = tag
+        }
+    }
+    return alerts
+}
+
 /** Called on the serial wake worker. Collapse reminders for one origin without changing an older intent. */
 internal fun publishWake(
     context: Context,
@@ -152,6 +208,10 @@ internal fun publishWake(
             manager.cancel(tap.tag, 1)
             return true
         }
+    }
+    for ((wake, tag) in activeWakeAlerts(manager, nonce)) {
+        val replacement = latest[wake.reference] ?: continue
+        if (wake.generation < replacement.generation) manager.cancel(tag, 1)
     }
     // An empty reply means the wake expired. Keep the generic alert because work may still wait.
     if (references.isEmpty()) return state.expanded(owner, generation)

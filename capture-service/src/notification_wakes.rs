@@ -191,6 +191,52 @@ impl PairingRegistry {
         .map(Option::unwrap_or_default)
     }
 
+    // A reference can cover several events. Require a later snapshot with
+    // neither the original operation nor any condition for that exact target.
+    // Ineligible items still wait. Missing and expired bindings prove nothing.
+    pub(crate) fn cleared_notifications(
+        &self,
+        device: &str,
+        references: &str,
+        snapshot: &AttentionSnapshot,
+        now: u64,
+    ) -> Result<Vec<serde_json::Value>, PairingError> {
+        self.with_wakes(device, |log| {
+            let mut rows = Vec::new();
+            for reference in references.as_bytes().as_chunks::<32>().0 {
+                let Some(event) = log
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|e| e.reference.as_bytes() == reference)
+                else {
+                    continue;
+                };
+                let Some(target) = event.target.as_deref() else {
+                    continue;
+                };
+                if snapshot.generation <= event.generation
+                    || !log.has_wake(event.generation, now)
+                    || snapshot.items.iter().any(|item| {
+                        item.phone_control.as_deref() == Some(target)
+                            || log.events.iter().any(|e| {
+                                e.reference == event.reference
+                                    && e.source == item.source_operation_id
+                            })
+                    })
+                {
+                    continue;
+                }
+                rows.push(
+                    serde_json::json!({"generation":event.generation,"reference":event.reference,
+                    "controller_id":target.controller_id,"subject_id":target.subject_id}),
+                );
+            }
+            rows
+        })
+        .map(Option::unwrap_or_default)
+    }
+
     pub(crate) fn notification_target(
         &self,
         device: &str,

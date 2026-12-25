@@ -90,7 +90,8 @@ fn signed_action(
     bytes.extend(fixed::<32>(&digest).unwrap());
     bytes.extend(fixed::<16>(&operation).unwrap());
     bytes.extend(generation.to_be_bytes());
-    bytes.push(1);
+    let interaction = u8::from(action != 90 || payload.first() != Some(&2));
+    bytes.push(interaction);
     let key = EcdsaKeyPair::from_pkcs8(
         &ECDSA_P256_SHA256_ASN1_SIGNING,
         &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
@@ -101,7 +102,7 @@ fn signed_action(
         "grant_id":grant.grant_id,"grant_revision":grant.grant_revision,"period_id":period,
         "receiver_identity":grant.receiver_identity,"controller_id":zero,"subject_id":zero,
         "action":action,"payload":lower_hex(payload),"payload_hash":digest,"operation_id":operation,
-        "expected_revision":generation,"interaction":1,"signature":lower_hex(signature.as_ref())
+        "expected_revision":generation,"interaction":interaction,"signature":lower_hex(signature.as_ref())
     }})
 }
 
@@ -657,9 +658,78 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
     assert_ne!(replay["type"], "attention_dismissed");
 }
 
+fn bind_notification(
+    store: &AttentionStore,
+    pairing: &PairingRegistry,
+    device: &str,
+) -> (crate::AttentionKey, crate::AttentionKey, u64, String) {
+    use crate::{AttentionKey, AttentionPhoneControl};
+    let key = AttentionKey {
+        subject_kind: AttentionSubjectKind::Session,
+        subject_id: "private".into(),
+        kind: AttentionKind::TurnReady,
+        source_operation_id: uuid::Uuid::new_v4().to_string(),
+    };
+    let draft = AttentionDraft {
+        subject_kind: key.subject_kind,
+        subject_id: key.subject_id.clone(),
+        session_name: None,
+        kind: key.kind,
+        phone_control: Some(Box::new(AttentionPhoneControl {
+            controller_id: "ab".repeat(16),
+            subject_id: "cd".repeat(16),
+        })),
+        source_operation_id: key.source_operation_id.clone(),
+        created_at_ms: 123,
+    };
+    store.upsert(draft.clone()).unwrap();
+    store.set_eligible(&key, true).unwrap();
+    // Two operations at one target collapse to a single alert at delivery.
+    let permission = AttentionKey {
+        kind: AttentionKind::PermissionRequired,
+        source_operation_id: uuid::Uuid::new_v4().to_string(),
+        ..key.clone()
+    };
+    store
+        .upsert(AttentionDraft {
+            kind: permission.kind,
+            source_operation_id: permission.source_operation_id.clone(),
+            ..draft
+        })
+        .unwrap();
+    let generation = store.set_eligible(&permission, true).unwrap().generation;
+    let now = crate::time::now_ms();
+    pairing
+        .deliver_notifications(|| Ok(Some(store.snapshot()?)), now, |_, _| Ok(()))
+        .unwrap();
+    let references = pairing.wake_references(device, generation, now).unwrap();
+
+    for (age, known) in [(86_399_999, 1), (86_400_000, 0)] {
+        let rows = pairing.wake_references(device, generation, now + age);
+        assert_eq!(rows.unwrap().len(), known);
+    }
+
+    let reference = references[0].reference.clone();
+    for (owner, revision, time) in [
+        (device, generation, now),
+        (device, generation + 1, now + 86_400_000),
+        ("unknown", generation + 1, now),
+    ] {
+        let empty = crate::AttentionSnapshot {
+            generation: revision,
+            items: Vec::new(),
+        };
+        let cleared = pairing
+            .cleared_notifications(owner, &reference, &empty, time)
+            .unwrap();
+        assert_eq!(cleared, Vec::<Value>::new());
+    }
+    (key, permission, generation, reference)
+}
+
 #[tokio::test]
 async fn notification_resolution_requires_fresh_signed_read_and_exact_generation() {
-    use crate::{AttentionKey, AttentionPhoneControl, NotificationHealth};
+    use crate::NotificationHealth;
     let root = tempfile::tempdir().unwrap();
     let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
     let receiver = "01".repeat(32);
@@ -673,54 +743,23 @@ async fn notification_resolution_requires_fresh_signed_read_and_exact_generation
     pairing
         .configure_notifications(NotificationHealth::Ready)
         .unwrap();
+    let store = AttentionStore::new(root.path().join("attention")).unwrap();
     let service = Service::open(
         &root.path().join("phone/grants"),
         &receiver,
         pairing.clone(),
     )
-    .unwrap();
+    .unwrap()
+    .with_attention(Some(store.clone()));
     let app = service.router();
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../android/app/src/test/resources/phone-control-v1.json"
     ))
     .unwrap();
     let (grant, period) = read_grant(&service, &app, &phone, &fixture, root.path()).await;
-    let store = AttentionStore::new(root.path().join("attention")).unwrap();
-    let key = AttentionKey {
-        subject_kind: AttentionSubjectKind::Session,
-        subject_id: "private".into(),
-        kind: AttentionKind::TurnReady,
-        source_operation_id: uuid::Uuid::new_v4().to_string(),
-    };
-    store
-        .upsert(AttentionDraft {
-            subject_kind: key.subject_kind,
-            subject_id: key.subject_id.clone(),
-            session_name: None,
-            kind: key.kind,
-            phone_control: Some(Box::new(AttentionPhoneControl {
-                controller_id: "ab".repeat(16),
-                subject_id: "cd".repeat(16),
-            })),
-            source_operation_id: key.source_operation_id.clone(),
-            created_at_ms: 123,
-        })
-        .unwrap();
-    let generation = store.set_eligible(&key, true).unwrap().generation;
-    let now = crate::time::now_ms();
-    pairing
-        .deliver_notifications(|| Ok(Some(store.snapshot()?)), now, |_, _| Ok(()))
-        .unwrap();
-    let references = pairing
-        .wake_references(&phone.device_id, generation, now)
-        .unwrap();
-    let reference = &references[0].reference;
-    for (age, known) in [(86_399_999, 1), (86_400_000, 0)] {
-        let rows = pairing.wake_references(&phone.device_id, generation, now + age);
-        assert_eq!(rows.unwrap().len(), known);
-    }
-    store.clear(&key).unwrap();
-    let payload = [&[1_u8][..], &unhex(reference)].concat();
+    let (key, permission, generation, reference) =
+        bind_notification(&store, &pairing, &phone.device_id);
+    let payload = [&[1_u8][..], &unhex(&reference)].concat();
     let resolve = async |period: &str, revision, operation, payload: &[u8]| {
         let request = signed_action(&fixture, &grant, period, revision, operation, 90, payload);
         post(
@@ -740,6 +779,34 @@ async fn notification_resolution_requires_fresh_signed_read_and_exact_generation
         resolve(&period, generation + 1, 11, &payload).await["code"],
         "stale_subject"
     );
+    let check = [&[2_u8][..], &unhex(&reference)].concat();
+    assert_eq!(resolve(&period, 0, 20, &check).await["cleared"], json!([]));
+    store.set_eligible(&key, false).unwrap();
+    assert_eq!(resolve(&period, 0, 21, &check).await["cleared"], json!([]));
+    store.clear(&key).unwrap();
+    store.set_eligible(&permission, false).unwrap();
+    assert_eq!(resolve(&period, 0, 26, &check).await["cleared"], json!([]));
+    store.clear(&permission).unwrap();
+    let cleared = resolve(&period, 0, 22, &check).await;
+    assert_eq!(
+        cleared,
+        json!({"v":1,"type":"notification_check","request_id":format!("{:032x}",22),
+        "cleared":[{"generation":generation,"reference":reference,
+        "controller_id":"ab".repeat(16),"subject_id":"cd".repeat(16)}]})
+    );
+    assert_eq!(
+        resolve(&period, 0, 22, &check).await["code"],
+        "unauthenticated"
+    );
+    assert_eq!(
+        resolve(&period, generation, 23, &check).await["code"],
+        "malformed"
+    );
+    assert_eq!(resolve(&period, 0, 24, &[2]).await["code"], "malformed");
+    assert_eq!(
+        resolve(&period, 0, 25, &[2; 17]).await["cleared"],
+        json!([])
+    );
     let reply = resolve(&period, generation, 12, &payload).await;
     assert_eq!(
         reply,
@@ -752,6 +819,10 @@ async fn notification_resolution_requires_fresh_signed_read_and_exact_generation
     );
     assert_eq!(store.snapshot().unwrap().items.len(), 0);
     let acting_period = super::tests::history_period(&app, &phone, &fixture, &grant).await;
+    assert_eq!(
+        resolve(&acting_period, 0, 27, &check).await["code"],
+        "out_of_scope"
+    );
     let refused = resolve(&acting_period, generation, 13, &payload).await;
     assert_eq!(refused["code"], "out_of_scope");
 }

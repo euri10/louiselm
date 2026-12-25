@@ -347,11 +347,18 @@ internal class PhoneControlRequest(
             84, 85 -> require(this.payload.size == (if (action == 84) 16 else 32) && expectedRevision == 0L &&
                 controllerId != "00".repeat(16) && subjectId != "00".repeat(16) &&
                 operationId != "00".repeat(16) && (action != 85 || this.payload.drop(16).any { it != 0.toByte() })) { "invalid voice job mutation" }
-            90 -> require(interaction && expectedRevision in 1..MAX_WIRE_INTEGER &&
-                controllerId == "00".repeat(16) && subjectId == "00".repeat(16) &&
-                operationId != "00".repeat(16) && this.payload.size == 17 &&
-                this.payload[0].toInt() == 1 && this.payload.drop(1).any { it != 0.toByte() }) {
-                "invalid notification reference"
+            90 -> {
+                require(controllerId == "00".repeat(16) && subjectId == "00".repeat(16) &&
+                    operationId != "00".repeat(16))
+                if (interaction) {
+                    require(expectedRevision in 1..MAX_WIRE_INTEGER && this.payload.size == 17 &&
+                        this.payload[0].toInt() == 1 && this.payload.drop(1).any { it != 0.toByte() })
+                } else {
+                    require(expectedRevision == 0L && this.payload.size in 17..801 && this.payload[0].toInt() == 2)
+                    val references = this.payload.drop(1).chunked(16)
+                    require(references.distinct().size == references.size &&
+                        references.all { it.size == 16 && it.any { byte -> byte != 0.toByte() } })
+                }
             }
             86 -> require(interaction && controllerId == "00".repeat(16) && subjectId == "00".repeat(16) &&
                 operationId != "00".repeat(16) &&

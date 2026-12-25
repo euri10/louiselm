@@ -655,6 +655,12 @@ lookup finishes. Once resolved, simultaneous Sessions have separate alerts.
 An early tap on a combined wake asks you to choose a separate alert. An
 expired reference cannot open a replacement. Open Sessions to find current
 work if the 24-hour notification reference has expired.
+
+Reading an answer on the phone or in Neovim clears its alert when the open
+app next confirms the change with the receiver. If the app is closed, open
+it to refresh. A locked phone, a failed refresh or an expired reference
+leaves the alert alone. Removing an alert never marks an answer read.
+
 Revoked or rejected pairing stops background registration/fetch until pairing is
 repaired. Credentials remain Keystore-owned; work requests carry only an opaque
 pairing revision and, for SDK callbacks, the FID to compare with the current installation.

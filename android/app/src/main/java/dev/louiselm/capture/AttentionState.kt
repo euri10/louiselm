@@ -39,8 +39,10 @@ internal class AttentionState(
         return current
     }
 
+    private fun enabled() = preferences.getBoolean("enabled", false) && !preferences.getBoolean("blocked", false)
+
     fun owner(): String? = synchronized(preferences) {
-        currentBinding()?.takeIf { preferences.getBoolean("enabled", false) && !preferences.getBoolean("blocked", false) }
+        currentBinding()?.takeIf { enabled() }
     }
 
     fun blocked(expected: String): Boolean = synchronized(preferences) {
@@ -84,6 +86,13 @@ internal class AttentionState(
         }
         if (nonce == null && readyOwner() == null) cancelObsoleteNotifications(app)
         return nonce
+    }
+
+    /** Observation must never rotate a nonce or clean up another pairing's alerts. */
+    fun registeredNonce(expected: String): String? = synchronized(preferences) {
+        if (binding() != expected || preferences.getString("owner", null) != expected ||
+            !enabled() || !preferences.getBoolean("installation_registered", false)) return null
+        preferences.getString("nonce", null)?.takeIf(::validCanonicalUuid)
     }
 
     /** Work replacement or process death must leave the latest unexpanded wake recoverable. */

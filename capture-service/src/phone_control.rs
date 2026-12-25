@@ -970,22 +970,43 @@ struct AttentionSeenProof {
 }
 
 fn validate_notification(request: &Request) -> Result<(), PhoneControlError> {
-    validate_attention_base(request, 90)?;
     let payload = decode_hex(&request.payload)?;
-    if request.expected_revision == 0
-        || payload.len() != 17
-        || payload[0] != 1
-        || payload[1..] == [0; 16]
-    {
-        return Err(PhoneControlError::Malformed);
+    if request.interaction == 0 {
+        validate_attention_base(request, 90, 0)?;
+        if request.expected_revision != 0 || payload.first() != Some(&2) {
+            return Err(PhoneControlError::Malformed);
+        }
+        let (references, tail) = payload[1..].as_chunks::<16>();
+        if !tail.is_empty()
+            || !(1..=50).contains(&references.len())
+            || references
+                .iter()
+                .enumerate()
+                .any(|(i, r)| *r == [0; 16] || references[..i].contains(r))
+        {
+            return Err(PhoneControlError::Malformed);
+        }
+    } else {
+        validate_attention_base(request, 90, 1)?;
+        if request.expected_revision == 0
+            || payload.len() != 17
+            || payload[0] != 1
+            || payload[1..] == [0; 16]
+        {
+            return Err(PhoneControlError::Malformed);
+        }
     }
     Ok(())
 }
 
-fn validate_attention_base(request: &Request, action: u64) -> Result<(), PhoneControlError> {
+fn validate_attention_base(
+    request: &Request,
+    action: u64,
+    interaction: u64,
+) -> Result<(), PhoneControlError> {
     validate_common_request_shape(request)?;
     if request.action != action
-        || request.interaction != 1
+        || request.interaction != interaction
         || fixed::<16>(&request.controller_id)? != [0; 16]
         || fixed::<16>(&request.subject_id)? != [0; 16]
         || fixed::<16>(&request.operation_id)? == [0; 16]
@@ -996,7 +1017,7 @@ fn validate_attention_base(request: &Request, action: u64) -> Result<(), PhoneCo
 }
 
 fn validate_attention_read(request: &Request) -> Result<(), PhoneControlError> {
-    validate_attention_base(request, 87)?;
+    validate_attention_base(request, 87, 1)?;
     if decode_hex(&request.payload)? != [1] {
         return Err(PhoneControlError::Malformed);
     }
@@ -1004,7 +1025,7 @@ fn validate_attention_read(request: &Request) -> Result<(), PhoneControlError> {
 }
 
 fn attention_seen_query(request: &Request) -> Result<Vec<AttentionSeenProof>, PhoneControlError> {
-    validate_attention_base(request, 88)?;
+    validate_attention_base(request, 88, 1)?;
     let payload = decode_hex(&request.payload)?;
     if payload.len() < 2
         || payload[0] != 1
