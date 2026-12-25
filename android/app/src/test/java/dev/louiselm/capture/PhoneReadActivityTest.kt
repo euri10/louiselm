@@ -117,7 +117,7 @@ class PhoneReadActivityTest {
                     val action = request.getInt("action")
                     requests += action
                     when (action) {
-                        48 -> PhoneControlReply.ControllerList(operationId, listOf(controllerId), "")
+                        48 -> PhoneControlReply.ControllerList(operationId, listOf(controllerId), "", PhoneEditorState.RUNNING, "ab".repeat(16))
                         49 -> PhoneControlReply.SessionList(controllerId, operationId,
                             listOf(PhoneControlSessionSummary(subjectId, "Silent Session", "codex", "/project", "ready", false)), "")
                         1 -> {

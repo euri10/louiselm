@@ -160,7 +160,7 @@ class PhoneActActivityTest {
                     val operation = request.getString("operation_id")
                     val period = request.getString("period_id")
                     when (request.getInt("action")) {
-                        48 -> PhoneControlReply.ControllerList(operation, listOf(controller), "")
+                        48 -> PhoneControlReply.ControllerList(operation, listOf(controller), "", PhoneEditorState.RUNNING, "ab".repeat(16))
                         49 -> PhoneControlReply.SessionList(controller, operation,
                             listOf(PhoneControlSessionSummary(subject, "Act target", "codex", "/project", "ready", false)), "")
                         1 -> {

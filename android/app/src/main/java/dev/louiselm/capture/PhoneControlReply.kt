@@ -13,6 +13,8 @@ internal enum class PhoneControlOutcome {
     UNAUTHENTICATED, EXPIRED, REVOKED, OUT_OF_SCOPE, STALE_SUBJECT, UNAVAILABLE, MALFORMED, UNSUPPORTED,
 }
 
+internal enum class PhoneEditorState { RUNNING, STOPPED, UNKNOWN }
+
 internal sealed class PhoneControlReply {
     /** [notTransmitted] is local transport proof, never decoded from a receiver reply. */
     data class Failure(val outcome: PhoneControlOutcome, val notTransmitted: Boolean = false) : PhoneControlReply()
@@ -36,7 +38,8 @@ internal sealed class PhoneControlReply {
     data class SessionSettings(val controllerId: String, val subjectId: String, val operationId: String,
         val revision: Long, val options: List<PhoneSettingChoice>, val turn: PhoneTurnSettings? = null) : PhoneControlReply()
     data class Ended(val periodId: String) : PhoneControlReply()
-    data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String) : PhoneControlReply()
+    data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String,
+        val editorState: PhoneEditorState, val rosterStamp: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
         val sessions: List<PhoneControlSessionSummary>, val nextAfter: String) : PhoneControlReply()
     data class SelectionList(val controllerId: String, val operationId: String,
@@ -328,7 +331,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
         fun hex(name: String, size: Int): String = string(name).also { phoneControlHex(it, size) }
         fun keys(vararg names: String) = require(fields.keys == names.toSet() + setOf("v", "type")) { "invalid fields" }
         val type = string("type")
-        if (number("v") != if (type in setOf("session_page", "action_history", "action_history_page")) 2L else 1L) throw UnsupportedReply()
+        if (number("v") != if (type in setOf("controller_list", "session_page", "action_history", "action_history_page")) 2L else 1L) throw UnsupportedReply()
         when (type) {
             "attention_recorded_results" -> {
                 keys("request_id", "generation", "items")
@@ -530,20 +533,24 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                     queue, stopTurnId)
             }
             "controller_list" -> {
-                keys("operation_id", "controllers", "next_after")
+                keys("operation_id", "controllers", "next_after", "editor_state", "roster_stamp")
+                val state = PhoneEditorState.entries.firstOrNull { it.name.lowercase() == string("editor_state") }
+                    ?: throw UnsupportedReply()
+                val stamp = hex("roster_stamp", 16).also { require(it != "00".repeat(16)) }
                 val controllers = fields.wireArray("controllers").map { item ->
                     (item as? String ?: throw IllegalArgumentException("invalid controller")).also {
                         phoneControlHex(it, 16)
                         require(it != "00".repeat(16))
                     }
                 }
+                require((state == PhoneEditorState.RUNNING) == controllers.isNotEmpty())
                 require(controllers.zipWithNext().all { (left, right) -> left < right })
                 val next = string("next_after")
                 if (next.isNotEmpty()) {
                     phoneControlHex(next, 16)
                     require(controllers.lastOrNull() == next)
                 }
-                PhoneControlReply.ControllerList(hex("operation_id", 16), controllers, next)
+                PhoneControlReply.ControllerList(hex("operation_id", 16), controllers, next, state, stamp)
             }
             "session_list" -> {
                 keys("controller_id", "operation_id", "sessions", "next_after")

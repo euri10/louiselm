@@ -36,6 +36,7 @@ class PhoneControlDiscoveryClientTest {
         var mismatched = false
         var includeOther = false
         var deliver = true
+        var state = PhoneEditorState.RUNNING
         val transport: PhoneControlTransport = { _, _, body, _ ->
             val wire = body.getJSONObject("request")
             val action = wire.getInt("action")
@@ -46,7 +47,9 @@ class PhoneControlDiscoveryClientTest {
             assertTrue(Signature.getInstance("SHA256withECDSA").run {
                 initVerify(working.public); update(request.transcript()); verify(phoneControlHex(wire.getString("signature")))
             })
-            if (action == 48) PhoneControlReply.ControllerList(id, listOf(controller, otherController), "")
+            if (action == 48) PhoneControlReply.ControllerList(id,
+                if (state == PhoneEditorState.RUNNING) listOf(controller, otherController) else emptyList(),
+                "", state, "ab".repeat(16))
             else PhoneControlReply.SessionList(if (mismatched) "66".repeat(16) else request.controllerId, id,
                 if (request.controllerId == controller || includeOther)
                     listOf(PhoneControlSessionSummary("55".repeat(16), "same", "mock", "/work", "ready", false))
@@ -64,6 +67,10 @@ class PhoneControlDiscoveryClientTest {
         assertEquals(both.rows.first().target.subjectId, both.rows.last().target.subjectId)
         mismatched = true
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.listSessions(period, 1, controller) { deliver })
+        for (unavailable in listOf(PhoneEditorState.UNKNOWN, PhoneEditorState.STOPPED)) {
+            state = unavailable
+            assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), browser.page(period, null, true) { true })
+        }
         deliver = false
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), client.listControllers(period, 1) { deliver })
         period.lock()

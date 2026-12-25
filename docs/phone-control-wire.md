@@ -429,11 +429,31 @@ subject IDs are all-zero 16-byte values: this receiver-wide discovery request
 has no Session target. The payload is `after_controller_id[16] | limit:u8`;
 the all-zero cursor starts at the first page and limit is 1–50.
 `expected_revision` is zero. Success is the closed object
-`{v,type:"controller_list",operation_id:hex16,controllers:[hex16],next_after:hex16-or-empty-string}`.
-The opaque IDs identify currently attached controllers, sorted ascending;
-`next_after` is the last returned ID only when another remains. They reveal no
-Session metadata or authority. A subsequent list request is signed for the
-exact controller. No attached controllers means `unavailable`.
+`{v:2,type:"controller_list",operation_id:hex16,editor_state:string,roster_stamp:hex16,controllers:[hex16],next_after:hex16-or-empty-string}`.
+Reject other versions and unknown fields. The opaque nonzero roster stamp
+covers the entire roster across pages. It changes on receiver restart,
+attachment, reconnect, membership or state change. Compare it on every page
+and again before publishing a scan. Restart a changed scan from the beginning.
+
+* `running` requires complete coverage and 1–50 attached controller IDs per
+  page, even when there are zero Sessions. IDs are nonzero and strictly
+  ascending. Return at most the signed limit. Only a full page with more
+  results sets `next_after` to its last ID. Sign each Session list request for
+  the exact controller. A continuation with no remaining IDs is stale.
+* `stopped` requires confirmed exit of all observed editor processes and a
+  fresh check for editors still awaiting attachment.
+* `unknown` covers cold start, incomplete evidence and a live owner without
+  its controller. Both `unknown` and `stopped` have no IDs and an empty
+  cursor. Neither establishes an empty list of Sessions.
+
+On Linux each configured transport binds a non-listening abstract socket
+before connecting and keeps it through retries. The name is scoped by the
+SHA-256 of the controller socket path, editor PID and transport instance. The receiver checks
+these markers in its network namespace against process descriptors pinned
+from authenticated Unix peers, including read-only attachments. Markers can
+only veto a verdict. Neither a lost socket nor a missing marker proves exit.
+No PID, process descriptor, path or marker travels to the phone. The signed
+request, replay checks and read authority checks at delivery are unchanged.
 
 Action `49`, `list_sessions`, requires `read`. The signed controller ID is
 the exact attached incarnation and the subject ID is all zeroes. The payload

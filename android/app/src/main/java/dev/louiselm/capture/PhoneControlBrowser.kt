@@ -25,9 +25,12 @@ internal class PhoneControlBrowser(private val client: PhoneControlClient) {
                 interact = false
                 when (response) {
                     is PhoneControlResult.Failure -> return response
-                    is PhoneControlResult.Value -> cursor = PhoneBrowseCursor(
-                        response.value.controllers, 0, response.value.nextAfter, null,
-                    )
+                    is PhoneControlResult.Value -> {
+                        if (response.value.editorState != PhoneEditorState.RUNNING) {
+                            return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+                        }
+                        cursor = PhoneBrowseCursor(response.value.controllers, 0, response.value.nextAfter, null)
+                    }
                 }
                 if (cursor.controllers.isEmpty() && cursor.nextController.isEmpty()) break
                 continue

@@ -296,7 +296,7 @@ class PhoneScreenClientFixture {
     internal fun listControllers(period: PhoneControlPeriod, now: Long, after: String?, limit: Int,
         interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.ControllerList> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        return PhoneControlResult.Value(PhoneControlReply.ControllerList("88".repeat(16), listOf(PhoneScreenFixture.controllerId), ""))
+        return PhoneControlResult.Value(PhoneControlReply.ControllerList("88".repeat(16), listOf(PhoneScreenFixture.controllerId), "", PhoneEditorState.RUNNING, "ab".repeat(16)))
     }
 
     @Implementation(methodName = "listSessions")

@@ -157,7 +157,7 @@ class VoiceScreenClient {
     internal fun listControllers(period: PhoneControlPeriod, now: Long, after: String?, limit: Int,
         interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.ControllerList> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        return PhoneControlResult.Value(PhoneControlReply.ControllerList("99".repeat(16), listOf(VoiceScreenFixture.browsedTarget.controllerId), ""))
+        return PhoneControlResult.Value(PhoneControlReply.ControllerList("99".repeat(16), listOf(VoiceScreenFixture.browsedTarget.controllerId), "", PhoneEditorState.RUNNING, "ab".repeat(16)))
     }
 
     @Implementation(methodName = "listSessions")

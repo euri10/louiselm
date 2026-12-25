@@ -353,6 +353,9 @@ function Transport:dispose()
   end
   self.timer:stop()
   self.timer:close()
+  if self.presence then
+    self.presence:close()
+  end
   if self.pipe ~= nil and not self.pipe:is_closing() then
     self.pipe:close()
   end
@@ -363,13 +366,29 @@ end
 ---Start an asynchronous owner-only connection and retry after disconnect.
 ---@param options {controller: table, socket_path: string, capability_path: string, retry_ms?: integer}
 ---@return table? transport Explicitly disposable owner of socket and retry timer.
----@return string? error_message Failure to allocate the retry timer.
+---@return string? error_message Failure to allocate the retry timer or register local presence.
 function M.connect(options)
   local timer, timer_error = nvim.uv.new_timer()
   if timer == nil then
     return nil, timer_error or "could not create phone-control retry timer"
   end
+  -- A non-listening Linux abstract socket makes an unattached editor visible
+  -- even while the receiver is restarting. The kernel frees it on process exit.
+  local presence
+  if nvim.fn.has("linux") == 1 then
+    local name =
+      string.format("\0louiselm-%s-%d-%.0f", nvim.fn.sha256(options.socket_path), nvim.uv.os_getpid(), nvim.uv.hrtime())
+    presence = nvim.uv.new_pipe(false)
+    if presence == nil or presence:bind2(name, {}) ~= 0 then
+      if presence then
+        presence:close()
+      end
+      timer:close()
+      return nil, "could not register phone-control editor presence"
+    end
+  end
   local self = setmetatable({
+    presence = presence,
     controller = options.controller,
     socket_path = options.socket_path,
     capability_path = options.capability_path,

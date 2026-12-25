@@ -1,0 +1,31 @@
+[
+  {
+    "v": 2,
+    "type": "controller_list",
+    "operation_id": "22222222222222222222222222222222",
+    "controllers": [],
+    "next_after": "",
+    "editor_state": "unknown",
+    "roster_stamp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "v": 2,
+    "type": "controller_list",
+    "operation_id": "22222222222222222222222222222222",
+    "controllers": [
+      "11111111111111111111111111111111"
+    ],
+    "next_after": "",
+    "editor_state": "running",
+    "roster_stamp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "v": 2,
+    "type": "controller_list",
+    "operation_id": "22222222222222222222222222222222",
+    "controllers": [],
+    "next_after": "",
+    "editor_state": "stopped",
+    "roster_stamp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+]

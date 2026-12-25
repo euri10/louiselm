@@ -771,6 +771,11 @@ jobs:
         with:
           neovim: true
           version: stable
+      - name: Test signed editor discovery without a write registrar
+        run: |
+          LOUISELM_TEST_NVIM="$(command -v nvim)" cargo test --locked --lib \
+            phone_control::http::roster_tests::signed_editor_roster -- --exact --ignored
+
       - name: Test native phone admission ordering
         working-directory: .
         run: |

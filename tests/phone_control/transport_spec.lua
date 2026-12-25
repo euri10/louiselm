@@ -6,6 +6,46 @@ local Transport = require("louiselm.phone_control.transport")
 
 local T = MiniTest.new_set()
 
+T["editor presence spans retries even before the first attachment"] = function()
+  if nvim.fn.has("linux") == 0 then
+    return
+  end
+  local path = nvim.fn.tempname()
+  local controller = Controller.new({ service = { "false" } })
+  local transport = assert(Transport.connect({
+    controller = controller,
+    socket_path = path,
+    capability_path = path .. ".missing",
+    retry_ms = 10,
+  }))
+  local other =
+    assert(Transport.connect({ controller = controller, socket_path = path, capability_path = path .. ".missing" }))
+  local name = assert(transport.presence:getsockname())
+  local other_name = assert(other.presence:getsockname())
+  local probe = assert(nvim.uv.new_pipe(false))
+  MiniTest.finally(function()
+    probe:close()
+    other:dispose()
+    transport:dispose()
+    controller:dispose()
+  end)
+  assert(nvim.wait(2000, function()
+    return transport.generation >= 2
+  end))
+  local _, _, code = probe:bind2(name, {})
+  MiniTest.expect.equality(code, "EADDRINUSE")
+  assert(transport:dispose())
+  local _, _, other_code = probe:bind2(other_name, {})
+  MiniTest.expect.equality(other_code, "EADDRINUSE")
+  assert(probe:bind2(name, {}) == 0)
+  assert(other:dispose())
+  local released = assert(nvim.uv.new_pipe(false))
+  MiniTest.finally(function()
+    released:close()
+  end)
+  assert(released:bind2(other_name, {}) == 0)
+end
+
 T["registers the original receiver connection after opening its process identity"] = function()
   local directory = nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)

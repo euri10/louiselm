@@ -137,7 +137,12 @@ impl ReservedListener {
     }
 }
 
+#[path = "roster.rs"]
+mod roster;
+
 pub(super) struct ControllerRegistry {
+    // When both are needed, always take attached before roster.
+    roster: Mutex<roster::Roster>,
     attached: Mutex<BTreeMap<String, ControllerEntry>>,
     barrier: Option<RegistrationBarrier>,
     changed: Notify,
@@ -148,6 +153,7 @@ pub(super) struct ControllerRegistry {
 impl Default for ControllerRegistry {
     fn default() -> Self {
         Self {
+            roster: Mutex::default(),
             attached: Mutex::new(BTreeMap::new()),
             barrier: None,
             changed: Notify::new(),
@@ -899,6 +905,7 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
 impl ControllerRegistry {
     pub(super) fn new(registration: Option<(String, ReceiverBarrier)>) -> Self {
         Self {
+            roster: Mutex::default(),
             attached: Mutex::new(BTreeMap::new()),
             barrier: registration.map(|(generation, owner)| RegistrationBarrier {
                 generation,
@@ -913,6 +920,7 @@ impl ControllerRegistry {
     #[cfg(test)]
     fn test_admin() -> Self {
         Self {
+            roster: Mutex::default(),
             attached: Mutex::new(BTreeMap::new()),
             barrier: None,
             changed: Notify::new(),
@@ -924,12 +932,17 @@ impl ControllerRegistry {
         &self,
         sender: mpsc::Sender<Dispatch>,
         socket: StdUnixStream,
+        stream: &UnixStream,
     ) -> Result<String, Refusal> {
         let insert = || {
             let mut attached = self.attached.lock().map_err(|_| Refusal::Unavailable)?;
             for _ in 0..8 {
                 let id = random_hex(16)?;
                 if id != "00".repeat(16) && !attached.contains_key(&id) {
+                    self.roster
+                        .lock()
+                        .map_err(|_| Refusal::Unavailable)?
+                        .observe(stream, &id);
                     attached.insert(
                         id.clone(),
                         ControllerEntry {
@@ -1169,6 +1182,7 @@ impl ControllerRegistry {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn list_after(&self, after: &str, limit: usize) -> Result<Vec<String>, Refusal> {
         let entries = self.attached.lock().map_err(|_| Refusal::Unavailable)?;
         Ok(entries
@@ -1469,7 +1483,7 @@ async fn serve_controller(
         }
         Ok(request) => {
             wants_registration = request.kind == "attach_write";
-            registry.attach(sender, shutdown_socket)
+            registry.attach(sender, shutdown_socket, writer.as_ref())
         }
     };
     let id = match result {

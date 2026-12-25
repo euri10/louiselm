@@ -109,7 +109,7 @@ class SettingScreenClient {
 
     @Implementation(methodName = "listControllers") internal fun listControllers(period: PhoneControlPeriod, now: Long,
         after: String?, limit: Int, interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.ControllerList> =
-        PhoneControlResult.Value(PhoneControlReply.ControllerList("01".repeat(16), listOf(SettingScreenState.target.controllerId), ""))
+        PhoneControlResult.Value(PhoneControlReply.ControllerList("01".repeat(16), listOf(SettingScreenState.target.controllerId), "", PhoneEditorState.RUNNING, "ab".repeat(16)))
 
     @Implementation(methodName = "listSessions") internal fun listSessions(period: PhoneControlPeriod, now: Long,
         controller: String, after: String?, limit: Int, interaction: Boolean,

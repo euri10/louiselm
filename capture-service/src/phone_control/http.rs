@@ -47,6 +47,9 @@ mod permission_tests;
 #[path = "http_queue_tests.rs"]
 mod queue_tests;
 #[cfg(test)]
+#[path = "http_roster_tests.rs"]
+mod roster_tests;
+#[cfg(test)]
 #[path = "http_selection_tests.rs"]
 mod selection_tests;
 #[cfg(test)]
@@ -279,48 +282,29 @@ async fn process_http(
                 88 => return finish_recorded_attention_seen(state, credential, *permit).await,
                 84 | 85 => return finish_voice_mutation(state, credential, *permit).await,
                 81 | 82 => return finish_voice(state, credential, *permit).await,
+                48 => return finish_discovery(state, credential, *permit, *request).await,
                 50 => return finish_selection(state, credential, *permit, &request).await,
                 _ => {}
             }
-            let mut listed_controllers = Vec::new();
-            let response = if request.action == 48 {
-                match controller_page(&state.controllers, &request) {
-                    Ok((page, ids)) => {
-                        listed_controllers = ids;
-                        Ok(page)
-                    }
-                    Err(error) => Err(error),
+            let response = match state
+                .controllers
+                .dispatch(&request.controller_id, permit.frame.clone())
+                .await
+            {
+                Ok(bytes) if request.action == 49 => {
+                    super::discovery::validate_session_list(&bytes, &request)
                 }
-            } else {
-                match state
-                    .controllers
-                    .dispatch(&request.controller_id, permit.frame.clone())
-                    .await
-                {
-                    Ok(bytes) if request.action == 49 => {
-                        super::discovery::validate_session_list(&bytes, &request)
-                    }
-                    Ok(bytes) => validate_read_response(&bytes, &request),
-                    Err(error) => Err(error),
-                }
+                Ok(bytes) => validate_read_response(&bytes, &request),
+                Err(error) => Err(error),
             };
             let success = response.is_ok();
             let authority = state.authority.clone();
             let pairing = state.pairing.clone();
             let controllers = state.controllers.clone();
             let controller_id = request.controller_id.clone();
-            let discovery = request.action == 48;
             let checked = tokio::task::spawn_blocking(move || {
                 authority.finish_read_delivery(&permit, success, &pairing, &credential, || {
-                    if discovery {
-                        !success
-                            || (listed_controllers.iter().all(|id| controllers.contains(id))
-                                && controllers
-                                    .list_after("", 1)
-                                    .is_ok_and(|ids| !ids.is_empty()))
-                    } else {
-                        controllers.contains(&controller_id)
-                    }
+                    controllers.contains(&controller_id)
                 })
             })
             .await
@@ -698,16 +682,50 @@ async fn finish_voice(
     .unwrap_or(Err(Refusal::Unavailable))
 }
 
-fn controller_page(
-    controllers: &ControllerRegistry,
-    request: &Request,
-) -> Result<(Value, Vec<String>), Refusal> {
+async fn finish_discovery(
+    state: HttpState,
+    credential: String,
+    permit: ReadPermit,
+    request: Request,
+) -> Result<Value, Refusal> {
+    tokio::task::spawn_blocking(move || {
+        let page = controller_page(&state.controllers, &request);
+        state.authority.finish_read_delivery(
+            &permit,
+            page.is_ok(),
+            &state.pairing,
+            &credential,
+            || {
+                page.as_ref().map_or(true, |value| {
+                    state
+                        .controllers
+                        .snapshot()
+                        .is_ok_and(|current| value["roster_stamp"] == current.stamp)
+                })
+            },
+        )?;
+        page
+    })
+    .await
+    .unwrap_or(Err(Refusal::Unavailable))
+}
+
+fn controller_page(controllers: &ControllerRegistry, request: &Request) -> Result<Value, Refusal> {
     let payload = fixed::<17>(&request.payload).map_err(|_| Refusal::Malformed)?;
     let after = lower_hex(&payload[..16]);
     let limit = usize::from(payload[16]);
-    let mut ids = controllers.list_after(&after, limit + 1)?;
-    if ids.is_empty() && after == "00".repeat(16) {
-        return Err(Refusal::Unavailable);
+    let mut snapshot = controllers.snapshot()?;
+    if snapshot.state != "running" {
+        snapshot.ids.clear();
+    }
+    let mut ids: Vec<_> = snapshot
+        .ids
+        .into_iter()
+        .filter(|id| id > &after)
+        .take(limit + 1)
+        .collect();
+    if ids.is_empty() && after != "00".repeat(16) {
+        return Err(Refusal::StaleSubject);
     }
     let next = if ids.len() > limit {
         ids.pop();
@@ -715,9 +733,11 @@ fn controller_page(
     } else {
         String::new()
     };
-    let page = json!({"v":1,"type":"controller_list","operation_id":request.operation_id,
-        "controllers":ids,"next_after":next});
-    Ok((page, ids))
+    Ok(
+        json!({"v":2,"type":"controller_list","operation_id":request.operation_id,
+        "editor_state":snapshot.state,"roster_stamp":snapshot.stamp,
+        "controllers":ids,"next_after":next}),
+    )
 }
 
 fn process(authority: &Authority, device: &str, path: &str, body: &[u8]) -> Result<Value, Refusal> {
@@ -1853,8 +1873,10 @@ mod tests {
             &missing.to_string(),
         )
         .await;
-        assert_eq!(result["code"], "unavailable");
+        assert_eq!(result["editor_state"], "unknown");
 
+        #[cfg(target_os = "linux")]
+        let _marker = super::roster_tests::marker(&socket);
         let mut stream = UnixStream::connect(&socket).await.unwrap();
         stream
             .write_all(
@@ -2292,8 +2314,9 @@ mod tests {
             &discovery(&read, 702),
         )
         .await;
-        // Discovery may be unavailable without a controller, but the read period is still authenticated.
-        assert_eq!(still_read["code"], "unavailable");
+        // Ending Act leaves the read period authorized to see a cold roster.
+        assert_eq!(still_read["type"], "controller_list");
+        assert_eq!(still_read["editor_state"], "unknown");
 
         let next = history_period(&app, &phone, &fixture, &grant).await;
         let (_, stale) = post(
@@ -2396,6 +2419,8 @@ mod tests {
             .unwrap();
             let token = std::fs::read_to_string(&capability).unwrap();
             let server_task = tokio::spawn(server.serve());
+            #[cfg(target_os = "linux")]
+            let _marker = super::roster_tests::marker(&socket);
             let mut stream = UnixStream::connect(&socket).await.unwrap();
             stream
                 .write_all(
