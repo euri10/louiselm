@@ -117,7 +117,9 @@ class PhoneQueueEndToEndTest {
         fun cleanup(operation: String): JSONObject {
             val sequence = cleanupSequence++
             val response = sync.resolve("response-$sequence")
-            Files.writeString(sync.resolve("request-$sequence"), operation)
+            // The receiver reads as soon as the name exists, so publish the finished file.
+            Files.move(Files.writeString(sync.resolve("request-$sequence.tmp"), operation),
+                sync.resolve("request-$sequence"), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
             val deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos()
             while (!Files.exists(response)) {
                 check(System.nanoTime() < deadline) { "Desktop cleanup timed out" }

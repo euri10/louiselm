@@ -199,11 +199,10 @@ async fn personal_android_changes_the_session_queue() {
             }
             let operation = std::fs::read_to_string(&request).unwrap();
             let response = admin(&admin_path, capability.trim(), operation.trim()).await;
-            std::fs::write(
-                worker_dir.join(format!("response-{sequence}")),
-                response.to_string(),
-            )
-            .unwrap();
+            // Android reads as soon as the name exists, so publish the finished file.
+            let partial = worker_dir.join(format!("response-{sequence}.tmp"));
+            std::fs::write(&partial, response.to_string()).unwrap();
+            std::fs::rename(partial, worker_dir.join(format!("response-{sequence}"))).unwrap();
         }
     });
     let status = tokio::task::spawn_blocking(move || {
