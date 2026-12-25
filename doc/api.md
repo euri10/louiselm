@@ -551,6 +551,7 @@ fun(page?: louiselm.session.HistoryPage, error_code?: string)
 
 ### louiselm.session.History
 
+- `answer_gap: boolean?` -- Unshown answer content arrived before its text entry.
 - `current_question: fun(self: louiselm.session.History, subject: string, revision: integer, sequence: integer, kind?: string):(louiselm.session.InteractionEntry)?`
 - `entries: table[]` -- References to owned transcript entries or bounded interaction projections.
 - `missing: boolean`

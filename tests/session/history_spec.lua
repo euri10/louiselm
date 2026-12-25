@@ -283,6 +283,30 @@ T["reports withheld, missing and oversized content without copying raw tool data
   MiniTest.expect.equality(called, false)
 end
 
+T["ties unshown answer content to its own answer"] = function()
+  local entries = {}
+  ---@type any
+  local session = { transcript = { entries = entries }, interactions = {} }
+  local history = require("louiselm.session.history").new(session)
+  local function chunk(content)
+    history:record({ type = "chunk", session_id = "one", data = { content = content } })
+  end
+  local function answer(text)
+    entries[#entries + 1] = { kind = "assistant", text = text }
+    chunk({ type = "text", text = text })
+    return history.transcript_entries[entries[#entries]]
+  end
+  local image = { type = "image", data = "not retained" }
+  chunk(image)
+  MiniTest.expect.equality(answer("image first").incomplete, true)
+  local later = answer("image last")
+  MiniTest.expect.equality(later.incomplete, nil)
+  chunk(image)
+  MiniTest.expect.equality(later.incomplete, true)
+  MiniTest.expect.equality(history.missing, true)
+  MiniTest.expect.equality(answer("intact").incomplete, nil)
+end
+
 T["reports replay gaps and exclusions delivered by a mock ACP peer"] = function()
   local directory = nvim.fn.tempname()
   local api = assert(Session.new({

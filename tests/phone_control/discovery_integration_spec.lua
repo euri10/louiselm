@@ -134,4 +134,83 @@ T["discovers real registry Sessions without Attention and fences replacements"] 
   MiniTest.expect.equality(read().code, "stale_subject")
 end
 
+-- A resumed Session keeps source "loaded" forever, but a new answer in it is still live.
+T["identifies a live answer in a resumed Session but never a replayed one"] = function()
+  local root = nvim.fn.getcwd()
+  local directory = nvim.fn.tempname()
+  local api = assert(Session.new({
+    mock = {
+      provider = "test-service",
+      command = nvim.v.progpath,
+      env = { LOUISELM_MOCK_MODE = "static" },
+      args = {
+        "--headless",
+        "--noplugin",
+        "-u",
+        root .. "/tests/mock/init.lua",
+        "-c",
+        "luafile tests/fixtures/history_replay.lua",
+      },
+    },
+  }, nil, { usage_directory = directory }))
+  local controller = Controller.new({ service = { root .. "/tests/fixtures/phone_control_verify_stub.sh" } })
+  local controller_id = string.rep("1", 32)
+  MiniTest.finally(function()
+    assert(controller:dispose())
+    assert(api:dispose())
+    nvim.fn.delete(directory, "rf")
+  end)
+  assert(controller:attach(controller_id))
+  local session = assert(api:load_session("mock", "replay-source"))
+  local id = assert(controller:track(session))
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "ready"
+  end))
+  local function read()
+    local result
+    controller:read(
+      nvim.json.encode({
+        v = 1,
+        type = "read_session",
+        controller_id = controller_id,
+        grant = { projects = { assert(nvim.uv.fs_realpath(root)) }, agents = { "mock" }, groups = { "read" } },
+        period = {},
+        proof = {},
+        request = {
+          controller_id = controller_id,
+          subject_id = id,
+          operation_id = string.rep("2", 32),
+          action = 1,
+          payload = "00000000000000000014",
+          expected_revision = 0,
+        },
+      }),
+      function(value)
+        result = value
+      end
+    )
+    assert(nvim.wait(6000, function()
+      return result ~= nil
+    end))
+    MiniTest.expect.equality(result.type, "session_page")
+    return result
+  end
+  local replayed = read()
+  MiniTest.expect.equality(replayed.source.replay, "unverified")
+  MiniTest.expect.equality({ replayed.unread_turn_id, replayed.answer_seq }, {})
+  assert(session:prompt("continue", function(_, err)
+    assert(err == nil)
+  end))
+  assert(nvim.wait(6000, function()
+    return session:inspect().unread_turn_id ~= nil
+  end))
+  local page = read()
+  MiniTest.expect.equality(page.unread_turn_id, session:inspect().unread_turn_id)
+  local seq = page.answer_seq
+  assert(type(seq) == "number", "the live answer has no sequence")
+  for _, entry in ipairs(replayed.entries) do
+    assert(entry.seq ~= seq)
+  end
+end
+
 return T

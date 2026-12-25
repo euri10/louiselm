@@ -477,7 +477,7 @@ pub fn verify_phone_control_frame(
 
 impl Frame {
     fn verify(&self, receiver_identity: &str) -> Result<(), PhoneControlError> {
-        use PhoneControlError::{Malformed, Unauthenticated, Unsupported};
+        use PhoneControlError::{Malformed, Unauthenticated};
         let grant = &self.grant;
         let proof = &self.proof;
         let request = &self.request;

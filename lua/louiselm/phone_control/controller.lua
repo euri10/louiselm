@@ -362,20 +362,16 @@ local function current(self, subject_id)
 end
 
 -- A transcript index includes private entries. Only the exact timeline item
--- projected intact on the newest page can identify a displayed answer.
+-- projected intact on the newest page can identify a displayed answer. The
+-- unread ID belongs to a live answer, so replay or gaps elsewhere in the
+-- Session do not matter. Those page flags stay set for a resumed Session.
 local function answer_sequence(session, state, page, before)
-  if
-    before ~= 0
-    or not state.unread_turn_id
-    or not state.unread_answer_index
-    or page.source.replay ~= "not_applicable"
-    or page.source.missing
-  then
+  if before ~= 0 or not state.unread_turn_id or not state.unread_answer_index then
     return nil
   end
   local answer = session.transcript.entries[state.unread_answer_index]
   local item = session.history.transcript_entries[answer]
-  if not item or item.hidden or answer.kind ~= "assistant" then
+  if not item or item.hidden or item.incomplete or answer.kind ~= "assistant" then
     return nil
   end
   for _, entry in ipairs(page.entries) do
@@ -1748,10 +1744,7 @@ function Controller:read(line, callback)
                   end
                 end
                 page.v, page.type = 3, "session_page"
-                local failure = state_now.session_failure
-                if failure then
-                  page.failure = failure.category == "limit" and "usage_limit" or failure.severity
-                end
+                page.failure = Discovery.failure_kind(state_now.session_failure)
                 page.unread_turn_id = state_now.unread_turn_id
                 page.answer_seq = answer_sequence(subject.session, state_now, page, before)
                 page.controller_id, page.subject_id, page.operation_id =

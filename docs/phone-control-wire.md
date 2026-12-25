@@ -215,7 +215,7 @@ receiver_identity[32] | challenge_id[16] | challenge[32] | working_key[65]
 
 The receiver verifies the proof against the corresponding enrolled key, never
 against a phone-supplied role. The read key can open only read authority, requiring
-the `read` group and permitting actions 1, 2, 12, 48–50 and 81–89. All
+the `read` group and permitting actions 1, 2, 12, 48–50 and 81–90. All
 other operations require their acting authority; a read proof for a known acting
 operation is `out_of_scope` even if the grant has all groups. Read and Act periods
 have distinct identifiers and independent leases. Opening/replacing the read
@@ -864,9 +864,10 @@ of the last prompt. These two fields agree across pages of one revision.
 Only a newest page (`before=0`) with that ID can carry `answer_seq`. It
 names a positive sequence of a nonempty, untruncated assistant message on
 this page. The owner maps the completed answer's exact transcript entry
-to the history entry and checks the full text. Missing source material,
-unverified replay, streaming output and omitted or partial answers cannot
-supply this sequence. An unrelated redaction need not hide an intact answer.
+to the history entry and checks the full text. A replayed answer, streaming
+output and omitted or partial answers cannot supply this sequence. The page's
+`source` flags describe the whole Session and stay set after a resume. They
+do not block an intact live answer.
 Stored pages and draft context keep the existing version-2 offline subset
 without these three fields. Never accept a stored page as a live reply.
 

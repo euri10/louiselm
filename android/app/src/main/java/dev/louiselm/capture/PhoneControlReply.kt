@@ -362,7 +362,7 @@ private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSumma
 
 /** Also check the rendered window, since pagination can remove an entry after decoding. */
 internal fun PhoneControlReply.SessionPage.hasIntactAnswer(): Boolean {
-    if (unreadTurnId == null || answerSeq == null || source.missing || source.replay != "not_applicable") return false
+    if (unreadTurnId == null || answerSeq == null) return false
     val answer = entries.singleOrNull { it.seq == answerSeq } as? PhoneControlEntry.Message ?: return false
     return answer.role == "assistant" && !answer.truncated && answer.text.isNotEmpty()
 }

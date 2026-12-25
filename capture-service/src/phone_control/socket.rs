@@ -859,8 +859,6 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                 || answer_seq.is_some_and(|answer| {
                     before != 0
                         || unread_turn_id.is_none()
-                        || source.missing
-                        || source.replay != ReplaySource::NotApplicable
                         || !entries.iter().any(|entry| {
                             matches!(
                                 entry,
@@ -3092,8 +3090,6 @@ mod tests {
             ("/entries/0/role", json!("user")),
             ("/entries/0/truncated", json!(true)),
             ("/entries/0/text", json!("")),
-            ("/source/missing", json!(true)),
-            ("/source/replay", json!("unverified")),
         ] {
             let mut bad = page.clone();
             *bad.pointer_mut(path).unwrap() = value;
@@ -3103,6 +3099,11 @@ mod tests {
                 "{path}"
             );
         }
+        // Session-wide source gaps do not make a live answer unreadable.
+        let mut resumed = page.clone();
+        resumed["source"]["missing"] = json!(true);
+        resumed["source"]["replay"] = json!("unverified");
+        assert_eq!(validate(&resumed, &request), Ok(resumed.clone()));
         request.payload = "000000000000000a0032".into();
         assert_eq!(validate(&page, &request), Err(Refusal::Unavailable));
         let ack = json!({"v":1,"type":"answer_seen","controller_id":request.controller_id,

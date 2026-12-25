@@ -34,9 +34,11 @@ class PhoneAnswerSeenTest {
             wire.replace("\"v\":3", "\"v\":2"), wire.replace(turn, "00".repeat(16)),
             wire.replace("usage_limit", "limit"), wire.replace("assistant", "user"),
             wire.replace("\"A\"", "\"\""), wire.replaceFirst("false}", "true}"),
-            wire.replace("not_applicable", "unverified"), wire.replace("\"missing\":false", "\"missing\":true"),
             wire.replace("\"answer_seq\":4", "\"answer_seq\":3"), wire.replace("\"unread_turn_id\":\"$turn\",", ""),
         )) assertTrue(parsePhoneControlReply(invalid.toByteArray()) is PhoneControlReply.Failure)
+        // A resumed Session keeps these flags. Its new answers can still be read.
+        val resumed = wire.replace("not_applicable", "unverified").replace("\"missing\":false", "\"missing\":true")
+        assertTrue((parsePhoneControlReply(resumed.toByteArray()) as PhoneControlReply.SessionPage).hasIntactAnswer())
         val saved = encodePhoneOfflinePage(page as PhoneControlReply.SessionPage)
         assertFalse(saved.decodeToString().contains(turn))
         assertFalse(saved.decodeToString().contains("answer_seq"))

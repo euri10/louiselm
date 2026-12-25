@@ -93,6 +93,7 @@ local MAX_BYTES = 245760
 ---@field recorded integer
 ---@field revision integer
 ---@field missing boolean
+---@field answer_gap? boolean Unshown answer content arrived before its text entry.
 ---@field redacted boolean
 ---@field record fun(self: louiselm.session.History, event: louiselm.session.Event)
 ---@field read fun(self: louiselm.session.History, request: louiselm.session.HistoryRequest, callback: louiselm.session.HistoryCallback): fun()
@@ -173,6 +174,9 @@ function History:record(event)
           or type(prompt[1].text) ~= "string"
       end
       local item = { transcript = entry, hidden = hidden }
+      if entry.kind == "assistant" then
+        item.incomplete, self.answer_gap = self.answer_gap, nil
+      end
       self.entries[#self.entries + 1] = item
       self.transcript_entries[entry] = item
     elseif entry.kind == "reasoning" or entry.kind == "compaction" then
@@ -194,6 +198,15 @@ function History:record(event)
     local text = type(data) == "table" and (data.text or (type(content) == "table" and content.text)) or nil
     if type(text) ~= "string" then
       self.missing = true
+      -- Tie the gap to its own answer. The Session-wide flag never clears.
+      if event.type == "chunk" then
+        local last = transcript[#transcript]
+        if last and last.kind == "assistant" then
+          self.transcript_entries[last].incomplete = true
+        else
+          self.answer_gap = true
+        end
+      end
     elseif type(content) == "table" and content.type ~= nil and content.type ~= "text" then
       local last = transcript[#transcript]
       local item = last and self.transcript_entries[last] or nil

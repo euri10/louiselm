@@ -123,8 +123,7 @@ T["read-only receipts bind the projected entry and recheck the owner after verif
     { entry, "role", "user" },
     { entry, "text", "partial" },
     { entry, "seq", 2 },
-    { source, "replay", "unverified" },
-    { source, "missing", true },
+    { item, "incomplete", true },
     { frame.request, "payload", "00000000000000020001" },
   }) do
     local target, key, value = change[1], change[2], change[3]
@@ -134,9 +133,13 @@ T["read-only receipts bind the projected entry and recheck the owner after verif
     MiniTest.expect.equality(read(controller, receipt).code, "stale_subject")
     target[key] = prior
   end
+  -- A resumed Session keeps these flags. Its new answers are still readable.
+  source.replay, source.missing = "unverified", true
+  session.state.session_failure = { severity = "warning", category = "limit" }
   local page = read(controller, frame)
   MiniTest.expect.equality(page.answer_seq, 1)
   MiniTest.expect.equality(page.unread_turn_id, turn)
+  MiniTest.expect.equality(page.failure, "warning")
   request.interaction = 1
   MiniTest.expect.equality(read(controller, receipt).code, "malformed")
   request.interaction = 0

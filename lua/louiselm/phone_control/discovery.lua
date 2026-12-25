@@ -106,6 +106,17 @@ end
 ---@field unread_turn_id? string
 ---@field failure? "error"|"usage_limit"|"warning"
 
+---Name a Session failure for the phone list and Session page. Only a confirmed
+---limit is a usage limit. A warning about one keeps its severity.
+---@param failure? table Typed Session failure.
+---@return "error"|"usage_limit"|"warning"|nil kind
+function M.failure_kind(failure)
+  if not failure then
+    return nil
+  end
+  return failure.severity == "error" and failure.category == "limit" and "usage_limit" or failure.severity
+end
+
 ---@return louiselm.phone_control.SessionSummary?
 local function summary(id, state, canonical)
   local name, name_short = label(state.name)
@@ -128,12 +139,8 @@ local function summary(id, state, canonical)
     return nil
   end
   local failure = state.session_failure
-  local kind
-  if failure ~= nil then
-    if failure.severity ~= "error" and failure.severity ~= "warning" then
-      return nil
-    end
-    kind = failure.severity == "error" and failure.category == "limit" and "usage_limit" or failure.severity
+  if failure ~= nil and failure.severity ~= "error" and failure.severity ~= "warning" then
+    return nil
   end
   return {
     subject_id = id,
@@ -145,7 +152,7 @@ local function summary(id, state, canonical)
     name_truncated = name_short,
     session_id = not agent_short and copy_id(state) or nil,
     unread_turn_id = unread,
-    failure = kind,
+    failure = M.failure_kind(failure),
   }
 end
 
