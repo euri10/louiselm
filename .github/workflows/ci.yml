@@ -403,7 +403,7 @@ jobs:
           # Exercise the same SDK without a receiver before starting integration.
           ./gradlew --no-daemon -PlouiselmFirebase=false testDebugUnitTest \
             --tests dev.louiselm.capture.PhoneControlDiscoveryReplyTest
-          grep -F 'tests="1" skipped="0" failures="0" errors="0"' \
+          grep -E 'tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' \
             app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneControlDiscoveryReplyTest.xml
       - uses: rhysd/action-setup-vim@v1
         with:
