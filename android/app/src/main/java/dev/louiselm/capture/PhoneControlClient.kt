@@ -29,10 +29,11 @@ internal data class PhoneActionAttempt(val pending: PendingPhoneAction, val outc
 
 internal sealed class PhoneControlResult<out T> {
     data class Value<T>(val value: T) : PhoneControlResult<T>()
-    data class Failure(val outcome: PhoneControlOutcome) : PhoneControlResult<Nothing>()
+    data class Failure(val outcome: PhoneControlOutcome, val transportFailure: Boolean = false) : PhoneControlResult<Nothing>()
 }
 
 internal sealed class PhoneControlStatus {
+    data object Unpaired : PhoneControlStatus()
     data object Disabled : PhoneControlStatus()
     data class Pending(val value: PhoneControlPending) : PhoneControlStatus()
     data class Granted(val value: PhoneControlGrant) : PhoneControlStatus()
@@ -72,7 +73,7 @@ internal class PhoneControlClient(
     fun status(): PhoneControlResult<PhoneControlStatus> = guarded {
         val config = pairingStore.load() ?: run {
             store.clear()
-            return@guarded PhoneControlResult.Value(PhoneControlStatus.Disabled)
+            return@guarded PhoneControlResult.Value(PhoneControlStatus.Unpaired)
         }
         val grant = store.grant()
         if (grant != null) {
@@ -768,7 +769,7 @@ internal class PhoneControlClient(
             if (receiver != null) revokePhoneOffline(app, receiver)
         }
         if (outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED) store.clear()
-        return PhoneControlResult.Failure(outcome)
+        return PhoneControlResult.Failure(outcome, (reply as? PhoneControlReply.Failure)?.transportFailure == true)
     }
 
     private fun unavailable() = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)

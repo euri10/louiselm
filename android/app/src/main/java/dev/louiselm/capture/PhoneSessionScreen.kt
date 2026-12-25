@@ -21,6 +21,8 @@ internal data class PhoneHistoryPosition(
     val earlierOpen: Boolean = false,
 )
 
+private const val SCAN_TIMEOUT_MS = 30_000L
+private const val LIST_LIFETIME_MS = 15_000L
 private const val HISTORY_WINDOW = 500
 private const val REFRESH_INTERVAL_MS = 5_000L
 
@@ -60,11 +62,21 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     var sessionPage: PhoneControlReply.SessionPage? = null
     var newerOmitted = false
     var historyChanged = false
-    var browsePage: PhoneBrowsePage? = null
+    @Volatile private var activeScan: PhoneControlBrowser? = null
+    private var busyScanToken: Long? = null
+    private var showingList = false
+    var browsePage: PhoneSessionList? = null
+        private set
+    private var lastChecked: Pair<PhoneControlGrant, Long>? = null
+    private val expireList = Runnable {
+        val current = authority.period
+        if (showingList && activity.foreground && current != null) displayList(current, PhoneSessionList(PhoneListState.STALE))
+    }
     private var lockedHistory: PhoneHistoryPosition? = null
     val restoringHistory: Boolean get() = lockedHistory != null
     private val refreshPoll = Runnable {
-        if (activity.foreground && sessionSelection.showingSelection && authority.period != null) {
+        if (showingList) sessionsChanged()
+        else if (activity.foreground && sessionSelection.showingSelection && authority.period != null) {
             if (activity.busy) scheduleRefresh()
             else if (hasReceiverNetworkAccess(activity)) sessionSelection.refreshSelection(interaction = false)
             else activity.showFailure(PhoneControlOutcome.UNAVAILABLE)
@@ -130,11 +142,12 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         selectedSource = null
         openedPages = emptyList()
         sessionPage = null
-        browsePage = null
+        leaveList()
     }
 
     fun selectTarget(selected: PhoneControlTarget, source: PhoneOfflineSource?) {
         forgetHistoryPosition()
+        leaveList()
         target = selected
         selectedSource = source
         openedPages = emptyList()
@@ -146,6 +159,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     fun selectCreatedTarget(selected: PhoneControlTarget, source: PhoneOfflineSource) {
         forgetHistoryPosition()
+        leaveList()
         target = selected
         selectedSource = source
         sessionPage = null
@@ -309,66 +323,160 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (authority.period == null) authority.openReadIfNeeded() else readSessions()
     }
 
-    fun readSessions(cursor: PhoneBrowseCursor? = null, interaction: Boolean = true) {
+    fun readSessions(interaction: Boolean = true) {
         val current = authority.period ?: return
+        if (!activity.foreground || !activity.deviceUsable()) return
         composer.closeDraftList()
+        showingList = true
+        activity.handler.removeCallbacks(refreshPoll)
+        if (!hasReceiverNetworkAccess(activity)) {
+            activeScan = null
+            displayList(current, PhoneSessionList(PhoneListState.OFFLINE))
+            return
+        }
+        scanSessions(current, interaction, { showingList }) { page ->
+            displayList(current, page)
+        }
+    }
+
+    /** Reuse one verified scan for browsing and choosing a voice destination. */
+    fun scanSessions(
+        current: PhoneControlPeriod, interaction: Boolean, stillViewing: () -> Boolean,
+        complete: (PhoneSessionList) -> Unit,
+    ) {
         val pairing = PairingStore(activity.applicationContext)
         val binding = pairing.binding()
         if (binding == null) {
             activity.lockWorkspace(preserveAct = false)
-            activity.render(R.string.phone_unavailable)
+            activity.render(R.string.phone_unpaired)
             return
         }
-        authority.task({ maySend ->
-            PhoneControlBrowser(activity.client).page(current, cursor, interaction) {
-                activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime())
-            }
-        }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { page, _ ->
-            activity.busy = false
-            if (!activity.foreground) return@task
-            if (pairing.binding() != binding) {
-                activity.lockWorkspace(preserveAct = false)
-                activity.render(R.string.phone_unavailable)
-                return@task
-            }
-            val now = SystemClock.elapsedRealtime()
-            if (authority.period !== current || !(if (interaction) current.confirmInteraction(now) else current.isActive(now))) {
-                activity.renewReadWorkspace()
-                return@task
-            }
-            browsePage = page
-            authority.scheduleExpiry()
-            if (!reconciliation.reconciliationLoaded || reconciliation.pendingActions.isNotEmpty()) reconciliation.scheduleReconciliation(0)
+        val unchanged = PhoneControlStore(activity).grantGuard()
+        val started = SystemClock.elapsedRealtime()
+        val browser = PhoneControlBrowser(activity.client, current, interaction)
+        // Passive scans supersede each other without cancelling Saved or action-history work.
+        val token = if (interaction) activity.generation.incrementAndGet() else activity.generation.get()
+        activeScan = browser
+        busyScanToken = token.takeIf { interaction }
+        if (interaction) {
+            activity.busy = true
             activity.render()
-            activity.conversation.removeAllViews()
-            activity.conversation.visibility = View.VISIBLE
-            activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions); textSize = 20f })
-            if (page.unchecked) {
-                activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions_unchecked) })
-            } else if (page.rows.isEmpty() && page.next == null) {
-                activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_no_sessions) })
-            }
-            for (row in page.rows) {
-                activity.conversation.addView(Button(activity).apply {
-                    isAllCaps = false
-                    text = activity.getString(if (row.summary.truncated) R.string.phone_session_row_truncated else R.string.phone_session_row,
-                        row.summary.name, row.summary.agent, row.summary.project, sessionState(row.summary.status))
-                    contentDescription = activity.getString(R.string.phone_session_row_description, row.summary.name, row.summary.agent,
-                        row.summary.project, sessionState(row.summary.status), row.target.controllerId, row.target.subjectId,
-                        if (row.summary.truncated) activity.getString(R.string.phone_truncated) else "")
-                    setOnClickListener {
-                        selectTarget(row.target, PhoneOfflineSource(current.grant.receiverIdentity, row.target,
-                            row.summary.name, row.summary.agent, row.summary.project))
-                        activity.conversation.removeAllViews()
-                        activity.withNetwork { readTarget() }
+        }
+        fun active() = activeScan === browser && activity.foreground && activity.active(token)
+        fun nextBatch() {
+            activity.networkExecutor.execute {
+                val result = browser.batch {
+                    active() && current.isActive(SystemClock.elapsedRealtime()) &&
+                        pairing.binding() == binding && SystemClock.elapsedRealtime() - started < SCAN_TIMEOUT_MS
+                }
+                activity.runOnUiThread {
+                    if (!active()) return@runOnUiThread
+                    val now = SystemClock.elapsedRealtime()
+                    val bound = pairing.binding() == binding && unchanged() &&
+                        (authority.currentStatus as? PhoneControlStatus.Granted)?.value == current.grant
+                    val expired = now - started >= SCAN_TIMEOUT_MS
+                    val viewing = stillViewing() && authority.period === current
+                    if (viewing && bound && !expired && current.isActive(now) &&
+                        result is PhoneControlResult.Value && result.value == null) {
+                        nextBatch()
+                        return@runOnUiThread
                     }
-                })
+                    activeScan = null
+                    busyScanToken = null
+                    if (interaction) activity.busy = false
+                    when {
+                        !viewing -> return@runOnUiThread
+                        result is PhoneControlResult.Failure -> activity.showFailure(result.outcome)
+                        !bound -> {
+                            activity.lockWorkspace(preserveAct = false)
+                            activity.render(R.string.phone_revoked)
+                        }
+                        !current.isActive(now) -> activity.renewReadWorkspace()
+                        expired -> complete(PhoneSessionList(PhoneListState.STALE))
+                        result is PhoneControlResult.Value -> {
+                            val page = requireNotNull(result.value)
+                            if (interaction && page.state != PhoneListState.OFFLINE && page.state != PhoneListState.STALE) {
+                                current.confirmInteraction(now, started)
+                            }
+                            authority.scheduleExpiry()
+                            complete(page)
+                        }
+                    }
+                }
             }
+        }
+        nextBatch()
+    }
+
+    private fun displayList(current: PhoneControlPeriod, page: PhoneSessionList) {
+        activity.handler.removeCallbacks(expireList)
+        if (page.state == PhoneListState.CURRENT || page.state == PhoneListState.STOPPED) {
+            lastChecked = current.grant to System.currentTimeMillis()
+        }
+        if (browsePage == null && (!reconciliation.reconciliationLoaded || reconciliation.pendingActions.isNotEmpty())) {
+            reconciliation.scheduleReconciliation(0)
+        }
+        activity.render()
+        activity.conversation.visibility = View.VISIBLE
+        scheduleRefresh()
+        if (page.state != PhoneListState.STALE && page.state != PhoneListState.OFFLINE) {
+            activity.handler.postDelayed(expireList, LIST_LIFETIME_MS)
+        }
+        if (page == browsePage && page.state == PhoneListState.CURRENT) return
+        browsePage = page
+        activity.conversation.removeAllViews()
+        activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions); textSize = 20f })
+        listNotice(page, current)?.let { notice ->
+            activity.conversation.addView(TextView(activity).apply { text = notice })
+        }
+        for (row in page.rows) {
             activity.conversation.addView(Button(activity).apply {
-                setText(R.string.phone_selection)
-                setOnClickListener { activity.withNetwork { sessionSelection.showSelection() } }
+                isAllCaps = false
+                text = activity.getString(if (row.summary.truncated) R.string.phone_session_row_truncated else R.string.phone_session_row,
+                    row.summary.name, row.summary.agent, row.summary.project, sessionState(row.summary.status))
+                contentDescription = activity.getString(R.string.phone_session_row_description, row.summary.name, row.summary.agent,
+                    row.summary.project, sessionState(row.summary.status), row.target.controllerId, row.target.subjectId,
+                    if (row.summary.truncated) activity.getString(R.string.phone_truncated) else "")
+                setOnClickListener {
+                    if (!showingList || browsePage !== page || authority.period !== current ||
+                        !activity.foreground || !activity.deviceUsable() || !current.isActive(SystemClock.elapsedRealtime())) return@setOnClickListener
+                    selectTarget(row.target, PhoneOfflineSource(current.grant.receiverIdentity, row.target,
+                        row.summary.name, row.summary.agent, row.summary.project))
+                    activity.conversation.removeAllViews()
+                    activity.withNetwork { readTarget() }
+                }
             })
         }
+        activity.conversation.addView(Button(activity).apply {
+            setText(R.string.phone_selection)
+            setOnClickListener { activity.withNetwork { sessionSelection.showSelection() } }
+        })
+    }
+
+    fun listNotice(page: PhoneSessionList, current: PhoneControlPeriod): String? = when (page.state) {
+        PhoneListState.CURRENT -> if (page.rows.isEmpty()) activity.getString(R.string.phone_no_sessions) else null
+        PhoneListState.UNCHECKED -> activity.getString(R.string.phone_sessions_unchecked)
+        PhoneListState.STOPPED -> activity.getString(R.string.phone_sessions_stopped)
+        PhoneListState.OFFLINE -> activity.getString(R.string.notification_offline)
+        PhoneListState.STALE -> {
+            val time = lastChecked?.takeIf { it.first == current.grant }?.second
+            if (time == null) activity.getString(R.string.phone_sessions_stale)
+            else activity.getString(R.string.phone_sessions_last_checked, android.text.format.DateFormat.getTimeFormat(activity).format(java.util.Date(time)))
+        }
+    }
+
+    fun leaveList() {
+        if (busyScanToken == activity.generation.get()) activity.busy = false
+        busyScanToken = null
+        activeScan = null
+        showingList = false
+        browsePage = null
+        activity.handler.removeCallbacks(expireList)
+    }
+
+    fun sessionsChanged() {
+        if (!showingList || !activity.foreground || !activity.deviceUsable()) return
+        if (activity.busy) scheduleRefresh() else readSessions(interaction = false)
     }
 
     fun readTarget(older: Boolean = false, interaction: Boolean = !restoringHistory, restart: Boolean = false) {
@@ -478,7 +586,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             if (older && outcome == PhoneControlOutcome.STALE_SUBJECT) {
                 readTarget(interaction = false, restart = true)
             } else {
-                activity.showFailure(outcome)
+                activity.showFailure(outcome, ended = interaction && previous == null && selected != null)
                 if (outcome == PhoneControlOutcome.UNAVAILABLE) scheduleRefresh()
             }
         }, stale = {
@@ -572,12 +680,13 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun cancelRefresh() {
+        leaveList()
         activity.handler.removeCallbacks(refreshPoll)
     }
 
     fun scheduleRefresh() {
         activity.handler.removeCallbacks(refreshPoll)
-        if (activity.foreground && activity.deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true && (target != null || sessionSelection.showingSelection)) {
+        if (activity.foreground && activity.deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true && (showingList || target != null || sessionSelection.showingSelection)) {
             activity.handler.postDelayed(refreshPoll, REFRESH_INTERVAL_MS)
         }
     }

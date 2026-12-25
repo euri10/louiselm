@@ -196,12 +196,24 @@ this setting. To act from the phone, enable control in that editor, approve
 **Operate Sessions** on the computer and authenticate on the phone.
 Pairing alone allows capture. It grants no Session access.
 
-**Phone control** lists live Sessions in the approved project and
-Agent scope, even without Attention. The Session list appears first. **More tools**
-opens **Saved** and **Action history**. **Refresh**
-remains at the top, alongside **Lock actions** while an Act period is open. Each row shows the Session name,
-Agent, project and current state. Use **More Sessions** to continue a large
-list and **Refresh** to start again.
+**Phone control** lists live Sessions in the approved project and Agent scope,
+even without Attention. The phone checks every page across editors before
+sorting the list. Errors come first, followed by permission requests, unread
+answers, other warnings, work in progress and idle Sessions. Each row shows
+the Session name, Agent, project and state.
+Screen readers can also read the controller and Session IDs from the row.
+
+The list refreshes while visible. Use **Refresh** to check again or **Back**
+or **Sessions** to return from a Session. Refresh never extends an Act period.
+**More tools** opens **Saved** and **Action history**. **Lock actions** stays
+available while an Act period is open.
+
+**No open Sessions** means the running editors have no live Sessions in your
+scope. A separate message tells you when Neovim has stopped, the laptop is
+unreachable or the list is out of date. If an editor cannot check a project
+folder, the phone warns you and shows the other verified Sessions. Try
+**Refresh** after restoring the folder. A disconnected editor or ended
+Session never redirects you to a replacement.
 
 Open a row or tap its notification to read the current request or newest
 answer. Back or **Sessions** returns to the list without answering. A

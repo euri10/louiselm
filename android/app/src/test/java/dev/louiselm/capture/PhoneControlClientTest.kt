@@ -296,7 +296,7 @@ class PhoneControlClientTest {
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.REVOKED), client.status())
         PhoneControlStore(context).saveGrant(grant)
         pairing.edit().putBoolean("paired", false).commit()
-        assertEquals(PhoneControlResult.Value(PhoneControlStatus.Disabled), client.status())
+        assertEquals(PhoneControlResult.Value(PhoneControlStatus.Unpaired), client.status())
         assertEquals(null, PhoneControlStore(context).grant())
     }
 }

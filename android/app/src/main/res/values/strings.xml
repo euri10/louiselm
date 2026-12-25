@@ -10,7 +10,7 @@
     <string name="phone_open">Phone control</string>
     <string name="phone_title">Phone control</string>
     <string name="phone_intro">Start enrollment on your computer, then compare the matching code and approve both phone keys there. Older phone-control enrollments need re-enrollment. Capture pairing alone does not enable control.</string>
-    <string name="phone_disabled">Phone control is not enabled. Re-enroll if you used an earlier version.</string>
+    <string name="phone_disabled">Set up access. Approve Read content on your laptop.</string>
     <string name="phone_pending">Matching code: %1$s\nCompare it on your computer and approve this phone there, then check approval.</string>
     <string name="phone_locked">Reading paused.</string>
     <string name="phone_read_unlocked">Fingerprint needed to act.</string>
@@ -44,7 +44,10 @@
     <string name="phone_open_session">Open Session</string>
     <string name="phone_refresh">Refresh</string>
     <string name="phone_sessions">Sessions</string>
-    <string name="phone_more_sessions">More Sessions</string>
+    <string name="phone_sessions_stopped">Neovim is not running</string>
+    <string name="phone_sessions_stale">Session list is out of date</string>
+    <string name="phone_sessions_last_checked">Session list is out of date. Last checked at %1$s.</string>
+    <string name="phone_unpaired">Pair your laptop to set up access.</string>
     <string name="phone_selection">Session choices</string>
     <string name="phone_selection_neovim">Neovim %1$d</string>
     <string name="phone_selection_more">More</string>
@@ -183,7 +186,7 @@
     <string name="phone_send_other_session">This instruction belongs to another Session. Return to that Session to send it.</string>
     <string name="phone_send_review">Earlier attempt cannot run. Refresh and review before acting.</string>
     <string name="phone_sessions_unchecked">At least one Session could not be checked.</string>
-    <string name="phone_no_sessions">No authorized live Sessions on this page.</string>
+    <string name="phone_no_sessions">No open Sessions</string>
     <string name="phone_session_row">%1$s\n%2$s · %3$s · %4$s</string>
     <string name="phone_session_row_truncated">%1$s\n%2$s · %3$s · %4$s\nSome content was shortened.</string>
     <string name="phone_session_row_description">%1$s\n%2$s · %3$s · %4$s\nController: %5$s\nSession: %6$s\n%7$s</string>

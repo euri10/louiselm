@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -84,7 +85,6 @@ class PhoneControlActivity : Activity() {
     private lateinit var workspaceContent: LinearLayout
     private lateinit var refreshButton: Button
     private lateinit var sessionsButton: Button
-    private lateinit var moreSessionsButton: Button
     private lateinit var olderButton: Button
     internal lateinit var conversation: LinearLayout
     private lateinit var scroll: ScrollView
@@ -110,6 +110,7 @@ class PhoneControlActivity : Activity() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> suspendScreen()
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> resumeScreenIfReady()
+                SESSIONS_CHANGED -> sessionScreen.sessionsChanged()
                 PHONE_OFFLINE_REVOKED -> {
                     lockWorkspace(preserveAct = false)
                     render(R.string.phone_revoked)
@@ -209,33 +210,16 @@ class PhoneControlActivity : Activity() {
             insets
         }
         setContentView(safeArea)
-        if (Build.VERSION.SDK_INT >= 33) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
-                if (!leaveSession()) finish()
-            }
-        }
+        configureSessionBack()
         val lockEvents = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(PHONE_OFFLINE_REVOKED)
             addAction(PHONE_OFFLINE_DENIED)
+            addAction(SESSIONS_CHANGED)
         }
         ContextCompat.registerReceiver(this, screenOff, lockEvents, ContextCompat.RECEIVER_NOT_EXPORTED)
         authority.initializeStatus()
-    }
-
-    // Platform Activity needs this fallback through API 32. API 33+ uses the dispatcher above.
-    @SuppressLint("GestureBackNavigation")
-    @Deprecated("Platform entry point on Android 12 and earlier")
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        if (!leaveSession()) super.onBackPressed()
-    }
-
-    private fun leaveSession(): Boolean {
-        if (sessionScreen.historyPosition() == null) return false
-        if (!busy) withNetwork { sessionScreen.showSessions() }
-        return true
     }
 
     internal fun showConversationStart() {
@@ -338,11 +322,40 @@ class PhoneControlActivity : Activity() {
                 render(R.string.phone_unavailable)
             }
             else if (actionHistory.showingActionHistory && hasReceiverNetworkAccess(this)) actionHistory.readActionHistory()
-            else if (sessionScreen.target == null && hasReceiverNetworkAccess(this)) sessionScreen.readSessions(interaction = false)
-            else if (sessionScreen.target == null) render(R.string.phone_unavailable)
+            else if (sessionScreen.target == null) sessionScreen.readSessions(interaction = false)
             else if (hasReceiverNetworkAccess(this)) sessionScreen.readTarget(interaction = false)
             else render(R.string.phone_unavailable)
         }
+    }
+
+    private var updateSessionBack: (() -> Unit)? = null
+
+    private fun viewingSession() = foreground && sessionScreen.historyPosition() != null && deviceUsable()
+
+    private fun returnToSessions() {
+        if (viewingSession() && !busy) sessionScreen.showSessions()
+    }
+
+    private fun configureSessionBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val dispatcher = onBackInvokedDispatcher
+        val callback = OnBackInvokedCallback { returnToSessions() }
+        var registered = false
+        updateSessionBack = {
+            val needed = viewingSession()
+            if (needed != registered) {
+                if (needed) dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+                else dispatcher.unregisterOnBackInvokedCallback(callback)
+                registered = needed
+            }
+        }
+    }
+
+    @SuppressLint("GestureBackNavigation") // API 33+ uses OnBackInvokedDispatcher above. This fallback serves API 30–32.
+    @Deprecated("Android 30–32 route Back through Activity")
+    @Suppress("DEPRECATION") // Older devices need the platform fallback outside a Session.
+    override fun onBackPressed() {
+        if (viewingSession()) returnToSessions() else super.onBackPressed()
     }
 
     override fun onPause() {
@@ -351,6 +364,7 @@ class PhoneControlActivity : Activity() {
         dismissReview()
         voice.stopVoicePlayback()
         foreground = false
+        updateSessionBack?.invoke()
         handler.removeCallbacks(screenResumeCheck)
         localData.dismissLostDraftDialog()
         queueControls.dismissEditDialog()
@@ -484,10 +498,6 @@ class PhoneControlActivity : Activity() {
         offline.addOfflineControls(::add)
         sessionsButton = Button(this).apply { text = getString(R.string.phone_sessions); setOnClickListener { withNetwork { sessionScreen.showSessions() } } }
         add(sessionsButton)
-        moreSessionsButton = Button(this).apply {
-            text = getString(R.string.phone_more_sessions)
-            setOnClickListener { withNetwork { sessionScreen.readSessions(sessionScreen.browsePage?.next) } }
-        }
         olderButton = Button(this).apply { text = getString(R.string.phone_load_older); setOnClickListener { withNetwork { sessionScreen.readTarget(older = true) } } }
         add(olderButton)
         actionHistory.addHistoryPaging(::add)
@@ -495,7 +505,6 @@ class PhoneControlActivity : Activity() {
         add(conversation)
         queueControls.addQueueRecovery(::add)
         textDrafts.addSaveStatus(::add)
-        add(moreSessionsButton)
         answers.addAnswerStatus(::add)
         voice.addVoiceControls(::add)
         composer.addComposerControls(::add)
@@ -520,6 +529,7 @@ class PhoneControlActivity : Activity() {
 
     internal fun render(message: Int? = null, preserveStatus: Boolean = false) {
         if (deviceUsable()) composer.selectDraft()
+        updateSessionBack?.invoke()
         authority.renderAuthorityStatus(message, preserveStatus)
         val unlocked = deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true
         workspaceContent.visibility = if (actionHistory.renderPreviousSend(unlocked)) View.GONE else View.VISIBLE
@@ -547,10 +557,6 @@ class PhoneControlActivity : Activity() {
         actionHistory.renderHistoryTool(unlocked)
         refreshButton.visibility = if (authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice) View.VISIBLE else View.GONE
         refreshButton.isEnabled = !busy
-        moreSessionsButton.visibility = if (unlocked && !sessionSelection.showingSelection && !offline.showingOffline &&
-            !actionHistory.showingActionHistory &&
-            sessionScreen.target == null && sessionScreen.browsePage?.next != null) View.VISIBLE else View.GONE
-        moreSessionsButton.isEnabled = !busy
         olderButton.visibility = if (unlocked && !offline.showingOffline && !actionHistory.showingActionHistory && (sessionScreen.sessionPage?.nextBefore ?: 0) != 0L) View.VISIBLE else View.GONE
         olderButton.isEnabled = !busy
         actionHistory.renderHistoryPaging(unlocked)
@@ -606,7 +612,7 @@ class PhoneControlActivity : Activity() {
         voicePermission = null
     }
 
-    internal fun showFailure(outcome: PhoneControlOutcome) {
+    internal fun showFailure(outcome: PhoneControlOutcome, ended: Boolean = false) {
         sessionSelection.clearProjectAndAgent()
         if (outcome in setOf(PhoneControlOutcome.EXPIRED, PhoneControlOutcome.REVOKED,
                 PhoneControlOutcome.UNAUTHENTICATED)) voiceArchive.clearVoiceReview()
@@ -614,7 +620,6 @@ class PhoneControlActivity : Activity() {
             if (voice.recording) voice.stopVoice(false)
             voice.cancelVoicePreparation()
         }
-        sessionScreen.browsePage = null
         actionHistory.clearPage()
         sessionScreen.sessionPage = null
         answers.clearQuestionAndPlanCards()
@@ -640,7 +645,7 @@ class PhoneControlActivity : Activity() {
             PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_out_of_scope
             PhoneControlOutcome.UNSUPPORTED -> R.string.phone_unsupported
             PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.MALFORMED -> R.string.phone_invalid
-            PhoneControlOutcome.STALE_SUBJECT -> if (notification.viewingOrigin()) R.string.notification_session_ended else R.string.phone_stale
+            PhoneControlOutcome.STALE_SUBJECT -> if (ended || notification.viewingOrigin()) R.string.notification_session_ended else R.string.phone_stale
             PhoneControlOutcome.UNAVAILABLE -> if (notification.waiting || notification.viewingOrigin()) R.string.notification_offline else R.string.phone_unavailable
         })
     }
@@ -730,7 +735,7 @@ class PhoneControlActivity : Activity() {
         settingControls.clearSettingCards()
         sessionScreen.newerOmitted = false
         sessionScreen.historyChanged = false
-        sessionScreen.browsePage = null
+        sessionScreen.leaveList()
         sessionSelection.clearSelection()
         conversation.removeAllViews()
         conversation.visibility = if (foreground && deviceUsable()) View.VISIBLE else View.GONE
@@ -741,6 +746,7 @@ class PhoneControlActivity : Activity() {
     }
 
     companion object {
+        internal const val SESSIONS_CHANGED = "dev.louiselm.capture.SESSIONS_CHANGED"
         internal const val ATTENTION = "dev.louiselm.capture.ATTENTION_TARGET"
         internal const val CONTROLLER_ID = "dev.louiselm.capture.CONTROLLER_ID"
         internal const val SUBJECT_ID = "dev.louiselm.capture.SUBJECT_ID"

@@ -258,25 +258,19 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         }
     }
 
-    private fun chooseVoiceDestination(cursor: PhoneBrowseCursor? = null) {
+    private fun chooseVoiceDestination() {
         val online = authority.period ?: return
         val local = composer.draftKey ?: return
         val result = voiceReview ?: return
-        val pairing = PairingStore(activity.applicationContext)
-        val binding = pairing.binding() ?: return
-        authority.task({ maySend -> PhoneControlBrowser(activity.client).page(online, cursor, true) {
-            activity.foreground && maySend() && pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) &&
-                local.isAvailable()
-        } }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { page, _ ->
-            activity.busy = false
-            if (!activity.foreground || !voice.showingVoice || authority.period !== online || composer.draftKey !== local || voiceReview !== result ||
-                !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isAvailable() ||
-                pairing.binding() != binding) return@task
+        sessionScreen.scanSessions(online, true, {
+            voice.showingVoice && composer.draftKey === local && voiceReview === result && local.isAvailable()
+        }) { page ->
             activity.render()
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
-            if (page.unchecked) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions_unchecked) })
-            else if (page.rows.isEmpty() && page.next == null) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_no_sessions) })
+            sessionScreen.listNotice(page, online)?.let { notice ->
+                activity.conversation.addView(TextView(activity).apply { text = notice })
+            }
             for (row in page.rows.filterNot { it.summary.truncated }) activity.conversation.addView(Button(activity).apply {
                 isAllCaps = false
                 text = activity.getString(R.string.phone_session_row, row.summary.name, row.summary.agent, row.summary.project,
@@ -285,10 +279,6 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
                     sessionScreen.sessionState(row.summary.status), row.target.controllerId, row.target.subjectId, "")
                 setOnClickListener { voiceDestination = row; displayVoiceReview() }
             })
-            page.next?.let { next -> activity.conversation.addView(Button(activity).apply {
-                setText(R.string.phone_more_sessions)
-                setOnClickListener { chooseVoiceDestination(next) }
-            }) }
         }
     }
 

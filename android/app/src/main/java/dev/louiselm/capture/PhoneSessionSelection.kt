@@ -50,7 +50,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
         selectionProject = null
         selectionAgent = null
         selectionPage = null
-        sessionScreen.browsePage = null
+        sessionScreen.leaveList()
         refreshSelection()
     }
 

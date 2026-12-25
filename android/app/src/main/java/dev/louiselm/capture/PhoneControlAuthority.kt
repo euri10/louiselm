@@ -163,6 +163,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 period?.isActive(SystemClock.elapsedRealtime()) == true -> ""
                 currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.phone_pending, (currentStatus as PhoneControlStatus.Pending).value.matchingCode)
                 currentStatus is PhoneControlStatus.Granted -> activity.getString(R.string.phone_locked)
+                currentStatus == PhoneControlStatus.Unpaired -> activity.getString(R.string.phone_unpaired)
                 else -> activity.getString(R.string.phone_disabled)
             }
             val notice = actAdmissionNotice
@@ -176,7 +177,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     }
 
     fun renderEnrollment() {
-        enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted) View.GONE else View.VISIBLE
+        enableButton.visibility = if (currentStatus is PhoneControlStatus.Granted || currentStatus == PhoneControlStatus.Unpaired) View.GONE else View.VISIBLE
         checkButton.visibility = if (currentStatus is PhoneControlStatus.Pending) View.VISIBLE else View.GONE
     }
 
@@ -254,7 +255,10 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         activity.render()
         activity.networkExecutor.execute {
             val result = activity.client.openRead { activity.foreground && activity.active(token) }
-            deliverPeriod(token, result, activity::showFailure) { opened ->
+            deliverPeriod(token, result, { outcome ->
+                if (result is PhoneControlResult.Failure && result.transportFailure) activity.render(R.string.notification_offline)
+                else activity.showFailure(outcome)
+            }) { opened ->
                 if (!opened.readOnly || !activity.foreground) {
                     opened.lock()
                     return@deliverPeriod
@@ -275,7 +279,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                         else activity.render(R.string.phone_unavailable)
                     }
                     else if (sessionScreen.target != null) activity.withNetwork { sessionScreen.readTarget() }
-                    else if (!attention.attentionNavigation) activity.withNetwork { sessionScreen.readSessions() }
+                    else if (!attention.attentionNavigation) activity.withNetwork { sessionScreen.readSessions(interaction = false) }
                     voice.resumeVoiceJobs()
                 }
             }

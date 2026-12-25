@@ -76,6 +76,10 @@ private object PhoneScreenFixture {
     var lastTarget: PhoneControlTarget? = null
     val sessionReadTargets = mutableListOf<Triple<PhoneControlTarget, Int, Boolean>>()
     val unavailableReadTargets = mutableSetOf<PhoneControlTarget>()
+    var editorState = PhoneEditorState.RUNNING
+    var listFailure: PhoneControlOutcome? = null
+    val discovery = mutableListOf<Boolean>()
+    var pageSize = 50
     var unchecked = false
     var sessionRows = emptyList<PhoneControlSessionSummary>()
     var controllerId = "aa".repeat(16)
@@ -154,6 +158,7 @@ private object PhoneScreenFixture {
     fun reset() {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
+        editorState = PhoneEditorState.RUNNING; listFailure = null; discovery.clear(); pageSize = 50
         loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; staleRead = false; pairingBinding = "fixture"
         permission = null; failure = null; answerSeq = null
         sessionReadTargets.clear(); unavailableReadTargets.clear()
@@ -323,16 +328,21 @@ class PhoneScreenClientFixture {
     internal fun listControllers(period: PhoneControlPeriod, now: Long, after: String?, limit: Int,
         interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.ControllerList> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        return PhoneControlResult.Value(PhoneControlReply.ControllerList("88".repeat(16), listOf(PhoneScreenFixture.controllerId), "", PhoneEditorState.RUNNING, "ab".repeat(16)))
+        PhoneScreenFixture.discovery.add(interaction)
+        val state = PhoneScreenFixture.editorState
+        val ids = if (state == PhoneEditorState.RUNNING) listOf(PhoneScreenFixture.controllerId) else emptyList()
+        return PhoneControlResult.Value(PhoneControlReply.ControllerList("88".repeat(16), ids, "", state, "ab".repeat(16)))
     }
 
     @Implementation(methodName = "listSessions")
     internal fun listSessions(period: PhoneControlPeriod, now: Long, controllerId: String, after: String?, limit: Int,
         interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionList> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.discovery.add(interaction)
+        PhoneScreenFixture.listFailure?.let { return PhoneControlResult.Failure(it, transportFailure = it == PhoneControlOutcome.UNAVAILABLE) }
         val remaining = PhoneScreenFixture.sessionRows.filter { after == null || it.subjectId > after }
-        val rows = remaining.take(limit)
-        val next = if (remaining.size > limit) rows.last().subjectId else ""
+        val rows = remaining.take(minOf(limit, PhoneScreenFixture.pageSize))
+        val next = if (remaining.size > rows.size) rows.last().subjectId else ""
         return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1, PhoneScreenFixture.unchecked))
     }
 
@@ -6763,9 +6773,8 @@ class PhoneControlActivityTest {
         views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.toString().contains("stale row") }.performClick()
         drain()
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString() == "This Session is unavailable. Refresh Sessions or the Attention inbox."
-        })
+        assertTrue(visibleText(activity.getString(R.string.notification_session_ended)))
+        assertTrue(button(R.string.phone_sessions).isShown)
     }
 
     @Test
@@ -6787,6 +6796,227 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun scanYieldsAtTenRequestsThenOrdersAllRowsBeforeOpeningTheExactTarget() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        PhoneScreenFixture.discovery.clear()
+        PhoneScreenFixture.pageSize = 6
+        PhoneScreenFixture.sessionRows = (1..62).map {
+            val state = when (it) {
+                58 -> "waiting_permission"
+                59 -> "running"
+                else -> "ready"
+            }
+            PhoneControlSessionSummary("%032x".format(it), "same", "mock", "/work", state, false, false,
+                unreadTurnId = if (it == 60) "aa".repeat(16) else null, failure = if (it == 61) "usage_limit" else null)
+        }
+        fun rows() = views(activity.conversation).filterIsInstance<Button>().filter { it.text.contains("same") }.toList()
+        button(R.string.phone_refresh).performClick()
+        drainBackground()
+        assertEquals(10, PhoneScreenFixture.discovery.size)
+        assertTrue(rows().isEmpty())
+        drainBackground()
+        assertEquals(62, rows().size)
+        for ((i, id) in listOf(61, 58, 60, 59, 1, 2).withIndex()) {
+            assertTrue(rows()[i].contentDescription.contains("%032x".format(id)))
+        }
+        assertEquals(1, PhoneScreenFixture.discovery.count { it })
+        rows().first().performClick()
+        repeat(2) { drainBackground() }
+        assertEquals(PhoneControlTarget("aa".repeat(16), "%032x".format(61)), PhoneScreenFixture.lastTarget)
+        PhoneScreenFixture.sessionRows = emptyList()
+        button(R.string.phone_sessions).performClick()
+        repeat(2) { drainBackground() }
+        assertTrue(hasText(R.string.phone_no_sessions))
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        assertEquals(0, PhoneScreenFixture.prompts)
+    }
+
+    @Test
+    fun listRefreshStopsOnPauseAndReplacesOldRowsOnWakeExitFailureAndReconnect() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val unread = PhoneControlSessionSummary("11".repeat(16), "before", "mock", "/work", "ready", false, false,
+            unreadTurnId = "22".repeat(16))
+        PhoneScreenFixture.sessionRows = listOf(unread)
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        fun shown(name: String) = views(activity.conversation).filterIsInstance<Button>().any { it.isShown && it.text.contains(name) }
+        val main = shadowOf(Looper.getMainLooper())
+        fun poll() {
+            main.idleFor(Duration.ofSeconds(5))
+            repeat(3) { drainBackground() }
+        }
+        assertTrue(shown("before"))
+        PhoneScreenFixture.discovery.clear()
+        PhoneScreenFixture.sessionRows = listOf(unread.copy(name = "read", unreadTurnId = null))
+        poll()
+        assertFalse(shown("before"))
+        assertTrue(shown("read"))
+        PhoneScreenFixture.editorState = PhoneEditorState.STOPPED
+        activity.sendBroadcast(Intent("dev.louiselm.capture.SESSIONS_CHANGED").setPackage(activity.packageName))
+        main.idle()
+        repeat(2) { drainBackground() }
+        assertFalse(shown("read"))
+        assertTrue(visibleText("Neovim is not running"))
+        PhoneScreenFixture.editorState = PhoneEditorState.UNKNOWN
+        poll()
+        assertTrue(views(activity.conversation).filterIsInstance<TextView>().any {
+            it.text.startsWith("Session list is out of date") && it.text.contains("Last checked")
+        })
+        assertTrue(button(R.string.phone_refresh).isEnabled)
+        PhoneScreenFixture.editorState = PhoneEditorState.RUNNING
+        PhoneScreenFixture.listFailure = PhoneControlOutcome.MALFORMED
+        poll()
+        assertFalse(shown("read"))
+        PhoneScreenFixture.listFailure = null
+        poll()
+        assertTrue(shown("read"))
+        assertTrue(PhoneScreenFixture.discovery.none { it })
+        PhoneScreenFixture.sessionRows = listOf(unread.copy(name = "late"))
+        main.idleFor(Duration.ofSeconds(5))
+        runBackground()
+        controller.pause().stop()
+        val calls = PhoneScreenFixture.discovery.size
+        poll()
+        assertFalse(shown("late"))
+        assertEquals(calls, PhoneScreenFixture.discovery.size)
+        PhoneScreenFixture.sessionRows = listOf(unread.copy(name = "resumed"))
+        controller.restart().start().resume()
+        repeat(6) { drainBackground() }
+        assertTrue(shown("resumed"))
+        PhoneScreenFixture.listFailure = PhoneControlOutcome.REVOKED
+        poll()
+        assertFalse(shown("resumed"))
+        assertNull(activity.authority.period)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h640dp-port-mdpi")
+    fun listDeliveryRejectsSupersededScansRotationAndReplacedPairings() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        val row = PhoneControlSessionSummary("11".repeat(16), "old", "mock", "/work", "ready", false, false)
+        PhoneScreenFixture.sessionRows = listOf(row)
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        val main = shadowOf(Looper.getMainLooper())
+        fun shown(name: String) = views(activity.conversation).filterIsInstance<Button>().any { it.isShown && it.text.contains(name) }
+        fun queueScan(name: String) {
+            PhoneScreenFixture.sessionRows = listOf(row.copy(name = name))
+            main.idleFor(Duration.ofSeconds(5))
+            runBackground()
+        }
+        queueScan("superseded")
+        PhoneScreenFixture.sessionRows = listOf(row.copy(name = "latest"))
+        button(R.string.phone_refresh).performClick()
+        main.idle()
+        assertFalse(shown("superseded"))
+        repeat(3) { drainBackground() }
+        assertTrue(shown("latest"))
+        queueScan("before rotation")
+        PhoneScreenFixture.sessionRows = listOf(row.copy(name = "rotated"))
+        val state = rotateSession(Configuration.ORIENTATION_LANDSCAPE, disposablePendingStore())
+        assertNoSavedContent(state, "before rotation", "latest")
+        repeat(8) { drainBackground() }
+        assertTrue(shown("rotated"))
+        assertFalse(shown("before rotation"))
+        queueScan("old pairing")
+        PhoneScreenFixture.pairingBinding = "changed"
+        main.idle()
+        assertFalse(shown("rotated"))
+        assertFalse(shown("old pairing"))
+        assertNull(activity.authority.period)
+    }
+
+    @Test
+    fun listExpiryClearsOldRowsWhileARefreshIsQueued() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("11".repeat(16), "busy project", "mock", "/work", "running", false, false),
+        )
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        val main = shadowOf(Looper.getMainLooper())
+        main.idleFor(Duration.ofSeconds(5))
+        runBackground()
+        main.idle()
+        main.idleFor(Duration.ofSeconds(16))
+        assertTrue(views(activity.conversation).filterIsInstance<TextView>().any { it.text.startsWith("Session list is out of date") })
+        assertFalse(views(activity.conversation).filterIsInstance<Button>().any { it.text.contains("busy project") })
+        assertTrue(button(R.string.phone_refresh).isEnabled)
+        PhoneScreenFixture.sessionRows = emptyList()
+        repeat(3) { drainBackground() }
+        assertTrue(hasText(R.string.phone_no_sessions))
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun listDeliveryBackFromASessionFetchesTheNewList() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("11".repeat(16), "opened", "mock", "/work", "ready", false, false),
+        )
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        views(activity.conversation).filterIsInstance<Button>().single { it.text.contains("opened") }.performClick()
+        repeat(3) { drainBackground() }
+        PhoneScreenFixture.sessionRows = emptyList()
+        @Suppress("DEPRECATION") // Android 30 dispatches Back through Activity.
+        activity.onBackPressed()
+        repeat(3) { drainBackground() }
+        assertFalse(activity.isFinishing)
+        assertTrue(visibleText(activity.getString(R.string.phone_no_sessions)))
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    fun listDeliveryDropsRepliesAfterLocalGrantRemoval() {
+        val store = PhoneControlStore(activity)
+        store.saveGrant(PhoneScreenFixture.grant)
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("11".repeat(16), "revoked project", "mock", "/work", "ready", false, false),
+        )
+        button(R.string.phone_refresh).performClick()
+        runBackground()
+        store.clear()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(activity.authority.period)
+        assertFalse(views(activity.conversation).filterIsInstance<Button>().any { it.text.contains("revoked project") })
+    }
+
+    @Test
+    fun listDeliveryDistinguishesPairingApprovalTransportAndDenial() {
+        assertTrue(visibleText(activity.getString(R.string.phone_disabled)))
+        PhoneScreenFixture.status = PhoneControlStatus.Unpaired
+        controller.close()
+        create()
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_unpaired)))
+        assertFalse(button(R.string.phone_enable).isShown)
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.listFailure = PhoneControlOutcome.UNAVAILABLE
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        assertTrue(visibleText(activity.getString(R.string.notification_offline)))
+        assertFalse(hasText(R.string.phone_no_sessions))
+        PhoneScreenFixture.listFailure = PhoneControlOutcome.OUT_OF_SCOPE
+        button(R.string.phone_refresh).performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText(activity.getString(R.string.phone_out_of_scope)))
+        assertFalse(hasText(R.string.phone_no_sessions))
+    }
+
+    @Test
     fun emptyAndLargeListsStayBoundedAndPageWithoutLosingIdentity() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         controller.close()
@@ -6798,11 +7028,8 @@ class PhoneControlActivityTest {
         }
         button(R.string.phone_refresh).performClick()
         drain()
-        assertEquals(50, views(activity.window.decorView).filterIsInstance<Button>().count { it.text.toString().contains("same") })
-        button(R.string.phone_more_sessions).performClick()
-        drain()
         val rows = views(activity.window.decorView).filterIsInstance<Button>().filter { it.text.toString().contains("same") }.toList()
-        assertEquals(2, rows.size)
+        assertEquals(52, rows.size)
         rows.last().performClick()
         drain()
         assertEquals(PhoneControlTarget("aa".repeat(16), "%032x".format(52)), PhoneScreenFixture.lastTarget)
@@ -6913,7 +7140,7 @@ class PhoneControlActivityTest {
         assertFalse(visibleText(warning))
         assertEquals(0, PhoneScreenFixture.reads)
 
-        // Both timers run in the list; deliver their actual FIFO worker and UI
+        // All three timers run in the list. Deliver their actual FIFO worker and UI
         // completions separately rather than inspecting only the end of a tick.
         fun completeOne() {
             val task = java.util.concurrent.FutureTask<Boolean> { executor.runNext() }
@@ -6921,7 +7148,13 @@ class PhoneControlActivityTest {
             assertTrue(task.get(5, java.util.concurrent.TimeUnit.SECONDS))
             main.idle()
         }
-        main.idleFor(Duration.ofSeconds(10))
+        fun tick() {
+            val requests = PhoneScreenFixture.discovery.size
+            main.idleFor(Duration.ofSeconds(10))
+            completeOne() // The five-second list poll precedes the pin and action timers.
+            assertEquals(List(4) { false }, PhoneScreenFixture.discovery.drop(requests))
+        }
+        tick()
         completeOne()
         assertEquals(listOf(Triple(source.target, 50, false)), PhoneScreenFixture.sessionReadTargets)
         assertEquals(0, PhoneScreenFixture.evidenceReads)
@@ -6947,7 +7180,7 @@ class PhoneControlActivityTest {
         // Keep rotating through both pins. A successful refresh of the other
         // copy and another failure of the stale one are not recovery.
         for (expected in listOf(other, source, other)) {
-            main.idleFor(Duration.ofSeconds(10))
+            tick()
             assertSame(notice, shownText(warning))
             completeOne()
             assertEquals(Triple(expected.target, 50, false), PhoneScreenFixture.sessionReadTargets.last())
@@ -6964,7 +7197,7 @@ class PhoneControlActivityTest {
         assertEquals("Unchanged warning must not be rebound on each tick", 0, warningChanges)
 
         PhoneScreenFixture.unavailableReadTargets.remove(source.target)
-        main.idleFor(Duration.ofSeconds(10))
+        tick()
         assertTrue(visibleText(warning)) // Until the saved copy actually changes.
         completeOne()
         val recovered = copyOf(source)

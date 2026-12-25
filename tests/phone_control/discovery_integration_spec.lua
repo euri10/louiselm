@@ -213,4 +213,83 @@ T["identifies a live answer in a resumed Session but never a replayed one"] = fu
   end
 end
 
+T["a scan reaches its last page while multiple Agents run tools"] = function()
+  local root = nvim.fn.getcwd()
+  local dir = nvim.fn.tempname()
+  assert(nvim.fn.mkdir(dir) == 1)
+  local api = assert(Session.new({
+    mock = { provider = "test", command = "python3", args = { root .. "/tests/fixtures/session_progress_agent.py" } },
+  }, nil, { usage_directory = dir .. "/usage" }))
+  local controller = Controller.new({ service = { root .. "/tests/fixtures/phone_control_verify_stub.sh" } })
+  local function await(predicate)
+    assert(nvim.wait(6000, predicate, 5))
+  end
+  MiniTest.finally(function()
+    nvim.fn.writefile({}, dir .. "/finish")
+    assert(controller:dispose())
+    assert(api:dispose())
+    local flushed = false
+    api:flush_recording(function(err)
+      assert(not err)
+      flushed = true
+    end)
+    await(function()
+      return flushed
+    end)
+    nvim.fn.delete(dir, "rf")
+  end)
+  local controller_id = string.rep("1", 32)
+  assert(controller:attach(controller_id))
+  local finished, ids = {}, {}
+  for _ = 1, 3 do
+    local session = assert(api:create_session("mock", { cwd = dir }))
+    local id = assert(controller:track(session))
+    table.insert(ids, id)
+    session:on(function(event)
+      if event.type == "tool_call_finished" then
+        finished[id] = true
+      end
+    end)
+    await(function()
+      return session:inspect().status == "ready"
+    end)
+    assert(session:prompt("busy", function() end))
+    await(function()
+      return session:inspect().status == "prompting"
+    end)
+  end
+  table.sort(ids)
+  local grant = { projects = { assert(nvim.uv.fs_realpath(dir)) }, agents = { "mock" }, groups = { "read" } }
+  local function read(after)
+    local result
+    require("louiselm.phone_control.discovery").list(controller, grant, {
+      controller_id = controller_id,
+      operation_id = string.rep("2", 32),
+      payload = after .. "01",
+    }, function(page)
+      result = page
+    end)
+    await(function()
+      return result ~= nil
+    end)
+    return result
+  end
+  local zero = string.rep("0", 32)
+  local page = read(zero)
+  local revision = page.list_revision
+  nvim.fn.writefile({}, dir .. "/go")
+  await(function()
+    return nvim.tbl_count(finished) == #ids
+  end)
+  for i, id in ipairs(ids) do
+    if i > 1 then
+      page = read(page.next_after)
+    end
+    MiniTest.expect.equality(page.sessions[1].subject_id, id)
+    MiniTest.expect.equality(page.list_revision, revision)
+  end
+  MiniTest.expect.equality(page.next_after, "")
+  MiniTest.expect.equality(read(zero).list_revision, revision)
+end
+
 return T

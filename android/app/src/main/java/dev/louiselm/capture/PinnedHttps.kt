@@ -166,7 +166,7 @@ internal object PinnedHttps {
                 connection.disconnect()
             }
         } catch (_: IOException) {
-            failed(PhoneControlOutcome.UNAVAILABLE)
+            failed(PhoneControlOutcome.UNAVAILABLE).copy(transportFailure = true)
         } catch (_: SecurityException) {
             failed(PhoneControlOutcome.UNAVAILABLE)
         } catch (_: IllegalArgumentException) {

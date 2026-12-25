@@ -2,61 +2,117 @@ package dev.louiselm.capture
 
 import android.os.SystemClock
 
-internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary: PhoneControlSessionSummary)
-internal data class PhoneBrowseCursor(
-    val controllers: List<String>, val index: Int, val nextController: String, val afterSubject: String?,
-)
-internal data class PhoneBrowsePage(val rows: List<PhoneSessionRow>, val next: PhoneBrowseCursor?, val unchecked: Boolean)
+internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary: PhoneControlSessionSummary) {
+    val priority: Int get() = when {
+        summary.status == "error" || summary.failure == "error" || summary.failure == "usage_limit" -> 0
+        summary.status == "waiting_permission" -> 1
+        summary.unreadTurnId != null -> 2
+        summary.failure == "warning" || summary.status == "cancelling" || summary.status == "disposing" -> 3
+        summary.status != "ready" -> 4
+        else -> 5
+    }
+}
 
-/** Reads one bounded page on the screen's background executor. */
-internal class PhoneControlBrowser(private val client: PhoneControlClient) {
-    fun page(period: PhoneControlPeriod, start: PhoneBrowseCursor?, interaction: Boolean,
-        maySend: () -> Boolean): PhoneControlResult<PhoneBrowsePage> {
-        var cursor = start
-        var interact = interaction
-        var requests = 0
-        var unchecked = false
+internal enum class PhoneListState { CURRENT, UNCHECKED, STOPPED, STALE, OFFLINE }
+
+internal data class PhoneSessionList(val state: PhoneListState, val rows: List<PhoneSessionRow> = emptyList())
+
+/**
+ * One scan on the screen's serial worker. The period fixes receiver and grant for
+ * every request. Strict wire ordering makes (controller, subject) unique within it.
+ * A null batch result yields to the screen without exposing intermediate rows.
+ */
+internal class PhoneControlBrowser(
+    private val client: PhoneControlClient,
+    private val period: PhoneControlPeriod,
+    private var interaction: Boolean,
+) {
+    private class Attempt {
+        var roster: PhoneControlReply.ControllerList? = null
+        val controllers = mutableListOf<String>()
+        var afterController: String? = null
+        var afterSubject: String? = null
+        val lists = mutableListOf<PhoneControlReply.SessionList>()
         val rows = mutableListOf<PhoneSessionRow>()
-        while (rows.size < PAGE_SIZE && requests < REQUEST_LIMIT) {
-            if (cursor == null || cursor.index >= cursor.controllers.size) {
-                if (cursor != null && cursor.nextController.isEmpty()) break
-                val response = client.listControllers(period, SystemClock.elapsedRealtime(),
-                    after = cursor?.nextController, interaction = interact, maySend = maySend)
-                requests++
-                interact = false
-                when (response) {
-                    is PhoneControlResult.Failure -> return response
-                    is PhoneControlResult.Value -> {
-                        if (response.value.editorState != PhoneEditorState.RUNNING) {
-                            return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-                        }
-                        cursor = PhoneBrowseCursor(response.value.controllers, 0, response.value.nextAfter, null)
-                    }
-                }
-                if (cursor.controllers.isEmpty() && cursor.nextController.isEmpty()) break
-                continue
+        var verified = 0
+    }
+
+    private var attempt = Attempt()
+    private var restarts = 0
+
+    fun batch(maySend: () -> Boolean): PhoneControlResult<PhoneSessionList?> {
+        repeat(10) {
+            if (!maySend()) return state(PhoneListState.STALE)
+            val scan = attempt
+            val result = when {
+                scan.roster == null || scan.afterController != null -> roster(scan, maySend)
+                scan.lists.size < scan.controllers.size || scan.afterSubject != null -> sessions(scan, maySend)
+                scan.verified < scan.controllers.size -> verify(scan, maySend)
+                else -> roster(scan, maySend)
             }
-            val controller = cursor.controllers[cursor.index]
-            val response = client.listSessions(period, SystemClock.elapsedRealtime(), controller,
-                after = cursor.afterSubject, limit = PAGE_SIZE - rows.size, interaction = interact, maySend = maySend)
-            requests++
-            interact = false
-            when (response) {
-                is PhoneControlResult.Failure -> return response
-                is PhoneControlResult.Value -> {
-                    unchecked = unchecked || response.value.unchecked
-                    rows.addAll(response.value.sessions.map { PhoneSessionRow(PhoneControlTarget(controller, it.subjectId), it) })
-                    cursor = if (response.value.nextAfter.isNotEmpty()) cursor.copy(afterSubject = response.value.nextAfter)
-                    else cursor.copy(index = cursor.index + 1, afterSubject = null)
+            interaction = false
+            when (result) {
+                is PhoneControlResult.Value -> if (result.value != null) return result
+                is PhoneControlResult.Failure -> when {
+                    result.outcome == PhoneControlOutcome.STALE_SUBJECT && restarts++ < 2 -> attempt = Attempt()
+                    result.transportFailure -> return state(PhoneListState.OFFLINE)
+                    result.outcome in setOf(PhoneControlOutcome.MALFORMED, PhoneControlOutcome.UNAVAILABLE,
+                        PhoneControlOutcome.UNSUPPORTED, PhoneControlOutcome.STALE_SUBJECT) -> return state(PhoneListState.STALE)
+                    else -> return result
                 }
             }
         }
-        val next = cursor?.takeUnless { it.index >= it.controllers.size && it.nextController.isEmpty() }
-        return PhoneControlResult.Value(PhoneBrowsePage(rows, next, unchecked))
+        return PhoneControlResult.Value(null)
     }
 
-    private companion object {
-        const val PAGE_SIZE = 50
-        const val REQUEST_LIMIT = 10
+    private fun state(state: PhoneListState) = PhoneControlResult.Value(PhoneSessionList(state))
+    private fun changed() = PhoneControlResult.Failure(PhoneControlOutcome.STALE_SUBJECT)
+
+    private fun roster(scan: Attempt, maySend: () -> Boolean): PhoneControlResult<PhoneSessionList?> {
+        val result = client.listControllers(period, SystemClock.elapsedRealtime(), after = scan.afterController,
+            interaction = interaction, maySend = maySend)
+        if (result is PhoneControlResult.Failure) return result
+        val page = (result as PhoneControlResult.Value).value
+        val first = scan.roster
+        if (first != null && (first.rosterStamp != page.rosterStamp || first.editorState != page.editorState)) return changed()
+        if (page.editorState == PhoneEditorState.UNKNOWN) return state(PhoneListState.STALE)
+        if (first != null && scan.afterController == null) {
+            if (first.controllers != page.controllers || first.nextAfter != page.nextAfter) return changed()
+            if (page.editorState == PhoneEditorState.STOPPED) return state(PhoneListState.STOPPED)
+            val state = if (scan.lists.any { it.unchecked }) PhoneListState.UNCHECKED else PhoneListState.CURRENT
+            return PhoneControlResult.Value(PhoneSessionList(state, scan.rows.sortedBy { it.priority }))
+        }
+        if (first == null) scan.roster = page
+        scan.controllers.addAll(page.controllers)
+        scan.afterController = page.nextAfter.ifEmpty { null }
+        return PhoneControlResult.Value(null)
+    }
+
+    private fun sessions(scan: Attempt, maySend: () -> Boolean): PhoneControlResult<PhoneSessionList?> {
+        val index = if (scan.afterSubject == null) scan.lists.size else scan.lists.lastIndex
+        val controller = scan.controllers[index]
+        val result = client.listSessions(period, SystemClock.elapsedRealtime(), controller,
+            after = scan.afterSubject, maySend = maySend)
+        if (result is PhoneControlResult.Failure) return result
+        val page = (result as PhoneControlResult.Value).value
+        if (scan.afterSubject == null) scan.lists.add(page)
+        else {
+            val first = scan.lists[index]
+            if (first.listRevision != page.listRevision || first.unchecked != page.unchecked ||
+                page.sessions.isEmpty()) return changed()
+        }
+        for (row in page.sessions) scan.rows.add(PhoneSessionRow(PhoneControlTarget(controller, row.subjectId), row))
+        scan.afterSubject = page.nextAfter.ifEmpty { null }
+        return PhoneControlResult.Value(null)
+    }
+
+    private fun verify(scan: Attempt, maySend: () -> Boolean): PhoneControlResult<PhoneSessionList?> {
+        val first = scan.lists[scan.verified]
+        val result = client.listSessions(period, SystemClock.elapsedRealtime(), first.controllerId, maySend = maySend)
+        if (result is PhoneControlResult.Failure) return result
+        val page = (result as PhoneControlResult.Value).value
+        if (first.copy(operationId = page.operationId) != page) return changed()
+        scan.verified++
+        return PhoneControlResult.Value(null)
     }
 }

@@ -14,24 +14,30 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [PhoneControlPairingFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
 class PhoneControlDiscoveryClientTest {
-    @Test
-    fun signsScopedDiscoveryAndRejectsMismatchedRepliesAndLateDelivery() {
-        val context = RuntimeEnvironment.getApplication()
+    private val context get() = RuntimeEnvironment.getApplication()
+    private val enrolled = phoneControlWorkingKey()
+    private val working = phoneControlWorkingKey()
+    private val keys = object : TestPhoneControlKeyAccess() {
+        override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
+        override fun publicKey() = phoneControlPublicKey(enrolled.public)
+        override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
+    }
+    private val controller = "33".repeat(16)
+
+    private fun readPeriod(): PhoneControlPeriod {
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit().clear().commit()
-        val enrolled = phoneControlWorkingKey()
-        val working = phoneControlWorkingKey()
-        val keys = object : TestPhoneControlKeyAccess() {
-            override fun enrollmentPublicKey() = phoneControlPublicKey(enrolled.public)
-            override fun publicKey() = phoneControlPublicKey(enrolled.public)
-            override fun signingOperation() = Signature.getInstance("SHA256withECDSA").apply { initSign(enrolled.private) }
-        }
         val config = requireNotNull(PairingStore(context).load())
         val grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), phoneControlPairingBinding(config),
             phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
         PhoneControlStore(context).saveGrant(grant)
-        val period = PhoneControlPeriod(grant, "22".repeat(16), working.private, 0)
-        val controller = "33".repeat(16)
+        return PhoneControlPeriod(grant, "22".repeat(16), working.private, 0, readOnly = true)
+    }
+
+    @Test
+    fun signsScopedDiscoveryAndRejectsMismatchedRepliesAndLateDelivery() {
+        val period = readPeriod()
+        val grant = period.grant
         val otherController = "44".repeat(16)
         var mismatched = false
         var includeOther = false
@@ -64,22 +70,119 @@ class PhoneControlDiscoveryClientTest {
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED),
             client.listSessions(period, 1, controller, after = next) { deliver })
         next = ""
-        val browser = PhoneControlBrowser(client)
-        val scoped = (browser.page(period, null, true) { deliver } as PhoneControlResult.Value).value
+        fun scan(): PhoneSessionList {
+            val browser = PhoneControlBrowser(client, period, true)
+            repeat(20) {
+                val result = browser.batch { deliver }
+                assertTrue(result is PhoneControlResult.Value)
+                (result as PhoneControlResult.Value).value?.let { return it }
+            }
+            error("scan did not finish")
+        }
+        val scoped = scan()
         assertEquals(listOf(PhoneControlTarget(controller, "55".repeat(16))), scoped.rows.map { it.target })
         includeOther = true
-        val both = (browser.page(period, null, true) { deliver } as PhoneControlResult.Value).value
+        val both = scan()
         assertEquals(listOf(controller, otherController), both.rows.map { it.target.controllerId })
         assertEquals(both.rows.first().target.subjectId, both.rows.last().target.subjectId)
         mismatched = true
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.listSessions(period, 1, controller) { deliver })
-        for (unavailable in listOf(PhoneEditorState.UNKNOWN, PhoneEditorState.STOPPED)) {
-            state = unavailable
-            assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), browser.page(period, null, true) { true })
-        }
+        assertEquals(PhoneSessionList(PhoneListState.STALE), scan())
+        mismatched = false
+        state = PhoneEditorState.UNKNOWN
+        assertEquals(PhoneSessionList(PhoneListState.STALE), scan())
+        state = PhoneEditorState.STOPPED
+        assertEquals(PhoneSessionList(PhoneListState.STOPPED), scan())
+        state = PhoneEditorState.RUNNING
+        next = "55".repeat(16)
+        assertEquals(PhoneSessionList(PhoneListState.STALE), scan())
         deliver = false
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), client.listControllers(period, 1) { deliver })
         period.lock()
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED), client.listControllers(period, 1) { true })
+    }
+
+    @Test
+    fun retriesRosterAndRevisionChangesAcrossBatchesAndDropsFailedOrUnstableScans() {
+        val period = readPeriod()
+        var rosterReads = 0
+        var firstReads = 0
+        var revision = 1L
+        var stamp = "ab".repeat(16)
+        var churn = false
+        var drop = false
+        val controllers = (1..51).map { "%032x".format(it) }
+        val paged = PhoneControlClient(context, keys) { _, _, body, _ ->
+            val wire = body.getJSONObject("request")
+            val id = wire.getString("operation_id")
+            val after = wire.getString("payload").take(32)
+            val limit = wire.getString("payload").takeLast(2).toInt(16)
+            assertEquals(50, limit)
+            assertEquals(0, wire.getInt("interaction"))
+            if (wire.getInt("action") == 48) {
+                rosterReads++
+                if (rosterReads == 2 || churn) stamp = "%032x".format(rosterReads)
+                val page = controllers.filter { it > after }.take(limit)
+                PhoneControlReply.ControllerList(id, page, if (page.size == 50) page.last() else "", PhoneEditorState.RUNNING, stamp)
+            } else {
+                assertEquals(49, wire.getInt("action"))
+                val owner = wire.getString("controller_id")
+                if (owner == controllers.first() && ++firstReads == 2) revision++
+                val last = owner == controllers.last()
+                if (last && drop) return@PhoneControlClient PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+                val row = PhoneControlSessionSummary("11".repeat(16), "revision $revision", "mock", "/work",
+                    if (last) "error" else "ready", false, false)
+                PhoneControlReply.SessionList(owner, id, listOf(row), "", revision, last)
+            }
+        }
+        fun complete(): PhoneSessionList {
+            val browser = PhoneControlBrowser(paged, period, false)
+            repeat(60) {
+                val result = browser.batch { true } as PhoneControlResult.Value
+                result.value?.let { return it }
+            }
+            error("scan did not finish")
+        }
+        val result = complete()
+        assertEquals(PhoneListState.UNCHECKED, result.state)
+        assertEquals(51, result.rows.map { it.target }.toSet().size)
+        assertEquals(controllers.last(), result.rows.first().target.controllerId)
+        assertTrue(result.rows.all { it.summary.name == "revision 2" })
+        assertEquals(7, rosterReads)
+        drop = true
+        assertEquals(PhoneSessionList(PhoneListState.STALE), complete())
+        drop = false
+        churn = true
+        assertEquals(PhoneSessionList(PhoneListState.STALE), complete())
+    }
+
+    @Test
+    fun restartsAfterAChangedContinuationOrFinalRosterAndSeparatesTransportFailure() {
+        val period = readPeriod()
+        var finalRosterReads = 0
+        var pages = 0
+        var offline = false
+        val changing = PhoneControlClient(context, keys) { _, _, body, _ ->
+            val wire = body.getJSONObject("request")
+            val id = wire.getString("operation_id")
+            if (offline) return@PhoneControlClient PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE, transportFailure = true)
+            if (wire.getInt("action") == 48) {
+                val version = if (++finalRosterReads <= 2) "ab" else "cd"
+                PhoneControlReply.ControllerList(id, listOf(controller), "", PhoneEditorState.RUNNING, version.repeat(16))
+            } else {
+                val firstPage = wire.getString("payload").startsWith("00".repeat(16))
+                val subject = (if (firstPage) "11" else "22").repeat(16)
+                val version = if (++pages == 1) 1L else 2L
+                val row = PhoneControlSessionSummary(subject, "scan $finalRosterReads", "mock", "/work", "ready", false, false)
+                PhoneControlReply.SessionList(controller, id, listOf(row), if (firstPage) subject else "", version, false)
+            }
+        }
+        val browser = PhoneControlBrowser(changing, period, false)
+        assertEquals(PhoneControlResult.Value(null), browser.batch { true })
+        val fresh = requireNotNull((browser.batch { true } as PhoneControlResult.Value).value)
+        assertEquals(listOf("scan 4", "scan 4"), fresh.rows.map { it.summary.name })
+        offline = true
+        assertEquals(PhoneControlResult.Value(PhoneSessionList(PhoneListState.OFFLINE)),
+            PhoneControlBrowser(changing, period, false).batch { true })
     }
 }

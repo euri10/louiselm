@@ -54,6 +54,12 @@ internal class PhoneControlStore(context: Context) {
         }
     }
 
+    /** Fence an already authorized worker result while it waits on the UI queue. */
+    fun grantGuard(): () -> Boolean {
+        val record = preferences.getString("grant", null)
+        return { preferences.getString("grant", null) == record }
+    }
+
     fun grant(): PhoneControlGrant? {
         val json = preferences.getString("grant", null) ?: return null
         val value = JSONObject(json)
