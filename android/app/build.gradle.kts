@@ -71,5 +71,5 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
     // The Android framework's org.json stubs omit key iteration in local JVM tests.
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
 }
