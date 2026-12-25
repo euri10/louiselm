@@ -27,6 +27,8 @@ const FACTS: &str = "
  GROUP BY native_id,request HAVING count(*)=1
  ) AS turns ON turns.native_id=e.native AND request=coalesce(e.rpc,wire.rpc)";
 const COLUMNS: &str = "e.id,e.session,e.kind,s.path,e.line";
+const RANKING: &str = include_str!("ranking.sql");
+const ROTATION: &str = include_str!("rotation.sql");
 
 fn predicates(
     f: &Filters,
@@ -241,12 +243,13 @@ fn merge(
         db.execute(
             &format!(
                 "{insert} SELECT *,{number} AS q,{vote} AS vote,
-          row_number() OVER (ORDER BY turn,position) AS query_rank FROM ({sql} LIMIT 200) ORDER BY query_rank"
+                 count(*) OVER (PARTITION BY root) < family_size AS truncated
+                 FROM ({sql} LIMIT 200) ORDER BY result_rank"
             ),
             params_from_iter(args),
         )?;
     }
-    Ok(include_str!("merge.sql").to_owned())
+    Ok(format!("{}{ROTATION}", include_str!("merge.sql")))
 }
 
 pub(super) fn selection(
@@ -286,10 +289,10 @@ pub(super) fn selection(
                     "e.parent",
                 )
             };
-            let ranking = include_str!("ranking.sql");
             let mut ranked = |text: &str, args: &mut Vec<Param>| {
                 let (candidates, ordering) = candidates(db, text, *mode, *weight, args, search)?;
                 let conditions = predicates(filters, usage, caller, args)?;
+                args.push(filters.family.clone().into());
                 Ok(format!("{candidates},
  session_data AS MATERIALIZED ({sessions}),
  filtered(id,session,kind,path,line,score,event,matched,similarity,agent,project,time,ordinal,sid,parent) AS (
@@ -298,7 +301,8 @@ pub(super) fn selection(
  FROM candidates_by_event r JOIN events e ON e.rowid=r.event JOIN sources s ON s.id=e.source
  {links} {facts} WHERE {conditions}),
  {ordering},
- {ranking}"))
+ {RANKING}
+ {ROTATION}"))
             };
             if additional.is_empty() {
                 return ranked(query, args);
@@ -355,7 +359,7 @@ pub(super) fn selection(
     }
 }
 
-fn render(db: &Connection, row: &Row, cmd: &Command, rank: i64) -> Result<Value> {
+fn render(db: &Connection, row: &Row, cmd: &Command) -> Result<Value> {
     let string = |i: usize| row.get::<_, String>(i);
     if matches!(cmd, Command::Sources(_)) {
         return Ok(json!({
@@ -373,15 +377,29 @@ fn render(db: &Connection, row: &Row, cmd: &Command, rank: i64) -> Result<Value>
         explain,
         page,
         additional,
+        filters,
         ..
     } = cmd
     {
-        let rotated = if additional.is_empty() {
-            row.get::<_, i64>(14)? != rank
-        } else {
-            v["matched_queries"] = serde_json::from_str(&string(15)?)?;
-            row.get::<_, bool>(16)?
-        };
+        if !additional.is_empty() {
+            v["matched_queries"] = serde_json::from_str(&row.get::<_, String>("queries")?)?;
+        }
+        // Keep session_id paired with the physical event for show and the picker.
+        let canonical = row.get::<_, String>("sid")?;
+        if v["session_id"] != canonical {
+            v["canonical_session_id"] = json!(canonical);
+        }
+        let later = row.get::<_, i64>("later_round_hits")?;
+        let truncated = !additional.is_empty() && row.get::<_, bool>("input_truncated")?;
+        if filters.family.is_none() && (later > 0 || truncated) {
+            v["family"] = json!({
+                "root":row.get::<_, String>("root")?,
+                "later_round_hits":later.max(0),"list_with":"--family"
+            });
+            if truncated {
+                v["family"]["input_truncated"] = json!(true);
+            }
+        }
         let score = row.get::<_, f64>(6)?;
         v["score"] = json!(score);
         let matches: Vec<(String, String)> = serde_json::from_str(&string(7)?)?;
@@ -401,7 +419,10 @@ fn render(db: &Connection, row: &Row, cmd: &Command, rank: i64) -> Result<Value>
             if position != session_rank {
                 variety.push("best_per_session");
             }
-            if rotated {
+            if filters.family.is_none()
+                && (row.get::<_, bool>("leg_moved")?
+                    || row.get::<_, i64>("relevance")? != row.get::<_, i64>("result_rank")?)
+            {
                 variety.push("root_rotation");
             }
             v["explain"] = json!({
@@ -491,7 +512,7 @@ pub(super) fn run(
             more = true;
             break;
         }
-        let mut v = render(db, row, cmd, offset + 1)?;
+        let mut v = render(db, row, cmd)?;
         if !page.fields.is_empty()
             && let Some(map) = v.as_object_mut()
         {
@@ -609,12 +630,12 @@ mod tests {
         event(&db, "root", None, 1, Some(30), "match");
         event(&db, "other", None, 1, Some(20), "match");
         event(&db, "child", Some("other"), 1, Some(10), "match");
-        let page = search(&db, false, &["--limit", "2"]);
-        assert_eq!(ids(&page), ["grandchild:1", "other:1"]);
+        let page = search(&db, false, &["--limit", "3"]);
+        assert_eq!(ids(&page), ["grandchild:1", "sibling:1", "other:1"]);
         assert_eq!(page["rows"][0]["explain"]["variety"], json!([]));
-        assert_eq!(page["rows"][1]["explain"]["keyword_rank"], 5);
+        assert_eq!(page["rows"][2]["explain"]["keyword_rank"], 5);
         assert_eq!(
-            page["rows"][1]["explain"]["variety"],
+            page["rows"][2]["explain"]["variety"],
             json!(["best_per_session", "root_rotation"])
         );
         let next = search(
@@ -622,20 +643,20 @@ mod tests {
             false,
             &[
                 "--limit",
-                "2",
+                "3",
                 "--cursor",
                 page["next_cursor"].as_str().unwrap(),
             ],
         );
-        assert_eq!(ids(&next), ["sibling:1", "child:1"]);
-        assert_eq!(next["rows"][0]["explain"]["keyword_rank"], 3);
+        assert_eq!(ids(&next), ["child:1", "root:1"]);
+        assert_eq!(next["rows"][1]["explain"]["keyword_rank"], 4);
         assert_eq!(
             ids(&search(
                 &db,
                 false,
                 &["--mode", "keyword", "--children", "child"]
             )),
-            ["grandchild:1", "child:1", "sibling:1"]
+            ["grandchild:1", "sibling:1", "child:1"]
         );
     }
 
@@ -695,14 +716,32 @@ mod tests {
         event(&db, "a", None, 1, Some(40), "match");
         event(&db, "a", None, 2, Some(30), "match both");
         event(&db, "b", Some("a"), 1, Some(20), "match both");
+        event(&db, "third", Some("a"), 1, Some(15), "match both");
         event(&db, "c", None, 1, Some(10), "match");
         let page = search_for(&db, false, "match both", &[]);
-        assert_eq!(ids(&page), ["a:2", "c:1", "b:1"]);
+        assert_eq!(ids(&page), ["a:2", "b:1", "c:1", "third:1"]);
         assert_eq!(
-            page["rows"][2]["explain"]["variety"],
+            page["rows"][3]["explain"]["variety"],
             json!(["root_rotation"])
         );
-        assert_eq!(page["rows"][2]["explain"]["keyword_rank"], 2);
+        assert_eq!(page["rows"][3]["explain"]["keyword_rank"], 3);
+    }
+
+    #[test]
+    fn family_can_recover_a_relative_beyond_the_merge_cutoff() {
+        let db = fixture();
+        for id in ["one", "two", "three"] {
+            event(&db, id, Some("root"), 1, Some(2), "match");
+        }
+        for n in 0..200 {
+            event(&db, &format!("other{n}"), None, 1, Some(1), "match");
+        }
+        let merged = search(&db, false, &["absent"]);
+        let family = &merged["rows"][0]["family"];
+        assert_eq!(family["root"], "root");
+        assert_eq!(family["input_truncated"], true);
+        let scoped = search(&db, false, &["absent", "--family", "root"]);
+        assert_eq!(ids(&scoped), ["one:1", "three:1", "two:1"]);
     }
 
     #[test]
@@ -744,8 +783,8 @@ mod tests {
         event(&db, "lead", Some("root"), 1, Some(40), "match");
         event(&db, "lead", Some("root"), 2, Some(10), "amber azure");
         event(&db, "z", None, 1, Some(30), "match");
-        event(&db, "a", None, 1, Some(20), "match");
-        event(&db, "a", None, 2, Some(10), "amber");
+        event(&db, "a", Some("root"), 1, Some(20), "match");
+        event(&db, "a", Some("root"), 2, Some(10), "amber");
         event(&db, "z", None, 2, Some(10), "azure");
         event(&db, "sibling", Some("root"), 1, None, "silver");
         event(&db, "last", None, 1, None, "coral");
@@ -781,6 +820,35 @@ mod tests {
     }
 
     #[test]
+    fn winning_proxy_keeps_its_citation_and_discloses_only_proven_aliases() {
+        let db = fixture();
+        db.execute_batch(
+            "ATTACH ':memory:' AS usage;
+             CREATE TABLE usage.sessions(id,data);
+             CREATE TABLE usage.native_aliases(native_id,id);
+             INSERT INTO usage.sessions VALUES('codex:x','{}');
+             INSERT INTO usage.native_aliases VALUES('x','codex:x');",
+        )
+        .unwrap();
+        event(&db, "acp:x", None, 1, Some(2), "match");
+        event(&db, "codex:x", None, 1, Some(1), "match");
+        db.execute("UPDATE events SET native='x'", []).unwrap();
+        for extra in [vec![], vec!["match"]] {
+            let detached = search(&db, false, &extra);
+            assert_eq!(ids(&detached), ["acp:x:1", "codex:x:1"]);
+            assert!(detached["rows"][0].get("canonical_session_id").is_none());
+            let page = search(&db, true, &extra);
+            assert_eq!(ids(&page), ["acp:x:1"]);
+            let hit = &page["rows"][0];
+            assert_eq!(hit["session_id"], "acp:x");
+            assert_eq!(hit["canonical_session_id"], "codex:x");
+            let mut scoped = extra;
+            scoped.extend(["--session", hit["canonical_session_id"].as_str().unwrap()]);
+            assert_eq!(ids(&search(&db, true, &scoped)), ["codex:x:1"]);
+        }
+    }
+
+    #[test]
     fn usage_links_cross_unmatched_sessions_and_cycles_terminate() {
         let db = fixture();
         db.execute_batch(
@@ -798,12 +866,20 @@ mod tests {
         db.execute("UPDATE events SET native='x'", []).unwrap();
         event(&db, "codex:x", None, 1, Some(4), "match");
         event(&db, "y", None, 1, Some(3), "match");
+        event(&db, "third", Some("absent"), 1, Some(3), "match");
         event(&db, "z", Some("cycle"), 1, Some(2), "match");
         event(&db, "cycle", Some("z"), 1, None, "absent");
-        assert_eq!(ids(&search(&db, true, &[])), ["acp:x:1", "z:1", "y:1"]);
+        assert_eq!(
+            ids(&search(&db, true, &[])),
+            ["acp:x:1", "third:1", "z:1", "y:1"]
+        );
         event(&db, "codex:x", None, 2, Some(3), "amber");
         let merged = search(&db, true, &["amber"]);
-        assert_eq!(ids(&merged), ["acp:x:1", "z:1", "y:1"]);
+        assert_eq!(ids(&merged), ["acp:x:1", "third:1", "z:1", "y:1"]);
         assert_eq!(merged["rows"][0]["matched_queries"], json!([1, 2]));
+        assert_eq!(merged["rows"][0]["family"]["root"], "absent");
+        let scoped = search(&db, true, &["amber", "--family", "absent"]);
+        assert_eq!(ids(&scoped), ["acp:x:1", "third:1", "y:1"]);
+        assert!(scoped["rows"][0].get("family").is_none());
     }
 }

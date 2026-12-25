@@ -836,6 +836,64 @@ fn tantivy_rejects_stale_or_public_files_and_reindexes_surviving_events() {
 }
 
 #[test]
+fn strong_sibling_survives_usage_grouping_on_both_engines() {
+    for engine in ["fts5", "tantivy"] {
+        let f = Fixture::new();
+        let mut events = Vec::new();
+        for n in 0..12 {
+            events.push(json!({"sessionId":"family","agentId":format!("{n:02}"),
+                "type":"user","message":{"content":"orchid violet"}}));
+            events.push(json!({"sessionId":format!("weak{n:02}"),
+                "type":"user","message":{"content":"orchid"}}));
+        }
+        let source = f.log("claude", "sessions.jsonl", &events);
+        f.recall(&["--engine", engine, "index", "--source", &source], 0);
+        f.ok(&["index", "--source", &source]);
+        // As with proxy-only hits, only usage knows the family.
+        rusqlite::Connection::open(f.0.join("private/recall.db"))
+            .unwrap()
+            .execute("UPDATE events SET parent=NULL", [])
+            .unwrap();
+        for queries in [vec!["orchid violet"], vec!["orchid violet", "violet"]] {
+            let run = |extra: &[&str], exit| {
+                let mut args = vec!["--engine", engine, "search", "--limit", "10"];
+                args.extend_from_slice(&queries);
+                args.extend_from_slice(extra);
+                f.recall(&args, exit)
+            };
+            let first = run(&[], 0);
+            assert_eq!(first["coverage"]["usage"], "attached");
+            let rows = first["rows"].as_array().unwrap();
+            assert_eq!(rows[0]["session_id"], "claude:family:agent:00");
+            assert_eq!(rows[1]["session_id"], "claude:family:agent:01");
+            assert_eq!(rows[2]["session_id"], "claude:weak00");
+            assert_eq!(rows[9]["session_id"], "claude:weak07");
+            let family = &rows[0]["family"];
+            assert_eq!(
+                family,
+                &json!({"root":"claude:family","later_round_hits":10,"list_with":"--family"})
+            );
+            assert!(rows[2].get("family").is_none());
+            let cursor = first["next_cursor"].as_str().unwrap();
+            let next = run(&["--cursor", cursor], 0);
+            assert_eq!(next["rows"][0]["session_id"], "claude:weak08");
+            assert_eq!(next["rows"][4]["session_id"], "claude:family:agent:02");
+            assert_eq!(next["rows"][4]["family"]["later_round_hits"], 8);
+            let root = family["root"].as_str().unwrap();
+            let only = run(&["--family", root, "--fields", "session_id"], 0);
+            assert_eq!(
+                only["rows"][9],
+                json!({"session_id":"claude:family:agent:09"})
+            );
+            assert_eq!(
+                run(&["--family", root, "--cursor", cursor], 2)["error"]["message"],
+                "Invalid or stale cursor"
+            );
+        }
+    }
+}
+
+#[test]
 fn multiple_queries_page_one_session_list_on_both_engines() {
     for engine in ["fts5", "tantivy"] {
         let f = Fixture::new();

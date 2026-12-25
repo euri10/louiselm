@@ -418,7 +418,7 @@ weigh 1.0, plans 0.9, tool calls 0.6 and tool output 0.4. `--explain` includes t
 matched words, weight, rank and score. By default search excludes the
 identifiable caller and recorded Recall tool outputs. Override those exclusions
 independently with `--include-self` and `--include-recall`.
-Search filters include `--session`, `--project`, `--parent-session`,
+Search filters include `--session`, `--project`, `--parent-session`, `--family`,
 `--children root|child|all`, `--since` (inclusive), `--until` (exclusive),
 `--agent`, `--provider`, `--model` and typed `--option 'effort="high"'`.
 Usage is attached read-only. Missing usage is disclosed in `coverage.usage`.
@@ -452,17 +452,34 @@ ties. A single query keeps the original fields and has no 200-Session cap.
 
 After filtering and scoring, every mode keeps the best event per Session.
 Ties favor newer timestamps (unknown last), then lower numeric event order,
-then event ID. Each round returns the best remaining hit from every root
-Session in rank order. Recorded parent links can pass through nonmatching
-Sessions. An absent parent groups its children under its ID. A cycle leaves
-each affected Session independent. Rotation happens before pagination.
+then event ID. Each round takes up to two hits from each Session family
+and shows them in rank order. A strong sibling can follow the best hit
+immediately. A third waits until every other family has had a turn.
+Rounds run before pagination, so a page can contain several rounds.
+
+A family shares a root Session. Recorded parent links can pass through
+nonmatching Sessions. An absent parent groups its children under its ID.
+A cycle leaves each affected Session independent. When a hit has a
+`family` object, `later_round_hits` counts matches from this family in
+later rounds. On a merged page, `input_truncated` means at least one
+input list left out family members at its 200-Session limit. Repeat the
+search without a cursor and add `--family ROOT` using `family.root`.
+This includes the root and indirect descendants and narrows each list
+before the limit. Keep the other filters. `--parent-session` selects
+direct children only.
+
+Usage can also link proxy and native records of the same Session.
+They share one slot. If a proxy event wins, `canonical_session_id`
+gives its linked native ID when available. Try that ID with `--session`
+to search the native copy. Keep `session_id` and `event_id` together
+for `show`. Both point to the source of the displayed hit.
 
 `--explain` preserves the original ranks and score. Its `variety` array
 lists each step that changed the hit's position, in order. `best_per_session`
 means earlier duplicates dropped out. `root_rotation` means the hit moved
 up or down across roots. An empty array means neither step moved it.
-`eval` uses the same ordering, so only the winning event can satisfy an
-event judgment for that Session.
+`eval` uses the same ordering and checks the winning hit's exact
+`session_id` or `event_id`. An alias alone does not satisfy a judgment.
 
 Default hits include `time_ms` (Unix milliseconds) and `project` (workspace
 path). Either can be null when unknown. FTS5 word snippets cover up to 24 tokens

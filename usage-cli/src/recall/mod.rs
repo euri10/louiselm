@@ -63,6 +63,7 @@ impl Engine {
 const SEARCH: &[&str] = &[
     "event_id",
     "session_id",
+    "canonical_session_id",
     "kind",
     "snippet",
     "agent",
@@ -72,6 +73,7 @@ const SEARCH: &[&str] = &[
     "score",
     "explain",
     "matched_queries",
+    "family",
 ];
 const SHOW: &[&str] = &["event_id", "session_id", "kind", "text", "citation"];
 const SOURCES: &[&str] = &["id", "format", "path", "state", "newest", "diagnostics"];
@@ -229,6 +231,9 @@ struct Filters {
     option: Vec<String>,
     #[arg(long)]
     parent_session: Option<String>,
+    /// List matching Sessions under this family root, including indirect descendants.
+    #[arg(long, value_name = "ROOT")]
+    family: Option<String>,
     #[arg(long,value_parser=["root","child","all"],default_value="all")]
     children: String,
     /// Inclusive RFC3339 timestamp.
@@ -467,7 +472,9 @@ fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
         "search":{"min_queries":1,"max_queries":5,"syntax":"search QUERY [QUERY ...]",
                   "merge":"Per distinct query, take the first 200 Sessions and sum 1/(60+rank). Break ties by first encounter and rotate roots before paging.",
                   "representative":"Best individual rank, then input order. Score and explanation refer to that hit.",
-                  "matched_queries":"Multiple queries only. One-based input positions matching this Session in the first 200 results per query."},
+                  "matched_queries":"Multiple queries only. One-based input positions matching this Session in the first 200 results per query.",
+                  "canonical_session_id":"When usage groups a proxy hit under a different ID, try --session with this ID to search the native copy. Use session_id for the displayed source.",
+                  "family":"later_round_hits counts Sessions in later rounds. input_truncated means a query's 200-Session limit cut this family short. Repeat with --family ROOT to filter before that limit."},
         "event_id":"Session plus logical ordinal",
         "show":"show EVENT [--around K] or show session ID [--tail N] in event order",
         "citation":"source path and 1-based line or ordered SQLite part",
@@ -475,7 +482,7 @@ fn schema(command: Option<&str>, output: &mut Value) -> Result<()> {
         "max_tokens":"text bytes (conservative), paged with next_cursor",
         "limit":1000,"max_bytes":32768,
         "score":"keyword coverage + BM25, semantic cosine, hybrid weighted RRF K=60",
-        "ranking":"best event per Session, then one per root per round",
+        "ranking":"Best event per Session, then up to two per root per round in rank order.",
         "explain_variety":["best_per_session","root_rotation"],
         "engines":["fts5","tantivy"],"modes":["keyword","semantic","hybrid"],"semantic_weight":SEMANTIC_WEIGHT,
         "fallback":["model_unavailable","partial_coverage"],

@@ -3,6 +3,10 @@
 Use release builds on Linux. Watch full indexing under 5 minutes, search
 under 300 ms and a new line searchable in under 2 seconds. CI checks the
 commands and scores on fixtures only. Timing targets guide investigation.
+Record `coverage.usage` and, when attached, `usage_generation` for every
+new search measurement. Use the attached index for the main result and
+label any run without it. The .18 through .27 retrieval comparisons ran
+without usage.
 
 ## 2026-12-21 · Synthetic proxy smoke run
 
@@ -1479,3 +1483,83 @@ batches of up to eight passages within each turn.
   Empty ranks are misses. `three` denotes 3 to 1, `e5` semantic alone.
   `recall-qtzlp.26/costs.csv` records each block by stratum. Count
   `full_coarse` once per stratum when pooling the three blocks.
+
+## 2026-12-25 · Session families with usage attached (louiselm-recall-qtzlp.28)
+
+**Take up to two Sessions per family per round.** This keeps a strong
+second hit beside the first while leaving room for other families.
+Apply the rule before the 200-Session limit on each query and again
+after RRF 60. A third relative waits for other families. Repeat the
+search with `--family` and the indicated root to see that family alone.
+In a usage-only lineage fixture with 12 strong siblings and 12 weaker
+roots, the first ten went from one sibling to two, followed by eight
+other roots. Both keyword engines passed single and merged searches.
+
+### The four keyword misses
+
+We fixed the rule before scoring (.28 comment 9372). **The planned
+improvement in strict keyword hits did not materialize.** With usage
+attached, the installed and candidate builds both scored 9/13. Without
+usage, both scored 13/13. The first nine ranks stayed identical. The
+four misses have a different cause from the sibling fixture.
+
+| Case | Native rank without usage | Proxy rank with and without usage | Native rank with usage |
+| --- | ---: | ---: | --- |
+| K10 | 2 | 1 | absent |
+| K11 | 2 | 1 | absent |
+| K12 | 8 | 1 | absent |
+| K13 | 2 | 1 | absent |
+
+For each case, usage explicitly links the winning proxy to the judged
+native Session and records no parent. The two sources share one slot
+before family grouping. The winning event stays first. The new page
+also shows its `canonical_session_id`. Repeating each search with
+`--session` and that ID found the native hit in all four cases. This
+makes all 13 IDs visible in the first ten. It does not change the
+strict score, which uses only the winning event's physical `session_id`.
+Keeping that ID preserves the citation and the picker's `show` path.
+
+### Replay
+
+These sets are **small and already reused**. The three N trials share
+12 questions and judgments. H reuses 12 Agent-checked questions once.
+The .25 judgment caveats still apply. K has 13 precise controls. No
+new Model calls. Use .27 comment 9350's blind rewrites in their original
+order (archive digest prefix `c7d5e826e801949d`), the operator's K and N
+judgments and .25's H judgments. Rerun the queries on schema 3 instead
+of reusing schema 2 result lists.
+
+Use FTS5 with the read-only operator index, generation 1, 1,623,102
+events, 30 gaps, corpus SHA-256 prefix `a62e3b04a6dfc68b`. Use the default
+usage index (generation 12308) or an absent scratch `--usage-db`. Compare
+the installed release (`abc9a5be180b`) with the pair rule over
+`b4af88bf`. Run `eval --queries FILE --k 10` on K. For N and H pass each
+set of rewrites together to `search --mode keyword --include-self --limit 10`.
+Report strict hits and pooled MRR@10, scoring misses as zero.
+
+| Usage | Hits per root per round | K /13 | K MRR | N per trial /12 | N MRR@10 | H /12 | H MRR@10 |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Attached | 1 | 9 | 0.3245 | 4 / 6 / 5 | 0.1209 | 5 | 0.2250 |
+| Attached | 2 | 9 | 0.3245 | 4 / 6 / 5 | 0.1348 | 5 | 0.2250 |
+| Absent | 1 | 13 | 0.4495 | 5 / 6 / 7 | 0.1386 | 6 | 0.2343 |
+| Absent | 2 | 13 | 0.4495 | 5 / 6 / 7 | 0.1542 | 6 | 0.2343 |
+
+Within each usage setting, the same targets made the top ten under both
+rules. With usage attached, N6 moved from 4/2/8 to 5/1/5 and N1 from
+9/8/6 to 10/9/6. All other strict top-ten ranks held. The small MRR
+gain depends on one question. The reason to keep pairs is the guaranteed
+place for the second family hit in the first round.
+
+The ranking build (`83a080ba5722`) used `--fields session_id` for the
+paired comparison. After adding alias and cutoff disclosures, we checked
+all 61 attached searches again on the final release build
+(`c464a3a4a29c`) with default fields and a ten-row limit. All 61 pages
+held ten hits and reproduced the strict top-ten ranks or misses. Family
+hints appeared on two K pages, 15 N pages and one H page.
+
+Counting the linked ID as visible also accounts for the natural-question
+gap between the paired runs with and without usage. On the final attached
+pages, N7 trials 1 and 3 showed the linked ID at ranks 7 and 9, N9 trial
+3 at rank 4, and H2 at rank 4. This brings visible IDs to 18/36 and
+6/12. Those extra IDs do not establish that the proxy snippet answers
+the question.

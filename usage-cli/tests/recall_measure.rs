@@ -178,6 +178,7 @@ fn eval_counts_rotated_sessions_beyond_cutoff() {
         "sessions.jsonl",
         &[
             json!({"sessionId":"a","type":"user","message":{"content":"match"}}),
+            json!({"sessionId":"a","type":"user","agentId":"first","message":{"content":"match"}}),
             json!({"sessionId":"a","type":"user","agentId":"sub","message":{"content":"match"}}),
             json!({"sessionId":"b","type":"user","message":{"content":"match"}}),
         ],
@@ -203,8 +204,8 @@ fn eval_counts_rotated_sessions_beyond_cutoff() {
         )["scores"]["keyword"]
             .clone()
     };
-    assert_eq!(score("2"), json!({"recall_at_k":0.0,"mrr":1.0/3.0}));
-    assert_eq!(score("3"), json!({"recall_at_k":1.0,"mrr":1.0/3.0}));
+    assert_eq!(score("3"), json!({"recall_at_k":0.0,"mrr":1.0/4.0}));
+    assert_eq!(score("4"), json!({"recall_at_k":1.0,"mrr":1.0/4.0}));
 }
 
 #[test]
