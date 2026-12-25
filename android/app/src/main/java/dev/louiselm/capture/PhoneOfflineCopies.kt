@@ -28,10 +28,8 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     private val authority get() = activity.authority
     private val composer get() = activity.composer
     private val sessionScreen get() = activity.sessionScreen
-    private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
 
-    private lateinit var offlineCopiesButton: Button
     private lateinit var offlineKeepButton: Button
     private lateinit var offlineOlderButton: Button
     private lateinit var offlineNewerButton: Button
@@ -84,9 +82,9 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     fun restoreAfterUnlock() {
-        val position = lockedCopy ?: return
+        if (lockedCopy == null) return
         if (!activity.foreground || !activity.deviceUsable() || activity.busy || offlineKey?.isAvailable() != true) return
-        showOfflineCopies(position)
+        activity.saved.show(restoring = true)
     }
 
     fun addPinWarning(add: (View) -> Unit) {
@@ -120,11 +118,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         displayedPinWarning = warning
         pinWarningView.text = warning.message?.let(activity::getString).orEmpty()
         pinWarningView.visibility = if (warning.message == null) View.GONE else View.VISIBLE
-    }
-
-    fun addOfflineTool(addTool: (Button, () -> Unit) -> Unit) {
-        offlineCopiesButton = Button(activity).apply { text = activity.getString(R.string.phone_offline_copies) }
-        addTool(offlineCopiesButton) { showOfflineCopies() }
     }
 
     fun addOfflineControls(add: (View) -> Unit) {
@@ -161,8 +154,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     fun renderOfflineControls(unlocked: Boolean, offlineAvailable: Boolean) {
-        offlineCopiesButton.visibility = if (offlineAvailable) View.VISIBLE else View.GONE
-        offlineCopiesButton.isEnabled = !activity.busy
         offlineKeepButton.visibility = if (unlocked && offlineAvailable &&
             sessionScreen.target != null && !showingOffline && !actionHistory.showingActionHistory) View.VISIBLE else View.GONE
         offlineKeepButton.isEnabled = !activity.busy
@@ -175,64 +166,49 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         offlineUnpinButton.isEnabled = !activity.busy
         offlineRemoveButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null) View.VISIBLE else View.GONE
         offlineRemoveButton.isEnabled = !activity.busy
-        offlineBudgetButton.visibility = if (offlineAvailable && showingOffline) View.VISIBLE else View.GONE
+        offlineBudgetButton.visibility = if (offlineAvailable && (showingOffline || composer.showingSaved)) View.VISIBLE else View.GONE
         offlineBudgetButton.isEnabled = !activity.busy
     }
 
-    private fun showOfflineCopies(restore: LockedCopy? = null) {
-        if (restore == null) forgetUnlockPosition()
-        sessionSelection.clearSelection()
-        val current = offlineKey ?: return
+    /** Restore only the recorded identity and page after reloading the unlocked store. */
+    fun restoreCopy(listing: PhoneOfflineListing): Boolean {
+        val restore = lockedCopy ?: return false
+        val copy = listing.copies.firstOrNull { it.source.receiver to it.source.target == restore.identity }
+        if (copy == null) {
+            forgetUnlockPosition()
+            return false
+        }
+        openCopy(copy, restore)
+        return true
+    }
+
+    private fun openCopy(copy: PhoneOfflineCopy, restore: LockedCopy? = null) {
+        if (offlineKey?.isAvailable() != true) return
         voice.stopVoicePlayback()
-        voice.showingVoice = false
-        showingOffline = true
         composer.closeDraftList()
-        selectedOffline = null
-        sessionScreen.cancelRefresh()
-        authority.task({ mayContinue -> offlineResult {
-            val key = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-            if (!activity.foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-            val maintenance = activity.offlineStore.maintainAll(offlineBudget(), System.currentTimeMillis(), key)
-            val listing = activity.offlineStore.listAll(key)
-            PhoneControlResult.Value(maintenance to listing)
-        } }, { if (activity.foreground) activity.render(R.string.phone_offline_failed) }) { result, _ ->
-            activity.busy = false
-            if (!activity.foreground || offlineKey !== current || !current.isAvailable()) return@task
-            val (maintenance, listing) = result
-            updatePinWarning(pinWarning(listing))
-            if (restore != null && lockedCopy === restore) {
-                val copy = listing.copies.firstOrNull { it.source.receiver to it.source.target == restore.identity }
-                if (copy != null) {
-                    selectedOffline = copy
-                    openOfflinePage(restore.index.coerceIn(0, copy.pages - 1), false, restore)
-                    return@task
-                }
-                forgetUnlockPosition()
-            }
-            activity.render(offlineSaveMessage(maintenance).takeUnless { it == displayedPinWarning.message })
-            activity.conversation.removeAllViews()
-            activity.conversation.visibility = View.VISIBLE
-            if (listing.copies.isEmpty()) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_empty) })
-            for (copy in listing.copies) {
-                activity.conversation.addView(Button(activity).apply {
-                    text = activity.getString(R.string.phone_offline_row, copy.source.name, copy.source.agent, copy.source.project,
-                        DateFormat.getDateTimeInstance().format(Date(copy.refreshedAtMs)),
-                        if (copy.pinned) activity.getString(R.string.phone_offline_pinned) else "",
-                        if (copy.incomplete || copy.refreshFailed) activity.getString(R.string.phone_offline_incomplete) else "")
-                    setOnClickListener {
-                        selectedOffline = copy
-                        offlinePageIndex = 0
-                        openOfflinePage(0, true)
-                    }
-                })
-            }
-            for (id in listing.damaged.distinct()) {
-                activity.conversation.addView(Button(activity).apply {
-                    text = activity.getString(R.string.phone_offline_remove_damaged, id.take(12))
-                    setOnClickListener { confirmRemoveDamaged(id) }
-                })
-            }
-            if (restore != null) activity.restoreScrollAfterLayout()
+        showingOffline = true
+        selectedOffline = copy
+        offlinePageIndex = restore?.index?.coerceIn(0, copy.pages - 1) ?: 0
+        activity.conversation.removeAllViews()
+        openOfflinePage(offlinePageIndex, restore == null, restore)
+    }
+
+    fun addCopyRows(listing: PhoneOfflineListing, add: (PhoneOfflineSource, View) -> Unit) {
+        updatePinWarning(pinWarning(listing))
+        for (copy in listing.copies) {
+            add(copy.source, Button(activity).apply {
+                text = activity.getString(R.string.phone_offline_row, copy.source.name, copy.source.agent, copy.source.project,
+                    DateFormat.getDateTimeInstance().format(Date(copy.refreshedAtMs)),
+                    if (copy.pinned) activity.getString(R.string.phone_offline_pinned) else "",
+                    if (copy.incomplete || copy.refreshFailed) activity.getString(R.string.phone_offline_incomplete) else "")
+                setOnClickListener { if (activity.saved.canOpen(this)) openCopy(copy) }
+            })
+        }
+        for (id in listing.damaged.distinct()) {
+            activity.conversation.addView(Button(activity).apply {
+                text = activity.getString(R.string.phone_offline_remove_damaged, id.take(12))
+                setOnClickListener { if (activity.saved.canOpen(this)) confirmRemoveDamaged(id) }
+            })
         }
     }
 
@@ -250,7 +226,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                     PhoneControlResult.Value(Unit)
                 } }, { if (activity.foreground) activity.render(R.string.phone_offline_failed) }) { _, _ ->
                     activity.busy = false
-                    if (activity.foreground && offlineKey === current) showOfflineCopies()
+                    if (activity.foreground && offlineKey === current) activity.saved.show()
                 }
             }.create()
         activity.showSecureDialog(dialog)
@@ -306,7 +282,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             PhoneControlResult.Value(Unit)
         } }, { if (activity.foreground) activity.render(R.string.phone_offline_failed) }) { _, _ ->
             activity.busy = false
-            if (activity.foreground && offlineKey === current) showOfflineCopies()
+            if (activity.foreground && offlineKey === current) activity.saved.show()
         }
     }
 

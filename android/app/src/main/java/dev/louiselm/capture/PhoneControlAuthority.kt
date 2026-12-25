@@ -523,7 +523,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
             reconciliation.resetReconciliation()
             sessionScreen.cancelRefresh()
             reconciliation.cancelPoll()
-            if (!offline.showingOffline) {
+            if (!offline.showingOffline && !composer.showingDrafts) {
                 sessionScreen.clearPageHistory()
                 activity.conversation.removeAllViews()
                 activity.render(R.string.phone_expired)

@@ -46,7 +46,6 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
 
     val available: Boolean get() = activity.deviceUsable() && activity.composer.draftsReady &&
         activity.composer.draftKey?.isAvailable() == true
-    val isEmpty: Boolean get() = edits.isEmpty() && submissions.isEmpty()
     val hasQueueEdits: Boolean get() = submissions.values.any { it.editor?.kind == PhoneDraftInput.QUEUE } ||
         edits.values.any { it.draft.editor?.kind == PhoneDraftInput.QUEUE }
 
@@ -334,11 +333,11 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
     private fun editorSources(): Map<String, PhoneDraft> =
         submissions.entries.associate { (reference, draft) -> reference.id to draft } + edits.mapValues { it.value.draft }
 
-    fun addRows() {
+    fun addRows(add: (PhoneOfflineSource, View) -> Unit) {
         for ((id, draft) in editorSources()) {
-            activity.conversation.addView(Button(activity).apply {
+            add(draft.source, Button(activity).apply {
                 text = sourceLabel(draft)
-                setOnClickListener { editorSources()[id]?.let { showEditor(it) } }
+                setOnClickListener { if (activity.saved.canOpen(this)) editorSources()[id]?.let { showEditor(it) } }
             })
         }
     }

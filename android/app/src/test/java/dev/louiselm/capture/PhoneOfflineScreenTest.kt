@@ -166,10 +166,153 @@ class PhoneOfflineScreenTest {
         .single { it.text.toString() == activity.getString(id) }
     private fun contains(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains(text) }
 
-    private fun openCopy() {
-        button(R.string.phone_offline_copies).performClick()
+    private fun openSaved() {
+        val buttons = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }.toList()
+        assertFalse(buttons.any { it.text in listOf("Phone drafts", "Offline copies", "Session voice recordings") })
+        buttons.single { it.text == "Saved" }.performClick()
         drain()
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("saved session") }.performClick()
+    }
+
+    private val original = PhoneOfflineSource(OfflineScreenFixture.receiver, OfflineScreenFixture.target,
+        "saved session", "agent", "project")
+
+    private fun seedVoice(source: PhoneOfflineSource): String {
+        val pending = activity.voiceStore.begin(source, activity.draftStore.id(source), "33".repeat(32))
+        pending.recording.file.writeBytes(byteArrayOf(1, 2, 3))
+        return activity.voiceStore.finish(pending, 1000, false).id
+    }
+
+    @Test
+    fun savedGroupsByOriginalIdentityAcrossRenamesAndOpensOnlyDetachedWork() {
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val sources = listOf(
+            original.copy(name = "later name"),
+            original.copy(receiver = "bb".repeat(32)),
+            original.copy(target = original.target.copy(controllerId = "44".repeat(16))),
+            original.copy(target = original.target.copy(subjectId = "55".repeat(16))),
+        )
+        sources.forEachIndexed { index, source ->
+            assertEquals(PhoneDraftSave.SAVED, activity.draftStore.save(PhoneDraft(source, "local $index", emptyList()), key) { true })
+        }
+        val id = seedVoice(original.copy(name = "earlier name"))
+        controller.close()
+        drain()
+        create()
+        openSaved()
+        val rows = views(activity.conversation).filterIsInstance<Button>().filter { it.text.contains("Source ") }.toList()
+        assertEquals(4, rows.size)
+        assertEquals(4, rows.map { it.parent }.distinct().size)
+        val group = rows.single { it.text.contains("later name") }.parent as ViewGroup
+        val items = views(group).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+        assertTrue(items.any { it.contains("saved session") && it.contains("Saved:") })
+        assertTrue(items.any { it.contains("earlier name") })
+        assertTrue(items.any { it.contains(id.take(8)) })
+        rows.single { it.text.contains(sources.last().target.subjectId) }.performClick()
+        assertEquals("local 3", views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
+        assertFalse(button(R.string.phone_send).isEnabled)
+        assertNull(activity.sessionScreen.target)
+        assertFalse(contains(id.take(8)))
+    }
+
+    @Test
+    fun savedIsolatesVoiceKeyFailureAndRetriesWithoutHidingOtherStores() {
+        val id = seedVoice(original)
+        val store = activity.voiceStore
+        activity.voiceStore = PhoneVoiceStore(activity) { throw java.security.GeneralSecurityException("unavailable") }
+        openSaved()
+        assertTrue(contains(activity.getString(R.string.phone_voice_load_failed)))
+        assertTrue(contains("Saved:"))
+        assertFalse(contains(id.take(8)))
+        activity.voiceStore = store
+        button(R.string.phone_local_data_retry).performClick()
+        drain()
+        assertTrue(contains(id.take(8)))
+        assertFalse(contains(activity.getString(R.string.phone_voice_load_failed)))
+    }
+
+    @Test
+    fun savedKeepsUnknownReceiversSeparateAndDetailsBoundToEachRecording() {
+        val missing = original.copy(receiver = "00".repeat(32))
+        val ids = listOf(seedVoice(missing), seedVoice(missing))
+        openSaved()
+        val rows = views(activity.conversation).filterIsInstance<TextView>()
+            .filter { it.text.startsWith("Recording ") }.map { it.parent as ViewGroup }.toList()
+        assertEquals(2, rows.size)
+        assertFalse(rows[0].parent === rows[1].parent)
+        for (row in rows) {
+            val label = views(row).filterIsInstance<TextView>().single { it.text.startsWith("Recording ") }
+            val id = ids.single { label.text.contains(it.take(8)) }
+            views(row).filterIsInstance<Button>().single { it.text == activity.getString(R.string.phone_voice_details) }.performClick()
+            val details = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(requireNotNull(details.findViewById<TextView>(android.R.id.message)).text.contains(id))
+            details.dismiss()
+        }
+    }
+
+    @Test
+    fun savedPagesRecordingsWithTheSameCopyAndRejectsRetiredRows() {
+        repeat(51) { seedVoice(original) }
+        openSaved()
+        val stale = views(activity.conversation).filterIsInstance<Button>()
+            .first { it.text == activity.getString(R.string.phone_voice_details) }
+        assertEquals(50, views(activity.conversation).filterIsInstance<Button>()
+            .count { it.text == activity.getString(R.string.phone_voice_play) })
+        button(R.string.phone_voice_next).performClick()
+        drain()
+        stale.performClick()
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        val copy = views(activity.conversation).filterIsInstance<Button>().single { it.text.contains("Saved:") }
+        val last = button(R.string.phone_voice_details)
+        assertTrue(views(copy.parent as ViewGroup).any { it === last })
+        button(R.string.phone_voice_first).performClick()
+        drain()
+        assertTrue(button(R.string.phone_voice_next).isShown)
+    }
+
+    @Test
+    fun unlockingSavedWithMissingDraftKeyStillShowsRecordingsAndCopies() {
+        val id = seedVoice(original)
+        openSaved()
+        activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
+        drain()
+        assertFalse(contains(id.take(8)))
+        OfflineScreenFixture.temporaryDraftFailure = true
+        activity.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT).setPackage(activity.packageName))
+        drain()
+        assertTrue(contains("Saved:"))
+        assertTrue(contains(id.take(8)))
+        assertTrue(contains(activity.getString(R.string.phone_draft_unavailable)))
+        OfflineScreenFixture.temporaryDraftFailure = false
+        button(R.string.phone_local_data_retry).performClick()
+        drain()
+        assertTrue(contains(id.take(8)))
+        assertFalse(contains(activity.getString(R.string.phone_draft_unavailable)))
+    }
+
+    @Test
+    fun savedLoadCannotPublishAfterLockOrDestruction() {
+        val id = seedVoice(original)
+        repeat(2) { attempt ->
+            views(activity.window.decorView).filterIsInstance<Button>().single { it.text == "Saved" }.performClick()
+            executor.runQueued()
+            if (attempt == 0) {
+                shadowOf(activity.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(true)
+            } else controller.close()
+            drain()
+            assertFalse(contains("saved session"))
+            assertFalse(contains(id.take(8)))
+            if (attempt == 0) {
+                controller.close()
+                shadowOf(activity.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(false)
+                create()
+            }
+        }
+    }
+
+    private fun openCopy() {
+        button(R.string.phone_saved).performClick()
+        drain()
+        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.contains("saved session") && it.text.contains("Saved:") }.performClick()
         drain()
     }
 
@@ -186,10 +329,10 @@ class PhoneOfflineScreenTest {
         drain()
         create()
 
-        assertTrue(button(R.string.phone_offline_copies).isShown)
-        button(R.string.phone_offline_copies).performClick()
+        assertTrue(button(R.string.phone_saved).isShown)
+        button(R.string.phone_saved).performClick()
         drain()
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("saved session") }.performClick()
+        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.contains("saved session") && it.text.contains("Saved:") }.performClick()
         drain()
         assertTrue(contains("protected offline text"))
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
@@ -284,7 +427,7 @@ class PhoneOfflineScreenTest {
         activity.sendBroadcast(Intent(PHONE_OFFLINE_REVOKED).setPackage(activity.packageName))
         drain()
         assertFalse(contains("protected offline text"))
-        assertTrue(button(R.string.phone_offline_copies).isShown)
+        assertTrue(button(R.string.phone_saved).isShown)
     }
 
     @Test
@@ -323,7 +466,7 @@ class PhoneOfflineScreenTest {
         val bytes = metadata.readBytes()
         bytes[0] = (bytes[0].toInt() xor 1).toByte()
         metadata.writeBytes(bytes)
-        button(R.string.phone_offline_copies).performClick()
+        button(R.string.phone_saved).performClick()
         drain()
         val remove = views(activity.window.decorView).filterIsInstance<Button>()
             .single { it.text.toString().startsWith("Remove unreadable copy") }
@@ -409,9 +552,10 @@ class PhoneOfflineScreenTest {
         drain()
         create()
         assertFalse(contains("offline private instruction"))
-        button(R.string.phone_draft_list).performClick()
+        button(R.string.phone_saved).performClick()
+        drain()
         views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.text.toString().contains("saved session") }.performClick()
+            .single { it.text.contains("saved session") && it.text.contains("Source ") }.performClick()
         drain()
         assertEquals("offline private instruction", views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
         assertFalse(views(activity.window.decorView).filterIsInstance<EditText>().single().isSaveEnabled)
@@ -467,7 +611,7 @@ class PhoneOfflineScreenTest {
         warning.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
         assertEquals(oldBytes, draftFile.readBytes().toList())
         assertEquals(0, OfflineScreenFixture.resets)
-        button(R.string.phone_voice_list).performClick()
+        button(R.string.phone_saved).performClick()
         drain()
         assertTrue(contains(voiceOriginal.id.take(8)))
         assertTrue(button(R.string.phone_voice_play).isShown)
@@ -563,9 +707,10 @@ class PhoneOfflineScreenTest {
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
         input.setText("detached draft")
         drain()
-        button(R.string.phone_draft_list).performClick()
+        button(R.string.phone_saved).performClick()
+        drain()
         views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.text.toString().contains("saved session") }.performClick()
+            .single { it.text.contains("saved session") && it.text.contains("Source ") }.performClick()
         input.setText("latest detached draft")
         // The screen-off event itself is a fence even if the device-state query lags it.
         activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
@@ -605,7 +750,8 @@ class PhoneOfflineScreenTest {
         controller.close()
         drain()
         create()
-        button(R.string.phone_draft_list).performClick()
+        button(R.string.phone_saved).performClick()
+        drain()
         assertTrue(contains(activity.getString(R.string.phone_draft_damaged)))
         assertTrue(record.exists())
     }
@@ -625,7 +771,8 @@ class PhoneOfflineScreenTest {
         controller.close()
         drain()
         create()
-        button(R.string.phone_draft_list).performClick()
+        button(R.string.phone_saved).performClick()
+        drain()
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString().contains("context source") }.performClick()
         assertTrue(contains("excerpt 1"))
         assertFalse(contains("excerpt 9"))

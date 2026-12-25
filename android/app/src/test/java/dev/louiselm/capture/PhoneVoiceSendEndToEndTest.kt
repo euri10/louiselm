@@ -203,9 +203,9 @@ class PhoneVoiceSendEndToEndTest {
             subject = currentTarget.getString("subject_id")
             controller = currentTarget.getString("controller_id")
             nextButton(R.string.phone_tools_more).performClick()
-            nextButton(R.string.phone_draft_list).performClick()
+            nextButton(R.string.phone_saved).performClick()
             drainNext()
-            val savedRow = visible().filterIsInstance<Button>().singleOrNull { it.text.toString().contains("Phone Send target") }
+            val savedRow = visible().filterIsInstance<Button>().singleOrNull { it.text.contains("Source ") && it.text.contains("Phone Send target") }
                 ?: error("Missing saved draft; buttons=${visible().filterIsInstance<Button>().map { it.text }.toList()}")
             savedRow.performClick()
             nextButton(R.string.phone_draft_destination).performClick()
@@ -253,6 +253,8 @@ class PhoneVoiceSendEndToEndTest {
             assertEquals(1, posts)
 
             nextButton(R.string.phone_tools_more).performClick()
+            nextButton(R.string.phone_saved).performClick()
+            drainNext()
             nextButton(R.string.phone_voice_archive).performClick()
             drainNext()
             checkpoint("other-before")

@@ -31,8 +31,6 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val sessionScreen get() = activity.sessionScreen
-    private val sessionSelection get() = activity.sessionSelection
-    private val voiceArchive get() = activity.voiceArchive
 
     private val pendingVoicePreparation = AtomicReference<PendingPhoneVoice?>()
     private val pendingVoicePlayer = AtomicReference<MediaPlayer?>()
@@ -42,8 +40,6 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     private lateinit var voicePanel: LinearLayout
     private lateinit var voiceStatus: TextView
     private lateinit var voiceButton: Button
-    private lateinit var voiceListButton: Button
-    private lateinit var voiceArchiveButton: Button
     private lateinit var voicePlaybackStop: Button
     var voicePreparing = false
         private set
@@ -54,7 +50,6 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     private var voicePending: PendingPhoneVoice? = null
     private var voiceStartedAt = 0L
     @Volatile var showingVoice = false
-    @Volatile var showingVoiceArchive = false
     private var voicePlayer: MediaPlayer? = null
     private var voicePlaybackPreparing = false
     private var voicePlaybackEpoch = 0L
@@ -71,16 +66,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
 
     fun hideVoiceControls() {
         voicePanel.visibility = View.GONE
-        voiceListButton.visibility = View.GONE
-        voiceArchiveButton.visibility = View.GONE
         voicePlaybackStop.visibility = View.GONE
-    }
-
-    fun addVoiceTools(addTool: (Button, () -> Unit) -> Unit) {
-        voiceListButton = Button(activity).apply { text = activity.getString(R.string.phone_voice_list) }
-        addTool(voiceListButton) { sessionSelection.clearSelection(); showVoiceRecordings() }
-        voiceArchiveButton = Button(activity).apply { setText(R.string.phone_voice_archive) }
-        addTool(voiceArchiveButton) { activity.withNetwork { sessionSelection.clearSelection(); voiceArchive.showVoiceArchive() } }
     }
 
     fun addPlaybackControl(add: (View) -> Unit) {
@@ -111,12 +97,8 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         add(voicePanel)
     }
 
-    fun renderVoiceControls(unlocked: Boolean, draftAvailable: Boolean, showComposer: Boolean) {
-        voiceListButton.visibility = if (activity.foreground && activity.deviceUsable()) View.VISIBLE else View.GONE
-        voiceListButton.isEnabled = !activity.busy && voiceRecorder == null && !voiceSaving && !voicePreparing
-        voiceArchiveButton.visibility = if (activity.foreground && draftAvailable && unlocked) View.VISIBLE else View.GONE
-        voiceArchiveButton.isEnabled = !activity.busy && voiceRecorder == null && !voiceSaving && !voicePreparing
-        voicePlaybackStop.visibility = if (activity.foreground && showingVoice && voicePlayer != null) View.VISIBLE else View.GONE
+    fun renderVoiceControls(showComposer: Boolean) {
+        voicePlaybackStop.visibility = if (activity.foreground && composer.showingSaved && voicePlayer != null) View.VISIBLE else View.GONE
         val eligibleVoice = voiceEligible()
         val showVoiceControls = activity.foreground && (showComposer || voiceRecorder != null)
         voicePanel.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
@@ -260,7 +242,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                     else -> R.string.phone_voice_saved
                 })
                 activity.render()
-                if (showingVoice) showVoiceRecordings()
+                if (composer.showingSaved) activity.saved.show()
                 if (requested) resumeVoiceJobs()
             }
         }
@@ -375,47 +357,12 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                     voiceJobsAgain = false
                     activity.handler.post(voiceRetry)
                 } else if (result !is PhoneControlResult.Value || result.value.pending) activity.handler.postDelayed(voiceRetry, 10_000)
-                if (activity.active(token) && showingVoice && !showingVoiceArchive) showVoiceRecordings()
+                if (activity.active(token) && composer.showingSaved && !activity.busy) activity.saved.show()
             }
         }
     }
 
-    fun showVoiceRecordings(after: String? = null) {
-        if (!activity.foreground || !activity.deviceUsable()) return
-        stopVoicePlayback()
-        showingVoice = true
-        showingVoiceArchive = false
-        voiceArchive.clearVoiceReview()
-        composer.showingDrafts = false
-        offline.showingOffline = false
-        sessionScreen.cancelRefresh()
-        authority.task({ mayContinue -> offlineResult {
-            if (!activity.foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-            PhoneControlResult.Value(activity.voiceStore.list(after))
-        } }, {
-            activity.busy = false
-            if (activity.foreground) activity.render(R.string.phone_voice_load_failed)
-        }) { listing, _ ->
-            activity.busy = false
-            if (!activity.foreground || !showingVoice || showingVoiceArchive) return@task
-            activity.render()
-            activity.conversation.removeAllViews()
-            activity.conversation.visibility = View.VISIBLE
-            if (listing.records.isEmpty() && listing.damaged == 0) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_voice_empty) })
-            if (listing.damaged > 0) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_voice_damaged) })
-            for (recording in listing.records) activity.conversation.addView(voiceRow(recording))
-            if (after != null) activity.conversation.addView(Button(activity).apply {
-                setText(R.string.phone_voice_first)
-                setOnClickListener { showVoiceRecordings() }
-            })
-            listing.next?.let { cursor -> activity.conversation.addView(Button(activity).apply {
-                setText(R.string.phone_voice_next)
-                setOnClickListener { showVoiceRecordings(cursor) }
-            }) }
-        }
-    }
-
-    private fun voiceRow(recording: PhoneVoiceRecord): LinearLayout {
+    fun voiceRow(recording: PhoneVoiceRecord): LinearLayout {
         val source = recording.source
         val sessionName = source.name.ifBlank { activity.getString(R.string.phone_voice_unnamed_session) }
         val shortId = recording.id.take(8)
@@ -457,8 +404,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             setText(label)
             contentDescription = activity.getString(R.string.phone_voice_row_action, text, sessionName, shortId)
             setOnClickListener {
-                if (activity.foreground && activity.deviceUsable() && showingVoice && !showingVoiceArchive &&
-                    row.parent === activity.conversation) click()
+                if (activity.saved.canOpen(row)) click()
             }
         }
         val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
@@ -497,7 +443,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             if (activity.foreground) activity.render(R.string.phone_voice_save_failed)
         }) { _, _ ->
             activity.busy = false
-            if (activity.foreground && activity.deviceUsable()) showVoiceRecordings()
+            if (activity.foreground && composer.showingSaved) activity.saved.show()
             if (transcribe) resumeVoiceJobs()
         }
     }
@@ -544,7 +490,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
             voicePlaybackPreparing = false
             activity.busy = false
             val player = pendingVoicePlayer.getAndSet(null) ?: return@task
-            if (!activity.foreground || !showingVoice) {
+            if (!activity.foreground || !composer.showingSaved) {
                 player.release()
                 return@task
             }

@@ -41,6 +41,7 @@ private data class PendingVoicePermission(val source: PhoneOfflineSource, val on
  */
 class PhoneControlActivity : Activity() {
     internal val authority = PhoneControlAuthority(this)
+    internal val saved = PhoneSaved(this)
     internal val localData = PhoneLocalData(this)
     internal val composer = PhoneComposer(this)
     internal val textDrafts = PhoneTextDrafts(this)
@@ -255,8 +256,12 @@ class PhoneControlActivity : Activity() {
         if (restoreLocalPosition()) return
         offline.schedulePinRefresh()
         if (voice.showingVoice) {
-            if (voice.showingVoiceArchive && authority.period?.isActive(SystemClock.elapsedRealtime()) == true && composer.draftKey?.isAvailable() == true) voiceArchive.showVoiceArchive()
-            else voice.showVoiceRecordings()
+            if (authority.period?.isActive(SystemClock.elapsedRealtime()) == true && composer.draftKey?.isAvailable() == true) voiceArchive.showVoiceArchive()
+            else saved.show()
+            return
+        }
+        if (composer.showingSaved) {
+            saved.show()
             return
         }
         if (composer.showingDrafts && composer.draftKey?.isAvailable() == true) {
@@ -428,9 +433,7 @@ class PhoneControlActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ))
         }
-        composer.addDraftTool(::addTool)
-        voice.addVoiceTools(::addTool)
-        offline.addOfflineTool(::addTool)
+        saved.addTool(::addTool)
         actionHistory.addHistoryTool(::addTool)
         add(workspaceTools)
         voice.addPlaybackControl(::add)
@@ -489,16 +492,16 @@ class PhoneControlActivity : Activity() {
         settingControls.updateSettingControl()
         queueControls.updateQueueControls()
         authority.renderEnrollment()
-        composer.renderDraftTool(draftAvailable)
-        voice.renderVoiceControls(unlocked, draftAvailable, showComposer)
+        saved.renderTool()
+        voice.renderVoiceControls(showComposer)
         offline.renderOfflineControls(unlocked, offlineAvailable)
         authority.renderLockControl()
         val returnFromLocal = canOpenSessions() && (offline.showingOffline || composer.showingDrafts)
         sessionsButton.visibility = if (returnFromLocal || unlocked && (sessionScreen.target != null || sessionSelection.showingSelection ||
-                actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts)) View.VISIBLE else View.GONE
+                actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts || voice.showingVoice)) View.VISIBLE else View.GONE
         sessionsButton.isEnabled = !busy
         actionHistory.renderHistoryTool(unlocked)
-        refreshButton.visibility = if (authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline) View.VISIBLE else View.GONE
+        refreshButton.visibility = if (authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice) View.VISIBLE else View.GONE
         refreshButton.isEnabled = !busy
         moreSessionsButton.visibility = if (unlocked && !sessionSelection.showingSelection && !offline.showingOffline &&
             !actionHistory.showingActionHistory &&

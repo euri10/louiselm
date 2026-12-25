@@ -214,8 +214,8 @@ class PhoneReadActivityTest {
             // Closing the read lease must not trap an unlocked operator in a local-only view.
             fun button(id: Int) = views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == activity.getString(id) }
-            if (!button(R.string.phone_offline_copies).isShown) button(R.string.phone_tools_more).performClick()
-            button(R.string.phone_offline_copies).performClick()
+            if (!button(R.string.phone_saved).isShown) button(R.string.phone_tools_more).performClick()
+            button(R.string.phone_saved).performClick()
             drain()
             views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString().contains("Silent Session") }.performClick()

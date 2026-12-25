@@ -60,7 +60,6 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private val voice get() = activity.voice
     private val voiceArchive get() = activity.voiceArchive
 
-    private lateinit var draftListButton: Button
     private lateinit var draftDiscardButton: Button
     private lateinit var draftDestinationButton: Button
     private lateinit var composerPanel: LinearLayout
@@ -78,6 +77,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         private set
     private var draftsDamaged = false
     var showingDrafts = false
+        private set
+    val showingSaved get() = showingDrafts && selectedDraft == null
     private var selectedDraft: PhoneOfflineSource? = null
     private data class LockedDraft(val identity: Pair<String, PhoneControlTarget>?)
     private var lockedDraft: LockedDraft? = null
@@ -237,11 +238,6 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftContextView.visibility = View.GONE
         draftDiscardButton.visibility = View.GONE
         draftDestinationButton.visibility = View.GONE
-    }
-
-    fun addDraftTool(addTool: (Button, () -> Unit) -> Unit) {
-        draftListButton = Button(activity).apply { text = activity.getString(R.string.phone_draft_list) }
-        addTool(draftListButton) { sessionSelection.clearSelection(); showDrafts() }
     }
 
     fun addComposerControls(addToColumn: (View) -> Unit) {
@@ -591,11 +587,6 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         return PhoneSendChoices(busy, ordinary, interrupt)
     }
 
-    fun renderDraftTool(draftAvailable: Boolean) {
-        draftListButton.visibility = if (draftAvailable) View.VISIBLE else View.GONE
-        draftListButton.isEnabled = !activity.busy
-    }
-
     private fun submissionStatus(reference: PhoneSubmittedDraft, related: List<PendingPhoneAction>): Int {
         val actions = related.filter { it.draft == reference }
         val original = actions.firstOrNull { it.action == 10 }
@@ -941,51 +932,48 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
 
     fun restoreAfterUnlock() {
         val position = lockedDraft ?: return
-        if (!activity.foreground || !activity.deviceUsable() || !draftsReady) return
+        if (!activity.foreground || !activity.deviceUsable() || !localData.localLoadAttempted) return
+        if (position.identity != null && !draftsReady) return
         forgetUnlockPosition()
-        showDrafts()
         val source = position.identity?.let { draftSources[it] ?: submissions.values.firstOrNull { draft ->
             draft.source.receiver to draft.source.target == it
         }?.source }
         if (source != null) {
-            selectedDraft = source
+            openDetachedDraft(source)
             activity.conversation.removeAllViews()
+            activity.conversation.visibility = View.VISIBLE
             activity.render()
-        }
-        activity.restoreScrollAfterLayout()
+            activity.restoreScrollAfterLayout()
+        } else activity.saved.show(restoring = true)
     }
 
-    private fun showDrafts() {
-        if (!draftsReady) return
+    fun openDraftList() {
         destinationDraft = null
-        voice.stopVoicePlayback()
-        voice.showingVoice = false
         showingDrafts = true
-        offline.showingOffline = false
-        offline.clearOfflinePage()
         selectedDraft = null
-        activity.conversation.removeAllViews()
-        activity.conversation.visibility = View.VISIBLE
-        if (drafts.isEmpty() && submissions.isEmpty() && activity.textDrafts.isEmpty) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_empty) })
-        if (draftsDamaged) activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_damaged) })
+    }
+
+    fun addDraftRows(add: (PhoneOfflineSource, View) -> Unit) {
+        if (draftsDamaged) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_draft_damaged) })
         val sources = draftSources + submissions.values.associate { it.source.receiver to it.source.target to it.source }
         for (source in sources.values) {
-            activity.conversation.addView(Button(activity).apply {
+            add(source, Button(activity).apply {
                 text = activity.getString(R.string.phone_draft_row, source.name, source.agent, source.project,
                     source.receiver, source.target.controllerId, source.target.subjectId)
                 setOnClickListener {
-                    selectedDraft = source
+                    if (!activity.saved.canOpen(this) || draftKey?.isAvailable() != true) return@setOnClickListener
+                    voice.stopVoicePlayback()
+                    openDetachedDraft(source)
                     activity.conversation.removeAllViews()
                     activity.render()
                 }
             })
         }
-        activity.textDrafts.addRows()
-        activity.render()
+        activity.textDrafts.addRows(add)
     }
 
     fun refreshDraftRows() {
-        if (showingDrafts && selectedDraft == null) showDrafts()
+        if (showingSaved && !activity.busy) activity.saved.show()
     }
 
     fun addDraftContext(source: PhoneOfflineSource, page: PhoneControlReply.SessionPage, entry: PhoneControlEntry) {
@@ -1105,7 +1093,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                     draftTarget = null
                     draftReceiver = null
                     draftSaveNotice = null
-                    if (showingDrafts) showDrafts() else activity.render()
+                    if (showingDrafts) activity.saved.show() else activity.render()
                     voice.resumeVoiceJobs()
                 }
             }.create()
@@ -1147,7 +1135,6 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         selectedDraft = null
         showingDrafts = false
         voice.showingVoice = false
-        voice.showingVoiceArchive = false
         voiceArchive.clearOnDraftLock()
         draftSaveNotice = null
         changingDraft = true

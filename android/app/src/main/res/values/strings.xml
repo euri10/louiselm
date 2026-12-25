@@ -244,7 +244,6 @@
     <string name="phone_plan_previous_feedback">Previous feedback</string>
     <string name="phone_truncated">Some content was shortened.</string>
     <string name="phone_local_data_retry">Retry loading saved data</string>
-    <string name="phone_offline_copies">Offline copies</string>
     <string name="phone_offline_keep">Keep offline</string>
     <string name="phone_offline_unpin">Unpin</string>
     <string name="phone_offline_remove">Remove saved copy</string>
@@ -252,9 +251,8 @@
     <string name="phone_offline_previous">Show newer saved page</string>
     <string name="phone_offline_stale">Saved copy; live state and authority may have changed.</string>
     <string name="phone_offline_source">%1$s · %2$s · %3$s\nComputer: %4$s\nController: %5$s\nSession: %6$s\nLast updated: %7$s</string>
-    <string name="phone_offline_row">%1$s · %2$s · %3$s\nSaved: %4$s%5$s\n%6$s</string>
+    <string name="phone_offline_row">%1$s · %2$s · %3$s · Offline copy\nSaved: %4$s%5$s\n%6$s</string>
     <string name="phone_offline_pinned"> · Kept offline</string>
-    <string name="phone_offline_empty">No saved copies for this computer.</string>
     <string name="phone_offline_incomplete">The saved download is incomplete or out of date.</string>
     <plurals name="phone_offline_progress">
         <item quantity="one">Saving available history: %1$d page…</item>
@@ -352,9 +350,10 @@
     <string name="attention_operator_state">Inbox requires operator action: %1$s</string>
     <string name="phone_draft_loading">Loading saved text…</string>
     <string name="phone_draft_unavailable">Saved text is unavailable. Retry loading saved data before editing. Existing work was kept.</string>
-    <string name="phone_draft_list">Phone drafts</string>
-    <string name="phone_draft_row">%1$s · %2$s · %3$s\nSource %4$s / %5$s / %6$s</string>
-    <string name="phone_draft_empty">No saved phone drafts.</string>
+    <string name="phone_saved">Saved</string>
+    <string name="phone_saved_title">Saved on this phone</string>
+    <string name="phone_saved_empty">No saved Session work.</string>
+    <string name="phone_draft_row">Draft · %1$s · %2$s · %3$s\nSource %4$s / %5$s / %6$s</string>
     <string name="phone_draft_damaged">Some drafts are unreadable. They have been kept; retry storage access.</string>
     <string name="phone_draft_detached">Offline or detached work: original source and selected context are retained and may contain sensitive excerpts. Choose an authorized destination and review before sending.</string>
     <string name="phone_draft_add_context">Add to draft</string>
@@ -375,7 +374,6 @@
     <string name="phone_draft_context_range">Selected context %1$d–%2$d of %3$d</string>
     <string name="phone_draft_context_previous">Previous selected context</string>
     <string name="phone_draft_context_next">Next selected context</string>
-    <string name="phone_voice_list">Session voice recordings</string>
     <string name="phone_voice_heading">Voice input</string>
     <string name="phone_voice_route">Session voice follows the phone → paired computer → OpenAI route. Only a separate reviewed Send can prompt the Session.</string>
     <string name="phone_voice_start">Record voice instruction</string>
@@ -389,7 +387,6 @@
     <string name="phone_voice_saved_interrupted">Original saved locally. Choose whether to request transcription when the phone is unlocked.</string>
     <string name="phone_voice_save_failed">The original or its transcription choice could not be finalized. Retained audio needs recovery; no job was submitted.</string>
     <string name="phone_voice_load_failed">Voice recordings could not be opened. Retained originals were not deleted.</string>
-    <string name="phone_voice_empty">No Session voice recordings.</string>
     <string name="phone_voice_damaged">Some recordings or associations could not be read. Their files remain on this phone.</string>
     <string name="phone_voice_first">First voice recordings</string>
     <string name="phone_voice_next">More voice recordings</string>

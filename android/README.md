@@ -191,8 +191,8 @@ Neovim tries to attach to the local phone-control service by default.
 If you set `phone_control = { enabled = false }`, remove that setting in
 the Neovim instance that owns the Session.
 **Phone control** lists live Sessions in the approved project and
-Agent scope, even without Attention. The Session list appears first; **More tools**
-contains workspace tools such as drafts and offline copies. **Refresh**
+Agent scope, even without Attention. The Session list appears first. **More tools**
+opens **Saved** and **Action history**. **Refresh**
 remains at the top, alongside **Lock actions** while an Act period is open. Each row shows the Session name,
 Agent, project and current state. Open a Session to see its full controller and
 Session IDs; screen readers can also read the IDs from the row. Use **More Sessions**
@@ -365,7 +365,7 @@ Once a Replace action is tracked, its exact reviewed text and source appear
 in a read-only **Previous change** card, separate from the empty next box.
 Acceptance is not completion; the card reports the known result or uncertainty
 from the exact action evidence, not from whether the waiting entry is visible.
-**Recover queue replacement** and **Phone drafts** reopen both the previous
+**Recover queue replacement** and **Saved** reopen both the previous
 change and any newer text after restart or screen-off, even for a vanished
 entry. **Close** leaves the waiting queue unchanged. If that entry is still
 waiting, open its Session, choose **Manage** on that entry, tap **Replace**,
@@ -388,7 +388,7 @@ Newer edits and notes omitted from the response stay in their own boxes.
 **Copy to box** fills an empty box locally. **Remove saved copy** deletes
 only that text from the phone and leaves the original action and its history
 intact. Check an unresolved answer in action history. Retrying requires proof
-that the earlier attempt had no effect and cannot run. **Phone drafts** reopens
+that the earlier attempt had no effect and cannot run. **Saved** reopens
 the previous text and next edit after restart or screen-off, with the original
 plan or question identified even if the target has disappeared.
 
@@ -399,6 +399,18 @@ text, select and copy the previous text directly to keep your edits intact.
 
 All editors share the composer’s encrypted storage and limits. The action
 journal carries the text record IDs and ciphertext revisions.
+
+### Saved
+
+Open **Saved** on an unlocked phone, even offline. When viewing live Sessions,
+find it under **More tools**. Each group holds drafts, offline copies and voice
+recordings from one original Session. A rename can leave different labels in
+one group. Matching names on different computers, controllers or Sessions stay
+separate. Ended Sessions can still have local work. Use **More voice recordings**
+to page through the remaining entries. If one source fails, the others remain available.
+Use **Retry loading saved data** to try again. Ordinary voice notes and upload
+status stay on the capture screen.
+
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. The composer is visible when a Session is selected; its
 independent local key needs only an unlocked device, including in airplane mode.
@@ -417,7 +429,7 @@ reviewed text before transmission, and freeing space requires a discard.
 
 Use **Add to draft** beside an authorized live or saved offline entry to freeze
 that entry and its source in the current draft. Later refreshes and removal of a
-downloaded copy do not change the selection. **Phone drafts** reopens saved work
+downloaded copy do not change the selection. **Saved** reopens saved work
 offline, including work detached from a missing or revoked source. Detached
 context can contain sensitive excerpts; use **Choose destination** to select a
 currently authorized Session and review before sending. When a draft includes
@@ -449,7 +461,7 @@ Unavailable and offline requests remain pending until read authority is availabl
 playback, reconnect, or transcription request sends a Session prompt.
 
 Locking the phone or leaving the Activity stops an active recording. On the
-unlocked phone, **Session voice recordings** shows each recording's Session name,
+unlocked phone, **Saved** shows each recording's Session name,
 short recording ID, local recording time and duration (when available), and status.
 Open **Details** to review the exact recording UUID and original receiver, project,
 Agent, controller and Session identifiers. Interrupted recordings ask whether to
@@ -469,7 +481,7 @@ key. Android 15 and later enforce unlocked-device use in Keystore for voice
 metadata; on earlier Android releases the existing voice key is retained and the
 store checks the device lock, avoiding loss of recording associations.
 
-With current workspace read access, **Desktop voice history** reads
+With current workspace read access, **Desktop voice history** in **Saved** reads
 already archived recordings within the current Read content grant. It labels
 the original controller, Session, project and Agent, even if that Session has
 ended. A result fills its original draft only if the exact recorded revision is
@@ -496,7 +508,7 @@ separate cache authentication is needed.
 progress and any missing, redacted, shortened or incomplete material are shown.
 Desktop archive history is not yet available.
 
-Use **Offline copies** on the unlocked phone to read without a computer or
+Use **Saved** on the unlocked phone to read without a computer or
 network connection. Each copy shows its original computer, controller and
 Session, its last successful refresh and a stale-state warning. A saved copy is
 not authority to operate a live Session, including after a Neovim restart.
@@ -517,7 +529,7 @@ lock is removed and can temporarily be unavailable after some biometric unlocks.
 Use your device credential to unlock normally if access fails; LouiseLM retains
 drafts until confirmed key-loss deletion.
 
-The default download limit is 512 MiB, adjustable from **Offline copies**, and
+The default download limit is 512 MiB, adjustable from **Saved**, and
 the limit is 200 Sessions including kept copies. Unpinned copies expire 30 days
 after opening and are evicted least-recently-opened first as space is needed.
 Kept copies do not expire or get evicted routinely; unpin or remove them, or
@@ -527,7 +539,7 @@ copies without resetting their open age or renewing online authority. A failed o
 refresh keeps the previous copy and
 marks it out of date. The workspace warning reflects the retained incomplete or
 out-of-date kept copies, independently of routine live Session updates.
-**Offline copies** shows the status of each saved copy. An unreadable copy can
+**Saved** shows the status of each saved copy. An unreadable copy can
 be removed after confirmation; retry a temporary key-access failure first.
 
 An observed authenticated workspace revocation or a different paired computer
@@ -673,6 +685,12 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   a separate local prompt. Save a draft and copy, reopen in airplane mode and
   check that both are readable without another prompt and Send cannot dispatch.
   Record the exact APK/build and observations.
+- Saved (`louiselm-fvihx.10`). In isolated QA data, keep a draft, copy and Session
+  recording together. Rename and end the Session. Give another Session the same
+  name. Find the original group offline, play the original, check transcription
+  status and open the copy. Lock and unlock the phone. Check that the draft
+  remains detached and nothing is sent. Record the build, recording UUID and
+  first observations.
 - Previous instruction and Send recovery (`louiselm-bqree.2/.3/.6`): in the isolated QA app,
   send reviewed text, then repeat with **Send** → **Stop current work and do
   this next** and a held replacement.
@@ -725,7 +743,7 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
 - Plan feedback and question notes (`louiselm-ltc88`): on the isolated QA
   app, answer a plan with feedback and a question set with notes. Repeat with
   an unresolved or refused response and a newer local edit. Reopen the
-  original source in **Phone drafts** after screen-off and restart, including
+  original source in **Saved** after screen-off and restart, including
   when the target has disappeared. Ask the operator to identify the previous
   text, the next edit, the reported outcome and why answering is unavailable.
   Check local copy and removal and confirm the action evidence is unchanged.

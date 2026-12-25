@@ -220,13 +220,13 @@ class PhoneSendUpgradeEndToEndTest {
         var savedText = ""
         screen { activity, drain, controls ->
             button(activity, controls, R.string.phone_tools_more).performClick()
-            button(activity, controls, R.string.phone_draft_list).performClick(); drain()
+            button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
                 it.text.toString().contains(oldController) && it.text.toString().contains(oldOtherSubject)
             }.performClick(); drain()
             assertEquals("ambiguous instruction remains editable", oldText, controls().filterIsInstance<EditText>().single().text.toString())
             button(activity, controls, R.string.phone_tools_more).performClick()
-            button(activity, controls, R.string.phone_draft_list).performClick(); drain()
+            button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
                 it.text.toString().contains(oldController) && it.text.toString().contains(oldSubject)
             }.performClick(); drain()
@@ -309,7 +309,7 @@ class PhoneSendUpgradeEndToEndTest {
         assertTrue(after.all { it in original || it.operationId == requireNotNull(submittedAction).operationId })
         screen { activity, drain, controls ->
             button(activity, controls, R.string.phone_tools_more).performClick()
-            button(activity, controls, R.string.phone_draft_list).performClick(); drain()
+            button(activity, controls, R.string.phone_saved).performClick(); drain()
             controls().filterIsInstance<Button>().single {
                 it.text.toString().contains(oldController) && it.text.toString().contains(oldOtherSubject)
             }.performClick(); drain()

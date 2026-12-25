@@ -336,6 +336,8 @@ class PhoneVoiceActivityTest {
         val row = PhoneVoiceRow(id, record.source.target, record.source.project, record.source.agent, false, "failed", "fixture failure")
         VoiceScreenFixture.archive = PhoneVoiceTranscript(row, record.source.receiver, record.draftId,
             record.draftRevision, 0, null, PhoneVoicePage(0, 0, ""))
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         assertEquals(0, VoiceScreenFixture.voiceRetries)
@@ -416,7 +418,7 @@ class PhoneVoiceActivityTest {
         drain()
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         create()
-        button("Session voice recordings").performClick()
+        button("Saved").performClick()
         drain()
         assertEquals(PhoneVoiceIntent.UNDECIDED, recordings().single().intent)
         assertTrue(views(voiceRow(id)).filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("choose") })
@@ -535,8 +537,8 @@ class PhoneVoiceActivityTest {
         assertEquals(original, requireNotNull(record.audio).audio)
         assertEquals(listOf<Byte>(1, 2, 3, 4), original.readBytes().toList())
         button("More tools").performClick()
-        assertTrue(button("Session voice recordings").isShown && button("Session voice recordings").isEnabled)
-        button("Session voice recordings").performClick()
+        assertTrue(button("Saved").isShown && button("Saved").isEnabled)
+        button("Saved").performClick()
         drain()
         assertTrue(button("Keep without transcription").isShown && button("Keep without transcription").isEnabled)
         assertTrue(views().filterIsInstance<TextView>().any {
@@ -606,7 +608,7 @@ class PhoneVoiceActivityTest {
         shadowOf(activity.getSystemService(PowerManager::class.java)).turnScreenOn(true)
         screen.restart().start().resume()
         drain()
-        button("Session voice recordings").performClick()
+        button("Saved").performClick()
         drain()
         button("Keep without transcription").performClick()
         drain()
@@ -740,7 +742,7 @@ class PhoneVoiceActivityTest {
         var player: ShadowMediaPlayer? = null
         ShadowMediaPlayer.setCreateListener { _, shadow -> player = shadow }
         try {
-            button("Session voice recordings").performClick()
+            button("Saved").performClick()
             drain()
             button("Play original").performClick()
             drain()
@@ -828,6 +830,8 @@ class PhoneVoiceActivityTest {
 
     @Test fun archivedResultFillsOnlyTheExactUntouchedOriginalDraft() {
         val store = prepareArchivedEmptyDraft()
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -844,6 +848,8 @@ class PhoneVoiceActivityTest {
     @Test fun changedOriginalNeedsAnExplicitCurrentDestinationAndInsert() {
         val store = prepareArchivedEmptyDraft()
         views().filterIsInstance<android.widget.EditText>().single().setText("newer draft")
+        drain()
+        button("Saved").performClick()
         drain()
         button("Desktop voice history").performClick()
         drain()
@@ -869,6 +875,8 @@ class PhoneVoiceActivityTest {
         drain()
         val key = SecretKeySpec(VoiceScreenFixture.material, "AES")
         assertTrue(store.list(key).drafts.isEmpty())
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -886,6 +894,8 @@ class PhoneVoiceActivityTest {
 
     @Test fun aConcurrentSavedEditBeatsALateArchivedResult() {
         val store = prepareArchivedEmptyDraft()
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -901,6 +911,8 @@ class PhoneVoiceActivityTest {
 
     @Test fun destroyedActivityCannotDisplayOrFillALateResult() {
         val store = prepareArchivedEmptyDraft()
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -915,6 +927,8 @@ class PhoneVoiceActivityTest {
 
     @Test fun expiryBeforeAnArchivedReadCannotDisplayOrFillTheResult() {
         val store = prepareArchivedEmptyDraft()
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -932,6 +946,8 @@ class PhoneVoiceActivityTest {
         VoiceScreenFixture.archive = original.copy(totalBytes = 8 * 1024 * 1024 + 1, text = null,
             firstPage = PhoneVoicePage(0, 5, "first"))
         VoiceScreenFixture.nextArchivePage = PhoneVoicePage(5, 0, "protected second")
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -952,6 +968,8 @@ class PhoneVoiceActivityTest {
         VoiceScreenFixture.archive = original.copy(totalBytes = 8 * 1024 * 1024 + 1, text = null,
             firstPage = PhoneVoicePage(0, 5, "first"))
         VoiceScreenFixture.archivePageFailure = PhoneControlOutcome.OUT_OF_SCOPE
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -974,6 +992,8 @@ class PhoneVoiceActivityTest {
         drain()
         val key = SecretKeySpec(VoiceScreenFixture.material, "AES")
         assertTrue(store.list(key).drafts.single().text == prior)
+        button("Saved").performClick()
+        drain()
         button("Desktop voice history").performClick()
         drain()
         button("Review transcript").performClick()
@@ -999,7 +1019,7 @@ class PhoneVoiceActivityTest {
             PhoneControlTarget("14".repeat(16), "15".repeat(16)), firstSource.name, "second agent", "/long/project/second")
         val first = retainedVoice(firstSource, 12_000)
         val second = retainedVoice(secondSource, 65_000)
-        button("Session voice recordings").performClick()
+        button("Saved").performClick()
         drain()
 
         val defaultText = views(activity.conversation).filterIsInstance<TextView>().filter { it.isShown }
@@ -1114,7 +1134,7 @@ class PhoneVoiceActivityTest {
         val incomplete = store.begin(unnamed, activity.draftStore.id(unnamed), "33".repeat(32))
         File(activity.filesDir, "phone-voice-v1/damaged.voice").writeBytes(byteArrayOf(1))
         try {
-            button("Session voice recordings").performClick()
+            button("Saved").performClick()
             drain()
             assertTrue(views(activity.conversation).filterIsInstance<TextView>().any {
                 it.isShown && it.text.toString() == activity.getString(R.string.phone_voice_damaged)
@@ -1143,7 +1163,7 @@ class PhoneVoiceActivityTest {
         val source = PhoneOfflineSource(VoiceScreenFixture.grant.receiverIdentity,
             VoiceScreenFixture.target, "private Session", "agent", "/private/project")
         val original = retainedVoice(source, 1_000)
-        button("Session voice recordings").performClick()
+        button("Saved").performClick()
         drain()
         val details = voiceRowButton(original.id, "Details")
         details.performClick()

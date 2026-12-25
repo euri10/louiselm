@@ -165,7 +165,7 @@ class PhoneControlEndToEndTest {
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.isShown && it.text.toString() == phoneActivity.getString(R.string.phone_tools_more) }.performClick()
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString() == phoneActivity.getString(R.string.phone_offline_copies) }.performClick()
+                .single { it.text.toString() == phoneActivity.getString(R.string.phone_saved) }.performClick()
             repeat(2) { drain(phoneExecutor) }
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString().contains("Saved:") }.performClick()

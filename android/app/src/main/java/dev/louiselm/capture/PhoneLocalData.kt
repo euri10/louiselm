@@ -75,7 +75,7 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
 
     fun renderRetry(offlineAvailable: Boolean, draftAvailable: Boolean) {
         localRetryButton.visibility = if (activity.foreground && activity.deviceUsable() && localLoadAttempted &&
-            (!offlineAvailable || !draftAvailable)) View.VISIBLE else View.GONE
+            (!offlineAvailable || !draftAvailable || composer.showingSaved && activity.saved.needsRetry)) View.VISIBLE else View.GONE
         localRetryButton.isEnabled = !activity.busy && !loadingLocalData
     }
 
@@ -84,7 +84,10 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
         if (!activity.foreground || !activity.deviceUsable() || loadingLocalData) return
         val needOffline = offline.offlineKey == null
         val needDrafts = !composer.draftsReady
-        if (!needOffline && !needDrafts) return
+        if (!needOffline && !needDrafts) {
+            if (composer.showingSaved) activity.saved.show()
+            return
+        }
         val token = localGeneration.incrementAndGet()
         loadingLocalData = true
         activity.render(preserveStatus = true)
@@ -128,6 +131,7 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
                 offline.schedulePinRefresh()
                 activity.render(message, preserveStatus = message == null)
                 val restoredLocal = activity.restoreLocalPosition()
+                if (!restoredLocal && composer.showingSaved) activity.saved.show(message = message)
                 if (result.drafts != null && !restoredLocal) {
                     if (offline.showingOffline && offline.selectedOffline != null && offline.visibleOfflinePage != null) {
                         offline.displayOfflinePage(requireNotNull(offline.selectedOffline), requireNotNull(offline.visibleOfflinePage))

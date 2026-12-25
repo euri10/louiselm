@@ -86,7 +86,7 @@ class PhoneSendAvailabilityEndToEndTest {
                     views(activity.window.decorView).filterIsInstance<Button>()
                         .singleOrNull { it.isShown && it.text.toString() == activity.getString(R.string.phone_tools_more) }?.performClick()
                     views(activity.window.decorView).filterIsInstance<Button>()
-                        .single { it.text.toString() == activity.getString(R.string.phone_draft_list) }.performClick()
+                        .single { it.text.toString() == activity.getString(R.string.phone_saved) }.performClick()
                     repeat(10) { drain() }
                     views(activity.window.decorView).filterIsInstance<Button>()
                         .single { it.text.toString().contains(controller) && it.text.toString().contains(subject) }.performClick()

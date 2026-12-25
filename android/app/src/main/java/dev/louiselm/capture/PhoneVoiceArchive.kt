@@ -28,8 +28,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         val binding = pairing.binding() ?: return
         voice.stopVoicePlayback()
         voice.showingVoice = true
-        voice.showingVoiceArchive = true
-        composer.showingDrafts = false
+        composer.closeDraftList()
         offline.showingOffline = false
         actionHistory.showingActionHistory = false
         clearVoiceReview()
@@ -40,7 +39,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         } }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { page, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== online || composer.draftKey !== local || !online.confirmInteraction(SystemClock.elapsedRealtime()) ||
-                !local.isAvailable() || pairing.binding() != binding || !voice.showingVoice || !voice.showingVoiceArchive) return@task
+                !local.isAvailable() || pairing.binding() != binding || !voice.showingVoice) return@task
             authority.scheduleExpiry()
             activity.render()
             activity.conversation.removeAllViews()
@@ -120,7 +119,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
                 local.isAvailable()
         } }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { result, _ ->
             activity.busy = false
-            if (!activity.foreground || authority.period !== online || composer.draftKey !== local || !voice.showingVoice || !voice.showingVoiceArchive ||
+            if (!activity.foreground || authority.period !== online || composer.draftKey !== local || !voice.showingVoice ||
                 !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isAvailable() ||
                 pairing.binding() != binding) return@task
             voiceReview = result
@@ -147,7 +146,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             authority.task({ mayCommit -> offlineResult {
                 val secret = local.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
                 PhoneControlResult.Value(activity.draftStore.fillVoiceTranscript(source, result.revision, text, secret) {
-                    activity.foreground && voice.showingVoice && voice.showingVoiceArchive && mayCommit() && composer.mutationEpoch == mutation && composer.draftEpoch == generationAtStart &&
+                    activity.foreground && voice.showingVoice && mayCommit() && composer.mutationEpoch == mutation && composer.draftEpoch == generationAtStart &&
                         pairing.binding() == binding && online.isActive(SystemClock.elapsedRealtime()) && local.isAvailable()
                 })
             } }, { outcome ->
@@ -156,7 +155,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             }, { voiceApplying = false }) { outcome, _ ->
                 voiceApplying = false
                 activity.busy = false
-                if (!activity.foreground || !voice.showingVoice || !voice.showingVoiceArchive || voiceReview !== result || authority.period !== online || composer.draftKey !== local ||
+                if (!activity.foreground || !voice.showingVoice || voiceReview !== result || authority.period !== online || composer.draftKey !== local ||
                     !online.isActive(SystemClock.elapsedRealtime()) || !local.isAvailable()) return@task
                 if (outcome == PhoneDraftSave.SAVED && composer.mutationEpoch == mutation) {
                     val filled = saved.copy(text = text)
@@ -184,7 +183,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
     private fun displayVoiceReview(message: Int? = null) {
         val result = voiceReview ?: return
         val page = voicePage ?: return
-        if (!activity.foreground || !voice.showingVoice || !voice.showingVoiceArchive || authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
+        if (!activity.foreground || !voice.showingVoice || authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             composer.draftKey?.isAvailable() != true) return
         activity.render()
         activity.conversation.removeAllViews()
@@ -217,7 +216,6 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             setText(R.string.phone_voice_archive_open)
             setOnClickListener {
                 voice.showingVoice = false
-                voice.showingVoiceArchive = false
                 composer.openDetachedDraft(source)
                 activity.conversation.removeAllViews()
                 activity.render()
@@ -251,7 +249,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             if (activity.foreground) activity.showFailure(outcome)
         }) { page, _ ->
             activity.busy = false
-            if (!activity.foreground || !voice.showingVoice || !voice.showingVoiceArchive || voiceReview !== result || authority.period !== online || composer.draftKey !== local ||
+            if (!activity.foreground || !voice.showingVoice || voiceReview !== result || authority.period !== online || composer.draftKey !== local ||
                 !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isAvailable() ||
                 pairing.binding() != binding) return@task
             voicePage = page
@@ -271,7 +269,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
                 local.isAvailable()
         } }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { page, _ ->
             activity.busy = false
-            if (!activity.foreground || !voice.showingVoice || !voice.showingVoiceArchive || authority.period !== online || composer.draftKey !== local || voiceReview !== result ||
+            if (!activity.foreground || !voice.showingVoice || authority.period !== online || composer.draftKey !== local || voiceReview !== result ||
                 !online.confirmInteraction(SystemClock.elapsedRealtime()) || !local.isAvailable() ||
                 pairing.binding() != binding) return@task
             activity.render()
@@ -319,7 +317,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         val generationAtStart = composer.draftEpoch
         voiceApplying = true
         authority.task({ maySend ->
-            val permitted = { activity.foreground && voice.showingVoice && voice.showingVoiceArchive && maySend() && pairing.binding() == binding &&
+            val permitted = { activity.foreground && voice.showingVoice && maySend() && pairing.binding() == binding &&
                 online.isActive(SystemClock.elapsedRealtime()) && local.isAvailable() &&
                 composer.mutationEpoch == mutation && composer.draftEpoch == generationAtStart }
             when (val read = activity.client.readSession(online, destination.target, SystemClock.elapsedRealtime(), maySend = permitted)) {
@@ -332,7 +330,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         }, { outcome -> voiceApplying = false; if (activity.foreground) activity.showFailure(outcome) }, { voiceApplying = false }) { saved, _ ->
             voiceApplying = false
             activity.busy = false
-            if (!activity.foreground || !voice.showingVoice || !voice.showingVoiceArchive || voiceReview !== result || authority.period !== online || composer.draftKey !== local ||
+            if (!activity.foreground || !voice.showingVoice || voiceReview !== result || authority.period !== online || composer.draftKey !== local ||
                 !online.isActive(SystemClock.elapsedRealtime()) || !local.isAvailable()) return@task
             if (saved == PhoneDraftSave.SAVED && composer.mutationEpoch == mutation) {
                 val draft = PhoneDraft(source, text, previous?.context.orEmpty())
