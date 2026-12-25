@@ -75,7 +75,7 @@ T["reads replay that predates phone observation and rejects stale pages"] = func
 
   local page = read(0, 0)
   MiniTest.expect.equality(page.type, "session_page")
-  MiniTest.expect.equality(page.v, 2)
+  MiniTest.expect.equality(page.v, 3)
   MiniTest.expect.equality(page.source, {
     replay = "unverified",
     archive = "unavailable",

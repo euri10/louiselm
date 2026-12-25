@@ -567,7 +567,7 @@ internal class PhoneDraftStore(private val root: File) {
         val selections = (0 until items.length()).map { index ->
             val item = items.getJSONObject(index)
             val selectedSource = parseSource(item.getJSONObject("source"))
-            val page = parsePhoneControlReply(item.getString("page").toByteArray(Charsets.UTF_8)) as? PhoneControlReply.SessionPage
+            val page = parsePhoneOfflinePage(item.getString("page").toByteArray(Charsets.UTF_8))
                 ?: throw IOException("invalid selected context")
             require(page.controllerId == selectedSource.target.controllerId && page.subjectId == selectedSource.target.subjectId && page.entries.size == 1)
             PhoneDraftSelection(selectedSource, page)

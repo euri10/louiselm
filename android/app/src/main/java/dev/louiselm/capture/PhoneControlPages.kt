@@ -8,6 +8,13 @@ internal fun PhoneHistorySource.merge(other: PhoneHistorySource): PhoneHistorySo
         missing = missing || other.missing, truncated = truncated || other.truncated)
 }
 
+/** These owner fields are stable across every page of the same revision. */
+internal fun PhoneControlReply.SessionPage.sameSnapshot(other: PhoneControlReply.SessionPage): Boolean =
+    controllerId == other.controllerId && subjectId == other.subjectId && revision == other.revision &&
+        status == other.status && settings == other.settings && currentPermission == other.currentPermission &&
+        currentInteractions == other.currentInteractions && queue == other.queue && stopTurnId == other.stopTurnId &&
+        unreadTurnId == other.unreadTurnId && failure == other.failure
+
 /** Rebuild the visible range from one revision; the caller owns the bounded network reads. */
 internal fun reconcilePhoneSessionPages(
     newest: PhoneControlReply.SessionPage,
@@ -18,7 +25,7 @@ internal fun reconcilePhoneSessionPages(
 ): PhoneControlResult<PhoneSessionRefresh> {
     val oldest = previous?.entries?.firstOrNull()?.seq ?: return PhoneControlResult.Value(PhoneSessionRefresh(newest, false))
     if (previous.revision == newest.revision) {
-        if (previous.status != newest.status || previous.settings != newest.settings || previous.currentPermission != newest.currentPermission || previous.currentInteractions != newest.currentInteractions || previous.queue != newest.queue || previous.stopTurnId != newest.stopTurnId) return PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
+        if (!previous.sameSnapshot(newest)) return PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
         return PhoneControlResult.Value(PhoneSessionRefresh(newest, false))
     }
     return rebuildPhoneSessionRange(newest, oldest, window, readOlder, readFresh)
@@ -51,8 +58,7 @@ internal fun rebuildPhoneSessionRange(
             }
             is PhoneControlResult.Value -> {
                 val older = result.value
-                if (older.controllerId != newest.controllerId || older.subjectId != newest.subjectId ||
-                    older.revision != newest.revision || older.status != newest.status || older.settings != newest.settings || older.currentPermission != newest.currentPermission || older.currentInteractions != newest.currentInteractions || older.queue != newest.queue || older.stopTurnId != newest.stopTurnId ||
+                if (!older.sameSnapshot(newest) || older.answerSeq != null ||
                     older.entries.any { it.seq >= cursor } || (older.nextBefore != 0L && older.nextBefore >= cursor) ||
                     (older.entries.isNotEmpty() && entries.isNotEmpty() && older.entries.last().seq >= entries.first().seq)) {
                     return PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)

@@ -7922,6 +7922,16 @@ T["chat"]["Session picker colors an unseen completed turn like the window bar"] 
     { "session-1", "LouiselmStatusWarning" },
     { "session-2", "LouiselmStatusReady" },
   })
+  -- A receipt arrives while the other Session still has focus.
+  assert(first:mark_answer_seen(string.rep("a", 32)))
+  assert(nvim.wait(1000, function()
+    return nvim.wo.winbar:find("LouiselmStatusWarning#● ", 1, true) == nil
+  end))
+  assert(chat:switch_session())
+  MiniTest.expect.equality(rendered, {
+    { "session-1", "LouiselmStatusReady" },
+    { "session-2", "LouiselmStatusReady" },
+  })
 end
 
 T["chat"]["marks an autonomous background response unread only when processing stops"] = function()

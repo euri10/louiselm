@@ -406,6 +406,7 @@ pub fn verify_phone_control_frame(
         Some(kind) if !valid_string(kind) => return Err(Malformed),
         Some(
             "read_session"
+            | "mark_answer_seen"
             | "send_prompt"
             | "answer_question"
             | "queue_cancel"
@@ -442,6 +443,7 @@ pub fn verify_phone_control_frame(
         || !matches!(
             (frame.kind.as_str(), frame.request.action),
             ("read_session", 1)
+                | ("mark_answer_seen", 89)
                 | ("send_prompt", 3)
                 | ("answer_question", 4)
                 | ("queue_cancel", 5)
@@ -480,34 +482,10 @@ impl Frame {
         let proof = &self.proof;
         let request = &self.request;
         validate_proof_shape(proof)?;
-        match request.action {
-            1 => validate_request_shape(request)?,
-            2 => {
-                validate_history_request_shape(request)?;
-            }
-            3 => validate_send_request_shape(request)?,
-            4 => validate_answer_request_shape(request)?,
-            5..=8 => validate_queue_request_shape(request)?,
-            9 => validate_stop_request_shape(request)?,
-            10 | 11 => validate_replacement_request_shape(request)?,
-            12 | 13 => validate_setting_request_shape(request)?,
-            48..=50 => validate_discovery_request_shape(request)?,
-            51 => validate_create_session_request_shape(request)?,
-            81 | 82 => {
-                voice_query(request)?;
-            }
-            83..=85 => {
-                voice_job::voice_job_command(request)?;
-            }
-            86 => {
-                attention_dismiss_query(request)?;
-            }
-            87 => validate_attention_read(request)?,
-            88 => {
-                attention_seen_query(request)?;
-            }
-            90 => validate_notification(request)?,
-            _ => return Err(Unsupported),
+        if request.action == 2 {
+            validate_history_request_shape(request)?;
+        } else {
+            validate_controller_request(request)?;
         }
         validate_resolved_create_project(request, self.create_project.as_ref())?;
         if grant.grant_revision == 0
@@ -564,7 +542,7 @@ impl Frame {
         request_bytes.push(u8::try_from(request.interaction).map_err(|_| Malformed)?);
         check_signature(&working_key, &request_bytes, &request_signature)?;
         if (role == KeyRole::Read && !read_action(request.action))
-            || (request.action == 90 && role != KeyRole::Read)
+            || (matches!(request.action, 89 | 90) && role != KeyRole::Read)
         {
             return Err(PhoneControlError::OutOfScope);
         }
@@ -582,6 +560,38 @@ fn validate_grant_scope(grant: &GrantRecord) -> Result<(), PhoneControlError> {
         .any(|group| !matches!(group.as_str(), "read" | "operate_sessions"))
     {
         return Err(PhoneControlError::Unsupported);
+    }
+    Ok(())
+}
+
+fn validate_controller_request(request: &Request) -> Result<(), PhoneControlError> {
+    use PhoneControlError::Unsupported;
+    match request.action {
+        1 => validate_request_shape(request)?,
+        3 => validate_send_request_shape(request)?,
+        4 => validate_answer_request_shape(request)?,
+        5..=8 => validate_queue_request_shape(request)?,
+        9 => validate_stop_request_shape(request)?,
+        10 | 11 => validate_replacement_request_shape(request)?,
+        12 | 13 => validate_setting_request_shape(request)?,
+        48..=50 => validate_discovery_request_shape(request)?,
+        51 => validate_create_session_request_shape(request)?,
+        81 | 82 => {
+            voice_query(request)?;
+        }
+        83..=85 => {
+            voice_job::voice_job_command(request)?;
+        }
+        86 => {
+            attention_dismiss_query(request)?;
+        }
+        87 => validate_attention_read(request)?,
+        88 => {
+            attention_seen_query(request)?;
+        }
+        89 => validate_answer_seen(request)?,
+        90 => validate_notification(request)?,
+        _ => return Err(Unsupported),
     }
     Ok(())
 }
@@ -637,6 +647,22 @@ fn validate_request_shape(request: &Request) -> Result<(), PhoneControlError> {
             .map_err(|_| PhoneControlError::Malformed)?,
     );
     if before > MAX_INTEGER || !(1..=50).contains(&limit) {
+        return Err(PhoneControlError::Malformed);
+    }
+    Ok(())
+}
+
+fn validate_answer_seen(request: &Request) -> Result<(), PhoneControlError> {
+    validate_common_request_shape(request)?;
+    let payload = fixed::<17>(&request.payload)?;
+    if payload[0] != 1
+        || payload[1..] == [0; 16]
+        || request.expected_revision == 0
+        || request.interaction != 0
+        || fixed::<16>(&request.controller_id)? == [0; 16]
+        || fixed::<16>(&request.subject_id)? == [0; 16]
+        || fixed::<16>(&request.operation_id)? == [0; 16]
+    {
         return Err(PhoneControlError::Malformed);
     }
     Ok(())
@@ -1061,7 +1087,7 @@ enum KeyRole {
 
 fn read_action(action: u64) -> bool {
     // Closed allowlist: a future acting operation must never inherit read authority.
-    matches!(action, 1 | 2 | 12 | 48..=50 | 81..=88 | 90)
+    matches!(action, 1 | 2 | 12 | 48..=50 | 81..=90)
 }
 
 fn enrolled_keys(act: &str, read: &str) -> Result<([u8; 65], [u8; 65]), PhoneControlError> {

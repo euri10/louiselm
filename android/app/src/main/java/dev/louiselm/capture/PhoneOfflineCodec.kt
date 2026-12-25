@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** Drop live controls and requests from saved pages and private draft context. */
 internal fun PhoneControlReply.SessionPage.offlineCopy() = copy(
     settings = PhoneSessionSettings(), currentPermission = null, currentInteractions = null,
-    queue = null, stopTurnId = null, operateSessions = false,
+    queue = null, stopTurnId = null, operateSessions = false, unreadTurnId = null, answerSeq = null, failure = null,
 )
 
 /** Encode a closed owner page without live settings, revalidating the network bounds. */
@@ -37,6 +37,6 @@ internal fun encodePhoneOfflinePage(page: PhoneControlReply.SessionPage): ByteAr
         .put("source", JSONObject().put("replay", source.replay).put("archive", source.archive)
             .put("redaction", source.redaction).put("missing", source.missing).put("truncated", source.truncated))
     val encoded = json.toString().toByteArray(Charsets.UTF_8)
-    require(parsePhoneControlReply(encoded) == page.offlineCopy()) { "invalid offline Session page" }
+    require(parsePhoneOfflinePage(encoded) == page.offlineCopy()) { "invalid offline Session page" }
     return encoded
 }

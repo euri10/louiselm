@@ -376,6 +376,11 @@ internal class PhoneControlRequest(
                     }
                 }
             }
+            89 -> require(!interaction && expectedRevision > 0 && controllerId != "00".repeat(16) &&
+                subjectId != "00".repeat(16) && operationId != "00".repeat(16) && this.payload.size == 17 &&
+                this.payload[0].toInt() == 1 && this.payload.drop(1).any { it != 0.toByte() }) {
+                "invalid answer receipt"
+            }
             else -> throw IllegalArgumentException("unsupported action")
         }
     }

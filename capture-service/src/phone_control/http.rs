@@ -291,6 +291,9 @@ async fn process_http(
                 .dispatch(&request.controller_id, permit.frame.clone())
                 .await
             {
+                Ok(bytes) if request.action == 89 => {
+                    confirm_answer_seen(&state, &credential, &permit, &request, &bytes).await
+                }
                 Ok(bytes) if request.action == 49 => {
                     super::discovery::validate_session_list(&bytes, &request)
                 }
@@ -337,6 +340,39 @@ async fn process_http(
         }
         Err(error) => Err(error),
     }
+}
+
+async fn confirm_answer_seen(
+    state: &HttpState,
+    credential: &str,
+    permit: &ReadPermit,
+    request: &Request,
+    prepared: &[u8],
+) -> Result<Value, Refusal> {
+    super::socket::validate_answer_preparation(prepared, request)?;
+    let checked = state.clone();
+    let credential = credential.to_owned();
+    let permit = permit.clone();
+    let controller = request.controller_id.clone();
+    tokio::task::spawn_blocking(move || {
+        checked
+            .authority
+            .confirm_answer_seen(&permit, &checked.pairing, &credential, || {
+                checked.controllers.contains(&controller)
+            })
+    })
+    .await
+    .map_err(|_| Refusal::Unavailable)??;
+    let confirm = json!({"v":1,"type":"confirm_answer_seen","controller_id":request.controller_id,
+        "operation_id":request.operation_id});
+    let bytes = state
+        .controllers
+        .dispatch(
+            &request.controller_id,
+            serde_json::to_vec(&confirm).map_err(|_| Refusal::Unavailable)?,
+        )
+        .await?;
+    validate_read_response(&bytes, request)
 }
 
 async fn finish_selection(
@@ -489,7 +525,7 @@ fn begin_http(
         }
         if matches!(
             signed.request.action,
-            1 | 12 | 48 | 49 | 50 | 81 | 82 | 84 | 85 | 86 | 87 | 88 | 90
+            1 | 12 | 48 | 49 | 50 | 81 | 82 | 84 | 85 | 86 | 87 | 88 | 89 | 90
         ) {
             let permit = state
                 .authority
@@ -1016,8 +1052,23 @@ mod tests {
         subject: &str,
         operation: u128,
     ) -> Value {
-        let payload = [0, 0, 0, 0, 0, 0, 0, 0, 0, 50];
-        let digest = lower_hex(&Sha256::digest(payload));
+        signed_session_read(fixture, grant, period, controller, subject, operation, None)
+    }
+
+    fn signed_session_read(
+        fixture: &Value,
+        grant: &StoredGrant,
+        period: &str,
+        controller: &str,
+        subject: &str,
+        operation: u128,
+        receipt: Option<(&str, u64)>,
+    ) -> Value {
+        let (action, payload, revision, interaction) = match receipt {
+            None => (1, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 50], 0, 1),
+            Some((turn, revision)) => (89, unhex(&format!("01{turn}")), revision, 0),
+        };
+        let digest = lower_hex(&Sha256::digest(&payload));
         let operation = format!("{operation:032x}");
         let mut bytes = prefix(2);
         bytes.extend(fixed::<16>(&grant.grant_id).unwrap());
@@ -1026,11 +1077,11 @@ mod tests {
         bytes.extend(fixed::<32>(&grant.receiver_identity).unwrap());
         bytes.extend(fixed::<16>(controller).unwrap());
         bytes.extend(fixed::<16>(subject).unwrap());
-        bytes.push(1);
+        bytes.push(action);
         bytes.extend(fixed::<32>(&digest).unwrap());
         bytes.extend(fixed::<16>(&operation).unwrap());
-        bytes.extend(0_u64.to_be_bytes());
-        bytes.push(1);
+        bytes.extend(revision.to_be_bytes());
+        bytes.push(interaction);
         let key = EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_ASN1_SIGNING,
             &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
@@ -1040,8 +1091,8 @@ mod tests {
         json!({"v":1,"type":"request","request":{
             "grant_id":grant.grant_id,"grant_revision":grant.grant_revision,"period_id":period,
             "receiver_identity":grant.receiver_identity,"controller_id":controller,"subject_id":subject,
-            "action":1,"payload":lower_hex(&payload),"payload_hash":digest,"operation_id":operation,
-            "expected_revision":0,"interaction":1,"signature":lower_hex(signature.as_ref())
+            "action":action,"payload":lower_hex(&payload),"payload_hash":digest,"operation_id":operation,
+            "expected_revision":revision,"interaction":interaction,"signature":lower_hex(signature.as_ref())
         }})
     }
 
@@ -1055,7 +1106,8 @@ mod tests {
             io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
             net::UnixStream,
         };
-        for pairing_only in [false, true] {
+        for (pairing_only, receipt) in [(false, false), (true, false), (true, true), (false, true)]
+        {
             let root = tempfile::tempdir().unwrap();
             let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
             let receiver = "01".repeat(32);
@@ -1116,7 +1168,7 @@ mod tests {
                 reader.read_line(&mut line).await.unwrap();
                 let frame: Value = serde_json::from_str(&line).unwrap();
                 let request = &frame["request"];
-                let page = json!({"v":2,"type":"session_page","controller_id":request["controller_id"],
+                let page = json!({"v":3,"type":"session_page","controller_id":request["controller_id"],
                 "subject_id":request["subject_id"],"operation_id":request["operation_id"],"revision":1,
                 "status":"ready","entries":[{"kind":"message","seq":1,"role":"assistant","text":"dummy","truncated":false}],
                 "next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -1144,7 +1196,20 @@ mod tests {
             )
             .await;
             assert_eq!(replay["code"], "unauthenticated");
-            let next = signed_read(&fixture, &grant, &period, &controller, &subject, 2);
+            let next = if receipt {
+                let read = history_period_for_key(&app, &phone, &fixture, &grant, true).await;
+                signed_session_read(
+                    &fixture,
+                    &grant,
+                    &read,
+                    &controller,
+                    &subject,
+                    2,
+                    Some((&"aa".repeat(16), 1)),
+                )
+            } else {
+                signed_read(&fixture, &grant, &period, &controller, &subject, 2)
+            };
             let pending = tokio::spawn({
                 let app = app.clone();
                 let credential = phone.credential.clone();
@@ -1170,8 +1235,13 @@ mod tests {
             }
             let frame: Value = serde_json::from_str(&line).unwrap();
             let request = &frame["request"];
-            let page = json!({"v":2,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
+            let page = json!({"v":3,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
             "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
+            let page = if receipt {
+                json!({"v":1,"type":"answer_seen_prepared","controller_id":controller,"operation_id":request["operation_id"]})
+            } else {
+                page
+            };
             stream
                 .write_all(format!("{page}\n").as_bytes())
                 .await
@@ -1522,7 +1592,7 @@ mod tests {
             104,
         );
         let (_, page) = post(
-            app,
+            app.clone(),
             "/v1/phone-control/request",
             &phone.credential,
             &current.to_string(),
@@ -1532,6 +1602,86 @@ mod tests {
         assert_eq!(page["controller_id"], replacement_controller);
         assert_eq!(page["subject_id"], replacement_subject);
         assert_eq!(page["operate_sessions"], false);
+        assert_eq!(page["v"], 3);
+        let turn = page["unread_turn_id"].as_str().unwrap();
+        let revision = page["revision"].as_u64().unwrap();
+        assert!(page["answer_seq"].as_u64().is_some());
+        let receipt = |owner: &str, target: &str, op, rev| {
+            signed_session_read(
+                &fixture,
+                &grant,
+                &read,
+                owner,
+                target,
+                op,
+                Some((turn, rev)),
+            )
+        };
+        for stale in [
+            receipt(controller, subject, 106, revision),
+            receipt(replacement_controller, subject, 107, revision),
+            receipt(
+                replacement_controller,
+                replacement_subject,
+                108,
+                revision + 1,
+            ),
+        ] {
+            let (_, denied) = post(
+                app.clone(),
+                "/v1/phone-control/request",
+                &phone.credential,
+                &stale.to_string(),
+            )
+            .await;
+            assert_eq!(denied["code"], "stale_subject");
+        }
+        let seen = receipt(replacement_controller, replacement_subject, 109, revision);
+        let (_, ack) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &seen.to_string(),
+        )
+        .await;
+        assert_eq!(
+            ack,
+            json!({"v":1,"type":"answer_seen","controller_id":replacement_controller,
+            "subject_id":replacement_subject,"operation_id":seen["request"]["operation_id"],"turn_id":turn,"revision":revision+1})
+        );
+        for (retry, code) in [
+            (seen, "unauthenticated"),
+            (
+                receipt(replacement_controller, replacement_subject, 110, revision),
+                "stale_subject",
+            ),
+        ] {
+            let (_, denied) = post(
+                app.clone(),
+                "/v1/phone-control/request",
+                &phone.credential,
+                &retry.to_string(),
+            )
+            .await;
+            assert_eq!(denied["code"], code);
+        }
+        let fresh = signed_read(
+            &fixture,
+            &grant,
+            &read,
+            replacement_controller,
+            replacement_subject,
+            111,
+        );
+        let (_, updated) = post(
+            app,
+            "/v1/phone-control/request",
+            &phone.credential,
+            &fresh.to_string(),
+        )
+        .await;
+        assert_eq!(updated["revision"], revision + 1);
+        assert!(updated.get("unread_turn_id").is_none() && updated.get("answer_seq").is_none());
         replacement
             .0
             .stdin
@@ -2561,7 +2711,7 @@ mod tests {
             assert_ne!(first_period, second_period);
             assert!(service.controllers.contains(controller));
             let request = &frame["request"];
-            let page = json!({"v":2,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
+            let page = json!({"v":3,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
                 "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,
                 "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
             stream
@@ -2626,7 +2776,7 @@ mod tests {
                 .unwrap();
             let frame: Value = serde_json::from_str(&line).unwrap();
             let request = &frame["request"];
-            let page = json!({"v":2,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
+            let page = json!({"v":3,"type":"session_page","controller_id":request["controller_id"],"subject_id":request["subject_id"],
                 "operation_id":request["operation_id"],"revision":1,"status":"ready","entries":[],"next_before":0,"complete":true,
                 "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
             stream

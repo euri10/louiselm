@@ -64,6 +64,130 @@ local function read(controller, request)
   return result
 end
 
+T["v3 reports the shared failure and unread cases without guessing a sequence"] = function()
+  local cases = nvim.json.decode(table.concat(nvim.fn.readfile("tests/fixtures/session_status.json"), "\n"))
+  local controller, session, frame = fixture()
+  for _, case in ipairs(cases) do
+    session.state.status = case.status
+    session.state.unread_turn_id = case.unread_turn_id
+    session.state.session_failure = case.failure
+      and {
+        severity = case.failure == "warning" and "warning" or "error",
+        category = case.failure == "usage_limit" and "limit" or "other",
+      }
+    local page = read(controller, frame)
+    if case.colour == "absent" then
+      MiniTest.expect.equality(page.code, "stale_subject")
+    else
+      MiniTest.expect.equality(page.v, 3)
+      MiniTest.expect.equality(page.failure, case.failure)
+      MiniTest.expect.equality(page.unread_turn_id, case.unread_turn_id)
+      MiniTest.expect.equality(page.answer_seq, nil)
+    end
+  end
+end
+
+T["read-only receipts bind the projected entry and recheck the owner after verification"] = function()
+  local turn = string.rep("a", 32)
+  local controller, session, frame =
+    fixture({ unread_turn_id = turn, unread_answer_index = 2, turn_id = string.rep("f", 32) })
+  local answer = { kind = "assistant", text = "A" }
+  session.transcript = { entries = { { kind = "reasoning" }, answer } }
+  local item = { transcript = answer }
+  session.history = { revision = 12, entries = { item }, transcript_entries = { [answer] = item } }
+  controller.sessions[session].projection.revision = 12
+  local entry = { kind = "message", role = "assistant", text = "A", seq = 1, truncated = false }
+  local source = { replay = "not_applicable", missing = false }
+  function session:read_history(_, callback)
+    nvim.schedule(function()
+      callback({ subject = "live", revision = self.history.revision, entries = { entry }, source = source })
+    end)
+    return function() end
+  end
+  local cleared = {}
+  function session:mark_answer_seen(id)
+    assert(id == self.state.unread_turn_id)
+    cleared[#cleared + 1] = id
+    self.state.unread_turn_id = nil
+    self.history.revision = self.history.revision + 1
+    return true
+  end
+  local receipt = nvim.deepcopy(frame)
+  local request = receipt.request
+  receipt.type, request.action, request.payload = "mark_answer_seen", 89, "01" .. turn
+  request.expected_revision, request.interaction = 12, 0
+  local confirm = { v = 1, type = "confirm_answer_seen", controller_id = controller_id, operation_id = operation_id }
+  MiniTest.expect.equality(read(controller, receipt).code, "stale_subject")
+  for _, change in ipairs({
+    { entry, "truncated", true },
+    { entry, "role", "user" },
+    { entry, "text", "partial" },
+    { entry, "seq", 2 },
+    { source, "replay", "unverified" },
+    { source, "missing", true },
+    { frame.request, "payload", "00000000000000020001" },
+  }) do
+    local target, key, value = change[1], change[2], change[3]
+    local prior = target[key]
+    target[key] = value
+    MiniTest.expect.equality(read(controller, frame).answer_seq, nil)
+    MiniTest.expect.equality(read(controller, receipt).code, "stale_subject")
+    target[key] = prior
+  end
+  local page = read(controller, frame)
+  MiniTest.expect.equality(page.answer_seq, 1)
+  MiniTest.expect.equality(page.unread_turn_id, turn)
+  request.interaction = 1
+  MiniTest.expect.equality(read(controller, receipt).code, "malformed")
+  request.interaction = 0
+  request.expected_revision = 11
+  MiniTest.expect.equality(read(controller, receipt).code, "stale_subject")
+  request.expected_revision = 12
+  local function prepare()
+    MiniTest.expect.equality(read(controller, receipt).type, "answer_seen_prepared")
+  end
+  prepare()
+  local wrong = nvim.tbl_extend("force", confirm, { operation_id = string.rep("e", 32) })
+  MiniTest.expect.equality(read(controller, wrong).code, "stale_subject")
+  MiniTest.expect.equality(read(controller, confirm).code, "stale_subject")
+  prepare()
+  MiniTest.expect.equality(read(controller, nvim.tbl_extend("force", confirm, { extra = true })).code, "malformed")
+  prepare()
+  MiniTest.expect.equality(read(controller, nvim.tbl_extend("force", confirm, { [""] = true })).code, "malformed")
+  prepare()
+  local prior = session.state.working_dir
+  session.state.working_dir = "/"
+  MiniTest.expect.equality(read(controller, confirm).code, "stale_subject")
+  session.state.working_dir = prior
+  prepare()
+  session.history.revision = 13
+  MiniTest.expect.equality(read(controller, confirm).code, "stale_subject")
+  session.history.revision = 12
+  prepare()
+  session.state.unread_turn_id = string.rep("b", 32)
+  session.history.revision = 13
+  MiniTest.expect.equality(read(controller, confirm).code, "stale_subject")
+  MiniTest.expect.equality(session.state.unread_turn_id, string.rep("b", 32))
+  session.state.unread_turn_id, session.history.revision = turn, 12
+  prepare()
+  session.state.unread_turn_id = nil
+  MiniTest.expect.equality(read(controller, confirm).code, "stale_subject")
+  session.state.unread_turn_id = turn
+  prepare()
+  MiniTest.expect.equality(cleared, {})
+  MiniTest.expect.equality(read(controller, confirm), {
+    v = 1,
+    type = "answer_seen",
+    operation_id = operation_id,
+    controller_id = controller_id,
+    subject_id = request.subject_id,
+    turn_id = turn,
+    revision = 13,
+  })
+  MiniTest.expect.equality(read(controller, confirm).code, "stale_subject")
+  MiniTest.expect.equality(cleared, { turn })
+end
+
 T["a shortened queue entry makes the live page incomplete"] = function()
   local controller, session, request = fixture()
   function session:queue_inspect()

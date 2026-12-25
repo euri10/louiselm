@@ -35,7 +35,12 @@ internal sealed class PhoneControlReply {
         val queue: PhoneSessionQueue? = null,
         val stopTurnId: String? = null,
         val operateSessions: Boolean = false,
+        val unreadTurnId: String? = null,
+        val answerSeq: Long? = null,
+        val failure: String? = null,
     ) : PhoneControlReply()
+    data class AnswerSeen(val controllerId: String, val subjectId: String, val operationId: String,
+        val turnId: String, val revision: Long) : PhoneControlReply()
     data class SessionSettings(val controllerId: String, val subjectId: String, val operationId: String,
         val revision: Long, val options: List<PhoneSettingChoice>, val turn: PhoneTurnSettings? = null) : PhoneControlReply()
     data class Ended(val periodId: String) : PhoneControlReply()
@@ -355,7 +360,20 @@ private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSumma
     return PhoneControlSessionSummary(subject, name, agent, project, status, truncated, nameTruncated, sessionId, unread, failure)
 }
 
-internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
+/** Also check the rendered window, since pagination can remove an entry after decoding. */
+internal fun PhoneControlReply.SessionPage.hasIntactAnswer(): Boolean {
+    if (unreadTurnId == null || answerSeq == null || source.missing || source.replay != "not_applicable") return false
+    val answer = entries.singleOrNull { it.seq == answerSeq } as? PhoneControlEntry.Message ?: return false
+    return answer.role == "assistant" && !answer.truncated && answer.text.isNotEmpty()
+}
+
+/** Read only the stored v2 subset. Live controls and receipt fields are never accepted here. */
+internal fun parsePhoneOfflinePage(bytes: ByteArray): PhoneControlReply.SessionPage? =
+    decodePhoneReply(bytes, offline = true) as? PhoneControlReply.SessionPage
+
+internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply = decodePhoneReply(bytes, offline = false)
+
+private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlReply {
     if (bytes.size > 262_144) return PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
     return try {
         val fields = readWireObject(bytes)
@@ -364,7 +382,12 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
         fun hex(name: String, size: Int): String = string(name).also { phoneControlHex(it, size) }
         fun keys(vararg names: String) = require(fields.keys == names.toSet() + setOf("v", "type")) { "invalid fields" }
         val type = string("type")
-        if (number("v") != if (type in setOf("controller_list", "session_list", "session_page", "action_history", "action_history_page")) 2L else 1L) throw UnsupportedReply()
+        val version = when (type) {
+            "session_page" -> if (offline) 2L else 3L
+            "controller_list", "session_list", "action_history", "action_history_page" -> 2L
+            else -> 1L
+        }
+        if (number("v") != version) throw UnsupportedReply()
         when (type) {
             "notification_target" -> {
                 keys("request_id", "controller_id", "subject_id")
@@ -508,16 +531,31 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 PhoneControlReply.SessionSettings(hex("controller_id", 16), hex("subject_id", 16),
                     hex("operation_id", 16), revision, options, turn)
             }
+            "answer_seen" -> {
+                keys("controller_id", "subject_id", "operation_id", "turn_id", "revision")
+                fun id(name: String) = hex(name, 16).also { require(it != "00".repeat(16)) }
+                PhoneControlReply.AnswerSeen(id("controller_id"), id("subject_id"), id("operation_id"),
+                    id("turn_id"), number("revision").also { require(it > 0) })
+            }
             "session_page" -> {
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
-                require(fields.keys.containsAll(required) && (fields.keys - required).all { it in setOf("operate_sessions", "settings", "current_permission", "current_interactions", "queue", "stop_turn_id") })
+                val optional = if (offline) emptySet() else setOf("operate_sessions", "settings", "current_permission",
+                    "current_interactions", "queue", "stop_turn_id", "unread_turn_id", "answer_seq", "failure")
+                require(fields.keys.containsAll(required) && optional.containsAll(fields.keys - required))
+                val unread = if ("unread_turn_id" in fields) hex("unread_turn_id", 16).also {
+                    require(it != "00".repeat(16))
+                } else null
+                val failure = if ("failure" in fields) string("failure").also {
+                    require(it in setOf("error", "usage_limit", "warning"))
+                } else null
+                val answer = if ("answer_seq" in fields) number("answer_seq") else null
                 val settings = if ("settings" in fields) {
                     parseSessionSettings(requireNotNull(fields["settings"]))
                 } else PhoneSessionSettings()
                 val revision = number("revision")
                 require(revision > 0)
                 val status = string("status")
-                if (status !in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting", "running", "waiting_permission", "cancelling", "error")) throw UnsupportedReply()
+                if (status !in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting", "running", "waiting_permission", "cancelling", "disposing", "error")) throw UnsupportedReply()
                 val stopTurnId = if ("stop_turn_id" in fields) fields.wireHex("stop_turn_id", 16).also {
                     require(it != "00".repeat(16) && status in setOf("admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling"))
                 } else null
@@ -569,7 +607,8 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                     queue.active?.entry?.truncated != true && queue.replacement?.entry?.truncated != true))
                 PhoneControlReply.SessionPage(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16), revision,
                     status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
-                    queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"))
+                    queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"),
+                    unread, answer, failure).also { require(answer == null || it.hasIntactAnswer()) }
             }
             "controller_list" -> {
                 keys("operation_id", "controllers", "next_after", "editor_state", "roster_stamp")

@@ -308,6 +308,19 @@ enum ReadResponse {
         v: u64,
         code: String,
     },
+    AnswerSeenPrepared {
+        v: u64,
+        controller_id: String,
+        operation_id: String,
+    },
+    AnswerSeen {
+        v: u64,
+        controller_id: String,
+        subject_id: String,
+        operation_id: String,
+        turn_id: String,
+        revision: u64,
+    },
     SessionPage {
         v: u64,
         controller_id: String,
@@ -317,6 +330,12 @@ enum ReadResponse {
         status: String,
         #[serde(default, deserialize_with = "deserialize_present")]
         stop_turn_id: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        unread_turn_id: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        answer_seq: Option<u64>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        failure: Option<String>,
         #[serde(default)]
         settings: Box<ReadSettings>,
         #[serde(default, deserialize_with = "deserialize_permission")]
@@ -753,6 +772,20 @@ fn valid_page_entries(entries: &[ReadEntry], before: u64, limit: usize) -> bool 
         })
 }
 
+pub(super) fn validate_answer_preparation(bytes: &[u8], request: &Request) -> Result<(), Refusal> {
+    match serde_json::from_slice::<ReadResponse>(bytes).map_err(|_| Refusal::Unavailable)? {
+        ReadResponse::AnswerSeenPrepared {
+            v: 1,
+            controller_id,
+            operation_id,
+        } if controller_id == request.controller_id && operation_id == request.operation_id => {
+            Ok(())
+        }
+        ReadResponse::Error { .. } => validate_read_response(bytes, request).map(|_| ()),
+        _ => Err(Refusal::Unavailable),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<Value, Refusal> {
     if bytes.len() >= MAX_FRAME {
@@ -770,8 +803,28 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
             "unsupported" => Refusal::Unsupported,
             _ => Refusal::Unavailable,
         }),
+        ReadResponse::AnswerSeen {
+            v: 1,
+            controller_id,
+            subject_id,
+            operation_id,
+            turn_id,
+            revision,
+        } if request.action == 89
+            && controller_id == request.controller_id
+            && subject_id == request.subject_id
+            && operation_id == request.operation_id
+            && request.payload.strip_prefix("01") == Some(turn_id.as_str())
+            && revision > request.expected_revision
+            && revision <= MAX_INTEGER =>
+        {
+            serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
+        }
         ReadResponse::SessionPage {
-            v: 2,
+            v: 3,
+            unread_turn_id,
+            answer_seq,
+            failure,
             controller_id,
             subject_id,
             operation_id,
@@ -796,7 +849,27 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                     usize::from(u16::from_be_bytes([payload[8], payload[9]])),
                 )
             };
-            if controller_id != request.controller_id
+            if request.action != 1
+                || failure
+                    .as_deref()
+                    .is_some_and(|kind| !matches!(kind, "warning" | "error" | "usage_limit"))
+                || unread_turn_id
+                    .as_ref()
+                    .is_some_and(|turn| !matches!(fixed::<16>(turn), Ok(bytes) if bytes != [0;16]))
+                || answer_seq.is_some_and(|answer| {
+                    before != 0
+                        || unread_turn_id.is_none()
+                        || source.missing
+                        || source.replay != ReplaySource::NotApplicable
+                        || !entries.iter().any(|entry| {
+                            matches!(
+                                entry,
+                                ReadEntry::Message { seq, role, text, truncated: false }
+                                    if *seq == answer && role == "assistant" && !text.is_empty()
+                            )
+                        })
+                })
+                || controller_id != request.controller_id
                 || subject_id != request.subject_id
                 || operation_id != request.operation_id
                 || revision == 0
@@ -854,6 +927,7 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                         | "running"
                         | "waiting_permission"
                         | "cancelling"
+                        | "disposing"
                         | "error"
                 )
             {
@@ -2832,7 +2906,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let mut page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
+        let mut page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"running",
             "stop_turn_id":"aa".repeat(16),"entries":[],"next_before":0,"complete":true,
             "source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -2867,7 +2941,7 @@ mod tests {
             "active":{"entry":{"id":"22".repeat(16),"text":"active","truncated":false},"status":"dispatched"},
             "replacement":{"entry":{"id":"33".repeat(16),"text":"replacement","truncated":false},
                 "status":"unsent","cancellation":"unknown","target_turn_id":"44".repeat(16),"phone_operation_id":"55".repeat(16)}});
-        let mut page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
+        let mut page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
                 "archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}});
@@ -2905,7 +2979,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":"03".repeat(16), "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"waiting_permission",
             "entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable",
                 "redaction":"unknown","missing":false,"truncated":false},
@@ -2959,7 +3033,7 @@ mod tests {
         })).unwrap();
         let question = json!({"kind":"question","seq":1,"request_id":"7","question":"Choose?",
             "options":[{"label":"Yes","description":"Proceed","preview":"preview"}],"mode":"plan","multi_select":true,"truncated":false});
-        let page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"prompting",
             "entries":[question.clone()],"next_before":0,"complete":true,"source":{"replay":"not_applicable",
                 "archive":"unavailable","redaction":"unknown","missing":false,"truncated":false},
@@ -2989,6 +3063,74 @@ mod tests {
     }
 
     #[test]
+    fn answer_seen_requires_the_current_intact_assistant_and_correlated_ack() {
+        use super::Refusal;
+        let mut request: super::super::Request = serde_json::from_value(json!({
+            "grant_id":"04".repeat(16), "grant_revision":1, "period_id":"05".repeat(16),
+            "receiver_identity":"06".repeat(32), "controller_id":"01".repeat(16), "subject_id":"02".repeat(16),
+            "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
+            "operation_id":"03".repeat(16), "expected_revision":12, "interaction":0, "signature":"3006020101020101"
+        })).unwrap();
+        let turn = "af".repeat(16);
+        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
+            "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":12,"status":"ready",
+            "failure":"usage_limit","unread_turn_id":turn,"answer_seq":4,
+            "entries":[{"kind":"message","seq":4,"role":"assistant","text":"A","truncated":false}],
+            "next_before":0,"complete":false,"source":{"replay":"not_applicable","archive":"unavailable",
+                "redaction":"present","missing":false,"truncated":false}});
+        let validate = |value: &Value, req: &super::super::Request| {
+            super::validate_read_response(&serde_json::to_vec(value).unwrap(), req)
+        };
+        assert_eq!(validate(&page, &request), Ok(page.clone()));
+        for (path, value) in [
+            ("/v", json!(2)),
+            ("/unread_turn_id", json!(null)),
+            ("/unread_turn_id", json!("00".repeat(16))),
+            ("/failure", json!("limit")),
+            ("/answer_seq", json!(3)),
+            ("/answer_seq", json!(0)),
+            ("/entries/0/role", json!("user")),
+            ("/entries/0/truncated", json!(true)),
+            ("/entries/0/text", json!("")),
+            ("/source/missing", json!(true)),
+            ("/source/replay", json!("unverified")),
+        ] {
+            let mut bad = page.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert_eq!(
+                validate(&bad, &request),
+                Err(Refusal::Unavailable),
+                "{path}"
+            );
+        }
+        request.payload = "000000000000000a0032".into();
+        assert_eq!(validate(&page, &request), Err(Refusal::Unavailable));
+        let ack = json!({"v":1,"type":"answer_seen","controller_id":request.controller_id,
+            "subject_id":request.subject_id,"operation_id":request.operation_id,"turn_id":turn,"revision":13});
+        assert_eq!(validate(&ack, &request), Err(Refusal::Unavailable));
+        request.action = 89;
+        request.payload = format!("01{turn}");
+        assert_eq!(validate(&ack, &request), Ok(ack.clone()));
+        for key in [
+            "operation_id",
+            "subject_id",
+            "controller_id",
+            "turn_id",
+            "extra",
+            "revision",
+            "v",
+        ] {
+            let mut bad = ack.clone();
+            bad[key] = if matches!(key, "revision" | "v") {
+                json!(12)
+            } else {
+                json!("aa".repeat(16))
+            };
+            assert_eq!(validate(&bad, &request), Err(Refusal::Unavailable), "{key}");
+        }
+    }
+
+    #[test]
     fn controller_reply_must_be_closed_bounded_and_match_the_signed_request() {
         let controller = "01".repeat(16);
         let subject = "02".repeat(16);
@@ -2999,7 +3141,7 @@ mod tests {
             "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
             "operation_id":operation, "expected_revision":0, "interaction":1, "signature":"3006020101020101"
         })).unwrap();
-        let page = json!({"v":2,"type":"session_page","controller_id":request.controller_id,
+        let page = json!({"v":3,"type":"session_page","controller_id":request.controller_id,
             "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":1,"status":"ready",
             "entries":[{"kind":"message","seq":1,"role":"assistant","text":"hello","truncated":false}],
             "next_before":0,"complete":false,"source":{"replay":"unverified","archive":"unavailable",

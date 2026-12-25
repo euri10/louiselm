@@ -71,7 +71,7 @@ class PhoneControlReplyTest {
 
     @Test
     fun sessionPagesAcceptClosedEntriesAndRejectAmbiguousContent() {
-        val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","entries":[{"kind":"message","seq":1,"role":"assistant","text":"hello","truncated":false},{"kind":"question","seq":2,"request_id":"q","question":"choose","options":[{"label":"yes","description":"","preview":""}],"mode":"default","multi_select":false,"truncated":false}],"next_before":0,"complete":false,"source":{"replay":"unverified","archive":"unavailable","redaction":"present","missing":true,"truncated":false}}"""
+        val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","entries":[{"kind":"message","seq":1,"role":"assistant","text":"hello","truncated":false},{"kind":"question","seq":2,"request_id":"q","question":"choose","options":[{"label":"yes","description":"","preview":""}],"mode":"default","multi_select":false,"truncated":false}],"next_before":0,"complete":false,"source":{"replay":"unverified","archive":"unavailable","redaction":"present","missing":true,"truncated":false}}"""
         val parsed = parse(page)
         assertTrue(parsed is PhoneControlReply.SessionPage)
         assertEquals(2, (parsed as PhoneControlReply.SessionPage).entries.size)
@@ -99,7 +99,7 @@ class PhoneControlReplyTest {
 
     @Test
     fun activeStopTargetIsBoundedAndNeverAttachedToAnIdleSession() {
-        val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"running","stop_turn_id":"${"ab".repeat(16)}","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"running","stop_turn_id":"${"ab".repeat(16)}","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         assertEquals("ab".repeat(16), (parse(page) as PhoneControlReply.SessionPage).stopTurnId)
         assertTrue(parse(page.replace("\"status\":\"running\"", "\"status\":\"ready\"")) is PhoneControlReply.Failure)
         assertTrue(parse(page.replace("ab".repeat(16), "bad")) is PhoneControlReply.Failure)
@@ -107,7 +107,7 @@ class PhoneControlReplyTest {
 
     @Test
     fun queueRetainsAnExactUnknownStopWithoutTreatingItAsAcknowledged() {
-        val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","queue":{"revision":2,"paused":true,"uncertain":false,"entries":[],"stop":{"target_turn_id":"${"ab".repeat(16)}","status":"unknown"}},"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","queue":{"revision":2,"paused":true,"uncertain":false,"entries":[],"stop":{"target_turn_id":"${"ab".repeat(16)}","status":"unknown"}},"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         val queue = (parse(page) as PhoneControlReply.SessionPage).queue
         assertEquals(PhoneQueueStop("ab".repeat(16), "unknown"), queue?.stop)
         assertTrue(parse(page.replace("\"unknown\"}", "\"done\"}")) is PhoneControlReply.Failure)
@@ -115,7 +115,7 @@ class PhoneControlReplyTest {
 
     @Test
     fun phoneReplacementCarriesBothExactOwnerIdentities() {
-        val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","queue":{"revision":2,"paused":true,"uncertain":false,"entries":[],"replacement":{"entry":{"id":"${"04".repeat(16)}","text":"replacement","truncated":false},"status":"acknowledged","cancellation":"acknowledged","target_turn_id":"${"ab".repeat(16)}","phone_operation_id":"${"cd".repeat(16)}"}},"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"ready","queue":{"revision":2,"paused":true,"uncertain":false,"entries":[],"replacement":{"entry":{"id":"${"04".repeat(16)}","text":"replacement","truncated":false},"status":"acknowledged","cancellation":"acknowledged","target_turn_id":"${"ab".repeat(16)}","phone_operation_id":"${"cd".repeat(16)}"}},"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         val replacement = requireNotNull((parse(page) as PhoneControlReply.SessionPage).queue?.replacement)
         assertEquals("ab".repeat(16), replacement.targetTurnId)
         assertEquals("cd".repeat(16), replacement.phoneOperationId)

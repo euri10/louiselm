@@ -378,10 +378,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
             val refresh = result.refresh
             val page = refresh.page
-            if (previous != null && page.revision == previous.revision &&
-                (page.settings != previous.settings || page.currentPermission != previous.currentPermission ||
-                    page.currentInteractions != previous.currentInteractions || page.queue != previous.queue ||
-                    page.stopTurnId != previous.stopTurnId)) {
+            if (previous != null && page.revision == previous.revision && !page.sameSnapshot(previous)) {
                 activity.showFailure(PhoneControlOutcome.MALFORMED)
                 return@task
             }
@@ -390,10 +387,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 page.operateSessions == previous.operateSessions &&
                 (!refresh.missingOlder || historyChanged && page.copy(operationId = previous.operationId) == previous)
             if (older) {
-                if (previous == null || page.revision != previous.revision || page.status != previous.status ||
-                    page.settings != previous.settings || page.currentPermission != previous.currentPermission ||
-                    page.currentInteractions != previous.currentInteractions || page.queue != previous.queue ||
-                    page.stopTurnId != previous.stopTurnId ||
+                if (previous == null || !page.sameSnapshot(previous) || page.answerSeq != null ||
                     page.entries.any { it.seq >= before } || (page.nextBefore != 0L && page.nextBefore >= before) ||
                     (page.entries.isNotEmpty() && previous.entries.isNotEmpty() &&
                         page.entries.last().seq >= previous.entries.first().seq)) {

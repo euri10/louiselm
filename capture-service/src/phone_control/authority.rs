@@ -34,8 +34,8 @@ use subtle::ConstantTimeEq;
 use super::{
     ActionEvidence, ActionEvidenceStore, Frame, GrantRecord, HistoryQuery, KeyRole, MAX_FRAME,
     MAX_INTEGER, PeriodRecord, PhoneControlError, Proof, Request, enrolled_keys, fixed, key,
-    read_action, validate_history_request_shape, validate_list, validate_proof_shape,
-    validate_request_shape, verify_enrolled_proof, verify_phone_control_frame,
+    read_action, validate_controller_request, validate_history_request_shape, validate_list,
+    validate_proof_shape, verify_enrolled_proof, verify_phone_control_frame,
 };
 use crate::{
     PairingRegistry, PhoneProjectError, PhoneProjectPage, PhoneProjectRootPage, PhoneProjectStore,
@@ -1028,31 +1028,7 @@ impl Authority {
     ) -> Result<ReadPermit, Refusal> {
         let started = Instant::now();
         let sleep_started = self.sleep_now()?;
-        match request.action {
-            1 => validate_request_shape(request).map_err(refusal)?,
-            3 => super::validate_send_request_shape(request).map_err(refusal)?,
-            4 => super::validate_answer_request_shape(request).map_err(refusal)?,
-            5..=8 => super::validate_queue_request_shape(request).map_err(refusal)?,
-            9 => super::validate_stop_request_shape(request).map_err(refusal)?,
-            10 | 11 => super::validate_replacement_request_shape(request).map_err(refusal)?,
-            12 | 13 => super::validate_setting_request_shape(request).map_err(refusal)?,
-            51 => super::validate_create_session_request_shape(request).map_err(refusal)?,
-            81 | 82 => {
-                super::voice_query(request).map_err(refusal)?;
-            }
-            83..=85 => {
-                super::voice_job::voice_job_command(request).map_err(refusal)?;
-            }
-            86 => {
-                super::attention_dismiss_query(request).map_err(refusal)?;
-            }
-            87 => super::validate_attention_read(request).map_err(refusal)?,
-            90 => super::validate_notification(request).map_err(refusal)?,
-            88 => {
-                super::attention_seen_query(request).map_err(refusal)?;
-            }
-            _ => super::validate_discovery_request_shape(request).map_err(refusal)?,
-        }
+        validate_controller_request(request).map_err(refusal)?;
         let mut state = self.lock()?;
         let grant = state.grants.get(device).cloned().ok_or(Refusal::Revoked)?;
         grant.require_approved_scope()?;
@@ -1097,6 +1073,7 @@ impl Authority {
                 86 => "dismiss_stopped_attention",
                 87 => "read_recorded_attention",
                 88 => "mark_recorded_attention_seen",
+                89 => "mark_answer_seen",
                 90 => "resolve_notification",
                 _ => return Err(Refusal::Unsupported),
             }
@@ -1166,6 +1143,30 @@ impl Authority {
         let started = Instant::now();
         let mut state = self.lock()?;
         self.finish_read_locked(&mut state, permit, success, now, wall_ms, started)
+    }
+
+    // The controller has verified the signed read and resolved the project.
+    // Recheck the reserved operation before authorizing its one local effect.
+    pub(super) fn confirm_answer_seen(
+        &self,
+        permit: &ReadPermit,
+        pairing: &PairingRegistry,
+        credential: &str,
+        attached: impl FnOnce() -> bool,
+    ) -> Result<(), Refusal> {
+        let mut state = self.lock()?;
+        pairing
+            .with_authenticated_device(credential, |device| {
+                if device != Some(permit.device.as_str()) {
+                    return Err(Refusal::Revoked);
+                }
+                if !attached() {
+                    return Err(Refusal::StaleSubject);
+                }
+                let now = Instant::now();
+                self.check_pending_read_locked(&mut state, permit, now, now)
+            })
+            .map_err(|_| Refusal::Unavailable)?
     }
 
     pub(super) fn finish_read_delivery(
@@ -1737,7 +1738,7 @@ mod tests {
         rand::SystemRandom,
         signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair},
     };
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
     use super::super::{ActionEvidenceStore, ActionIdentity, Proof, Request, fixed, prefix};
@@ -1957,14 +1958,14 @@ mod tests {
         }
     }
 
-    fn signed_session_write(grant: &StoredGrant, lease: &Lease, action: u8) -> Request {
+    fn signed_session_request(grant: &StoredGrant, lease: &Lease, action: u8) -> Request {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let mut request = signed_request(grant, lease, 1, 921 + u128::from(action));
         request.action = u64::from(action);
-        request.interaction = u64::from(action != 11);
+        request.interaction = u64::from(!matches!(action, 11 | 89));
         request.payload = match action {
             3 => "0168656c6c6f".into(),
-            5 | 9 => format!("01{}", "44".repeat(16)),
+            5 | 9 | 89 => format!("01{}", "44".repeat(16)),
             6 => format!("01{}0001", "44".repeat(16)),
             7 | 10 => format!("01{}68656c6c6f", "44".repeat(16)),
             8 => "01".into(),
@@ -1991,7 +1992,7 @@ mod tests {
         bytes.extend(fixed::<32>(&request.payload_hash).unwrap());
         bytes.extend(fixed::<16>(&request.operation_id).unwrap());
         bytes.extend(request.expected_revision.to_be_bytes());
-        bytes.push(u8::from(action != 11));
+        bytes.push(u8::from(!matches!(action, 11 | 89)));
         let working_key = EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_ASN1_SIGNING,
             &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
@@ -2063,7 +2064,7 @@ mod tests {
             .unwrap();
         let proof = signed_proof(&grant, &challenge);
         let lease = authority.unlock("phone", &proof, now, 1_000).unwrap();
-        let request = signed_session_write(&grant, &lease, action);
+        let request = signed_session_request(&grant, &lease, action);
         let mut frame = Frame {
             v: 1,
             kind: match action {
@@ -2882,6 +2883,100 @@ mod tests {
     }
 
     #[test]
+    fn answer_seen_expires_while_the_owner_checks_the_page() {
+        let root = tempfile::tempdir().unwrap();
+        let (authority, ticks) = clocked_authority(root.path());
+        let now = Instant::now();
+        let grant = approved_with_groups(&authority, root.path(), now, vec!["read".into()]);
+        let challenge = authority
+            .challenge("phone", &grant.grant_id, grant.grant_revision, now, 1_000)
+            .unwrap();
+        let proof = signed_proof_for_key(&grant, &challenge, true);
+        let read = authority.unlock("phone", &proof, now, 1_000).unwrap();
+        let request = signed_session_request(&grant, &read, 89);
+        let permit = authority.begin_read("phone", &request, now).unwrap();
+        ticks.store(10_000 + 300 * 100, Ordering::SeqCst);
+        assert_eq!(
+            authority.check_pending_read_locked(
+                &mut authority.lock().unwrap(),
+                &permit,
+                now,
+                Instant::now()
+            ),
+            Err(Refusal::Expired)
+        );
+        assert_eq!(
+            authority.finish_read(&permit, true, now, 1_000),
+            Err(Refusal::Expired)
+        );
+    }
+
+    #[test]
+    fn answer_seen_requires_a_current_read_key_and_never_renews_a_period() {
+        let root = tempfile::tempdir().unwrap();
+        let (authority, _) = clocked_authority(root.path());
+        let now = Instant::now();
+        let grant = approved_with_groups(&authority, root.path(), now, vec!["read".into()]);
+        let act = unlocked(&authority, &grant, now);
+        let challenge = authority
+            .challenge("phone", &grant.grant_id, grant.grant_revision, now, 1_000)
+            .unwrap();
+        let proof = signed_proof_for_key(&grant, &challenge, true);
+        let read = authority.unlock("phone", &proof, now, 1_000).unwrap();
+        let request = signed_session_request(&grant, &read, 89);
+        let later = now + Duration::from_secs(10);
+        let permit = authority.begin_read("phone", &request, later).unwrap();
+        assert!(!permit.interaction);
+        authority.finish_read(&permit, true, later, 11_000).unwrap();
+        assert_eq!(
+            authority.begin_read("phone", &request, later).err(),
+            Some(Refusal::Unauthenticated)
+        );
+        assert_eq!(
+            authority
+                .begin_read("phone", &signed_session_request(&grant, &act, 89), later)
+                .err(),
+            Some(Refusal::OutOfScope)
+        );
+        for (field, value) in [
+            ("payload", json!("01")),
+            ("payload", json!(format!("01{}", "00".repeat(16)))),
+            ("payload", json!(format!("02{}", "aa".repeat(16)))),
+            ("interaction", json!(1)),
+            ("expected_revision", json!(0)),
+            ("operation_id", json!("00".repeat(16))),
+            ("controller_id", json!("00".repeat(16))),
+            ("subject_id", json!("00".repeat(16))),
+            ("payload", json!(format!("01{}00", "aa".repeat(16)))),
+        ] {
+            let mut bad = serde_json::to_value(&request).unwrap();
+            bad[field] = value;
+            assert_eq!(
+                authority
+                    .begin_read("phone", &serde_json::from_value(bad).unwrap(), later)
+                    .err(),
+                Some(Refusal::Malformed),
+                "{field}"
+            );
+        }
+        let mut forged = request.clone();
+        forged.expected_revision += 1;
+        assert_eq!(
+            authority.begin_read("phone", &forged, later).err(),
+            Some(Refusal::Unauthenticated)
+        );
+        let expired = now + Duration::from_secs(300);
+        for lease in [&read, &act] {
+            assert_eq!(
+                authority
+                    .begin_read("phone", &signed_session_request(&grant, lease, 89), expired)
+                    .err(),
+                Some(Refusal::Expired)
+            );
+        }
+    }
+
+    #[test]
     fn read_key_cannot_act_even_with_all_groups_and_cannot_extend_the_act_period() {
         let root = tempfile::tempdir().unwrap();
         let (authority, ticks) = clocked_authority(root.path());
@@ -2914,13 +3009,21 @@ mod tests {
         for action in (3..=11).chain([13, 51]) {
             assert_eq!(
                 authority
-                    .begin_read("phone", &signed_session_write(&grant, &read, action), later)
+                    .begin_read(
+                        "phone",
+                        &signed_session_request(&grant, &read, action),
+                        later
+                    )
                     .err(),
                 Some(Refusal::OutOfScope),
                 "read key action {action}"
             );
             let permit = authority
-                .begin_read("phone", &signed_session_write(&grant, &act, action), later)
+                .begin_read(
+                    "phone",
+                    &signed_session_request(&grant, &act, action),
+                    later,
+                )
                 .unwrap();
             // The refusal did not consume the operation, and the Act period was not replaced.
             assert_eq!(
@@ -2943,7 +3046,7 @@ mod tests {
         let expired = now + Duration::from_secs(300);
         assert_eq!(
             authority
-                .begin_read("phone", &signed_session_write(&grant, &act, 3), expired)
+                .begin_read("phone", &signed_session_request(&grant, &act, 3), expired)
                 .err(),
             Some(Refusal::Expired)
         );
@@ -3589,7 +3692,7 @@ mod tests {
         );
         let permit = authority.begin_read("phone", &request, now).unwrap();
         assert_eq!(
-            authority.begin_read("phone", &signed_session_write(&grant, &lease, 13), now),
+            authority.begin_read("phone", &signed_session_request(&grant, &lease, 13), now),
             Err(Refusal::OutOfScope)
         );
         assert_eq!(
@@ -3673,7 +3776,7 @@ mod tests {
             Err(Refusal::OutOfScope)
         );
         assert_eq!(
-            authority.begin_read("phone", &signed_session_write(&grant, &lease, 13), now),
+            authority.begin_read("phone", &signed_session_request(&grant, &lease, 13), now),
             Err(Refusal::OutOfScope)
         );
     }

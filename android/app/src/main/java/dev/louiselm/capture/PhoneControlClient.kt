@@ -264,11 +264,30 @@ internal class PhoneControlClient(
         }
         val first = reply.entries.firstOrNull()?.seq
         if ((expectedRevision != 0L && reply.revision != expectedRevision) || reply.entries.size > limit ||
-            (before != 0L && reply.entries.any { it.seq >= before }) ||
+            (before != 0L && (reply.answerSeq != null || reply.entries.any { it.seq >= before })) ||
             (reply.nextBefore != 0L && ((before != 0L && reply.nextBefore >= before) ||
                 (first != null && reply.nextBefore > first) || (!reply.source.missing && reply.nextBefore != first)))) {
             return@guarded malformed()
         }
+        PhoneControlResult.Value(reply)
+    }
+
+    /**
+     * Acknowledge one foreground draw off the main thread. The caller must keep [maySend]
+     * bound to the unlocked view and refresh from the owner even after an uncertain result.
+     */
+    fun markAnswerSeen(period: PhoneControlPeriod, page: PhoneControlReply.SessionPage, nowMs: Long,
+        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AnswerSeen> = guarded {
+        if (!period.readOnly) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.OUT_OF_SCOPE)
+        val turn = page.unreadTurnId ?: return@guarded malformed()
+        if (!page.hasIntactAnswer()) return@guarded malformed()
+        val payload = byteArrayOf(1) + phoneControlHex(turn, 16)
+        val result = ownerRead(period, nowMs, page.subjectId, payload, page.revision, 89, false, maySend, page.controllerId)
+        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
+        val (reply, operationId) = result.value
+        if (reply !is PhoneControlReply.AnswerSeen) return@guarded refusal(reply)
+        if (reply.controllerId != page.controllerId || reply.subjectId != page.subjectId ||
+            reply.operationId != operationId || reply.turnId != turn || reply.revision <= page.revision) return@guarded malformed()
         PhoneControlResult.Value(reply)
     }
 

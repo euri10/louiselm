@@ -399,6 +399,17 @@ T["deduplicates typed conditions and clears their authoritative transitions"] = 
   })
   MiniTest.expect.equality(fake.clear_sessions, {})
 
+  state.status, state.unread_turn_id = "ready", string.rep("a", 32)
+  attention:turn_done(state)
+  attention:permission_required(state, { request_id = 8 })
+  local broad = #fake.clear_session_kinds
+  attention:seen("session-1", state.unread_turn_id)
+  MiniTest.expect.equality(#fake.clears, 2)
+  MiniTest.expect.equality(fake.clears[2].kind, "turn_ready")
+  MiniTest.expect.equality(#fake.clear_session_kinds, broad)
+  attention:permission_resolved("session-1", 8)
+  MiniTest.expect.equality(fake.clears[3].kind, "permission_required")
+
   attention:dispose()
   for _, callback in ipairs(scheduled) do
     callback()

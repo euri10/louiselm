@@ -70,7 +70,7 @@ internal class PhoneOfflineStore(private val root: File) {
                         page.subjectId == source.target.subjectId)
                     val prior = previous
                     if (prior != null) {
-                        require(prior.nextBefore != 0L && page.revision == prior.revision && page.status == prior.status && page.settings == prior.settings && page.currentPermission == prior.currentPermission && page.currentInteractions == prior.currentInteractions && page.queue == prior.queue && page.stopTurnId == prior.stopTurnId &&
+                        require(prior.nextBefore != 0L && page.sameSnapshot(prior) && page.answerSeq == null &&
                             page.entries.all { it.seq < prior.nextBefore } &&
                             (page.nextBefore == 0L || page.nextBefore < prior.nextBefore))
                     }
@@ -197,7 +197,7 @@ internal class PhoneOfflineStore(private val root: File) {
                 input.readFully(bytes)
                 if (number == index) {
                     val decoded = decrypt(key, bytes, pageAad(id, copy.version, number))
-                    val page = parsePhoneControlReply(decoded) as? PhoneControlReply.SessionPage
+                    val page = parsePhoneOfflinePage(decoded)
                         ?: throw IOException("invalid download page")
                     if (page.controllerId != source.target.controllerId || page.subjectId != source.target.subjectId) {
                         throw IOException("download subject changed")

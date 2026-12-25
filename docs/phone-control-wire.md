@@ -15,9 +15,8 @@ same-user software or a compromised phone.
 All network traffic uses the existing paired-device bearer and receiver-key-pinned
 HTTPS. A bearer is necessary but insufficient for protected access. All messages
 below are UTF-8 JSON objects, including nested objects. `v` is integer `1`
-except for the version-2 controller and Session lists, Session page, action
-history responses and local grant inspection and enrollment approval below.
-`type` is the exact string shown.
+unless the object below specifies another version. The live Session page
+uses version 3. `type` is the exact string shown.
 Objects have exactly the listed fields; no duplicates, unknown fields, implicit
 defaults, coercions, or trailing values are accepted. The two-key grant encoding
 replaces the pre-release one-key encoding; no one-key grants or frames are
@@ -216,7 +215,7 @@ receiver_identity[32] | challenge_id[16] | challenge[32] | working_key[65]
 
 The receiver verifies the proof against the corresponding enrolled key, never
 against a phone-supplied role. The read key can open only read authority, requiring
-the `read` group and permitting actions 1, 2, 12, 48–50 and 81–88. All
+the `read` group and permitting actions 1, 2, 12, 48–50 and 81–89. All
 other operations require their acting authority; a read proof for a known acting
 operation is `out_of_scope` even if the grant has all groups. Read and Act periods
 have distinct identifiers and independent leases. Opening/replacing the read
@@ -282,6 +281,19 @@ subject IDs identify one exact live controller and Session incarnation, not a
 reusable ACP or local Session ID. A lost/restarted controller, disposed subject,
 reused local ID, wrong controller, or mismatched nonzero revision cannot select
 a replacement. Other actions need a defined versioned schema before use.
+
+Action `89`, `mark_answer_seen`, requires the current read key, read period
+and `read` group. It works on a read-only attachment. The normal signed
+request binds the receiver, controller, subject, fresh operation ID and
+`expected_revision` of the displayed page. Controller, subject, operation
+and revision must be nonzero. The payload is exactly the byte `01` followed
+by the 16 bytes of the nonzero `unread_turn_id`. Use `interaction=0`.
+An Act proof is refused. Neither period is renewed.
+
+Send once per view after the unlocked foreground phone displays the answer
+identified by `answer_seq`. A fetch, list, copy, push, hidden view, older
+page or offline copy cannot acknowledge it. Refresh from the owner after
+success or uncertainty. Do not retry against a different revision or turn.
 
 Action `3`, `send_prompt` version 1, requires `operate_sessions`. Its payload
 is exactly `01 | text:utf8`: one version byte followed by 1–4095 bytes of valid
@@ -831,7 +843,7 @@ the verifier never creates one. The controller still checks its own live
 controller, subject, project, Agent and state, and the receiver must check
 current grant, lease and replay state before delivery or admission.
 
-Success is the version-2 object `{v:2,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
+Success for `read_session` is the version-3 object `{v:3,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
 The receiver validates the local object and rechecks authority before delivery.
 The closed HTTPS reply adds `operate_sessions:boolean` with the same meaning as
 in `selection_list`. It can change independently of the Session revision.
@@ -840,10 +852,43 @@ Only a positive live result can offer actions. Each action still needs a
 current Act period and its own admission checks. `revision` is nonzero and increases on any projected state/content
 change within the subject. Status is one of `starting`, `ready`, `admitting`,
 `configuring`, `preparing`, `prompting`, `running`, `waiting_permission`,
-`cancelling`, `error`, `disposed`. A disposed subject returns `stale_subject`
+`cancelling`, `disposing`, `error`. A disposed subject returns `stale_subject`
 instead of a page. `next_before=0` means no older page; otherwise it is the
 exclusive sequence cursor. Sequence values are positive, unique, increasing
 within this subject, and never identify entries of a replacement subject.
+
+`failure` is exactly `error`, `usage_limit` or `warning` from the typed
+Session failure. A confirmed limit is an error with category `limit`.
+`unread_turn_id` is the nonzero ID of the unread completion, independent
+of the last prompt. These two fields agree across pages of one revision.
+Only a newest page (`before=0`) with that ID can carry `answer_seq`. It
+names a positive sequence of a nonempty, untruncated assistant message on
+this page. The owner maps the completed answer's exact transcript entry
+to the history entry and checks the full text. Missing source material,
+unverified replay, streaming output and omitted or partial answers cannot
+supply this sequence. An unrelated redaction need not hide an intact answer.
+Stored pages and draft context keep the existing version-2 offline subset
+without these three fields. Never accept a stored page as a live reply.
+
+For action 89 the receiver forwards the same signed frame as for action 1
+with `type:"mark_answer_seen"`. The controller verifies it, resolves scope
+and requires an eligible page for this subject, revision and turn. It replies
+locally with `{v:1,type:"answer_seen_prepared",controller_id:hex16,operation_id:hex16}`.
+This changes nothing. After rechecking pairing, the reserved read, grant,
+lease and attachment the receiver sends
+`{v:1,type:"confirm_answer_seen",controller_id:hex16,operation_id:hex16}`
+as the next request on that connection. A different request or detachment
+invalidates preparation. The controller checks the exact Session, scope,
+revision and unread completion again without yielding before calling
+`mark_answer_seen`. A stale target returns `stale_subject`. Only the matching
+`turn_ready` condition clears. Permissions and other Attention stay unchanged.
+
+The closed success reply is
+`{v:1,type:"answer_seen",controller_id:hex16,subject_id:hex16,operation_id:hex16,turn_id:hex16,revision:integer}`.
+All IDs must match the request, including `turn_id` from the payload.
+The revision must exceed `expected_revision`. The receiver rechecks read
+access before delivery. A lost reply does not undo the owner change.
+
 `stop_turn_id`, when present, identifies the exact active turn and is nonzero.
 It is current-only, absent when idle, and does not itself authorize an action.
 Saved pages discard it.

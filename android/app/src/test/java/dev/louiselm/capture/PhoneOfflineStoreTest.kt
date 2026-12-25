@@ -33,6 +33,23 @@ class PhoneOfflineStoreTest {
         PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
 
     @Test
+    fun downloadsCheckOneSnapshotAndDiscardLiveReceiptFields() {
+        val store = PhoneOfflineStore(temporary.newFolder())
+        val source = PhoneOfflineSource(receiver, target, "name", "agent", "project")
+        val older = page("old").copy(unreadTurnId = "af".repeat(16), failure = "warning")
+        val newest = older.copy(entries = listOf(PhoneControlEntry.Message(2, "assistant", "new", false)),
+            nextBefore = 2, answerSeq = 2)
+        assertEquals(PhoneOfflineSave.SAVED, store.save(source, sequenceOf(newest, older), false, 1, 1, 1_000_000, key) { true })
+        for (invalid in listOf(older.copy(unreadTurnId = null), older.copy(failure = null), older.copy(answerSeq = 1))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store.save(source, sequenceOf(newest, invalid), false, 2, 2, 1_000_000, key) { true }
+            }
+        }
+        assertEquals(newest.offlineCopy(), store.readPage(source, 0, key))
+        assertEquals(page("old"), store.readPage(source, 1, key))
+    }
+
+    @Test
     fun encryptedCopiesPreserveProvenanceAndOnlyOpeningChangesTheAge() {
         val root = temporary.newFolder()
         val store = PhoneOfflineStore(root)

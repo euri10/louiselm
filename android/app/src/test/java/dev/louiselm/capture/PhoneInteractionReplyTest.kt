@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [30])
 class PhoneInteractionReplyTest {
     private val question = """{"kind":"question","seq":1,"request_id":"7","question":"Choose?","options":[{"label":"Yes","description":"Proceed","preview":"preview"}],"mode":"plan","multi_select":true,"truncated":false}"""
-    private val page = """{"v":2,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"prompting","entries":[$question],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false},"current_interactions":{"entries":[$question],"incomplete":false}}"""
+    private val page = """{"v":3,"type":"session_page","controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"prompting","entries":[$question],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false},"current_interactions":{"entries":[$question],"incomplete":false}}"""
     private fun parse(value: String) = parsePhoneControlReply(value.toByteArray(Charsets.UTF_8))
 
     @Test
@@ -23,7 +23,7 @@ class PhoneInteractionReplyTest {
         assertTrue((current.entries.single() as PhoneControlEntry.Question).multiSelect)
         val saved = encodePhoneOfflinePage(live)
         assertFalse(saved.toString(Charsets.UTF_8).contains("current_interactions"))
-        assertEquals(null, (parsePhoneControlReply(saved) as PhoneControlReply.SessionPage).currentInteractions)
+        assertEquals(null, (requireNotNull(parsePhoneOfflinePage(saved))).currentInteractions)
         assertTrue(parse(page.replace("\"complete\":true", "\"complete\":false").replace("\"incomplete\":false", "\"incomplete\":true")) is PhoneControlReply.SessionPage)
         for (bad in listOf(
             page.replace("\"mode\":\"plan\"", "\"mode\":\"unsupported\""),

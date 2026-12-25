@@ -361,6 +361,87 @@ local function current(self, subject_id)
   return subject, state
 end
 
+-- A transcript index includes private entries. Only the exact timeline item
+-- projected intact on the newest page can identify a displayed answer.
+local function answer_sequence(session, state, page, before)
+  if
+    before ~= 0
+    or not state.unread_turn_id
+    or not state.unread_answer_index
+    or page.source.replay ~= "not_applicable"
+    or page.source.missing
+  then
+    return nil
+  end
+  local answer = session.transcript.entries[state.unread_answer_index]
+  local item = session.history.transcript_entries[answer]
+  if not item or item.hidden or answer.kind ~= "assistant" then
+    return nil
+  end
+  for _, entry in ipairs(page.entries) do
+    if
+      session.history.entries[entry.seq] == item
+      and entry.kind == "message"
+      and entry.role == "assistant"
+      and not entry.truncated
+      and entry.text ~= ""
+      and entry.text == answer.text
+    then
+      return entry.seq
+    end
+  end
+  return nil
+end
+
+local function receipt_current(subject, state, turn, revision)
+  return subject.answer_revision == revision
+    and subject.session.history.revision == revision
+    and subject.answer_turn == turn
+    and state.unread_turn_id == turn
+end
+
+-- The receiver confirms the verified operation on this same connection
+-- after checking its live read lease again. Consume that confirmation once.
+local function confirm_answer(self, pending, message, line)
+  local fields = { v = true, type = true, controller_id = true, operation_id = true }
+  if message.v ~= 1 or line:find("\\", 1, true) or not line:match('"v"%s*:%s*1%s*[,}]') then
+    return error_result("malformed")
+  end
+  for key in line:gmatch('"([^"]*)"%s*:') do
+    if not fields[key] then
+      return error_result("malformed")
+    end
+    fields[key] = nil
+  end
+  if next(fields) or not hex_id(message.controller_id) or not hex_id(message.operation_id) then
+    return error_result("malformed")
+  end
+  if not pending or message.controller_id ~= self.controller_id or message.operation_id ~= pending.operation_id then
+    return error_result("stale_subject")
+  end
+  local subject, state = current(self, pending.subject_id)
+  if
+    subject == nil
+    or subject ~= pending.subject
+    or not state
+    or state.agent ~= pending.agent
+    or state.working_dir ~= pending.working_dir
+    or not receipt_current(subject, state, pending.turn_id, pending.revision)
+    or not subject.session:mark_answer_seen(pending.turn_id)
+  then
+    return error_result("stale_subject")
+  end
+  return {
+    v = 1,
+    type = "answer_seen",
+    controller_id = message.controller_id,
+    operation_id = message.operation_id,
+    subject_id = pending.subject_id,
+    turn_id = pending.turn_id,
+    revision = subject.session.history.revision,
+  }
+end
+
 local function action_scope(self, message, line, callback)
   local allowed = { v = true, type = true, controller_id = true, subject_id = true, operation_id = true }
   local seen, count = {}, 0
@@ -988,6 +1069,9 @@ function Controller:untrack(session)
   if subject == nil then
     return
   end
+  if self.pending_receipt and self.pending_receipt.subject == subject then
+    self.pending_receipt = nil
+  end
   if subject.id ~= nil then
     self.subjects[subject.id] = nil
     if self.list_snapshot and self.list_snapshot[subject.id] then
@@ -1138,6 +1222,8 @@ function Controller:read(line, callback)
     end)
     return
   end
+  local receipt = self.pending_receipt
+  self.pending_receipt = nil
   if type(line) ~= "string" or #line + 1 > MAX_LINE then
     nvim.schedule(function()
       callback(error_result("malformed"))
@@ -1149,6 +1235,18 @@ function Controller:read(line, callback)
     self.last_error = { code = "malformed", cause = message }
     nvim.schedule(function()
       callback(error_result("malformed"))
+    end)
+    return
+  end
+  if type(message) == "table" and message.type == "confirm_answer_seen" then
+    local generation = self.generation
+    self.pending = true
+    nvim.schedule(function()
+      if not self.disposed and self.generation == generation then
+        local result = confirm_answer(self, receipt, message, line)
+        self.pending = false
+        callback(result)
+      end
     end)
     return
   end
@@ -1175,6 +1273,7 @@ function Controller:read(line, callback)
     return
   end
   local request, grant = message.request, message.grant
+  local marking = message.type == "mark_answer_seen" and request.action == 89
   local listing = message.type == "list_sessions" and request.action == 49
   local selecting = message.type == "list_selection" and request.action == 50
   local creating = message.type == "create_session" and request.action == 51
@@ -1200,6 +1299,7 @@ function Controller:read(line, callback)
     message.v ~= 1
     or not (
       listing
+      or marking
       or selecting
       or creating
       or reading_settings
@@ -1213,7 +1313,22 @@ function Controller:read(line, callback)
     return
   end
   local before, limit
-  if creating or queueing then
+  local seen_turn
+  if marking then
+    local payload = request.payload
+    if
+      type(payload) == "string"
+      and payload:sub(1, 2) == "01"
+      and hex_id(payload:sub(3))
+      and payload:sub(3) ~= string.rep("0", 32)
+      and request.interaction == 0
+      and request.operation_id ~= string.rep("0", 32)
+      and request.subject_id ~= string.rep("0", 32)
+    then
+      seen_turn = payload:sub(3)
+      before, limit = 0, 1
+    end
+  elseif creating or queueing then
     before, limit = 0, 1
   else
     before, limit = parse_payload(request.payload)
@@ -1260,7 +1375,7 @@ function Controller:read(line, callback)
     or expected < 0
     or expected > MAX_INTEGER
     or expected % 1 ~= 0
-    or (writing and expected == 0)
+    or ((writing or marking) and expected == 0)
   then
     nvim.schedule(function()
       callback(error_result("malformed"))
@@ -1382,6 +1497,26 @@ function Controller:read(line, callback)
             finish(error_result("unavailable"))
           elseif not within_project(grant.projects, canonical) then
             finish(error_result("out_of_scope"))
+          elseif marking then
+            if not receipt_current(subject, latest, seen_turn, expected) then
+              finish(error_result("stale_subject"))
+              return
+            end
+            self.pending_receipt = {
+              subject = subject,
+              subject_id = request.subject_id,
+              operation_id = request.operation_id,
+              agent = agent,
+              working_dir = working_dir,
+              turn_id = seen_turn,
+              revision = expected,
+            }
+            finish({
+              v = 1,
+              type = "answer_seen_prepared",
+              controller_id = attached,
+              operation_id = request.operation_id,
+            })
           elseif reading_settings then
             if expected ~= subject.projection.revision then
               finish(error_result("stale_subject"))
@@ -1612,12 +1747,21 @@ function Controller:read(line, callback)
                     page.complete = page.complete and not queue.replacement.entry.truncated
                   end
                 end
-                page.v, page.type = 2, "session_page"
+                page.v, page.type = 3, "session_page"
+                local failure = state_now.session_failure
+                if failure then
+                  page.failure = failure.category == "limit" and "usage_limit" or failure.severity
+                end
+                page.unread_turn_id = state_now.unread_turn_id
+                page.answer_seq = answer_sequence(subject.session, state_now, page, before)
                 page.controller_id, page.subject_id, page.operation_id =
                   attached, request.subject_id, request.operation_id
                 if #nvim.json.encode(page) + 1 > MAX_LINE then
                   finish(error_result("unavailable"))
                 else
+                  if page.answer_seq then
+                    subject.answer_revision, subject.answer_turn = page.revision, page.unread_turn_id
+                  end
                   finish(page)
                 end
               end
@@ -1645,6 +1789,7 @@ function Controller:detach()
   self.controller_id = nil
   self.list_revision = 0
   self.list_snapshot = nil
+  self.pending_receipt = nil
   self.registration = nil
   self.subjects = {}
   self.pending = false
@@ -1663,6 +1808,7 @@ function Controller:detach()
   for _, subject in pairs(self.sessions) do
     subject.id = nil
     subject.history_subject = nil
+    subject.answer_revision, subject.answer_turn = nil, nil
   end
   for id, queued in pairs(self.queued_actions) do
     self.queued_actions[id] = nil
