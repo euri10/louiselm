@@ -589,8 +589,12 @@ jobs:
       - name: Verify generated config types
         run: ./scripts/generate-luacats --check
 
+      # Keep temporary databases in memory: a slow disk sync on the runner can
+      # exhaust SQLite's one-second lock wait in the concurrent writer tests.
       - name: Run tests
         run: |
+          TMPDIR="$(mktemp -d /dev/shm/louiselm-test.XXXXXX)"
+          export TMPDIR
           python3 scripts/test-lua-runner.py
           ./scripts/test-lua
 
