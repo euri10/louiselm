@@ -371,9 +371,11 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         for (card in permissionCards) {
             // Send owns the bottom edge while editing. Keep the existing choice
             // and its Answer button together when the operator opens Reply.
-            if (sessionScreen.replying && card.button.parent === activity.sessionDock) {
-                activity.sessionDock.removeView(card.button)
-                (card.choices.parent as LinearLayout).addView(card.button)
+            val panel = card.choices.parent as LinearLayout
+            val (from, to) = if (sessionScreen.replying) activity.sessionDock to panel else panel to activity.sessionDock
+            if (card.button.parent === from) {
+                from.removeView(card.button)
+                to.addView(card.button)
             }
             val available = permissionAvailable(card)
             for (index in 0 until card.choices.childCount) card.choices.getChildAt(index).isEnabled = available

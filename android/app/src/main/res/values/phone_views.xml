@@ -12,5 +12,6 @@
     <string name="home_create_note">This opens an empty Session.</string>
     <string name="home_voice_route">Voice via your laptop to OpenAI</string>
     <string name="home_source">Source details</string>
+    <string name="home_close_reply">Close reply</string>
     <string name="home_draft">Draft</string>
 </resources>

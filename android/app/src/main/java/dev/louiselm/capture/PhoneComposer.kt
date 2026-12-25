@@ -62,6 +62,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private val voiceArchive get() = activity.voiceArchive
 
     private lateinit var draftDiscardButton: Button
+    private lateinit var closeReplyButton: Button
     private lateinit var draftDestinationButton: Button
     private lateinit var editorHeading: TextView
     private lateinit var composerPanel: LinearLayout
@@ -329,10 +330,20 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             setMargins(spacing, spacing / 2, spacing, spacing)
         })
         draftDiscardButton = Button(activity).apply {
-            tool(R.string.phone_draft_discard, R.drawable.ic_close)
+            setText(R.string.phone_draft_discard)
+            pill(outline = true)
+            label(16)
+            minHeight = dp(48)
+            background = shape(PAPER, 24)
+            pad(12, 8)
             setOnClickListener { confirmDiscardDraft() }
         }
-        editorRow.addView(draftDiscardButton, editorRow.dp(48), editorRow.dp(48))
+        editorRow.addView(draftDiscardButton, -2, -2)
+        closeReplyButton = Button(activity).apply {
+            tool(R.string.home_close_reply, R.drawable.ic_close)
+            setOnClickListener { sessionScreen.closeReply() }
+        }
+        editorRow.addView(closeReplyButton, editorRow.dp(48), editorRow.dp(48))
         sendInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -403,6 +414,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftContextView.visibility = if (showComposer) View.VISIBLE else View.GONE
         draftDiscardButton.visibility = if (showComposer && draftReceiver != null && draftTarget != null && (draftReceiver to draftTarget) in drafts) View.VISIBLE else View.GONE
         draftDiscardButton.isEnabled = !activity.busy && !voice.recording && !voice.voicePreparing && !voice.voiceSaving
+        closeReplyButton.visibility = if (showComposer && !local) View.VISIBLE else View.GONE
+        closeReplyButton.isEnabled = sessionScreen.canCloseReply
         draftDestinationButton.visibility = if (showComposer && showingDrafts && selectedDraft != null && (unlocked || activity.canOpenSessions())) View.VISIBLE else View.GONE
         draftDestinationButton.isEnabled = !activity.busy && saved && !savingDraft && dirtyDrafts.isEmpty() && draftSaveNotice == null
         renderDraftContext(currentDraftKey)

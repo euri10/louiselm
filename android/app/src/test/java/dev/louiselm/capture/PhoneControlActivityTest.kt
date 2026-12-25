@@ -6931,6 +6931,7 @@ class PhoneControlActivityTest {
         assertTrue(button(R.string.phone_voice_start).isShown)
         input.setText("saved for later")
         repeat(5) { drainBackground() }
+        shownButtonText("Close reply").performClick()
         backFromSession()
         assertNull(activity.sessionScreen.drawnAnswer())
         // Bound each frame after Back. An orphaned animator can keep idle() spinning on API 30.
@@ -6967,6 +6968,10 @@ class PhoneControlActivityTest {
         assertFalse(button(R.string.phone_stop).isShown)
         shownButtonText("Session menu").performClick()
         assertTrue(button(R.string.phone_stop).isShown)
+        @Suppress("DEPRECATION") // Android 30 dispatches Back through Activity.
+        activity.onBackPressed()
+        assertFalse(activity.sheetVisible)
+        assertTrue(answer.isShown)
         shownButtonText("Allow").performClick()
         assertTrue(answer.isEnabled)
         backFromSession()
@@ -8477,7 +8482,35 @@ class PhoneControlActivityTest {
         assertFalse(activity.sheetVisible)
         assertTrue(answer.isShown && answer.isEnabled)
         assertTrue(shownButtonText("Send").isShown)
+        shownButtonText("Close reply").performClick()
+        assertFalse(visibleText("Send"))
+        assertTrue(answer.isShown && answer.isEnabled)
+        assertFalse(views(activity.scroll).contains(answer))
         assertEquals(0, PhoneScreenFixture.answerCalls)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    @Suppress("DEPRECATION") // Android 30 dispatches Back through Activity.
+    fun closingTheReplyKeepsTheDraftAndTheSession() {
+        openRotationSession()
+        val target = activity.sessionScreen.target
+        for (close in listOf<() -> Unit>({ shownButtonText("Close reply").performClick() }, { activity.onBackPressed() })) {
+            val input = replyInput()
+            if (input.text.isEmpty()) input.setText("keep this")
+            assertEquals("keep this", input.text.toString())
+            repeat(3) { drainBackground() }
+            assertTrue(visibleText("Clear text") && visibleText("Add to draft"))
+            close()
+            repeat(3) { drainBackground() }
+            assertFalse(input.isShown || visibleText("Send") || visibleText("Add to draft") || visibleText("Clear text"))
+            assertTrue(shownButtonText("Reply").isShown)
+            assertEquals(target, activity.sessionScreen.target)
+        }
+        assertEquals("keep this", replyInput().text.toString())
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+        activity.onBackPressed()
+        backFromSession()
     }
 
     @Test

@@ -229,6 +229,18 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
     }
 
+    val canCloseReply get() = replying && !activity.busy && !voice.recording && !voice.voicePreparing && !voice.voiceSaving
+
+    /** Leave the draft saved on the phone and show the conversation again. */
+    fun closeReply() {
+        if (!canCloseReply) return
+        replying = false
+        for (button in contextButtons) button.visibility = View.GONE
+        activity.window.insetsController?.hide(android.view.WindowInsets.Type.ime())
+        activity.render(preserveStatus = true)
+        answers.updateAnswerControls()
+    }
+
     fun cancelPendingReceipt() {
         activity.conversation.findViewWithTag<LiveAnswer>(R.string.phone_agent_message)?.cancelReceipt()
     }
@@ -472,8 +484,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             val section = if (index < start && earlier != null) earlier else body
             val add = if (source != null && composer.draftSource != null && composer.draftsReady && composer.draftKey?.isAvailable() == true) {
                 Button(activity).apply {
-                    if (live && page.operateSessions && !replying) {
-                        visibility = View.GONE
+                    if (live && page.operateSessions) {
+                        visibility = if (replying) View.VISIBLE else View.GONE
                         contextButtons.add(this)
                     }
                     tool(R.string.phone_draft_add_context, R.drawable.ic_plus)

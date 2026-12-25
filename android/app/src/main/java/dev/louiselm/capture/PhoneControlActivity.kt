@@ -395,11 +395,21 @@ open class PhoneControlActivity : Activity() {
         !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice &&
         !actionHistory.showingActionHistory && !notification.waiting && !showingSettings
 
-    private fun handlesBack() = foreground && deviceUsable() && (!atHome() || menuOpen)
+    private fun handlesBack() = foreground && deviceUsable() && (!atHome() || menuOpen || sheetVisible)
 
     internal fun pairingChanged() {
         lockWorkspace(preserveAct = false)
         authority.initializeStatus()
+    }
+
+    /** Back undoes one step: the open menu, then the reply box, then the Session. */
+    private fun goBack() {
+        if (!handlesBack()) return
+        when {
+            sheetVisible || menuOpen -> closeMenu()
+            !showingSettings && sessionScreen.canCloseReply -> sessionScreen.closeReply()
+            else -> returnToSessions()
+        }
     }
 
     private fun returnToSessions() {
@@ -416,7 +426,7 @@ open class PhoneControlActivity : Activity() {
     private fun configureSessionBack() {
         if (Build.VERSION.SDK_INT < 33) return
         val dispatcher = onBackInvokedDispatcher
-        val callback = OnBackInvokedCallback { returnToSessions() }
+        val callback = OnBackInvokedCallback { goBack() }
         var registered = false
         updateSessionBack = {
             val needed = handlesBack()
@@ -432,7 +442,7 @@ open class PhoneControlActivity : Activity() {
     @Deprecated("Android 30–32 route Back through Activity")
     @Suppress("DEPRECATION") // Older devices need the platform fallback outside a Session.
     override fun onBackPressed() {
-        if (handlesBack()) returnToSessions() else super.onBackPressed()
+        if (handlesBack()) goBack() else super.onBackPressed()
     }
 
     override fun onPause() {
