@@ -380,6 +380,11 @@
     <string name="attention_request">Request: %1$s</string>
     <string name="attention_turn_ready">Agent turn is ready</string>
     <string name="attention_stopped">Session stopped</string>
+    <plurals name="attention_dismiss_incomplete">
+        <item quantity="one">Dismissed %1$d of %2$d stopped card. Check this phone’s approved folders and Agents on the computer.</item>
+        <item quantity="other">Dismissed %1$d of %2$d stopped cards. Check this phone’s approved folders and Agents on the computer.</item>
+    </plurals>
+    <string name="attention_dismiss_denied">This phone cannot dismiss these cards. Check Read content, approved folders and Agents on the computer.</string>
     <string name="attention_dismiss_stopped">Dismiss stopped</string>
     <string name="attention_dismiss_all_stopped">Dismiss all stopped</string>
     <string name="attention_view_recorded">View recorded results</string>

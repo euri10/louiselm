@@ -590,7 +590,10 @@ stored only in app-private preferences.
 
 For a Session turn with confirmed stopped evidence, **Dismiss stopped** clears
 that card. **Dismiss all stopped** clears eligible stopped turns in the phone's
-approved project and Agent scope. Unknown Sessions and other Attention kinds
+approved folders, including unregistered projects under an unchanged root,
+for approved Agents. If some or all remain, the phone shows how many it
+dismissed. Check Read content, folders and Agents on the computer, then
+return to the inbox to refresh. Unknown Sessions and other Attention kinds
 are left alone. Both actions require signed Read content authority and do not
 require an Act period. A stale snapshot is refused; refresh first.
 The editor must observe process exit after local Disposal. For a Contained

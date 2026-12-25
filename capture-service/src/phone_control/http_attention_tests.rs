@@ -340,6 +340,8 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         .authority
         .register_project(project.to_str().unwrap(), &grant.project_root_ids)
         .unwrap();
+    let nested = project.join("unregistered");
+    fs::create_dir(&nested).unwrap();
     let draft = |subject: &str, op: &str, kind| AttentionDraft {
         subject_kind: AttentionSubjectKind::Session,
         subject_id: subject.into(),
@@ -389,7 +391,7 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         store.upsert(item.clone()).unwrap();
         let path = records.join(format!("{id}.json"));
         let proof = json!({"version":1,"key":{"subject_kind":"session","subject_id":"selection",
-            "kind":"turn_ready","source_operation_id":id},"agent":"codex","working_dir":project})
+            "kind":"turn_ready","source_operation_id":id},"agent":"codex","working_dir":if index <= 2 { &nested } else { &project }})
         .to_string();
         fs::write(&path, &proof).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -455,8 +457,8 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         store.upsert(item.clone()).unwrap();
     }
     for (item, cwd) in [
-        (&allowed, &project),
-        (&allowed_two, &project),
+        (&allowed, &nested),
+        (&allowed_two, &nested),
         (&other, &foreign),
     ] {
         let path = records.join(format!("{}.json", item.source_operation_id));
@@ -479,7 +481,7 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         &stale.to_string(),
     )
     .await;
-    assert_ne!(refusal["type"], "attention_dismissed");
+    assert_eq!(refusal["code"], "stale_subject");
     assert_eq!(store.snapshot().unwrap().items.len(), 5);
     let out_of_scope = signed_dismiss(
         &fixture,
@@ -496,7 +498,7 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         &out_of_scope.to_string(),
     )
     .await;
-    assert_ne!(refusal["type"], "attention_dismissed");
+    assert_eq!(refusal["code"], "out_of_scope");
     assert_eq!(store.snapshot().unwrap().items.len(), 5);
 
     let second_offer = service
@@ -583,6 +585,42 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
             .iter()
             .any(|item| item.kind == AttentionKind::PermissionRequired)
     );
+    let escape = approved_root.join("escape");
+    std::os::unix::fs::symlink(&foreign, &escape).unwrap();
+    for (index, agent, cwd) in [
+        (105, "other", &nested),
+        (106, "codex", &escape),
+        (107, "codex", &nested),
+    ] {
+        if index == 107 {
+            fs::rename(&approved_root, root.path().join("old")).unwrap();
+            fs::create_dir_all(&nested).unwrap();
+        }
+        let id = uuid::Uuid::from_u128(index).to_string();
+        store
+            .upsert(draft("denied", &id, AttentionKind::TurnReady))
+            .unwrap();
+        let path = records.join(format!("{id}.json"));
+        fs::write(
+            &path,
+            json!({"version":1,"key":{"subject_kind":"session","subject_id":"denied",
+            "kind":"turn_ready","source_operation_id":id},"agent":agent,"working_dir":cwd})
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        let bulk = signed_dismiss(&fixture, &grant, &period, snapshot.generation, index, None);
+        let (_, result) = post(
+            app.clone(),
+            "/v1/phone-control/request",
+            &phone.credential,
+            &bulk.to_string(),
+        )
+        .await;
+        assert_eq!(result["dismissed"], 0, "{result}");
+        assert_eq!(store.snapshot().unwrap(), snapshot);
+    }
     let (_, replay) = post(
         app,
         "/v1/phone-control/request",

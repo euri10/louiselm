@@ -119,7 +119,24 @@ impl Authority {
         grant: &StoredGrant,
         record: &StopRecord,
     ) -> Result<bool, Refusal> {
-        self.attention_project_in_scope(grant, &record.agent, &record.working_dir)
+        let Some(roots) = grant.project_roots()? else {
+            // Path-only grants still need an explicitly confirmed project.
+            return self.attention_project_in_scope(grant, &record.agent, &record.working_dir);
+        };
+        if !grant.scope.agents.contains(&record.agent) {
+            return Ok(false);
+        }
+        let directory = Path::new(&record.working_dir);
+        for (id, root) in roots.iter().zip(&grant.scope.projects) {
+            if directory.starts_with(root) && self.current_approved_root(id, Path::new(root))? {
+                // Refuse a missing directory or a symlink redirected outside the grant.
+                return Ok(directory.is_dir()
+                    && directory
+                        .canonicalize()
+                        .is_ok_and(|path| path.starts_with(root)));
+            }
+        }
+        Ok(false)
     }
 
     fn attention_project_in_scope(

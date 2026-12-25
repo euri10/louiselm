@@ -599,10 +599,11 @@ class MainActivity : Activity() {
             attentionStatusView.text = resources.getQuantityString(
                 R.plurals.attention_count, snapshot.items.size, snapshot.items.size,
             )
-            if (snapshot.items.any { it.stopped }) {
+            val stopped = snapshot.items.count { it.stopped }
+            if (stopped > 0) {
                 attentionCards.addView(Button(this).apply {
                     text = getString(R.string.attention_dismiss_all_stopped)
-                    setOnClickListener { openAttentionDismiss(snapshot.generation, null) }
+                    setOnClickListener { openAttentionDismiss(snapshot.generation, null, stopped) }
                 }, matchWidth())
             }
             if (snapshot.items.any { it.subjectKind == AttentionSubjectKind.SESSION && it.kind == AttentionKind.TURN_READY && !it.stopped }) {
@@ -732,11 +733,12 @@ class MainActivity : Activity() {
         attentionRetryButton.isEnabled = true
     }
 
-    private fun openAttentionDismiss(generation: Long, operationId: String?) {
+    private fun openAttentionDismiss(generation: Long, operationId: String?, count: Int = 1) {
         val intent = Intent(this, PhoneControlActivity::class.java)
             .putExtra(PhoneControlActivity.ATTENTION, true)
             .putExtra(PhoneControlActivity.ATTENTION_DISMISS, if (operationId == null) "all" else "single")
             .putExtra(PhoneControlActivity.ATTENTION_GENERATION, generation)
+            .putExtra(PhoneControlActivity.ATTENTION_COUNT, count)
         if (operationId != null) intent.putExtra(PhoneControlActivity.ATTENTION_OPERATION_ID, operationId)
         startActivity(intent)
     }

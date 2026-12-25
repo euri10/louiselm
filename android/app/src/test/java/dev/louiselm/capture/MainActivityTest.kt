@@ -402,6 +402,7 @@ class MainActivityTest {
         assertEquals("single", launched.getStringExtra("dev.louiselm.capture.ATTENTION_DISMISS"))
         buttons.single { it.text == "Dismiss all stopped" }.performClick()
         val bulk = shadowOf(activity).nextStartedActivity
+        assertEquals(1, bulk.getIntExtra(PhoneControlActivity.ATTENTION_COUNT, -1))
         assertEquals("all", bulk.getStringExtra("dev.louiselm.capture.ATTENTION_DISMISS"))
         assertEquals(42L, bulk.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
         assertEquals(null, bulk.getStringExtra("dev.louiselm.capture.ATTENTION_OPERATION_ID"))

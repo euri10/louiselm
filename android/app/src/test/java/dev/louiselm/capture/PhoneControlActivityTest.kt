@@ -157,6 +157,7 @@ private object PhoneScreenFixture {
     val runLiveReads = mutableListOf<Triple<String, Long, Boolean>>()
     val runSessionReads = mutableListOf<PhoneRunSessionTarget>()
     val savedReads = mutableListOf<Triple<String, String, PhoneSavedCursor?>>()
+    var dismissed = 1L
     var dismissalFailure: PhoneControlOutcome? = null
     val attentionDismissals = mutableListOf<Pair<Long, String?>>()
     val attentionRecordedReads = mutableListOf<Long>()
@@ -182,6 +183,7 @@ private object PhoneScreenFixture {
         preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
         runController = PhoneRunController.ABSENT; runLiveFailure = null; runLiveReads.clear(); runSessionReads.clear(); savedReads.clear()
         savedReadOnMain = false; savedFailure = null; savedState = null; attentionDismissals.clear()
+        dismissed = 1L
         dismissalFailure = null
         attentionRecordedReads.clear(); attentionSeen.clear()
         actionHistoryReads = 0; moreActionHistory = false; replacementCancellationHistory = false; actionHistoryCursors.clear()
@@ -228,7 +230,8 @@ class PhoneScreenClientFixture {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.attentionDismissals += generation to operationId
         PhoneScreenFixture.dismissalFailure?.let { return PhoneControlResult.Failure(it) }
-        return PhoneControlResult.Value(PhoneControlReply.AttentionDismissed("88".repeat(16), generation + 1, 1))
+        val count = PhoneScreenFixture.dismissed
+        return PhoneControlResult.Value(PhoneControlReply.AttentionDismissed("88".repeat(16), generation + minOf(count, 1L), count))
     }
     @Implementation(methodName = "status")
     internal fun status(): PhoneControlResult<PhoneControlStatus> = PhoneControlResult.Value(PhoneScreenFixture.status)
@@ -1410,13 +1413,13 @@ class PhoneControlActivityTest {
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("Cold Parked") })
     }
 
-    @Test
-    fun stoppedAttentionIsDismissedOnlyAfterUnlockWithTheExactSnapshot() {
+    private fun singleDismiss() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         val operation = "11111111-2222-4333-8444-555555555555"
         val intent = Intent(activity, PhoneControlActivity::class.java)
             .putExtra(PhoneControlActivity.ATTENTION, true)
             .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "single")
+            .putExtra(PhoneControlActivity.ATTENTION_COUNT, 1)
             .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
             .putExtra(PhoneControlActivity.ATTENTION_OPERATION_ID, operation)
         controller.close()
@@ -1424,7 +1427,69 @@ class PhoneControlActivityTest {
         assertTrue(PhoneScreenFixture.attentionDismissals.isEmpty())
         openFixtureAccess(act = false)
         assertEquals(listOf(42L to operation), PhoneScreenFixture.attentionDismissals)
+    }
+
+    @Test
+    fun stoppedAttentionIsDismissedOnlyAfterUnlockWithTheExactSnapshot() {
+        singleDismiss()
         assertTrue(activity.isFinishing)
+    }
+
+    private fun bulkDismiss(count: Long) {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.dismissed = count
+        val intent = Intent(activity, PhoneControlActivity::class.java)
+            .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "all")
+            .putExtra(PhoneControlActivity.ATTENTION_COUNT, 2)
+            .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
+        controller.close()
+        create(intent)
+        openFixtureAccess(act = false)
+        assertEquals(listOf(42L to null), PhoneScreenFixture.attentionDismissals)
+    }
+
+    @Test
+    fun fullDismissReturnsSuccess() {
+        bulkDismiss(2)
+        assertTrue(activity.isFinishing)
+        assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
+    }
+
+    @Test
+    fun zeroDismissExplainsScope() {
+        bulkDismiss(0)
+        assertFalse(activity.isFinishing)
+        assertTrue(visibleText("Dismissed 0 of 2 stopped cards. Check this phone’s approved folders and Agents on the computer."))
+    }
+
+    @Test
+    fun partialDismissExplainsScope() {
+        bulkDismiss(1)
+        assertFalse(activity.isFinishing)
+        assertTrue(visibleText("Dismissed 1 of 2 stopped cards. Check this phone’s approved folders and Agents on the computer."))
+    }
+
+    @Test
+    fun excessiveDismissCountIsInvalid() {
+        bulkDismiss(3)
+        assertFalse(activity.isFinishing)
+        assertTrue(hasText(R.string.phone_invalid))
+    }
+
+    @Test
+    fun zeroSingleDismissUsesSingular() {
+        PhoneScreenFixture.dismissed = 0
+        singleDismiss()
+        assertFalse(activity.isFinishing)
+        assertTrue(visibleText("Dismissed 0 of 1 stopped card. Check this phone’s approved folders and Agents on the computer."))
+    }
+
+    @Test
+    fun refusedSingleDismissExplainsScope() {
+        PhoneScreenFixture.dismissalFailure = PhoneControlOutcome.OUT_OF_SCOPE
+        singleDismiss()
+        assertFalse(activity.isFinishing)
+        assertTrue(visibleText("This phone cannot dismiss these cards. Check Read content, approved folders and Agents on the computer."))
     }
 
     @Test
@@ -1434,6 +1499,7 @@ class PhoneControlActivityTest {
         val intent = Intent(activity, PhoneControlActivity::class.java)
             .putExtra(PhoneControlActivity.ATTENTION, true)
             .putExtra(PhoneControlActivity.ATTENTION_DISMISS, "all")
+            .putExtra(PhoneControlActivity.ATTENTION_COUNT, 4)
             .putExtra(PhoneControlActivity.ATTENTION_GENERATION, 42L)
         controller.close()
         create(intent)

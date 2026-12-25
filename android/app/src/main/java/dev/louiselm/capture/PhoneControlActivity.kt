@@ -727,6 +727,7 @@ class PhoneControlActivity : Activity() {
         internal const val SUBJECT_ID = "dev.louiselm.capture.SUBJECT_ID"
         internal const val RUN_ID = "dev.louiselm.capture.RUN_ID"
         internal const val RESULT_ID = "dev.louiselm.capture.RESULT_ID"
+        internal const val ATTENTION_COUNT = "dev.louiselm.capture.ATTENTION_COUNT"
         internal const val ATTENTION_DISMISS = "dev.louiselm.capture.ATTENTION_DISMISS"
         internal const val ATTENTION_GENERATION = "dev.louiselm.capture.ATTENTION_GENERATION"
         internal const val ATTENTION_OPERATION_ID = "dev.louiselm.capture.ATTENTION_OPERATION_ID"

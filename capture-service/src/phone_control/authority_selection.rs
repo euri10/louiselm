@@ -218,6 +218,18 @@ impl Authority {
         }
     }
 
+    pub(super) fn current_approved_root(&self, id: &str, path: &Path) -> Result<bool, Refusal> {
+        let projects = self.projects.as_ref().map_err(|_| Refusal::Unavailable)?;
+        match projects.check_current_root(id) {
+            Ok(current) => Ok(current == path),
+            Err(PhoneProjectError::Invalid("approved root identity changed")) => Ok(false),
+            Err(PhoneProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(false)
+            }
+            Err(_) => Err(Refusal::Unavailable),
+        }
+    }
+
     pub(super) fn current_selection_project(
         &self,
         grant: &StoredGrant,
@@ -230,15 +242,9 @@ impl Authority {
                 if !project.root_ids.contains(root) {
                     continue;
                 }
-                match projects.check_current_root(root) {
-                    Ok(current) if current == Path::new(path) => {
-                        authorized = true;
-                        break;
-                    }
-                    Ok(_) | Err(PhoneProjectError::Invalid("approved root identity changed")) => {}
-                    Err(PhoneProjectError::Io(error))
-                        if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => return Err(Refusal::Unavailable),
+                if self.current_approved_root(root, Path::new(path))? {
+                    authorized = true;
+                    break;
                 }
             }
         } else {

@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.TextView
 import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION
+import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION_COUNT
 import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION_DISMISS
 import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION_GENERATION
 import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION_OPERATION_ID
@@ -16,7 +17,7 @@ import dev.louiselm.capture.PhoneControlActivity.Companion.RESULT_ID
 import dev.louiselm.capture.PhoneControlActivity.Companion.RUN_ID
 import dev.louiselm.capture.PhoneControlActivity.Companion.SUBJECT_ID
 
-private data class AttentionDismiss(val generation: Long, val operationId: String?)
+private data class AttentionDismiss(val generation: Long, val operationId: String?, val count: Int)
 
 /** Owns the incoming Attention target and recorded-result draw/seen handshake for one Activity. */
 internal class PhoneAttentionNavigation(private val activity: PhoneControlActivity) {
@@ -70,16 +71,17 @@ internal class PhoneAttentionNavigation(private val activity: PhoneControlActivi
             attentionNavigation = true
             val generation = intent.getLongExtra(ATTENTION_GENERATION, -1)
             val operation = intent.getStringExtra(ATTENTION_OPERATION_ID)
+            val count = intent.getIntExtra(ATTENTION_COUNT, 0)
             val validTarget = when (dismissMode) {
-                "all" -> operation == null && !intent.hasExtra(ATTENTION_OPERATION_ID)
-                "single" -> operation != null && validCanonicalUuid(operation) &&
+                "all" -> count > 0 && operation == null && !intent.hasExtra(ATTENTION_OPERATION_ID)
+                "single" -> count == 1 && operation != null && validCanonicalUuid(operation) &&
                     operation != "00000000-0000-0000-0000-000000000000"
                 else -> false
             }
             if (validTarget && generation in 0..9_007_199_254_740_991L && sessionScreen.target == null && attentionRunId == null &&
                 !intent.hasExtra(CONTROLLER_ID) && !intent.hasExtra(SUBJECT_ID) && !intent.hasExtra(RUN_ID) &&
                 !intent.hasExtra(RESULT_ID)) {
-                attentionDismiss = AttentionDismiss(generation, operation)
+                attentionDismiss = AttentionDismiss(generation, operation, count)
             }
         }
         if (intent.hasExtra(ATTENTION_RECORDED)) {
@@ -156,14 +158,29 @@ internal class PhoneAttentionNavigation(private val activity: PhoneControlActivi
             activity.busy = false
             attentionDismiss = null
             // Return to the inbox's onResume refresh without reporting a dismissal or resending.
-            if (outcome == PhoneControlOutcome.STALE_SUBJECT) activity.finish()
-            else activity.showFailure(outcome)
-        }) { _, _ ->
+            when (outcome) {
+                PhoneControlOutcome.STALE_SUBJECT -> activity.finish()
+                PhoneControlOutcome.OUT_OF_SCOPE -> activity.render(R.string.attention_dismiss_denied)
+                else -> activity.showFailure(outcome)
+            }
+        }) { reply, _ ->
             if (!activity.foreground || authority.period !== current || attentionDismiss != dismissal) return@task
             attentionDismiss = null
             activity.busy = false
-            activity.setResult(Activity.RESULT_OK)
-            activity.finish()
+            when {
+                reply.dismissed > dismissal.count -> activity.showFailure(PhoneControlOutcome.MALFORMED)
+                reply.dismissed < dismissal.count -> {
+                    activity.render()
+                    activity.statusView.text = activity.resources.getQuantityString(
+                        R.plurals.attention_dismiss_incomplete, dismissal.count, reply.dismissed, dismissal.count,
+                    )
+                    activity.statusView.visibility = View.VISIBLE
+                }
+                else -> {
+                    activity.setResult(Activity.RESULT_OK)
+                    activity.finish()
+                }
+            }
         }
     }
 
