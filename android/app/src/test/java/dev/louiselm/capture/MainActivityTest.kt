@@ -295,6 +295,64 @@ class MainActivityTest {
         assertFalse(activity.isFinishing)
     }
 
+    private fun scan(): Pair<Int, File> {
+        // Refresh FileProvider’s cached root for this isolated Robolectric application.
+        Robolectric.setupContentProvider(androidx.core.content.FileProvider::class.java)
+        button(R.string.pair_receiver).performClick()
+        drainStatus()
+        val request = shadowOf(activity).nextStartedActivityForResult
+        val uri = requireNotNull(request.intent.clipData).getItemAt(0).uri
+        assertEquals(android.provider.MediaStore.ACTION_IMAGE_CAPTURE, request.intent.action)
+        assertEquals(android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION, request.intent.flags and 3)
+        val output = File(activity.cacheDir, "pairing-qr/${uri.lastPathSegment}")
+        assertFalse(output.exists() && output.length() != 0L)
+        output.writeBytes(byteArrayOf(7))
+        return request.requestCode to output
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun cancelledCameraOutputIsPrivateToThatAttempt() {
+        settings()
+        val (first, file) = scan()
+        activity.capture.cameraResult(first, android.app.Activity.RESULT_CANCELED)
+        drainStatus()
+        assertFalse(file.exists())
+        val (second, fresh) = scan()
+        assertTrue(first != second && file != fresh)
+        activity.capture.cameraResult(first, android.app.Activity.RESULT_OK)
+        drainStatus()
+        assertTrue(fresh.isFile)
+        activity.capture.cameraResult(second, android.app.Activity.RESULT_CANCELED)
+        drainStatus()
+        assertFalse(fresh.exists())
+    }
+
+    @Test
+    fun destroyedCameraOwnerRetiresOnlyItsOutput() {
+        settings()
+        val (first, file) = scan()
+        // PausedExecutorService.shutdown drops accepted tasks. Model production orderly shutdown.
+        val queued = executor
+        ReflectionHelpers.setField(activity, "captureExecutor", object : ExecutorService by queued {
+            override fun shutdown() {
+                queued.runAll()
+                queued.shutdown()
+            }
+        })
+        controller.close()
+        executor.runAll()
+        assertFalse(file.exists())
+        createActivity()
+        settings()
+        file.mkdir()
+        File(file, "undeletable").writeText("fixture")
+        val (_, next) = scan()
+        activity.capture.cameraResult(first, android.app.Activity.RESULT_CANCELED)
+        drainStatus()
+        assertTrue(file != next && next.isFile)
+    }
+
     private fun settings() {
         button(R.string.phone_tools_more).performClick()
         button(R.string.home_settings).performClick()

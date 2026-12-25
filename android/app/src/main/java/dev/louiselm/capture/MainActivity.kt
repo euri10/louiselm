@@ -3,7 +3,6 @@ package dev.louiselm.capture
 import android.Manifest
 import android.app.Activity
 import android.content.ClipData
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
@@ -83,6 +82,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     private var recorder: MediaRecorder? = null
     private var pendingRecording: PendingRecording? = null
     private var startedAtElapsedMs = 0L
+    private var cameraRequest = 0
     private var qrPhoto: File? = null
     private var pendingReceiverAction: (() -> Unit)? = null
     private val uploadObserver = Observer<List<WorkInfo>> { workInfos ->
@@ -116,6 +116,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     }
 
     fun destroy() {
+        retirePhoto()
         pendingReceiverAction = null
         stopObservingUpload()
         worker.shutdown()
@@ -280,62 +281,108 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     }
 
     private fun launchQrCamera() {
-        try {
-            val directory = File(activity.cacheDir, "pairing-qr")
-            check(directory.mkdirs() || directory.isDirectory) { "pairing image directory could not be created" }
-            val photo = File(directory, "pairing.jpg")
-            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.files", photo)
-            qrPhoto = photo
-            @Suppress("DEPRECATION")
-            activity.startActivityForResult(
-                Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                    putExtra(MediaStore.EXTRA_OUTPUT, uri)
-                    clipData = ClipData.newRawUri("pairing QR", uri)
-                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                },
-                QR_CAMERA_REQUEST,
-            )
-        } catch (_: ActivityNotFoundException) {
-            statusView.text = activity.getString(R.string.camera_missing)
-        } catch (error: RuntimeException) {
-            statusView.text = activity.getString(R.string.pairing_failed, error.message ?: "camera could not start")
+        if (qrPhoto != null || recording) return
+        setPairingBusy(true)
+        worker.execute {
+            val output = try {
+                val directory = File(app.cacheDir, "pairing-qr")
+                if (!directory.mkdirs() && !directory.isDirectory) throw IOException()
+                // Never grant a URI for a previous output, even after process death or failed cleanup.
+                val photo = File(directory, "${java.util.UUID.randomUUID()}.jpg")
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", photo)
+                Triple(photo, uri, nextCameraRequest(app))
+            } catch (_: IOException) {
+                null
+            } catch (_: RuntimeException) {
+                null
+            }
+            app.mainExecutor.execute launch@{
+                if (activity.isDestroyed || activity.isFinishing) return@launch
+                if (output == null || !activity.foreground || !activity.deviceUsable()) {
+                    cameraFailed()
+                    return@launch
+                }
+                val (photo, uri, request) = output
+                qrPhoto = photo
+                cameraRequest = request
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(
+                        Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                            clipData = ClipData.newRawUri("pairing QR", uri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        },
+                        cameraRequest,
+                    )
+                } catch (_: RuntimeException) {
+                    retirePhoto()
+                    cameraFailed()
+                }
+            }
         }
     }
 
-    fun cameraResult(requestCode: Int, resultCode: Int) {
-        if (requestCode != QR_CAMERA_REQUEST || resultCode != Activity.RESULT_OK) return
-        statusView.text = activity.getString(R.string.pairing_decode)
-        val photo = qrPhoto
+    private fun cameraFailed() {
+        setPairingBusy(false)
+        statusView.setText(R.string.camera_missing)
+    }
+
+    private fun retirePhoto() {
+        val photo = qrPhoto ?: return
         qrPhoto = null
-        if (photo == null || !photo.isFile) {
-            refreshStatus(activity.getString(R.string.qr_not_found))
+        worker.execute { removePhoto(photo) }
+    }
+
+    fun cameraResult(requestCode: Int, resultCode: Int) {
+        if (requestCode != cameraRequest) return
+        val photo = qrPhoto ?: return
+        qrPhoto = null
+        if (resultCode != Activity.RESULT_OK) {
+            worker.execute { removePhoto(photo) }
+            cancelPairing()
             return
         }
-        val scanner = BarcodeScanning.getClient()
-        val image = runCatching { InputImage.fromFilePath(activity, Uri.fromFile(photo)) }.getOrElse {
-            photo.delete()
-            scanner.close()
-            refreshStatus(activity.getString(R.string.qr_not_found))
-            return
-        }
-        scanner.process(image)
-            .addOnSuccessListener { barcodes ->
-                photo.delete()
-                scanner.close()
-                if (activity.isDestroyed) return@addOnSuccessListener
-                val payload = barcodes.firstNotNullOfOrNull { it.rawValue }
-                if (payload == null) {
-                    refreshStatus(activity.getString(R.string.qr_not_found))
-                } else {
-                    pair(payload)
+        statusView.setText(R.string.pairing_decode)
+        worker.execute {
+            val image = try {
+                InputImage.fromFilePath(app, Uri.fromFile(photo))
+            } catch (_: IOException) {
+                null
+            } catch (_: RuntimeException) {
+                null
+            } finally {
+                removePhoto(photo)
+            }
+            if (image == null) {
+                app.mainExecutor.execute { decoded(null) }
+                return@execute
+            }
+            try {
+                val scanner = BarcodeScanning.getClient()
+                try {
+                    scanner.process(image).addOnCompleteListener { result ->
+                        scanner.close()
+                        decoded(if (result.isSuccessful) result.result.firstNotNullOfOrNull { it.rawValue } else null)
+                    }
+                } catch (failure: RuntimeException) {
+                    scanner.close()
+                    throw failure
                 }
+            } catch (_: RuntimeException) {
+                app.mainExecutor.execute { decoded(null) }
             }
-            .addOnFailureListener {
-                photo.delete()
-                scanner.close()
-                if (activity.isDestroyed) return@addOnFailureListener
-                refreshStatus(activity.getString(R.string.qr_not_found))
-            }
+        }
+    }
+
+    private fun decoded(payload: String?) {
+        if (activity.isDestroyed || activity.isFinishing) return
+        if (payload == null || !activity.foreground || !activity.deviceUsable()) {
+            setPairingBusy(false)
+            refreshStatus(activity.getString(R.string.qr_not_found))
+        } else {
+            pair(payload)
+        }
     }
 
     private fun pair(payload: String) {
@@ -559,8 +606,24 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
 
     companion object {
         private const val MICROPHONE_PERMISSION_REQUEST = 5
-        private const val QR_CAMERA_REQUEST = 2
         private const val LOCAL_NETWORK_PERMISSION_REQUEST = 3
         private const val NOTIFICATION_PERMISSION_REQUEST = 4
     }
+}
+
+// A result can outlive the launching Activity and process. Persist only the next request number.
+@android.annotation.SuppressLint("UseKtx") // Commit before launching the camera.
+private fun nextCameraRequest(context: android.content.Context): Int {
+    val preferences = context.getSharedPreferences("camera", android.content.Context.MODE_PRIVATE)
+    return synchronized(preferences) {
+        val request = preferences.getInt("next", 100)
+        val next = if (request == 65535) 100 else request + 1
+        if (!preferences.edit().putInt("next", next).commit()) throw IOException()
+        request
+    }
+}
+
+private fun removePhoto(photo: File) {
+    // Cleanup is best effort. A leftover is private cache data and its URI is never issued again.
+    photo.delete()
 }
