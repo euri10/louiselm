@@ -185,6 +185,10 @@
     <string name="phone_send_other_session">This instruction belongs to another Session. Return to that Session to send it.</string>
     <string name="phone_send_review">Earlier attempt cannot run. Refresh and review before acting.</string>
     <string name="phone_sessions_unchecked">At least one Session could not be checked.</string>
+    <plurals name="phone_sessions_hidden">
+        <item quantity="one">%1$d Session is hidden. Its folder or Agent is not approved for this phone.</item>
+        <item quantity="other">%1$d Sessions are hidden. Their folders or Agents are not approved for this phone.</item>
+    </plurals>
     <string name="phone_no_sessions">No open Sessions</string>
     <string name="phone_session_row">%1$s\n%2$s · %3$s · %4$s</string>
     <string name="phone_card_permission">Permission needed</string>

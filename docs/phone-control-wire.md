@@ -474,7 +474,20 @@ is `after_subject_id[16] | limit:u8`; the all-zero cursor starts at the first
 page and limit is 1–50. `expected_revision` is zero. The controller verifies
 the original phone proof and lists only live Sessions in the approved project
 and Agent scope, using its actual registries. Success is the closed object
-`{v:2,type:"session_list",controller_id:hex16,operation_id:hex16,list_revision:integer,unchecked:boolean,sessions:[SessionSummary],next_after:hex16-or-empty-string}`.
+`{v:3,type:"session_list",controller_id:hex16,operation_id:hex16,list_revision:integer,unchecked:boolean,hidden_count:integer,sessions:[SessionSummary],next_after:hex16-or-empty-string}`.
+
+`hidden_count` is required on every page. It counts all live Sessions in
+this controller excluded by the grant's Agent or project scope, once each.
+Check the Agent first. For an approved Agent, count only a resolved project
+outside the approved roots. An unresolved folder sets `unchecked` separately.
+Send only the count. Never include a hidden Session's identity, folder,
+Agent, name or state in rows, cursors or discovery logs. This grants no access.
+
+Use an integer from 0 through 65535. Refuse overflow, missing counts and
+older versions. A changed count advances `list_revision`. Compare both across
+pages and on final verification. Sum once per controller after a successful
+scan. Show positive totals below the cards, even with no visible rows.
+Discard the total when the list expires, access ends or the scan fails.
 
 `unchecked` is required on every page and covers the entire list. If the editor
 cannot resolve a candidate project directory, omit that Session completely,
@@ -497,7 +510,7 @@ permits only the following additional fields. Omit absent fields.
   available or if the Agent label was shortened or the full value cannot be
   sent intact within 8,192 UTF-8 bytes. Shorten only for display on the phone.
 * `unread_turn_id` is a nonzero `hex16` identifying the exact unread completion.
-  Only its absence from a valid v2 row indicates read. A disposing Session
+  Only its absence from a valid v3 row indicates read. A disposing Session
   cannot have an unread answer.
 * `failure` is `error`, `usage_limit` (confirmed error of category `limit`) or
   `warning` from the typed Session failure. No failure text, messages or drafts

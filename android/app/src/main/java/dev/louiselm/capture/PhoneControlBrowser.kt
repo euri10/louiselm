@@ -21,6 +21,7 @@ internal data class PhoneSessionList(
     val state: PhoneListState,
     val rows: List<PhoneSessionRow> = emptyList(),
     val controllers: List<String> = emptyList(),
+    val hiddenCount: Int? = null,
 )
 
 /**
@@ -86,7 +87,11 @@ internal class PhoneControlBrowser(
             if (first.controllers != page.controllers || first.nextAfter != page.nextAfter) return changed()
             if (page.editorState == PhoneEditorState.STOPPED) return state(PhoneListState.STOPPED)
             val state = if (scan.lists.any { it.unchecked }) PhoneListState.UNCHECKED else PhoneListState.CURRENT
-            return PhoneControlResult.Value(PhoneSessionList(state, scan.rows.sortedBy { it.priority }, scan.controllers.toList()))
+            // lists holds one verified first page per editor, regardless of continuations.
+            val hidden = scan.lists.sumOf { it.hiddenCount.toLong() }
+            if (hidden > Int.MAX_VALUE) return state(PhoneListState.STALE)
+            return PhoneControlResult.Value(PhoneSessionList(state, scan.rows.sortedBy { it.priority },
+                scan.controllers.toList(), hidden.toInt()))
         }
         if (first == null) scan.roster = page
         scan.controllers.addAll(page.controllers)
@@ -105,7 +110,7 @@ internal class PhoneControlBrowser(
         else {
             val first = scan.lists[index]
             if (first.listRevision != page.listRevision || first.unchecked != page.unchecked ||
-                page.sessions.isEmpty()) return changed()
+                first.hiddenCount != page.hiddenCount || page.sessions.isEmpty()) return changed()
         }
         for (row in page.sessions) scan.rows.add(PhoneSessionRow(PhoneControlTarget(controller, row.subjectId), row))
         scan.afterSubject = page.nextAfter.ifEmpty { null }

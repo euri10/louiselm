@@ -951,7 +951,7 @@ T["command"]["copies and reports the current ACP session id"] = function()
   nvim.api.nvim_cmd({ cmd = "LouiselmSessionId", args = {} }, {})
 
   MiniTest.expect.equality(nvim.fn.getreg("+"), "codex/prior-acp")
-  local fixture = nvim.fn.readfile("android/app/src/test/resources/session-list-v2.json")
+  local fixture = nvim.fn.readfile("android/app/src/test/resources/session-list-v3.json")
   MiniTest.expect.equality(nvim.fn.getreg("+"), nvim.json.decode(table.concat(fixture, "\n")).sessions[1].session_id)
   MiniTest.expect.equality(notification, {
     message = "louiselm: copied session id codex/prior-acp",

@@ -48,7 +48,8 @@ internal sealed class PhoneControlReply {
     data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String,
         val editorState: PhoneEditorState, val rosterStamp: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
-        val sessions: List<PhoneControlSessionSummary>, val nextAfter: String, val listRevision: Long, val unchecked: Boolean) : PhoneControlReply()
+        val sessions: List<PhoneControlSessionSummary>, val nextAfter: String, val listRevision: Long, val unchecked: Boolean,
+        val hiddenCount: Int) : PhoneControlReply()
     data class SelectionList(val controllerId: String, val operationId: String,
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
@@ -385,7 +386,8 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         val type = string("type")
         val version = when (type) {
             "session_page" -> if (offline) 2L else 3L
-            "controller_list", "session_list", "action_history", "action_history_page" -> 2L
+            "session_list" -> 3L
+            "controller_list", "action_history", "action_history_page" -> 2L
             else -> 1L
         }
         if (number("v") != version) throw UnsupportedReply()
@@ -632,7 +634,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.ControllerList(hex("operation_id", 16), controllers, next, state, stamp)
             }
             "session_list" -> {
-                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision", "unchecked")
+                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision", "unchecked", "hidden_count")
                 val controller = hex("controller_id", 16)
                 require(controller != "00".repeat(16))
                 val revision = number("list_revision").also { require(it > 0) }
@@ -643,7 +645,9 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                     phoneControlHex(next, 16)
                     require(sessions.lastOrNull()?.subjectId == next)
                 }
-                PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next, revision, fields.wireBoolean("unchecked"))
+                val hidden = number("hidden_count").also { require(it in 0..65535) }
+                PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next, revision,
+                    fields.wireBoolean("unchecked"), hidden.toInt())
             }
             "selection_list" -> {
                 keys("controller_id", "operation_id", "agents", "projects", "next_after", "operate_sessions")

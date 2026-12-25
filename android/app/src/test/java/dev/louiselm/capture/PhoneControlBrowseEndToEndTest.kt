@@ -23,6 +23,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
@@ -64,6 +65,13 @@ class PhoneControlBrowseEndToEndTest {
             val rows = views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
                 .filter { views(it).showsSessionName("same") }.toList()
             assertEquals(2, rows.size)
+            assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
+                it.isShown && it.text == "1 Session is hidden. Its folder or Agent is not approved for this phone."
+            })
+            val logs = ShadowLog.getLogs()
+            for (privateField in listOf("excluded-title", "excluded-folder", "private_agent", "excluded-acp-id")) {
+                assertTrue(logs.none { privateField in it.msg || privateField in it.tag })
+            }
             screen.pause().stop()
             assertTrue(rows.none { it.isShown })
             screen.restart().start().resume()

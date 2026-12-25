@@ -178,7 +178,7 @@ end
 -- Re-read the complete registry after filesystem work. A change before or
 -- beyond this cursor must also invalidate the phone's multi-page scan.
 local function candidates(controller, grant)
-  local scope, states = {}, {}
+  local scope, states, hidden = {}, {}, 0
   for session, subject in pairs(controller.sessions) do
     local id = subject.id
     local state = session:inspect()
@@ -187,28 +187,37 @@ local function candidates(controller, grant)
       and controller.subjects[id] == subject
       and session.owner:get_session(state.id) == session
       and state.status ~= "disposed"
-      and Scope.contains(grant.agents, state.agent)
     then
-      scope[id] = { agent = state.agent, directory = state.working_dir }
-      states[id] = state
+      if Scope.contains(grant.agents, state.agent) then
+        scope[id] = { agent = state.agent, directory = state.working_dir }
+        states[id] = state
+      else
+        hidden = hidden + 1
+      end
     end
   end
-  return scope, states
+  return scope, states, hidden
 end
 
 ---@class louiselm.phone_control.SessionList
----@field v 2
+---@field v 3
 ---@field type "session_list"
 ---@field controller_id string
 ---@field operation_id string
 ---@field list_revision integer
 ---@field unchecked boolean
+---@field hidden_count integer
 ---@field sessions louiselm.phone_control.SessionSummary[]
 ---@field next_after string
 
 ---@return louiselm.phone_control.SessionList
-local function page(controller, request, snapshot, unchecked)
-  if unchecked ~= controller.list_unchecked or not nvim.deep_equal(controller.list_snapshot, snapshot) then
+local function page(controller, request, snapshot, unchecked, hidden)
+  if
+    hidden ~= controller.list_hidden_count
+    or unchecked ~= controller.list_unchecked
+    or not nvim.deep_equal(controller.list_snapshot, snapshot)
+  then
+    controller.list_hidden_count = hidden
     controller.list_unchecked = unchecked
     controller.list_revision = controller.list_revision + 1
     controller.list_snapshot = snapshot
@@ -218,12 +227,13 @@ local function page(controller, request, snapshot, unchecked)
   local rows = {}
   ---@type louiselm.phone_control.SessionList
   local result = {
-    v = 2,
+    v = 3,
     type = "session_list",
     controller_id = controller.controller_id,
     operation_id = request.operation_id,
     list_revision = controller.list_revision,
     unchecked = unchecked,
+    hidden_count = hidden,
     sessions = rows,
     next_after = "",
   }
@@ -285,7 +295,7 @@ function M.list(controller, grant, request, callback)
       end
       return
     end
-    local current, states = candidates(controller, grant)
+    local current, states, hidden = candidates(controller, grant)
     if not nvim.deep_equal(scope, current) then
       return fail("stale_subject")
     end
@@ -294,7 +304,9 @@ function M.list(controller, grant, request, callback)
       local path = canonical[target.directory]
       if not path then
         unchecked = true
-      elseif Scope.within_project(grant.projects, path) then
+      elseif not Scope.within_project(grant.projects, path) then
+        hidden = hidden + 1
+      else
         local row = summary(id, states[id], path)
         if not row then
           return fail("unavailable")
@@ -302,7 +314,10 @@ function M.list(controller, grant, request, callback)
         snapshot[id] = { row = row, directory = target.directory, canonical = path }
       end
     end
-    callback(page(controller, request, snapshot, unchecked))
+    if hidden > 65535 then
+      return fail("unavailable")
+    end
+    callback(page(controller, request, snapshot, unchecked, hidden))
   end
   resolve()
 end

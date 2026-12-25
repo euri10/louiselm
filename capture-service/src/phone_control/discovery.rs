@@ -17,6 +17,8 @@ struct SessionList {
     list_revision: u64,
     #[serde(rename = "unchecked")]
     _unchecked: bool,
+    #[serde(rename = "hidden_count")]
+    _hidden_count: u16,
     sessions: Vec<SessionSummary>,
     next_after: String,
 }
@@ -94,7 +96,7 @@ pub(super) fn validate_session_list(bytes: &[u8], request: &Request) -> Result<V
     let page: SessionList = serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)?;
     let payload = fixed::<17>(&request.payload).map_err(|_| Refusal::Unavailable)?;
     let (limit, after) = payload.split_last().ok_or(Refusal::Unavailable)?;
-    if page.v != 2
+    if page.v != 3
         || !(1..=super::MAX_INTEGER).contains(&page.list_revision)
         || page.kind != "session_list"
         || page.controller_id != request.controller_id
@@ -126,9 +128,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn session_list_requires_an_intact_v2_page_and_advancing_cursor() {
+    fn session_list_requires_an_intact_v3_page_and_advancing_cursor() {
         let page: Value = serde_json::from_str(include_str!(
-            "../../../android/app/src/test/resources/session-list-v2.json"
+            "../../../android/app/src/test/resources/session-list-v3.json"
         ))
         .unwrap();
         let mut request: Request = serde_json::from_value(json!({
@@ -142,15 +144,25 @@ mod tests {
         let refused = Err(Refusal::Unavailable);
         assert_eq!(validate(&page), Ok(page.clone()));
         let mut partial = page.clone();
+        partial["hidden_count"] = json!(65535);
         partial["unchecked"] = json!(true);
         assert_eq!(validate(&partial), Ok(partial.clone()));
         partial.as_object_mut().unwrap().remove("unchecked");
         assert_eq!(validate(&partial), refused);
+        let mut missing = page.clone();
+        missing.as_object_mut().unwrap().remove("hidden_count");
+        assert_eq!(validate(&missing), refused);
         let mut short = page.clone();
         short["next_after"] = page["sessions"][0]["subject_id"].clone();
         assert_eq!(validate(&short), Ok(short.clone()));
         for (field, value) in [
             ("v", json!(1)),
+            ("v", json!(2)),
+            ("hidden_count", json!(-1)),
+            ("hidden_count", json!(65536)),
+            ("hidden_count", json!(1.5)),
+            ("hidden_count", json!("1")),
+            ("hidden_count", Value::Null),
             ("unchecked", json!(1)),
             ("list_revision", json!(0)),
             ("list_revision", json!(super::super::MAX_INTEGER + 1)),

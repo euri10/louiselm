@@ -74,6 +74,7 @@ T["lists only scoped live Sessions with exact incarnation identities"] = functio
   local page = read(controller, request)
   MiniTest.expect.equality(page.type, "session_list")
   MiniTest.expect.equality(page.controller_id, controller_id)
+  MiniTest.expect.equality(page.hidden_count, 2)
   MiniTest.expect.equality(#page.sessions, 2)
   local by_id = {}
   for _, row in ipairs(page.sessions) do
@@ -91,6 +92,27 @@ T["lists only scoped live Sessions with exact incarnation identities"] = functio
   MiniTest.expect.equality(page.sessions[1].subject_id, second_id)
   request.grant.groups = { "operate_sessions" }
   MiniTest.expect.equality(read(controller, request).code, "out_of_scope")
+end
+
+T["only the scope count changes the list when hidden Sessions start or end"] = function()
+  local controller, _, add, request, root = fixture()
+  local before = read(controller, request)
+  MiniTest.expect.equality(before.hidden_count, 0)
+  local secret, id = add("secret", "private-agent", "/tmp", "private-name")
+  secret.state.acp_session_id = "private-id"
+  local hidden = read(controller, request)
+  MiniTest.expect.equality({ hidden.hidden_count, hidden.sessions, hidden.unchecked }, { 1, {}, false })
+  assert(hidden.list_revision > before.list_revision)
+  for _, private in ipairs({ id, "private-name", "private-agent", "/tmp", "private-id", "ready" }) do
+    MiniTest.expect.equality(nvim.json.encode(hidden):find(private, 1, true), nil)
+  end
+  secret.state.status = "running"
+  secret.state.working_dir = root
+  MiniTest.expect.equality(read(controller, request), hidden)
+  secret.state.status = "disposed"
+  local closed = read(controller, request)
+  MiniTest.expect.equality(closed.hidden_count, 0)
+  assert(closed.list_revision > hidden.list_revision)
 end
 
 T["the selected subject keeps its name when desktop work starts"] = function()
@@ -114,12 +136,14 @@ T["pages by subject identity and refuses a replaced controller"] = function()
   local controller, _, add, request, root = fixture()
   local _, first_id = add("session-1", "mock", root, string.rep("x", 1000))
   local _, second_id = add("session-2", "mock", root, "same")
+  add("outside", "mock", "/tmp", "excluded")
   request.request.payload = zero .. "01"
   local first = read(controller, request)
   MiniTest.expect.equality(#first.sessions, 1)
   MiniTest.expect.equality(first.next_after, first.sessions[1].subject_id)
   request.request.payload = first.next_after .. "01"
   local second = read(controller, request)
+  MiniTest.expect.equality({ first.hidden_count, second.hidden_count }, { 1, 1 })
   MiniTest.expect.equality(#second.sessions, 1)
   MiniTest.expect.no_equality(second.sessions[1].subject_id, first.sessions[1].subject_id)
   MiniTest.expect.equality(second.next_after, "")
@@ -145,7 +169,7 @@ end
 
 T["produces the shared closed card and advances on card, membership and scope changes"] = function()
   local controller, _, add, request, root = fixture()
-  local expected = json_file("android/app/src/test/resources/session-list-v2.json")
+  local expected = json_file("android/app/src/test/resources/session-list-v3.json")
   request.grant.agents = { "codex" }
   local session, id = add("one", "codex", root, "same 🌿")
   local state = session.state
@@ -303,6 +327,7 @@ T["a deleted project hides only its own Session until the folder returns"] = fun
   assert(nvim.fn.delete(folder, "d") == 0)
   local partial = read(controller, request)
   MiniTest.expect.equality(partial.type, "session_list")
+  MiniTest.expect.equality(partial.hidden_count, 0)
   assert(partial.unchecked and partial.list_revision > before.list_revision)
   MiniTest.expect.equality(#partial.sessions, 1)
   MiniTest.expect.equality(partial.sessions[1].subject_id, visible)

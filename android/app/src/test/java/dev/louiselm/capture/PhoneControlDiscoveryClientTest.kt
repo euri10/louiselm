@@ -60,7 +60,7 @@ class PhoneControlDiscoveryClientTest {
             else PhoneControlReply.SessionList(if (mismatched) "66".repeat(16) else request.controllerId, id,
                 if (request.controllerId == controller || includeOther)
                     listOf(PhoneControlSessionSummary("55".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false))
-                else emptyList(), next, 1, false)
+                else emptyList(), next, 1, false, 1)
         }
         val client = PhoneControlClient(context, keys, transport)
         assertTrue(client.listControllers(period, 1) { deliver } is PhoneControlResult.Value)
@@ -99,6 +99,7 @@ class PhoneControlDiscoveryClientTest {
         deliver = false
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE), client.listControllers(period, 1) { deliver })
         period.lock()
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED), client.listSessions(period, 1, controller) { true })
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED), client.listControllers(period, 1) { true })
     }
 
@@ -132,7 +133,7 @@ class PhoneControlDiscoveryClientTest {
                 if (last && drop) return@PhoneControlClient PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
                 val row = PhoneControlSessionSummary("11".repeat(16), "revision $revision", "mock", "/work",
                     if (last) "error" else "ready", false, false)
-                PhoneControlReply.SessionList(owner, id, listOf(row), "", revision, last)
+                PhoneControlReply.SessionList(owner, id, listOf(row), "", revision, last, if (last) 2 else 1)
             }
         }
         fun complete(): PhoneSessionList {
@@ -145,6 +146,7 @@ class PhoneControlDiscoveryClientTest {
         }
         val result = complete()
         assertEquals(PhoneListState.UNCHECKED, result.state)
+        assertEquals(52, result.hiddenCount)
         assertEquals(51, result.rows.map { it.target }.toSet().size)
         assertEquals(controllers.last(), result.rows.first().target.controllerId)
         assertTrue(result.rows.all { it.summary.name == "revision 2" })
@@ -154,6 +156,32 @@ class PhoneControlDiscoveryClientTest {
         drop = false
         churn = true
         assertEquals(PhoneSessionList(PhoneListState.STALE), complete())
+    }
+
+    @Test
+    fun rejectsCountChangesOnContinuationAndVerificationEvenWithTheSameRevision() {
+        val period = readPeriod()
+        for (changeAt in listOf(2, 3)) {
+            var reads = 0
+            val client = PhoneControlClient(context, keys) { _, _, body, _ ->
+                val request = body.getJSONObject("request")
+                val id = request.getString("operation_id")
+                if (request.getInt("action") == 48) {
+                    PhoneControlReply.ControllerList(id, listOf(controller), "", PhoneEditorState.RUNNING, "ab".repeat(16))
+                } else {
+                    val first = request.getString("payload").startsWith("00".repeat(16))
+                    val subject = (if (first) "11" else "22").repeat(16)
+                    val row = PhoneControlSessionSummary(subject, "card", "mock", "/work", "ready", false, false)
+                    PhoneControlReply.SessionList(controller, id, listOf(row), if (first) subject else "", 1, false,
+                        if (++reads < changeAt) 7 else 2)
+                }
+            }
+            val result = PhoneControlBrowser(client, period, false).batch { true } as PhoneControlResult.Value
+            val list = requireNotNull(result.value)
+            assertEquals(2, list.hiddenCount)
+            assertEquals(2, list.rows.size)
+            assertEquals(changeAt + 3, reads)
+        }
     }
 
     @Test
@@ -174,12 +202,13 @@ class PhoneControlDiscoveryClientTest {
                 val subject = (if (firstPage) "11" else "22").repeat(16)
                 val version = if (++pages == 1) 1L else 2L
                 val row = PhoneControlSessionSummary(subject, "scan $finalRosterReads", "mock", "/work", "ready", false, false)
-                PhoneControlReply.SessionList(controller, id, listOf(row), if (firstPage) subject else "", version, false)
+                PhoneControlReply.SessionList(controller, id, listOf(row), if (firstPage) subject else "", version, false, 3)
             }
         }
         val browser = PhoneControlBrowser(changing, period, false)
         assertEquals(PhoneControlResult.Value(null), browser.batch { true })
         val fresh = requireNotNull((browser.batch { true } as PhoneControlResult.Value).value)
+        assertEquals(3, fresh.hiddenCount)
         assertEquals(listOf("scan 4", "scan 4"), fresh.rows.map { it.summary.name })
         offline = true
         assertEquals(PhoneControlResult.Value(PhoneSessionList(PhoneListState.OFFLINE)),

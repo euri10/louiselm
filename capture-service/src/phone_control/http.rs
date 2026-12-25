@@ -1343,6 +1343,9 @@ mod tests {
                 groups: vec!["read".into()],
             },
         );
+        let outside = root.path().join("excluded-folder");
+        std::fs::create_dir(&outside).unwrap();
+        let log = root.path().join("discovery.log");
         let spawn_controller = |actions: bool| {
             ChildGuard(
                 Command::new(&nvim)
@@ -1359,10 +1362,11 @@ mod tests {
                     .env("LOUISELM_CAPTURE_STATE_DIR", root.path())
                     .env("LOUISELM_TEST_PROJECT", &project)
                     .env("LOUISELM_TEST_USAGE", root.path().join("usage"))
+                    .env("LOUISELM_TEST_HIDDEN", &outside)
                     .env("LOUISELM_TEST_CAPTURE", &binary)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::inherit())
+                    .stderr(std::fs::File::create(&log).unwrap())
                     .spawn()
                     .unwrap(),
             )
@@ -1583,6 +1587,21 @@ mod tests {
                 .iter()
                 .any(|row| row["subject_id"] == replacement_subject)
         );
+        let reply = listed.to_string();
+        let diagnostics = std::fs::read_to_string(&log).unwrap();
+        let records = std::fs::read_to_string(root.path().join("grants/state")).unwrap();
+        for secret in [
+            "excluded-title",
+            "excluded-folder",
+            "private_agent",
+            "excluded-acp-id",
+            replacement_target["hidden_subject_id"].as_str().unwrap(),
+        ] {
+            assert!(!reply.contains(secret));
+            assert!(!diagnostics.contains(secret));
+            assert!(!records.contains(secret));
+        }
+        assert_eq!(listed["hidden_count"], 1);
         let current = signed_read(
             &fixture,
             &grant,
@@ -2191,7 +2210,7 @@ mod tests {
         let frame: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(frame["type"], "list_sessions");
         let mut response: Value = serde_json::from_str(include_str!(
-            "../../../android/app/src/test/resources/session-list-v2.json"
+            "../../../android/app/src/test/resources/session-list-v3.json"
         ))
         .unwrap();
         response["controller_id"] = json!(controller);
@@ -2224,7 +2243,7 @@ mod tests {
             .unwrap();
         let frame: Value = serde_json::from_str(&line).unwrap();
         service.authority.disable(&phone.device_id).unwrap();
-        let response = json!({"v":2,"type":"session_list","unchecked":false,"list_revision":2,"controller_id":controller,
+        let response = json!({"v":3,"type":"session_list","hidden_count":7,"unchecked":false,"list_revision":2,"controller_id":controller,
             "operation_id":frame["request"]["operation_id"],"sessions":[],"next_after":""});
         stream
             .write_all(format!("{response}\n").as_bytes())
@@ -2233,6 +2252,7 @@ mod tests {
         let (_, result) = pending.await.unwrap();
         assert_eq!(result["code"], "revoked");
 
+        assert!(result.get("hidden_count").is_none());
         let (no_read, period) = history_grant(
             &service,
             &app,
@@ -2242,15 +2262,25 @@ mod tests {
             vec!["operate_sessions".into()],
         )
         .await;
-        let denied = signed_discovery(&fixture, &no_read, &period, &zero, 48, 5);
-        let (_, result) = post(
-            app,
-            "/v1/phone-control/request",
-            &phone.credential,
-            &denied.to_string(),
-        )
-        .await;
-        assert_eq!(result["code"], "out_of_scope");
+        for (target, action) in [(&zero, 48), (&controller, 49)] {
+            let denied = signed_discovery(
+                &fixture,
+                &no_read,
+                &period,
+                target,
+                action,
+                u128::from(action),
+            );
+            let (_, result) = post(
+                app.clone(),
+                "/v1/phone-control/request",
+                &phone.credential,
+                &denied.to_string(),
+            )
+            .await;
+            assert_eq!(result["code"], "out_of_scope");
+            assert!(result.get("hidden_count").is_none());
+        }
         server_task.abort();
     }
 

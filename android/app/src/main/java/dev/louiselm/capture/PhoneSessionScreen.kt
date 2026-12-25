@@ -86,6 +86,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     private var listPeriod: PhoneControlPeriod? = null
     private var listExpires = 0L
     private var listNoticeView: LinearLayout? = null
+    private var hiddenNotice: TextView? = null
     private val expireList = Runnable {
         val current = authority.period
         if (showingList && activity.foreground && current != null) displayList(current, PhoneSessionList(PhoneListState.STALE))
@@ -711,6 +712,15 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
         for (card in existing) if (card.target !in wanted) container.removeView(card)
         bindCards(current, page.rows, existing)
+        hiddenNotice?.let { container.removeView(it) }
+        val count = page.hiddenCount
+        hiddenNotice = if (count != null && count > 0) TextView(activity).apply {
+            text = resources.getQuantityString(R.plurals.phone_sessions_hidden, count, count)
+            label(16, ink = MUTED)
+            gravity = Gravity.CENTER
+            pad(8, 12)
+        } else null
+        hiddenNotice?.let { container.addView(it) }
         if (page.rows.isNotEmpty() && anchor != null) restoreListPosition(page, anchor)
     }
 
@@ -794,6 +804,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         browsePage = null
         listPeriod = null
         listNoticeView = null
+        hiddenNotice = null
         activity.handler.removeCallbacks(expireList)
     }
 

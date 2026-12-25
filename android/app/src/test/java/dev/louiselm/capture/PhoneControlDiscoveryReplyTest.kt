@@ -55,7 +55,7 @@ class PhoneControlDiscoveryReplyTest {
         assertEquals(malformed, parse(controllers.replace("[\"$controller\"]", "[\"$controller\",\"$controller\"]")))
     }
 
-    private fun sessionPage() = requireNotNull(javaClass.getResourceAsStream("/session-list-v2.json"))
+    private fun sessionPage() = requireNotNull(javaClass.getResourceAsStream("/session-list-v3.json"))
         .bufferedReader().use { it.readText() }
 
     @Test
@@ -81,7 +81,7 @@ class PhoneControlDiscoveryReplyTest {
     }
 
     @Test
-    fun requiresIntactSessionListV2BeforePublishingRows() {
+    fun requiresIntactSessionListV3BeforePublishingRows() {
         val text = sessionPage()
         val page = JSONObject(text)
         val row = page.getJSONArray("sessions").getJSONObject(0)
@@ -93,6 +93,14 @@ class PhoneControlDiscoveryReplyTest {
         val malformed = PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
         val unsupported = PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED)
         assertFalse(reply.unchecked)
+        assertEquals(0, reply.hiddenCount)
+        assertEquals(reply.copy(hiddenCount = 65535), parse(JSONObject(text).put("hidden_count", 65535).toString()))
+        val missing = JSONObject(text).apply { remove("hidden_count") }
+        assertEquals(malformed, parse(missing.toString()))
+        assertEquals(unsupported, parse(missing.put("v", 2).toString()))
+        for (invalid in listOf(-1, 65536, 1.5, "1", true, JSONObject.NULL)) {
+            assertEquals(malformed, parse(JSONObject(text).put("hidden_count", invalid).toString()))
+        }
         val partial = JSONObject(text).put("unchecked", true)
         assertEquals(reply.copy(unchecked = true), parse(partial.toString()))
         partial.remove("unchecked")

@@ -88,6 +88,7 @@ internal object PhoneScreenFixture {
     val discovery = mutableListOf<Boolean>()
     var pageSize = 50
     var unchecked = false
+    var hiddenCount = 0
     var sessionRows = emptyList<PhoneControlSessionSummary>()
     var controllerId = "aa".repeat(16)
     var selectionProjects = emptyList<PhoneSelectionProject>()
@@ -170,7 +171,7 @@ internal object PhoneScreenFixture {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
         editorState = PhoneEditorState.RUNNING; listFailure = null; discovery.clear(); pageSize = 50
-        loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; staleRead = false; pairingBinding = "fixture"
+        loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; hiddenCount = 0; staleRead = false; pairingBinding = "fixture"
         permission = null; failure = null; answerSeq = null
         unreadTurn = "ab".repeat(16); operateSessions = true; loseReceipt = false; receipts.clear()
         sessionReadTargets.clear(); unavailableReadTargets.clear()
@@ -367,7 +368,7 @@ class PhoneScreenClientFixture {
         val remaining = PhoneScreenFixture.sessionRows.filter { after == null || it.subjectId > after }
         val rows = remaining.take(minOf(limit, PhoneScreenFixture.pageSize))
         val next = if (remaining.size > rows.size) rows.last().subjectId else ""
-        return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1, PhoneScreenFixture.unchecked))
+        return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1, PhoneScreenFixture.unchecked, PhoneScreenFixture.hiddenCount))
     }
 
     @Implementation(methodName = "listSelection")
@@ -7245,6 +7246,59 @@ class PhoneControlActivityTest {
         drain()
         assertTrue(visibleText(activity.getString(R.string.notification_session_ended)))
         assertTrue(button(R.string.phone_sessions).isShown)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h912dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun hiddenNoticeFollowsOnlyTheCurrentUnlockedListBelowTheCards() {
+        val one = "1 Session is hidden. Its folder or Agent is not approved for this phone."
+        val many = "3 Sessions are hidden. Their folders or Agents are not approved for this phone."
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.hiddenCount = 1
+        controller.close()
+        create()
+        openFixtureAccess(act = false)
+        fun refresh() {
+            button(R.string.phone_refresh).performClick()
+            repeat(3) { drainBackground() }
+        }
+        assertTrue(hasText(R.string.phone_no_sessions))
+        assertTrue(visibleText(one))
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("11".repeat(16), "Trail search", "claude", "/work/atlas", "running", false,
+                false, "claude/37be4dc4-a83c-4cce-bb52-41bf775252c6"),
+            PhoneControlSessionSummary("22".repeat(16), "Packing list", "codex", "/work/fieldbook", "ready", false,
+                false, "codex/019d7697-7567-4332-bb84-f1d822971c00"),
+        )
+        refresh()
+        val footer = shownText(one)
+        assertFalse(footer.isClickable)
+        assertTrue(activity.conversation.indexOfChild(footer) > activity.conversation.indexOfChild(card("Packing list")))
+        PhoneScreenFixture.unchecked = true
+        PhoneScreenFixture.hiddenCount = 3
+        refresh()
+        assertTrue(hasText(R.string.phone_sessions_unchecked))
+        assertTrue(visibleText(many))
+        assertFalse(visibleText(one))
+        PhoneScreenFixture.unchecked = false
+        PhoneScreenFixture.hiddenCount = 0
+        refresh()
+        assertFalse(visibleText(many))
+        assertTrue(visibleText("Packing list"))
+        PhoneScreenFixture.hiddenCount = 1
+        for (failure in listOf(PhoneControlOutcome.MALFORMED, PhoneControlOutcome.UNAVAILABLE)) {
+            refresh()
+            assertTrue(visibleText(one))
+            PhoneScreenFixture.listFailure = failure
+            refresh()
+            assertFalse(visibleText(one))
+            PhoneScreenFixture.listFailure = null
+        }
+        refresh()
+        assertTrue(visibleText(one))
+        screenOff()
+        assertFalse(visibleText(one))
     }
 
     @Test
