@@ -1346,3 +1346,136 @@ on that copy only. Its individual top tens matched the preserved CLI
 and its merged top tens and query positions matched the independent
 calculation. Shipping builds still require schema 3. No installation,
 operator refresh or skill activation.
+
+## 2026-12-25 · Adding E5 to rewritten searches (louiselm-recall-qtzlp.26)
+
+**Keep merged keyword search and leave E5 off by default.** Adding E5
+improved some ranks. Even the most keyword-heavy merge lost a keyword
+hit, and its two extra original hits were already in the first ten of
+individual keyword lists. No merge changed which six reused questions
+succeeded. Activation remains a maintainer decision on .21.
+
+### First compare merges on the retained vectors
+
+The samples are small. N has 12 original questions, each with three
+blind rewrite trials. H has 12 questions **reused** from .25 and .27,
+one trial each. Each set has only four French questions. K has 13
+precise keyword controls. Repeated trials share questions and judgments.
+The maintainer confirmed N, with the .25 caveats on N6 and N7.
+H has Agent checks only. Score only the expected Session.
+
+| Method | N hits per trial /12 | N gained / lost vs keyword (36 runs) | N MRR@10 | H hits /12 | H MRR@10 | K hits /13 | K MRR@10 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Merged keywords | 5 / 6 / 6 | — | 0.1724 | 6 | 0.3194 | 12 | 0.3949 |
+| Merged E5 alone | 3 / 1 / 2 | 3 / 14 | 0.0831 | 4 | 0.0702 | 4 | 0.1201 |
+| Pool all lists | 6 / 7 / 5 | 4 / 3 | 0.1925 | 6 | 0.3333 | 9 | 0.4418 |
+| Keyword to E5, 3 to 1 | 6 / 6 / 7 | 2 / 0 | 0.2204 | 6 | 0.3958 | 11 | 0.5284 |
+| Keyword to E5, equal | 7 / 6 / 6 | 3 / 1 | 0.2438 | 6 | 0.2569 | 9 | 0.4418 |
+
+| French only | N hits per trial /4 | H hits /4 |
+| --- | --- | ---: |
+| Merged keywords | 1 / 1 / 1 | 1 |
+| Merged E5 alone | 1 / 0 / 1 | 0 |
+| Pool all lists | 1 / 2 / 1 | 1 |
+| Keyword to E5, 3 to 1 | 1 / 1 / 1 | 1 |
+| Keyword to E5, equal | 2 / 1 / 2 | 1 |
+
+Pooling recovered French case N4 in all three trials. Its best individual
+keyword ranks were 58, 55 and 51. E5 reached 4, 4 and 3. Pooling also
+lost N7 twice and N10 once. At 3 to 1 the gains were N9 trial 1 and
+N5 trial 3, but K5 fell from 2 to 11. Both other merges also lost K2
+and K13. A higher MRR can mask lost hits.
+
+We froze two passes in .26 comment 9353. For each distinct .27 rewrite
+(or unchanged control), take its saved keyword list and search **the
+same string** with E5. No new rewrites. Use up to 200 unique Sessions
+per list. Pool keyword lists followed by semantic lists, or merge each
+modality first and combine its top 200 with the indicated weights.
+Each merge sums `weight / (60 + rank)` using one-based ranks,
+then breaks ties by first encounter and rotates roots.
+Hits require rank 1–10. MRR@10 averages reciprocal ranks over
+runs, counting misses as zero.
+
+Require every K hit. Rank eligible merges by N median hits, pooled hits,
+mean MRR@10, then table order. Require higher median, at least three
+net gains, wins in two trials and no pooled French decline. A decline in
+H hits overall or in French vetoes the choice. No merge cleared K or
+improved the N median. We fixed the 3 to 1 fallback for the passage
+test before inspecting H (.26 comment 9356).
+
+### Then halve passage size on a matched subset
+
+Keep the same E5 model, tokenizer, eligible turns, query embeddings,
+maximum passage score per turn and 3 to 1 merge. Halve the window and
+overlap together, from 1,200/200 to 600/100 characters. Only the 101
+selected Sessions received new passage vectors. Include the 37 judged
+Sessions and the 64 other vector-bearing Sessions with the lowest
+SHA-256 of their Session strings. Restrict each saved keyword list to
+these Sessions without backfilling. Rank semantic results within the
+same subset. The smaller candidate pool makes these questions easier.
+
+| Subset method | N hits per trial /12 | N MRR@10 | N French /4 | H hits /12 | H MRR@10 | H French /4 | K hits /13 | K MRR@10 |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Merged keywords | 11 / 10 / 9 | 0.4868 | 3 / 3 / 3 | 8 | 0.4236 | 2 | 13 | 0.9615 |
+| Coarse, 3 to 1 | 11 / 10 / 11 | 0.6380 | 3 / 3 / 4 | 9 | 0.5222 | 3 | 13 | 0.8269 |
+| Fine, 3 to 1 | 11 / 10 / 10 | 0.5995 | 3 / 3 / 3 | 9 | 0.4563 | 3 | 13 | 0.6821 |
+
+Fine lost French N12 in trial 3 and gained nothing over coarse. It
+failed the same improvement rule against both coarse and keyword.
+As a sensitivity check, restore the original keyword lists and all
+outside coarse vectors. Replacing just the subset vectors gained N8
+in trial 2 and lost N5 in trial 3. Hits stayed at 19/36, 6/12 and
+11/13. All judged Sessions received the finer treatment in this mixed
+index, so it cannot establish full-corpus quality.
+
+**Stop after the subset.** We measured 299.37 seconds for 8,426 fine
+passages replacing 4,536 coarse passages on 1,089 turns. A full pass
+projects to **about 3 hours of chunking and embedding** and **329,000
+vectors, 481 MiB** at 384 float32 values each, up from 281 MiB. This
+excludes SQLite, the unchanged model, loading, scoring and publication.
+The .22 end-to-end time includes other work. No speedup claim.
+
+The sample averaged 4.17 coarse passages per turn versus 2.15 overall.
+Group turns by coarse passage count (1, 2, 3, 4–7, 8–15, 16+).
+For each group multiply full coarse passages by the sample seconds or
+fine passages per coarse passage, then sum. Three 363-turn blocks in
+ascending SHA-256 order of event ID projected 2.85, 3.10 and 3.13 hours
+and 479, 480 and 483 MiB. These ranges describe variation within a
+target-enriched sample. They omit systematic error. Timing began after
+the operator build exited. Two separate evaluations overlapped part
+of the run. The four-thread CPU model used a single warmup query and
+batches of up to eight passages within each turn.
+
+### Replay and checks
+
+- Use the private .27 blind archive from comment 9350 (concatenated
+  SHA-256 prefix `c7d5e826e801949d` in filename order). There are 61
+  runs, 233 lists and 197 unique input strings. Use the .25 H judgments.
+  Recover N from the .22 answering ordinals and issue assignees, using
+  the coordinator for N6. Identify French N4, N7, N8 and N12 from
+  bilingual rewrites. H3, H7, H9 and H12 are French. Recover K by
+  looking up each exact .25 raw rank in its unchanged .27 list. This
+  makes K a regression check conditional on .27's rank verification.
+  All 37 judgments were distinct. Keyword hits and MRR reproduced .27
+  and the K ranks matched .25. The original N question file was outside
+  the permitted inputs. This tests semantic search on rewrites only.
+- In disposable scratch, copy .22 generation 1 and the preserved schema
+  2 CLI. Use explicit private `--db` and absent `--usage-db`. Run
+  `models install` on scratch only. Verify the .22 fingerprint and
+  100% vector coverage. All 2,688 copied database and shard files
+  matched the originals byte for byte. No operator paths needed.
+- Archive `3957caa0` as in .22. Use Rust 1.99.0 release tests, offline,
+  locked, two build jobs, on the .22 host. A scratch test in
+  `vectors.rs` applied the production query prefix, redaction, embedding
+  and scan to the 191,495 retained passages first. Check best events
+  per Session with production ties and root rotation. Four semantic
+  CLI searches matched all 200 positions each. After the merge decision,
+  reconstruct selected turns with `turns`, check every content digest,
+  and change only the two chunk parameters in a private copy of
+  `embedding::chunks`. Reuse the query vectors. Exact rational RRF and
+  `77424be9`'s `merge.sql` agreed on all 305 first-pass and 549 subset
+  and mixed top tens.
+- `recall-qtzlp.26/ranks.csv` records ranks through ten by case and trial.
+  Empty ranks are misses. `three` denotes 3 to 1, `e5` semantic alone.
+  `recall-qtzlp.26/costs.csv` records each block by stratum. Count
+  `full_coarse` once per stratum when pooling the three blocks.
