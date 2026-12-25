@@ -2136,9 +2136,12 @@ T["chat"]["renders later events after undo shifts the prompt boundary"] = functi
   chat:dispose()
 end
 
-T["chat"]["exports the original Markdown after native table presentation"] = function()
+T["chat"]["Markdown export"] = MiniTest.new_set({ parametrize = { { true }, { false } } })
+T["chat"]["Markdown export"]["preserves pipe tables from replayed turns"] = function(highlighting)
   local session = fake_session("table-export", "claude")
-  local chat = assert(Chat.new(fake_api()))
+  session.state.source = "loaded"
+  session.state.status = "starting"
+  local chat = assert(Chat.new(fake_api(), { markdown_highlighting = highlighting }))
   local path = nvim.fn.tempname()
   MiniTest.finally(function()
     chat:dispose()
@@ -2147,14 +2150,17 @@ T["chat"]["exports the original Markdown after native table presentation"] = fun
   end)
   assert(chat:attach(session))
   local reply = "| a | b |\n| --- | --- |\n| long cell | 中 |"
+  session:emit({
+    type = "user_chunk",
+    session_id = "table-export",
+    data = { content = { type = "text", text = "previous prompt" } },
+  })
   session:emit({ type = "chunk", session_id = "table-export", data = { content = { type = "text", text = reply } } })
-  local namespace = nvim.api.nvim_create_namespace("louiselm.chat.tables")
-  MiniTest.expect.equality(
-    nvim.wait(1000, function()
-      return #nvim.api.nvim_buf_get_extmarks(chat:buffer(), namespace, 0, -1, {}) == 3
-    end, 1),
-    true
-  )
+  session.state.status = "ready"
+  session:emit({ type = "state_changed", session_id = "table-export", data = { status = "ready" } })
+  assert(nvim.wait(1000, function()
+    return table.concat(buffer_lines(chat:buffer()), "\n"):find("> previous prompt\n\n" .. reply, 1, true) ~= nil
+  end))
   local exported = false
   assert(chat:to_markdown(nil, path, function(written, err)
     exported = written == path and err == nil

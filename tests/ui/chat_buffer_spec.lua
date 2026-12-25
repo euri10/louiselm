@@ -12,20 +12,117 @@ end
 
 local function new_buffer(options)
   local state = { id = "buffer-test", agent = "claude", status = "ready", config_options = {} }
-  local owner = Buffer.new(state, options or {
-    markdown_highlighting = false,
-    on_prompt_edit = function() end,
-    prompt_prefix = function()
-      return ""
-    end,
-    on_enter = function() end,
-    submit = function() end,
-  })
+  local owner = Buffer.new(
+    state,
+    nvim.tbl_extend("keep", options or {}, {
+      markdown_highlighting = false,
+      on_prompt_edit = function() end,
+      prompt_prefix = function()
+        return ""
+      end,
+      on_enter = function() end,
+      submit = function() end,
+    })
+  )
   MiniTest.finally(function()
     owner:dispose()
   end)
   owner:show(nvim.api.nvim_get_current_win(), false)
   return owner
+end
+
+T["Markdown source"] = MiniTest.new_set({ parametrize = { { true }, { false } } })
+T["Markdown source"]["keeps narrow and wide pipe tables literal as rows stream in"] = function(highlighting)
+  local owner = new_buffer({ markdown_highlighting = highlighting })
+  owner:replace_prompt("draft\n| untouched | prompt |")
+  local wide = "| long | " .. string.rep("x", nvim.api.nvim_win_get_width(owner.window)) .. " |"
+  local rows = { "| Name | Value |", "| --- | --- |", "| a | 中 |", "", "| a | b |", "| --- | --- |", wide }
+  owner:render({ type = "chunk", session_id = "buffer-test", data = { text = table.concat(rows, "\n", 1, #rows - 1) } })
+  owner:render({ type = "chunk", session_id = "buffer-test", data = { text = "\n" .. wide } })
+
+  -- Let scheduled display updates run before checking the transcript rows.
+  local flushed = false
+  nvim.schedule(function()
+    flushed = true
+  end)
+  assert(nvim.wait(1000, function()
+    return flushed
+  end, 1))
+  local first = nvim.fn.index(buffer_lines(owner.buffer), rows[1])
+  local last = first + #rows - 1
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(owner.buffer, first, last + 1, true), rows)
+  MiniTest.expect.equality(nvim.api.nvim_buf_get_extmarks(owner.buffer, -1, { first, 0 }, { last, -1 }, {}), {})
+  MiniTest.expect.equality(owner:prompt_text(), "draft\n| untouched | prompt |")
+  MiniTest.expect.equality(nvim.bo[owner.buffer].filetype, "louiselm-session")
+  MiniTest.expect.equality(nvim.treesitter.highlighter.active[owner.buffer] ~= nil, highlighting)
+  if highlighting then
+    MiniTest.expect.equality(nvim.treesitter.get_parser(owner.buffer):lang(), "markdown")
+  end
+end
+
+T["Markdown source"]["leaves gT available for the previous tab"] = function(highlighting)
+  local previous = nvim.api.nvim_get_current_tabpage()
+  nvim.cmd.tabnew()
+  local window = nvim.api.nvim_get_current_win()
+  MiniTest.finally(function()
+    if nvim.api.nvim_win_is_valid(window) then
+      nvim.api.nvim_win_close(window, true)
+    end
+  end)
+  new_buffer({ markdown_highlighting = highlighting })
+  MiniTest.expect.equality(nvim.fn.maparg("gT", "n"), "")
+  nvim.api.nvim_feedkeys("gT", "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_tabpage(), previous)
+end
+
+T["Markdown keeps tool rows literal across reasoning, late updates and a table"] = function()
+  local owner = new_buffer({ markdown_highlighting = true })
+  owner:replace_prompt("draft")
+  local function render(kind, data)
+    owner:render({ type = kind, session_id = "buffer-test", data = data }, true)
+  end
+  render("user_chunk", { text = "question" })
+  render("thought_chunk", { text = "last thought" })
+  render("tool_call_started", { toolCallId = "a", title = "call(1,2,{foo=3})" })
+  render("tool_call_finished", { toolCallId = "a", status = "completed" })
+  render("tool_call_finished", { toolCallId = "b", status = "completed", title = "echo **literal**" })
+  render("chunk", { text = "| Key | Value |\n| --- | --- |\n| a | b |" })
+  local title = string.rep("call(1,2,{foo=3})", 10)
+  render("tool_call_finished", { toolCallId = "c", status = "completed", title = title })
+  owner:finish_turn()
+  render("tool_call_finished", { toolCallId = "c", status = "completed", title = title .. " updated" })
+
+  local tree = nvim.treesitter.get_parser(owner.buffer, "markdown"):parse()[1]
+  local query = nvim.treesitter.query.parse("markdown", "(indented_code_block) @literal")
+  local blocks = {}
+  for _, node in query:iter_captures(tree:root(), owner.buffer, 0, -1) do
+    blocks[#blocks + 1] = nvim.treesitter.get_node_text(node, owner.buffer)
+  end
+  MiniTest.expect.equality(#blocks, 2)
+  assert(blocks[1]:find("[tool] a: call(1,2,{foo=3})", 1, true))
+  assert(blocks[1]:find("[tool] b: echo **literal**", 1, true))
+  assert(blocks[2]:find("[tool] c: ", 1, true))
+  assert(blocks[2]:find(title .. " updated", 1, true))
+  MiniTest.expect.equality(owner:prompt_text(), "draft")
+end
+
+T["reply navigation skips actual tools and preserves indented examples in prose"] = function()
+  local owner = new_buffer({ markdown_highlighting = true })
+  owner:render({ type = "user_chunk", session_id = "buffer-test", data = { text = "Show an example" } }, true)
+  owner:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "read", title = "Read", status = "completed" },
+  })
+  local example = "    [tool] read: Read (completed)"
+  owner:render({ type = "chunk", session_id = "buffer-test", data = { text = example } })
+  nvim.api.nvim_win_set_cursor(0, { 1, 0 })
+  nvim.api.nvim_feedkeys("]x", "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_line(), example)
+  MiniTest.expect.equality(owner:tool_at_cursor(), "read")
+  nvim.api.nvim_feedkeys("]r", "mx", false)
+  MiniTest.expect.equality(nvim.api.nvim_get_current_line(), example)
+  MiniTest.expect.equality(owner:tool_at_cursor(), nil)
 end
 
 T["terminal echoes match across chunks and reset on the next replayed prompt"] = function()
