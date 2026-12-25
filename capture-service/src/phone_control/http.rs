@@ -2224,7 +2224,7 @@ mod tests {
             .unwrap();
         let frame: Value = serde_json::from_str(&line).unwrap();
         service.authority.disable(&phone.device_id).unwrap();
-        let response = json!({"v":2,"type":"session_list","list_revision":2,"controller_id":controller,
+        let response = json!({"v":2,"type":"session_list","unchecked":false,"list_revision":2,"controller_id":controller,
             "operation_id":frame["request"]["operation_id"],"sessions":[],"next_after":""});
         stream
             .write_all(format!("{response}\n").as_bytes())

@@ -54,7 +54,7 @@ class PhoneControlDiscoveryClientTest {
             else PhoneControlReply.SessionList(if (mismatched) "66".repeat(16) else request.controllerId, id,
                 if (request.controllerId == controller || includeOther)
                     listOf(PhoneControlSessionSummary("55".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false))
-                else emptyList(), next, 1)
+                else emptyList(), next, 1, false)
         }
         val client = PhoneControlClient(context, keys, transport)
         assertTrue(client.listControllers(period, 1) { deliver } is PhoneControlResult.Value)

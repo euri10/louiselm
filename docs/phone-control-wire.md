@@ -474,7 +474,13 @@ is `after_subject_id[16] | limit:u8`; the all-zero cursor starts at the first
 page and limit is 1–50. `expected_revision` is zero. The controller verifies
 the original phone proof and lists only live Sessions in the approved project
 and Agent scope, using its actual registries. Success is the closed object
-`{v:2,type:"session_list",controller_id:hex16,operation_id:hex16,list_revision:integer,sessions:[SessionSummary],next_after:hex16-or-empty-string}`.
+`{v:2,type:"session_list",controller_id:hex16,operation_id:hex16,list_revision:integer,unchecked:boolean,sessions:[SessionSummary],next_after:hex16-or-empty-string}`.
+
+`unchecked` is required on every page and covers the entire list. If the editor
+cannot resolve a candidate project directory, omit that Session completely,
+set `unchecked` to true and continue checking the others. Never put the omitted
+Session in a cursor. Show a warning alongside verified rows, even when there
+are none. Changes to this flag advance the revision. Resolve again on each read.
 
 `list_revision` is positive and belongs to this controller incarnation. It
 covers the entire scoped list, including rows outside this page. Advance it

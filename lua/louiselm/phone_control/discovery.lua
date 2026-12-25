@@ -202,12 +202,14 @@ end
 ---@field controller_id string
 ---@field operation_id string
 ---@field list_revision integer
+---@field unchecked boolean
 ---@field sessions louiselm.phone_control.SessionSummary[]
 ---@field next_after string
 
 ---@return louiselm.phone_control.SessionList
-local function page(controller, request, snapshot)
-  if not nvim.deep_equal(controller.list_snapshot, snapshot) then
+local function page(controller, request, snapshot, unchecked)
+  if unchecked ~= controller.list_unchecked or not nvim.deep_equal(controller.list_snapshot, snapshot) then
+    controller.list_unchecked = unchecked
     controller.list_revision = controller.list_revision + 1
     controller.list_snapshot = snapshot
   end
@@ -221,6 +223,7 @@ local function page(controller, request, snapshot)
     controller_id = controller.controller_id,
     operation_id = request.operation_id,
     list_revision = controller.list_revision,
+    unchecked = unchecked,
     sessions = rows,
     next_after = "",
   }
@@ -270,10 +273,9 @@ function M.list(controller, grant, request, callback)
       paths[directory] = nil
       local started, cause = nvim.uv.fs_realpath(directory, function(err, path)
         nvim.schedule(function()
-          if err or not path then
-            return fail("unavailable")
+          if not err and path then
+            canonical[directory] = path
           end
-          canonical[directory] = path
           resolve()
         end)
       end)
@@ -287,10 +289,12 @@ function M.list(controller, grant, request, callback)
     if not nvim.deep_equal(scope, current) then
       return fail("stale_subject")
     end
-    local snapshot = {}
+    local snapshot, unchecked = {}, false
     for id, target in pairs(current) do
       local path = canonical[target.directory]
-      if Scope.within_project(grant.projects, path) then
+      if not path then
+        unchecked = true
+      elseif Scope.within_project(grant.projects, path) then
         local row = summary(id, states[id], path)
         if not row then
           return fail("unavailable")
@@ -298,7 +302,7 @@ function M.list(controller, grant, request, callback)
         snapshot[id] = { row = row, directory = target.directory, canonical = path }
       end
     end
-    callback(page(controller, request, snapshot))
+    callback(page(controller, request, snapshot, unchecked))
   end
   resolve()
 end

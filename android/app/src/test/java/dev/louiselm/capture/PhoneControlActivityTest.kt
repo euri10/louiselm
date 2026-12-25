@@ -76,6 +76,7 @@ private object PhoneScreenFixture {
     var lastTarget: PhoneControlTarget? = null
     val sessionReadTargets = mutableListOf<Triple<PhoneControlTarget, Int, Boolean>>()
     val unavailableReadTargets = mutableSetOf<PhoneControlTarget>()
+    var unchecked = false
     var sessionRows = emptyList<PhoneControlSessionSummary>()
     var controllerId = "aa".repeat(16)
     var selectionProjects = emptyList<PhoneSelectionProject>()
@@ -153,7 +154,7 @@ private object PhoneScreenFixture {
     fun reset() {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
-        loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); staleRead = false; pairingBinding = "fixture"
+        loseEnrollmentReply = false; lastPeriod = null; lastActPeriod = null; reads = 0; lastTarget = null; sessionRows = emptyList(); unchecked = false; staleRead = false; pairingBinding = "fixture"
         permission = null; failure = null; answerSeq = null
         sessionReadTargets.clear(); unavailableReadTargets.clear()
         controllerId = "aa".repeat(16)
@@ -332,7 +333,7 @@ class PhoneScreenClientFixture {
         val remaining = PhoneScreenFixture.sessionRows.filter { after == null || it.subjectId > after }
         val rows = remaining.take(limit)
         val next = if (remaining.size > limit) rows.last().subjectId else ""
-        return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1))
+        return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1, PhoneScreenFixture.unchecked))
     }
 
     @Implementation(methodName = "listSelection")
@@ -6765,6 +6766,24 @@ class PhoneControlActivityTest {
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
             it.text.toString() == "This Session is unavailable. Refresh Sessions or the Attention inbox."
         })
+    }
+
+    @Test
+    fun uncheckedProjectWarnsAlongsideValidRowsAndNeverClaimsEmptiness() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.unchecked = true
+        controller.close()
+        create()
+        openFixtureAccess()
+        assertTrue(hasText(R.string.phone_sessions_unchecked))
+        assertFalse(hasText(R.string.phone_no_sessions))
+        PhoneScreenFixture.sessionRows = listOf(
+            PhoneControlSessionSummary("01".repeat(16), "checked project", "mock", "/work", "ready", false, false),
+        )
+        button(R.string.phone_refresh).performClick()
+        drain()
+        assertTrue(hasText(R.string.phone_sessions_unchecked))
+        assertTrue(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.contains("checked project") })
     }
 
     @Test

@@ -6,7 +6,7 @@ internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary:
 internal data class PhoneBrowseCursor(
     val controllers: List<String>, val index: Int, val nextController: String, val afterSubject: String?,
 )
-internal data class PhoneBrowsePage(val rows: List<PhoneSessionRow>, val next: PhoneBrowseCursor?)
+internal data class PhoneBrowsePage(val rows: List<PhoneSessionRow>, val next: PhoneBrowseCursor?, val unchecked: Boolean)
 
 /** Reads one bounded page on the screen's background executor. */
 internal class PhoneControlBrowser(private val client: PhoneControlClient) {
@@ -15,6 +15,7 @@ internal class PhoneControlBrowser(private val client: PhoneControlClient) {
         var cursor = start
         var interact = interaction
         var requests = 0
+        var unchecked = false
         val rows = mutableListOf<PhoneSessionRow>()
         while (rows.size < PAGE_SIZE && requests < REQUEST_LIMIT) {
             if (cursor == null || cursor.index >= cursor.controllers.size) {
@@ -43,6 +44,7 @@ internal class PhoneControlBrowser(private val client: PhoneControlClient) {
             when (response) {
                 is PhoneControlResult.Failure -> return response
                 is PhoneControlResult.Value -> {
+                    unchecked = unchecked || response.value.unchecked
                     rows.addAll(response.value.sessions.map { PhoneSessionRow(PhoneControlTarget(controller, it.subjectId), it) })
                     cursor = if (response.value.nextAfter.isNotEmpty()) cursor.copy(afterSubject = response.value.nextAfter)
                     else cursor.copy(index = cursor.index + 1, afterSubject = null)
@@ -50,7 +52,7 @@ internal class PhoneControlBrowser(private val client: PhoneControlClient) {
             }
         }
         val next = cursor?.takeUnless { it.index >= it.controllers.size && it.nextController.isEmpty() }
-        return PhoneControlResult.Value(PhoneBrowsePage(rows, next))
+        return PhoneControlResult.Value(PhoneBrowsePage(rows, next, unchecked))
     }
 
     private companion object {

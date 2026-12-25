@@ -163,7 +163,7 @@ class PhoneActActivityTest {
                     when (request.getInt("action")) {
                         48 -> PhoneControlReply.ControllerList(operation, listOf(controller), "", PhoneEditorState.RUNNING, "ab".repeat(16))
                         49 -> PhoneControlReply.SessionList(controller, operation,
-                            listOf(PhoneControlSessionSummary(subject, "Act target", "codex", "/project", "ready", false, nameTruncated = false)), "", 1)
+                            listOf(PhoneControlSessionSummary(subject, "Act target", "codex", "/project", "ready", false, nameTruncated = false)), "", 1, false)
                         1 -> {
                             pageReads++
                             val failure = pageFailure

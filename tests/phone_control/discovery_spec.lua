@@ -289,4 +289,31 @@ T["scope resolution rechecks registry, project, attachment and membership at del
   end)
 end
 
+T["a deleted project hides only its own Session until the folder returns"] = function()
+  local controller, _, add, request, root = fixture()
+  local folder = nvim.fn.tempname()
+  MiniTest.finally(function()
+    nvim.fn.delete(folder, "d")
+  end)
+  assert(nvim.fn.mkdir(folder) == 1)
+  table.insert(request.grant.projects, assert(nvim.uv.fs_realpath(folder)))
+  local _, hidden = add("gone", "mock", folder, "secret name")
+  local _, visible = add("here", "mock", root, "visible")
+  local before = read(controller, request)
+  assert(nvim.fn.delete(folder, "d") == 0)
+  local partial = read(controller, request)
+  MiniTest.expect.equality(partial.type, "session_list")
+  assert(partial.unchecked and partial.list_revision > before.list_revision)
+  MiniTest.expect.equality(#partial.sessions, 1)
+  MiniTest.expect.equality(partial.sessions[1].subject_id, visible)
+  for _, private in ipairs({ folder, hidden, "secret name" }) do
+    MiniTest.expect.equality(nvim.json.encode(partial):find(private, 1, true), nil)
+  end
+  MiniTest.expect.equality(read(controller, request).list_revision, partial.list_revision)
+  assert(nvim.fn.mkdir(folder) == 1)
+  local restored = read(controller, request)
+  MiniTest.expect.equality(restored.unchecked, false)
+  assert(#restored.sessions == 2 and restored.list_revision > partial.list_revision)
+end
+
 return T

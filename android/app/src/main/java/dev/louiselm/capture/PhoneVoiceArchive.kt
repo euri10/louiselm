@@ -275,7 +275,8 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             activity.render()
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
-            if (page.rows.isEmpty()) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_no_sessions) })
+            if (page.unchecked) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions_unchecked) })
+            else if (page.rows.isEmpty() && page.next == null) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_no_sessions) })
             for (row in page.rows.filterNot { it.summary.truncated }) activity.conversation.addView(Button(activity).apply {
                 isAllCaps = false
                 text = activity.getString(R.string.phone_session_row, row.summary.name, row.summary.agent, row.summary.project,

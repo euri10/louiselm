@@ -4,6 +4,7 @@
   "controller_id": "11111111111111111111111111111111",
   "operation_id": "22222222222222222222222222222222",
   "list_revision": 1,
+  "unchecked": false,
   "sessions": [{
     "subject_id": "33333333333333333333333333333333",
     "name": "same 🌿",

@@ -343,7 +343,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
             activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions); textSize = 20f })
-            if (page.rows.isEmpty()) {
+            if (page.unchecked) {
+                activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_sessions_unchecked) })
+            } else if (page.rows.isEmpty() && page.next == null) {
                 activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_no_sessions) })
             }
             for (row in page.rows) {

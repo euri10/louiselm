@@ -47,7 +47,7 @@ internal sealed class PhoneControlReply {
     data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String,
         val editorState: PhoneEditorState, val rosterStamp: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
-        val sessions: List<PhoneControlSessionSummary>, val nextAfter: String, val listRevision: Long) : PhoneControlReply()
+        val sessions: List<PhoneControlSessionSummary>, val nextAfter: String, val listRevision: Long, val unchecked: Boolean) : PhoneControlReply()
     data class SelectionList(val controllerId: String, val operationId: String,
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
@@ -631,7 +631,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.ControllerList(hex("operation_id", 16), controllers, next, state, stamp)
             }
             "session_list" -> {
-                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision")
+                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision", "unchecked")
                 val controller = hex("controller_id", 16)
                 require(controller != "00".repeat(16))
                 val revision = number("list_revision").also { require(it > 0) }
@@ -642,7 +642,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                     phoneControlHex(next, 16)
                     require(sessions.lastOrNull()?.subjectId == next)
                 }
-                PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next, revision)
+                PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next, revision, fields.wireBoolean("unchecked"))
             }
             "selection_list" -> {
                 keys("controller_id", "operation_id", "agents", "projects", "next_after", "operate_sessions")

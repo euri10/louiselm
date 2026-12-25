@@ -15,6 +15,8 @@ struct SessionList {
     controller_id: String,
     operation_id: String,
     list_revision: u64,
+    #[serde(rename = "unchecked")]
+    _unchecked: bool,
     sessions: Vec<SessionSummary>,
     next_after: String,
 }
@@ -139,11 +141,17 @@ mod tests {
             |value: &Value| validate_session_list(&serde_json::to_vec(value).unwrap(), &request);
         let refused = Err(Refusal::Unavailable);
         assert_eq!(validate(&page), Ok(page.clone()));
+        let mut partial = page.clone();
+        partial["unchecked"] = json!(true);
+        assert_eq!(validate(&partial), Ok(partial.clone()));
+        partial.as_object_mut().unwrap().remove("unchecked");
+        assert_eq!(validate(&partial), refused);
         let mut short = page.clone();
         short["next_after"] = page["sessions"][0]["subject_id"].clone();
         assert_eq!(validate(&short), Ok(short.clone()));
         for (field, value) in [
             ("v", json!(1)),
+            ("unchecked", json!(1)),
             ("list_revision", json!(0)),
             ("list_revision", json!(super::super::MAX_INTEGER + 1)),
             ("next_after", json!("44".repeat(16))),

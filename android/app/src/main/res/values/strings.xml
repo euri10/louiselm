@@ -182,6 +182,7 @@
     <string name="phone_draft_limit">Saved text limit reached. Clear other saved text first.</string>
     <string name="phone_send_other_session">This instruction belongs to another Session. Return to that Session to send it.</string>
     <string name="phone_send_review">Earlier attempt cannot run. Refresh and review before acting.</string>
+    <string name="phone_sessions_unchecked">At least one Session could not be checked.</string>
     <string name="phone_no_sessions">No authorized live Sessions on this page.</string>
     <string name="phone_session_row">%1$s\n%2$s · %3$s · %4$s</string>
     <string name="phone_session_row_truncated">%1$s\n%2$s · %3$s · %4$s\nSome content was shortened.</string>
