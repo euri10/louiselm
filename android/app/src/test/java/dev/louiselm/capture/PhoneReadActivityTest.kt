@@ -119,7 +119,7 @@ class PhoneReadActivityTest {
                     when (action) {
                         48 -> PhoneControlReply.ControllerList(operationId, listOf(controllerId), "", PhoneEditorState.RUNNING, "ab".repeat(16))
                         49 -> PhoneControlReply.SessionList(controllerId, operationId,
-                            listOf(PhoneControlSessionSummary(subjectId, "Silent Session", "codex", "/project", "ready", false)), "")
+                            listOf(PhoneControlSessionSummary(subjectId, "Silent Session", "codex", "/project", "ready", false, nameTruncated = false)), "", 1)
                         1 -> {
                             readInteractions += request.getInt("interaction")
                             val range = ByteBuffer.wrap(phoneControlHex(request.getString("payload")))

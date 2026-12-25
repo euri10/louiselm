@@ -4,6 +4,8 @@ local nvim = vim
 local Scope = require("louiselm.phone_control.scope")
 local M = {}
 local LABEL_LIMIT = 512
+local ID_LIMIT = 8192
+local MAX_LINE = 262144
 local statuses = {
   starting = true,
   ready = true,
@@ -14,15 +16,17 @@ local statuses = {
   running = true,
   waiting_permission = true,
   cancelling = true,
+  disposing = true,
   error = true,
 }
 
-local function label(value)
+local function label(value, limit)
+  limit = limit or LABEL_LIMIT
   if type(value) ~= "string" then
     return nil
   end
   local index = 1
-  while index <= #value and index <= LABEL_LIMIT do
+  while index <= #value and index <= limit do
     local first = value:byte(index)
     local width = first < 128 and 1
       or (first >= 194 and first <= 223 and 2)
@@ -31,7 +35,7 @@ local function label(value)
     if first == 0 or not width or index + width - 1 > #value then
       return nil
     end
-    if index + width - 1 > LABEL_LIMIT then
+    if index + width - 1 > limit then
       return value:sub(1, index - 1), true
     end
     for offset = 1, width - 1 do
@@ -81,127 +85,196 @@ function M.agents(controller, grant, request, callback)
   })
 end
 
+local function copy_id(state)
+  local acp = state.acp_session_id
+  if type(acp) ~= "string" or acp == "" or #state.agent + 1 + #acp > ID_LIMIT then
+    return nil
+  end
+  local id = label(state.agent .. "/" .. acp, ID_LIMIT)
+  return id
+end
+
+---@class louiselm.phone_control.SessionSummary
+---@field subject_id string
+---@field name string
+---@field agent string
+---@field project string
+---@field status louiselm.session.Status
+---@field truncated boolean
+---@field name_truncated boolean
+---@field session_id? string
+---@field unread_turn_id? string
+---@field failure? "error"|"usage_limit"|"warning"
+
+---@return louiselm.phone_control.SessionSummary?
+local function summary(id, state, canonical)
+  local name, name_short = label(state.name)
+  local agent, agent_short = label(state.agent)
+  local project, project_short = label(canonical)
+  if not name or not agent or agent == "" or not project or not statuses[state.status] then
+    return nil
+  end
+  local unread = state.unread_turn_id
+  if
+    unread ~= nil
+    and (
+      type(unread) ~= "string"
+      or #unread ~= 32
+      or not unread:match("^[0-9a-f]+$")
+      or unread == string.rep("0", 32)
+      or state.status == "disposing"
+    )
+  then
+    return nil
+  end
+  local failure = state.session_failure
+  local kind
+  if failure ~= nil then
+    if failure.severity ~= "error" and failure.severity ~= "warning" then
+      return nil
+    end
+    kind = failure.severity == "error" and failure.category == "limit" and "usage_limit" or failure.severity
+  end
+  return {
+    subject_id = id,
+    name = name,
+    agent = agent,
+    project = project,
+    status = state.status,
+    truncated = name_short or agent_short or project_short,
+    name_truncated = name_short,
+    session_id = not agent_short and copy_id(state) or nil,
+    unread_turn_id = unread,
+    failure = kind,
+  }
+end
+
+-- Re-read the complete registry after filesystem work. A change before or
+-- beyond this cursor must also invalidate the phone's multi-page scan.
+local function candidates(controller, grant)
+  local scope, states = {}, {}
+  for session, subject in pairs(controller.sessions) do
+    local id = subject.id
+    local state = session:inspect()
+    if
+      id
+      and controller.subjects[id] == subject
+      and session.owner:get_session(state.id) == session
+      and state.status ~= "disposed"
+      and Scope.contains(grant.agents, state.agent)
+    then
+      scope[id] = { agent = state.agent, directory = state.working_dir }
+      states[id] = state
+    end
+  end
+  return scope, states
+end
+
+---@class louiselm.phone_control.SessionList
+---@field v 2
+---@field type "session_list"
+---@field controller_id string
+---@field operation_id string
+---@field list_revision integer
+---@field sessions louiselm.phone_control.SessionSummary[]
+---@field next_after string
+
+---@return louiselm.phone_control.SessionList
+local function page(controller, request, snapshot)
+  if not nvim.deep_equal(controller.list_snapshot, snapshot) then
+    controller.list_revision = controller.list_revision + 1
+    controller.list_snapshot = snapshot
+  end
+  local after = request.payload:sub(1, 32)
+  local limit = tonumber(request.payload:sub(33, 34), 16)
+  local rows = {}
+  ---@type louiselm.phone_control.SessionList
+  local result = {
+    v = 2,
+    type = "session_list",
+    controller_id = controller.controller_id,
+    operation_id = request.operation_id,
+    list_revision = controller.list_revision,
+    sessions = rows,
+    next_after = "",
+  }
+  -- Reserve the continuation cursor and newline, including JSON escaping.
+  local bytes = #nvim.json.encode(result) + 32 + 1
+  local ids = nvim.tbl_keys(snapshot)
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    if id > after then
+      local row = snapshot[id].row
+      bytes = bytes + #nvim.json.encode(row) + 1
+      if #rows == limit or bytes > MAX_LINE then
+        result.next_after = rows[#rows].subject_id
+        break
+      end
+      rows[#rows + 1] = nvim.deepcopy(row)
+    end
+  end
+  return result
+end
+
 ---List scoped live Sessions; filesystem resolution and completion are asynchronous.
 ---@param controller table Owning controller and its tracked Session incarnations.
 ---@param grant table Verified local grant.
 ---@param request table Verified list request.
 ---@param callback fun(result: table) Closed response or refusal.
 function M.list(controller, grant, request, callback)
-  local after = request.payload:sub(1, 32)
-  local limit = tonumber(request.payload:sub(33, 34), 16)
-  local owners, ids = {}, {}
-  for session in pairs(controller.sessions) do
-    owners[session.owner] = true
-  end
-  for owner in pairs(owners) do
-    for _, id in ipairs(owner:list_sessions()) do
-      local session = owner:get_session(id)
-      local subject = controller.sessions[session]
-      if subject ~= nil and subject.id ~= nil and subject.id > after then
-        ids[#ids + 1] = subject.id
-      end
-    end
-  end
-  table.sort(ids)
-  local rows, selected, index = {}, {}, 0
+  local scope = candidates(controller, grant)
+  local paths, canonical = {}, {}
   local function fail(code)
     callback({ v = 1, type = "error", code = code })
   end
-  local function next_session()
-    index = index + 1
-    local id = ids[index]
-    if id == nil or #rows > limit then
-      for _, saved in ipairs(selected) do
-        local state = saved.session:inspect()
-        if
-          saved.session.owner:get_session(state.id) ~= saved.session
-          or state.status == "disposed"
-          or state.agent ~= saved.agent
-          or state.working_dir ~= saved.working_dir
-          or controller.subjects[saved.id] ~= saved.subject
-        then
-          fail("stale_subject")
-          return
-        end
-        local name, shortened = label(state.name)
-        if name == nil or not statuses[state.status] then
-          fail("unavailable")
-          return
-        end
-        saved.row.name = name
-        saved.row.status = state.status
-        saved.row.truncated = saved.truncated or shortened
-      end
-      local next_after = ""
-      if #rows > limit then
-        rows[#rows] = nil
-        next_after = rows[#rows].subject_id
-      end
-      callback({
-        v = 1,
-        type = "session_list",
-        controller_id = controller.controller_id,
-        operation_id = request.operation_id,
-        sessions = rows,
-        next_after = next_after,
-      })
-      return
-    end
-    local subject = controller.subjects[id]
-    if subject == nil then
-      return next_session()
-    end
-    local session = subject.session
-    local state = session:inspect()
-    if
-      state.status == "disposed"
-      or session.owner:get_session(state.id) ~= session
-      or not Scope.contains(grant.agents, state.agent)
-    then
-      return next_session()
-    end
-    if type(state.working_dir) ~= "string" or state.working_dir == "" then
+  for _, target in pairs(scope) do
+    local directory = target.directory
+    if type(directory) ~= "string" or directory == "" then
       fail("unavailable")
       return
     end
-    nvim.uv.fs_realpath(state.working_dir, function(err, canonical)
-      nvim.schedule(function()
-        if err ~= nil or type(canonical) ~= "string" then
-          fail("unavailable")
-        elseif not Scope.within_project(grant.projects, canonical) then
-          next_session()
-        else
-          local name, name_short = label(state.name)
-          local agent, agent_short = label(state.agent)
-          local project, project_short = label(canonical)
-          if name == nil or agent == nil or project == nil or not statuses[state.status] then
-            fail("unavailable")
-            return
-          end
-          local row = {
-            subject_id = id,
-            name = name,
-            agent = agent,
-            project = project,
-            status = state.status,
-            truncated = name_short or agent_short or project_short,
-          }
-          rows[#rows + 1] = row
-          selected[#selected + 1] = {
-            id = id,
-            subject = subject,
-            session = session,
-            agent = state.agent,
-            working_dir = state.working_dir,
-            row = row,
-            truncated = agent_short or project_short,
-          }
-          next_session()
-        end
-      end)
-    end)
+    paths[directory] = true
   end
-  next_session()
+  local function resolve()
+    if controller.controller_id ~= request.controller_id then
+      return fail("stale_subject")
+    end
+    local directory = next(paths)
+    if directory then
+      paths[directory] = nil
+      local started, cause = nvim.uv.fs_realpath(directory, function(err, path)
+        nvim.schedule(function()
+          if err or not path then
+            return fail("unavailable")
+          end
+          canonical[directory] = path
+          resolve()
+        end)
+      end)
+      if not started then
+        controller.last_error = { code = "unavailable", cause = cause }
+        fail("unavailable")
+      end
+      return
+    end
+    local current, states = candidates(controller, grant)
+    if not nvim.deep_equal(scope, current) then
+      return fail("stale_subject")
+    end
+    local snapshot = {}
+    for id, target in pairs(current) do
+      local path = canonical[target.directory]
+      if Scope.within_project(grant.projects, path) then
+        local row = summary(id, states[id], path)
+        if not row then
+          return fail("unavailable")
+        end
+        snapshot[id] = { row = row, directory = target.directory, canonical = path }
+      end
+    end
+    callback(page(controller, request, snapshot))
+  end
+  resolve()
 end
 
 return M

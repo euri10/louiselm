@@ -325,7 +325,7 @@ class PhoneScreenClientFixture {
         val remaining = PhoneScreenFixture.sessionRows.filter { after == null || it.subjectId > after }
         val rows = remaining.take(limit)
         val next = if (remaining.size > limit) rows.last().subjectId else ""
-        return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next))
+        return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1))
     }
 
     @Implementation(methodName = "listSelection")
@@ -761,8 +761,8 @@ class PhoneControlActivityTest {
     fun unlockedWorkspaceShowsSessionsBeforeSecondaryTools() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "Aster", "mock", "/demo/notes", "ready", false),
-            PhoneControlSessionSummary("02".repeat(16), "Birch", "mock", "/demo/notes", "running", false),
+            PhoneControlSessionSummary("01".repeat(16), "Aster", "mock", "/demo/notes", "ready", false, nameTruncated = false),
+            PhoneControlSessionSummary("02".repeat(16), "Birch", "mock", "/demo/notes", "running", false, nameTruncated = false),
         )
         controller.close()
         create()
@@ -812,8 +812,8 @@ class PhoneControlActivityTest {
     fun twoSessionsAreVisibleWithoutScrollingInShortViewport() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "Aster", "mock", "/demo/notes", "ready", false),
-            PhoneControlSessionSummary("02".repeat(16), "Birch", "mock", "/demo/notes", "running", false),
+            PhoneControlSessionSummary("01".repeat(16), "Aster", "mock", "/demo/notes", "ready", false, nameTruncated = false),
+            PhoneControlSessionSummary("02".repeat(16), "Birch", "mock", "/demo/notes", "running", false, nameTruncated = false),
         )
         controller.close()
         create()
@@ -943,7 +943,7 @@ class PhoneControlActivityTest {
     fun shortenedSessionRowStillWarnsWhenItsSummaryIsIncomplete() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "Aster", "mock", "/demo/notes", "ready", true),
+            PhoneControlSessionSummary("01".repeat(16), "Aster", "mock", "/demo/notes", "ready", true, nameTruncated = false),
         )
         controller.close()
         create()
@@ -958,7 +958,7 @@ class PhoneControlActivityTest {
     fun selectedSessionOpensSavedDraftWithoutSeparateLocalUnlock() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "QA A", "mock", "/work", "ready", false),
+            PhoneControlSessionSummary("01".repeat(16), "QA A", "mock", "/work", "ready", false, nameTruncated = false),
         )
         controller.close()
         val target = PhoneControlTarget("aa".repeat(16), "01".repeat(16))
@@ -3548,8 +3548,8 @@ class PhoneControlActivityTest {
     private fun openRotationSession(): PendingPhoneActionStore {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("ab".repeat(16), "Other Session", "mock", "/other", "ready", false),
-            PhoneControlSessionSummary("bb".repeat(16), "Selected Session", "mock", "/work", PhoneScreenFixture.sessionStatus, false),
+            PhoneControlSessionSummary("ab".repeat(16), "Other Session", "mock", "/other", "ready", false, nameTruncated = false),
+            PhoneControlSessionSummary("bb".repeat(16), "Selected Session", "mock", "/work", PhoneScreenFixture.sessionStatus, false, nameTruncated = false),
         )
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
         controller.close()
@@ -3840,8 +3840,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("bb".repeat(16), "Crash Session", "mock", "/work", "error", false),
-            PhoneControlSessionSummary("cc".repeat(16), "Independent Session", "mock", "/other", "ready", false),
+            PhoneControlSessionSummary("bb".repeat(16), "Crash Session", "mock", "/work", "error", false, nameTruncated = false),
+            PhoneControlSessionSummary("cc".repeat(16), "Independent Session", "mock", "/other", "ready", false, nameTruncated = false),
         )
         PhoneScreenFixture.evidenceState = PhoneActionState.DISPATCHED
         val intent = textDraftIntent()
@@ -4784,7 +4784,7 @@ class PhoneControlActivityTest {
 
         PhoneScreenFixture.staleRead = false
         PhoneScreenFixture.controllerId = newTarget.controllerId
-        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(newTarget.subjectId, "QA Pixel B", "mock", "/work", "ready", false))
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(newTarget.subjectId, "QA Pixel B", "mock", "/work", "ready", false, nameTruncated = false))
         PhoneScreenFixture.sessionStatus = "ready"
         PhoneScreenFixture.stopTurnId = null
         PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
@@ -5731,7 +5731,7 @@ class PhoneControlActivityTest {
     @Test
     fun detachedDraftNeedsAnExplicitCurrentDestination() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "Chosen Session", "agent", "project", "ready", false))
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "Chosen Session", "agent", "project", "ready", false, nameTruncated = false))
         controller.close()
         val source = PhoneOfflineSource("dd".repeat(32), PhoneControlTarget("12".repeat(16), "34".repeat(16)), "Old Session", "agent", "project")
         val secret = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
@@ -5776,7 +5776,7 @@ class PhoneControlActivityTest {
 
     private fun assertDetachedUnknown(bindDraft: Boolean) {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "Chosen Session", "agent", "project", "ready", false))
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "Chosen Session", "agent", "project", "ready", false, nameTruncated = false))
         controller.close()
         val source = PhoneOfflineSource("dd".repeat(32), PhoneControlTarget("12".repeat(16), "34".repeat(16)), "Old Session", "agent", "project")
         val secret = SecretKeySpec(PhoneScreenFixture.offlineMaterial, "AES")
@@ -6384,8 +6384,8 @@ class PhoneControlActivityTest {
     fun browsesSessionsWithoutAttentionAndOpensTheExactIdenticalName() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "same", "mock", "/work", "ready", false),
-            PhoneControlSessionSummary("02".repeat(16), "same", "mock", "/work", "running", false),
+            PhoneControlSessionSummary("01".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false),
+            PhoneControlSessionSummary("02".repeat(16), "same", "mock", "/work", "running", false, nameTruncated = false),
         )
         controller.close()
         create()
@@ -6406,8 +6406,8 @@ class PhoneControlActivityTest {
         val firstGrant = PhoneScreenFixture.grant
         PhoneScreenFixture.status = PhoneControlStatus.Granted(firstGrant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "same", "mock", "/work", "ready", false),
-            PhoneControlSessionSummary("02".repeat(16), "same", "mock", "/work", "ready", false),
+            PhoneControlSessionSummary("01".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false),
+            PhoneControlSessionSummary("02".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false),
         )
         controller.close()
         create()
@@ -6490,8 +6490,8 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.evidenceState = PhoneActionState.UNKNOWN
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "same", "mock", "/work", "ready", false),
-            PhoneControlSessionSummary("02".repeat(16), "same", "mock", "/work", "ready", false),
+            PhoneControlSessionSummary("01".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false),
+            PhoneControlSessionSummary("02".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false),
         )
         controller.close()
         create()
@@ -6584,7 +6584,7 @@ class PhoneControlActivityTest {
         var opened = false
         fun select(index: Int) {
             PhoneScreenFixture.sessionRows = listOf(
-                PhoneControlSessionSummary("%032x".format(index), "same", "mock", "/work", "ready", false),
+                PhoneControlSessionSummary("%032x".format(index), "same", "mock", "/work", "ready", false, nameTruncated = false),
             )
             if (opened) button(R.string.phone_sessions).performClick() else button(R.string.phone_refresh).performClick()
             repeat(2) { drain() }
@@ -6616,7 +6616,7 @@ class PhoneControlActivityTest {
     fun staleSessionRowExplainsHowToRefreshTheSessionList() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "stale row", "mock", "/work", "ready", false),
+            PhoneControlSessionSummary("01".repeat(16), "stale row", "mock", "/work", "ready", false, nameTruncated = false),
         )
         controller.close()
         create()
@@ -6638,7 +6638,7 @@ class PhoneControlActivityTest {
         openFixtureAccess()
         assertTrue(hasText(R.string.phone_no_sessions))
         PhoneScreenFixture.sessionRows = (1..52).map {
-            PhoneControlSessionSummary("%032x".format(it), "same", "mock", "/work", "ready", false)
+            PhoneControlSessionSummary("%032x".format(it), "same", "mock", "/work", "ready", false, nameTruncated = false)
         }
         button(R.string.phone_refresh).performClick()
         drain()
@@ -6718,7 +6718,7 @@ class PhoneControlActivityTest {
     fun unavailableSavedPinWarningSurvivesPassiveReconciliationOnSessionList() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         val liveSubject = "bb".repeat(16)
-        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(liveSubject, "QA A", "agent", "project", "ready", false))
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(liveSubject, "QA A", "agent", "project", "ready", false, nameTruncated = false))
         val source = PhoneOfflineSource(PhoneScreenFixture.grant.receiverIdentity,
             PhoneControlTarget("dd".repeat(16), "cc".repeat(16)), "old Session", "agent", "project")
         val page = PhoneControlReply.SessionPage(source.target.controllerId, source.target.subjectId, "88".repeat(16), 1, "ready",
@@ -6844,7 +6844,7 @@ class PhoneControlActivityTest {
         val saved = store.list(source.receiver, key).copies.single()
         assertTrue(saved.incomplete && saved.refreshFailed)
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(subject, "QA A", "agent", "project", "ready", false))
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary(subject, "QA A", "agent", "project", "ready", false, nameTruncated = false))
         PhoneScreenFixture.unavailableReadTargets.add(source.target)
         controller.close()
         create()
@@ -7068,7 +7068,7 @@ class PhoneControlActivityTest {
     @Test
     fun passiveSessionRefreshKeepsControlsUsableAndDoesNotUndoNavigation() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "QA A", "agent", "project", "ready", false))
+        PhoneScreenFixture.sessionRows = listOf(PhoneControlSessionSummary("bb".repeat(16), "QA A", "agent", "project", "ready", false, nameTruncated = false))
         val intent = Intent(activity, PhoneControlActivity::class.java)
             .putExtra(PhoneControlActivity.CONTROLLER_ID, "aa".repeat(16))
             .putExtra(PhoneControlActivity.SUBJECT_ID, "bb".repeat(16))
@@ -7522,7 +7522,7 @@ class PhoneControlActivityTest {
     fun onlineBrowseOpensEditorWithoutSeparateLocalUnlocks() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sessionRows = listOf(
-            PhoneControlSessionSummary("01".repeat(16), "saved", "mock", "/work", "ready", false),
+            PhoneControlSessionSummary("01".repeat(16), "saved", "mock", "/work", "ready", false, nameTruncated = false),
         )
         controller.close()
         create()

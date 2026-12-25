@@ -165,7 +165,7 @@ class VoiceScreenClient {
         interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionList> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "99".repeat(16), listOf(
-            PhoneControlSessionSummary(VoiceScreenFixture.browsedTarget.subjectId, "named session", "agent", "/project", "ready", false)), ""))
+            PhoneControlSessionSummary(VoiceScreenFixture.browsedTarget.subjectId, "named session", "agent", "/project", "ready", false, nameTruncated = false)), "", 1))
     }
 
     @Implementation(methodName = "sendPrompt")

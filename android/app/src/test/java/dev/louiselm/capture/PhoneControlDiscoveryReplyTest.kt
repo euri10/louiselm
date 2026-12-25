@@ -1,6 +1,8 @@
 package dev.louiselm.capture
 
+import java.io.File
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -47,15 +49,72 @@ class PhoneControlDiscoveryReplyTest {
     @Test
     fun acceptsBoundedDiscoveryAndRejectsAmbiguousRows() {
         val controller = "11".repeat(16)
-        val operation = "22".repeat(16)
-        val subject = "33".repeat(16)
         val controllers = examples().getJSONObject(1).toString()
-        val sessions = """{"v":1,"type":"session_list","controller_id":"$controller","operation_id":"$operation","sessions":[{"subject_id":"$subject","name":"same","agent":"mock","project":"/work","status":"ready","truncated":false}],"next_after":""}"""
         assertFalse(parse(controllers) is PhoneControlReply.Failure)
-        assertFalse(parse(sessions) is PhoneControlReply.Failure)
         val malformed = PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
         assertEquals(malformed, parse(controllers.replace("[\"$controller\"]", "[\"$controller\",\"$controller\"]")))
-        assertEquals(malformed, parse(sessions.replace("\"truncated\":false", "\"truncated\":false,\"extra\":1")))
-        assertEquals(malformed, parse(sessions.replace("\"name\":\"same\"", "\"name\":\"${"x".repeat(513)}\"")))
+    }
+
+    private fun sessionPage() = requireNotNull(javaClass.getResourceAsStream("/session-list-v2.json"))
+        .bufferedReader().use { it.readText() }
+
+    @Test
+    fun preservesTheSharedColourInputsAndExcludesDisposedSessions() {
+        val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
+            .map { File(it, "tests/fixtures/session_status.json") }.first { it.isFile }
+        val cases = JSONArray(fixture.readText())
+        val page = JSONObject(sessionPage())
+        val row = page.getJSONArray("sessions").getJSONObject(0)
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            for (key in listOf("status", "unread_turn_id", "failure")) row.put(key, case.opt(key))
+            val reply = parse(page.toString())
+            if (case.getString("colour") == "absent") {
+                assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED), reply)
+            } else {
+                val summary = (reply as PhoneControlReply.SessionList).sessions.single()
+                assertEquals(case.getString("status"), summary.status)
+                assertEquals(case.opt("unread_turn_id"), summary.unreadTurnId)
+                assertEquals(case.opt("failure"), summary.failure)
+            }
+        }
+    }
+
+    @Test
+    fun requiresIntactSessionListV2BeforePublishingRows() {
+        val text = sessionPage()
+        val page = JSONObject(text)
+        val row = page.getJSONArray("sessions").getJSONObject(0)
+        val subject = row.getString("subject_id")
+        val reply = parse(text) as PhoneControlReply.SessionList
+        assertEquals(1L, reply.listRevision)
+        assertEquals(PhoneControlSessionSummary(subject, "same 🌿", "codex", "/work", "ready", false,
+            false, "codex/prior-acp", "aa".repeat(16), "usage_limit"), reply.sessions.single())
+        val malformed = PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
+        val unsupported = PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED)
+        assertEquals(unsupported, parse(JSONObject(text).put("v", 1).toString()))
+        assertEquals(unsupported, parse(text.replace("usage_limit", "limit")))
+        assertEquals(unsupported, parse(text.replace("ready", "disposed")))
+        assertEquals(malformed, parse(text.padEnd(262_145)))
+        assertEquals(malformed, parse(text.replace("\"failure\":", "\"failure\":\"warning\",\"failure\":")))
+        assertEquals(malformed, parse(JSONObject(text).put("list_revision", 0).toString()))
+        assertEquals(malformed, parse(JSONObject(text).put("next_after", "44".repeat(16)).toString()))
+        assertEquals(malformed, parse(JSONObject(text).put("sessions", JSONArray().put(row).put(row)).toString()))
+        for ((key, value) in listOf(
+            "status" to "disposing", "name" to "é".repeat(257), "name_truncated" to true, "preview" to "text",
+            "session_id" to "other/id", "session_id" to "codex/", "session_id" to "codex/" + "x".repeat(8187),
+            "unread_turn_id" to "00".repeat(16), "unread_turn_id" to "AA".repeat(16),
+            "failure" to JSONObject.NULL, "session_id" to JSONObject.NULL, "unread_turn_id" to JSONObject.NULL,
+        )) {
+            val bad = JSONObject(text)
+            bad.getJSONArray("sessions").getJSONObject(0).put(key, value)
+            assertEquals(key, malformed, parse(bad.toString()))
+        }
+        for (key in listOf("failure", "session_id", "unread_turn_id")) row.remove(key)
+        row.put("status", "disposing")
+        page.put("next_after", subject)
+        assertEquals(subject, (parse(page.toString()) as PhoneControlReply.SessionList).nextAfter)
+        row.remove("name_truncated")
+        assertEquals(malformed, parse(page.toString()))
     }
 }

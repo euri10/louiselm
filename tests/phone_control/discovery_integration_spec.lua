@@ -84,6 +84,29 @@ T["discovers real registry Sessions without Attention and fences replacements"] 
   MiniTest.expect.equality(ids[first_id], "same")
   MiniTest.expect.equality(ids[second_id], "same")
 
+  assert(first:prompt("private message", function(_, err)
+    assert(err == nil)
+  end))
+  assert(nvim.wait(6000, function()
+    return first:inspect().unread_turn_id ~= nil
+  end))
+  local unread = read()
+  local function card(list)
+    for _, row in ipairs(list.sessions) do
+      if row.subject_id == first_id then
+        return row
+      end
+    end
+    error("missing Session")
+  end
+  local turn = assert(first:inspect().unread_turn_id)
+  MiniTest.expect.equality(card(unread).unread_turn_id, turn)
+  MiniTest.expect.equality(nvim.json.encode(unread):find("private message", 1, true), nil)
+  assert(first:mark_answer_seen(turn))
+  local seen = read()
+  assert(seen.list_revision > unread.list_revision)
+  MiniTest.expect.equality(card(seen).unread_turn_id, nil)
+
   assert(first:dispose())
   controller:untrack(first)
   replacement_api = assert(Session.new({ mock = definition }, nil, { usage_directory = directory .. "-replacement" }))

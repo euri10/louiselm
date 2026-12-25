@@ -294,7 +294,7 @@ internal class PhoneControlClient(
         if (reply !is PhoneControlReply.SessionList) return@guarded refusal(reply)
         if (reply.controllerId != controllerId || reply.operationId != operationId || reply.sessions.size > limit ||
             reply.sessions.any { after != null && it.subjectId <= after } ||
-            (reply.nextAfter.isNotEmpty() && reply.sessions.size != limit)) return@guarded malformed()
+            (reply.nextAfter.isNotEmpty() && reply.sessions.lastOrNull()?.subjectId != reply.nextAfter)) return@guarded malformed()
         PhoneControlResult.Value(reply)
     }
 

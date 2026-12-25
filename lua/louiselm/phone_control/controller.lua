@@ -940,6 +940,13 @@ function Controller:track(session)
     session.phone_queue_authorizers[self] = subject.queue_authorizer
     if type(session.on) == "function" then
       subject.unsubscribe = session:on(function(event)
+        if
+          (event.type == "answer_seen" or event.type == "state_changed")
+          and self.list_snapshot
+          and self.list_snapshot[subject.id]
+        then
+          self.list_snapshot = nil
+        end
         if event.type == "queue_changed" then
           report_queue(self, session)
         end
@@ -987,6 +994,9 @@ function Controller:untrack(session)
   end
   if subject.id ~= nil then
     self.subjects[subject.id] = nil
+    if self.list_snapshot and self.list_snapshot[subject.id] then
+      self.list_snapshot = nil
+    end
   end
   if subject.unsubscribe ~= nil then
     subject.unsubscribe()
@@ -1637,6 +1647,8 @@ end
 function Controller:detach()
   self.generation = self.generation + 1
   self.controller_id = nil
+  self.list_revision = 0
+  self.list_snapshot = nil
   self.registration = nil
   self.subjects = {}
   self.pending = false

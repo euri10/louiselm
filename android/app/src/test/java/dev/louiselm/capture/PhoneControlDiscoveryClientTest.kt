@@ -35,6 +35,7 @@ class PhoneControlDiscoveryClientTest {
         val otherController = "44".repeat(16)
         var mismatched = false
         var includeOther = false
+        var next = ""
         var deliver = true
         var state = PhoneEditorState.RUNNING
         val transport: PhoneControlTransport = { _, _, body, _ ->
@@ -52,12 +53,17 @@ class PhoneControlDiscoveryClientTest {
                 "", state, "ab".repeat(16))
             else PhoneControlReply.SessionList(if (mismatched) "66".repeat(16) else request.controllerId, id,
                 if (request.controllerId == controller || includeOther)
-                    listOf(PhoneControlSessionSummary("55".repeat(16), "same", "mock", "/work", "ready", false))
-                else emptyList(), "")
+                    listOf(PhoneControlSessionSummary("55".repeat(16), "same", "mock", "/work", "ready", false, nameTruncated = false))
+                else emptyList(), next, 1)
         }
         val client = PhoneControlClient(context, keys, transport)
         assertTrue(client.listControllers(period, 1) { deliver } is PhoneControlResult.Value)
         assertTrue(client.listSessions(period, 1, controller) { deliver } is PhoneControlResult.Value)
+        next = "55".repeat(16)
+        assertTrue(client.listSessions(period, 1, controller) { deliver } is PhoneControlResult.Value)
+        assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED),
+            client.listSessions(period, 1, controller, after = next) { deliver })
+        next = ""
         val browser = PhoneControlBrowser(client)
         val scoped = (browser.page(period, null, true) { deliver } as PhoneControlResult.Value).value
         assertEquals(listOf(PhoneControlTarget(controller, "55".repeat(16))), scoped.rows.map { it.target })

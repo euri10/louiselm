@@ -42,7 +42,7 @@ internal sealed class PhoneControlReply {
     data class ControllerList(val operationId: String, val controllers: List<String>, val nextAfter: String,
         val editorState: PhoneEditorState, val rosterStamp: String) : PhoneControlReply()
     data class SessionList(val controllerId: String, val operationId: String,
-        val sessions: List<PhoneControlSessionSummary>, val nextAfter: String) : PhoneControlReply()
+        val sessions: List<PhoneControlSessionSummary>, val nextAfter: String, val listRevision: Long) : PhoneControlReply()
     data class SelectionList(val controllerId: String, val operationId: String,
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
@@ -73,7 +73,8 @@ internal data class PhoneVoicePage(val offset: Int, val nextOffset: Int, val tex
 
 internal data class PhoneControlSessionSummary(
     val subjectId: String, val name: String, val agent: String, val project: String,
-    val status: String, val truncated: Boolean,
+    val status: String, val truncated: Boolean, val nameTruncated: Boolean,
+    val sessionId: String? = null, val unreadTurnId: String? = null, val failure: String? = null,
 )
 
 internal data class PhoneSelectionProject(val id: String, val path: String)
@@ -329,6 +330,31 @@ internal fun readWireObject(bytes: ByteArray): Map<String, Any> {
     }
 }
 
+private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSummary {
+    val optional = setOf("session_id", "unread_turn_id", "failure")
+    require(row.keys - optional == setOf("subject_id", "name", "agent", "project", "status", "truncated", "name_truncated"))
+    val subject = row.wireHex("subject_id", 16).also { require(it != "00".repeat(16)) }
+    val name = row.wireString("name", 512)
+    val agent = row.wireString("agent", 512).also { require(it.isNotEmpty()) }
+    val project = row.wireString("project", 512).also { require(it.startsWith("/")) }
+    val status = row.wireString("status")
+    if (status !in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting",
+            "running", "waiting_permission", "cancelling", "disposing", "error")) throw UnsupportedReply()
+    val truncated = row.wireBoolean("truncated")
+    val nameTruncated = row.wireBoolean("name_truncated")
+    require(!nameTruncated || truncated)
+    val sessionId = row["session_id"]?.let {
+        row.wireString("session_id").also { require(it.startsWith("$agent/") && it.length > agent.length + 1) }
+    }
+    val unread = row["unread_turn_id"]?.let {
+        row.wireHex("unread_turn_id", 16).also { require(it != "00".repeat(16) && status != "disposing") }
+    }
+    val failure = row["failure"]?.let {
+        row.wireString("failure").also { if (it !in setOf("error", "usage_limit", "warning")) throw UnsupportedReply() }
+    }
+    return PhoneControlSessionSummary(subject, name, agent, project, status, truncated, nameTruncated, sessionId, unread, failure)
+}
+
 internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
     if (bytes.size > 262_144) return PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
     return try {
@@ -338,7 +364,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
         fun hex(name: String, size: Int): String = string(name).also { phoneControlHex(it, size) }
         fun keys(vararg names: String) = require(fields.keys == names.toSet() + setOf("v", "type")) { "invalid fields" }
         val type = string("type")
-        if (number("v") != if (type in setOf("controller_list", "session_page", "action_history", "action_history_page")) 2L else 1L) throw UnsupportedReply()
+        if (number("v") != if (type in setOf("controller_list", "session_list", "session_page", "action_history", "action_history_page")) 2L else 1L) throw UnsupportedReply()
         when (type) {
             "notification_target" -> {
                 keys("request_id", "controller_id", "subject_id")
@@ -566,30 +592,18 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 PhoneControlReply.ControllerList(hex("operation_id", 16), controllers, next, state, stamp)
             }
             "session_list" -> {
-                keys("controller_id", "operation_id", "sessions", "next_after")
+                keys("controller_id", "operation_id", "sessions", "next_after", "list_revision")
                 val controller = hex("controller_id", 16)
                 require(controller != "00".repeat(16))
-                val sessions = fields.wireArray("sessions").map { item ->
-                    val row = requireNotNull(item).wireObject()
-                    row.wireKeys("subject_id", "name", "agent", "project", "status", "truncated")
-                    val subject = row.wireString("subject_id")
-                    phoneControlHex(subject, 16)
-                    require(subject != "00".repeat(16))
-                    val name = row.wireString("name")
-                    val agent = row.wireString("agent")
-                    val project = row.wireString("project")
-                    require(listOf(name, agent, project).all { it.toByteArray(Charsets.UTF_8).size <= 512 })
-                    val status = row.wireString("status")
-                    if (status !in setOf("starting", "ready", "admitting", "configuring", "preparing", "prompting", "running", "waiting_permission", "cancelling", "error")) throw UnsupportedReply()
-                    PhoneControlSessionSummary(subject, name, agent, project, status, row.wireBoolean("truncated"))
-                }
+                val revision = number("list_revision").also { require(it > 0) }
+                val sessions = fields.wireArray("sessions").map { parseSessionSummary(requireNotNull(it).wireObject()) }
                 require(sessions.zipWithNext().all { (left, right) -> left.subjectId < right.subjectId })
                 val next = string("next_after")
                 if (next.isNotEmpty()) {
                     phoneControlHex(next, 16)
                     require(sessions.lastOrNull()?.subjectId == next)
                 }
-                PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next)
+                PhoneControlReply.SessionList(controller, hex("operation_id", 16), sessions, next, revision)
             }
             "selection_list" -> {
                 keys("controller_id", "operation_id", "agents", "projects", "next_after", "operate_sessions")

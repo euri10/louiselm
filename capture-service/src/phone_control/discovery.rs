@@ -14,6 +14,7 @@ struct SessionList {
     kind: String,
     controller_id: String,
     operation_id: String,
+    list_revision: u64,
     sessions: Vec<SessionSummary>,
     next_after: String,
 }
@@ -26,8 +27,48 @@ struct SessionSummary {
     agent: String,
     project: String,
     status: String,
-    #[serde(rename = "truncated")]
-    _truncated: bool,
+    truncated: bool,
+    name_truncated: bool,
+    session_id: Option<String>,
+    unread_turn_id: Option<String>,
+    failure: Option<String>,
+}
+
+fn valid_summary(row: &SessionSummary) -> bool {
+    !row.agent.is_empty()
+        && row.project.starts_with('/')
+        && (!row.name_truncated || row.truncated)
+        && [&row.name, &row.agent, &row.project]
+            .into_iter()
+            .all(|value| valid_string(value) && value.len() <= 512)
+        && row.session_id.as_ref().is_none_or(|id| {
+            valid_string(id)
+                && id
+                    .strip_prefix(&row.agent)
+                    .and_then(|suffix| suffix.strip_prefix('/'))
+                    .is_some_and(|acp| !acp.is_empty())
+        })
+        && row.unread_turn_id.as_ref().is_none_or(|turn| {
+            row.status != "disposing" && matches!(fixed::<16>(turn), Ok(bytes) if bytes != [0; 16])
+        })
+        && matches!(
+            row.failure.as_deref(),
+            None | Some("error" | "usage_limit" | "warning")
+        )
+        && matches!(
+            row.status.as_str(),
+            "starting"
+                | "ready"
+                | "admitting"
+                | "configuring"
+                | "preparing"
+                | "prompting"
+                | "running"
+                | "waiting_permission"
+                | "cancelling"
+                | "disposing"
+                | "error"
+        )
 }
 
 pub(super) fn validate_session_list(bytes: &[u8], request: &Request) -> Result<Value, Refusal> {
@@ -35,52 +76,129 @@ pub(super) fn validate_session_list(bytes: &[u8], request: &Request) -> Result<V
         return Err(Refusal::Unavailable);
     }
     // A controller may return the same closed refusal as any other read.
-    if let Ok(value) = serde_json::from_slice::<Value>(bytes)
-        && value.get("type").and_then(Value::as_str) == Some("error")
-    {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)?;
+    if value.get("type").and_then(Value::as_str) == Some("error") {
         return super::socket::validate_read_response(bytes, request);
+    }
+    // Serde also accepts positional arrays for structs and null for Option.
+    // Check object shape here, then decode the original bytes to catch duplicate keys.
+    let rows = value["sessions"].as_array().ok_or(Refusal::Unavailable)?;
+    if rows.iter().any(|row| {
+        row.as_object()
+            .is_none_or(|fields| fields.values().any(Value::is_null))
+    }) {
+        return Err(Refusal::Unavailable);
     }
     let page: SessionList = serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)?;
     let payload = fixed::<17>(&request.payload).map_err(|_| Refusal::Unavailable)?;
-    let after = &payload[..16];
-    if page.v != 1
+    let (limit, after) = payload.split_last().ok_or(Refusal::Unavailable)?;
+    if page.v != 2
+        || !(1..=super::MAX_INTEGER).contains(&page.list_revision)
         || page.kind != "session_list"
         || page.controller_id != request.controller_id
         || page.operation_id != request.operation_id
-        || page.sessions.len() > usize::from(payload[16])
+        || page.sessions.len() > usize::from(*limit)
     {
         return Err(Refusal::Unavailable);
     }
-    let mut previous = after.to_vec();
+    let mut previous = <[u8; 16]>::try_from(after).map_err(|_| Refusal::Unavailable)?;
     for row in &page.sessions {
         let id = fixed::<16>(&row.subject_id).map_err(|_| Refusal::Unavailable)?;
-        if id.as_slice() <= previous.as_slice()
-            || ![&row.name, &row.agent, &row.project]
-                .into_iter()
-                .all(|value| valid_string(value) && value.len() <= 512)
-            || !matches!(
-                row.status.as_str(),
-                "starting"
-                    | "ready"
-                    | "admitting"
-                    | "configuring"
-                    | "preparing"
-                    | "prompting"
-                    | "running"
-                    | "waiting_permission"
-                    | "cancelling"
-                    | "error"
-            )
-        {
+        if id <= previous || !valid_summary(row) {
             return Err(Refusal::Unavailable);
         }
-        previous = id.to_vec();
+        previous = id;
     }
     if !page.next_after.is_empty()
-        && (page.sessions.len() != usize::from(payload[16])
-            || page.sessions.last().map(|row| &row.subject_id) != Some(&page.next_after))
+        && page.sessions.last().map(|row| &row.subject_id) != Some(&page.next_after)
     {
         return Err(Refusal::Unavailable);
     }
-    serde_json::from_slice(bytes).map_err(|_| Refusal::Unavailable)
+    Ok(value)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "closed discovery fixture assertions")]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn session_list_requires_an_intact_v2_page_and_advancing_cursor() {
+        let page: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/session-list-v2.json"
+        ))
+        .unwrap();
+        let mut request: Request = serde_json::from_value(json!({
+            "grant_id":"04".repeat(16), "grant_revision":1, "period_id":"05".repeat(16),
+            "receiver_identity":"06".repeat(32), "controller_id":page["controller_id"], "subject_id":"00".repeat(16),
+            "action":49, "payload":format!("{}32","00".repeat(16)), "payload_hash":"07".repeat(32),
+            "operation_id":page["operation_id"], "expected_revision":0, "interaction":0, "signature":""
+        })).unwrap();
+        let validate =
+            |value: &Value| validate_session_list(&serde_json::to_vec(value).unwrap(), &request);
+        let refused = Err(Refusal::Unavailable);
+        assert_eq!(validate(&page), Ok(page.clone()));
+        let mut short = page.clone();
+        short["next_after"] = page["sessions"][0]["subject_id"].clone();
+        assert_eq!(validate(&short), Ok(short.clone()));
+        for (field, value) in [
+            ("v", json!(1)),
+            ("list_revision", json!(0)),
+            ("list_revision", json!(super::super::MAX_INTEGER + 1)),
+            ("next_after", json!("44".repeat(16))),
+            ("extra", json!(true)),
+            (
+                "sessions",
+                json!([page["sessions"][0], page["sessions"][0]]),
+            ),
+        ] {
+            let mut bad = page.clone();
+            bad[field] = value;
+            assert_eq!(validate(&bad), refused, "{field}");
+        }
+        for (field, value) in [
+            ("session_id", json!("other/id")),
+            ("session_id", json!("codex/")),
+            ("session_id", json!(format!("codex/{}", "x".repeat(8187)))),
+            ("failure", json!("limit")),
+            ("failure", Value::Null),
+            ("session_id", Value::Null),
+            ("unread_turn_id", Value::Null),
+            ("unread_turn_id", json!("00".repeat(16))),
+            ("unread_turn_id", json!("AA".repeat(16))),
+            ("name_truncated", json!(true)),
+            ("name", json!("é".repeat(257))),
+            ("status", json!("disposed")),
+            ("status", json!("disposing")),
+            ("preview", json!("text")),
+        ] {
+            let mut bad = page.clone();
+            bad["sessions"][0][field] = value;
+            assert_eq!(validate(&bad), refused, "{field}");
+        }
+        let mut bare = page.clone();
+        let row = bare["sessions"][0].as_object_mut().unwrap();
+        for field in ["session_id", "unread_turn_id", "failure"] {
+            row.remove(field);
+        }
+        row.insert("status".into(), json!("disposing"));
+        assert_eq!(validate(&bare), Ok(bare.clone()));
+        bare["sessions"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("name_truncated");
+        assert_eq!(validate(&bare), refused);
+        let encoded = page.to_string();
+        let duplicate = encoded.replace("\"failure\":", "\"failure\":\"warning\",\"failure\":");
+        assert_eq!(
+            validate_session_list(duplicate.as_bytes(), &request),
+            refused
+        );
+        let mut oversized = encoded.as_bytes().to_vec();
+        oversized.resize(super::super::MAX_FRAME, b' ');
+        assert_eq!(validate_session_list(&oversized, &request), refused);
+        request.payload = format!("{}32", "33".repeat(16));
+        assert_eq!(validate_session_list(encoded.as_bytes(), &request), refused);
+    }
 }

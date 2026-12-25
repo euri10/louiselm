@@ -15,8 +15,9 @@ same-user software or a compromised phone.
 All network traffic uses the existing paired-device bearer and receiver-key-pinned
 HTTPS. A bearer is necessary but insufficient for protected access. All messages
 below are UTF-8 JSON objects, including nested objects. `v` is integer `1`
-except for the version-2 Session page, action history responses and local
-grant inspection and enrollment approval below; `type` is the exact string shown.
+except for the version-2 controller and Session lists, Session page, action
+history responses and local grant inspection and enrollment approval below.
+`type` is the exact string shown.
 Objects have exactly the listed fields; no duplicates, unknown fields, implicit
 defaults, coercions, or trailing values are accepted. The two-key grant encoding
 replaces the pre-release one-key encoding; no one-key grants or frames are
@@ -461,16 +462,42 @@ is `after_subject_id[16] | limit:u8`; the all-zero cursor starts at the first
 page and limit is 1–50. `expected_revision` is zero. The controller verifies
 the original phone proof and lists only live Sessions in the approved project
 and Agent scope, using its actual registries. Success is the closed object
-`{v,type:"session_list",controller_id:hex16,operation_id:hex16,sessions:[SessionSummary],next_after:hex16-or-empty-string}`.
-Each `SessionSummary` is exactly `{subject_id:hex16,name:string,agent:string,
-project:string,status:string,truncated:boolean}`. Name, Agent and canonical
-working directory labels are each bounded to 512 UTF-8 bytes; shortening is
-indicated by `truncated`. Status uses the `session_page` values except
-`disposed`. Subjects are sorted ascending; `next_after` is the final returned
-subject only when another authorized Session remains. Refresh from the first
-page to discover new Sessions. A row's controller and subject IDs are an exact
-navigation target, not a reusable registry-local ID. A missing or replaced
-controller and a disposed Session cannot select a replacement. The receiver
+`{v:2,type:"session_list",controller_id:hex16,operation_id:hex16,list_revision:integer,sessions:[SessionSummary],next_after:hex16-or-empty-string}`.
+
+`list_revision` is positive and belongs to this controller incarnation. It
+covers the entire scoped list, including rows outside this page. Advance it
+when membership, project scope or card fields change, including an answer read
+in Neovim. Compare it across pages and again before publishing a scan. Restart
+from the beginning on a change. It is independent of the Session page revision.
+
+Each `SessionSummary` requires `{subject_id:hex16,name:string,agent:string,
+project:string,status:string,truncated:boolean,name_truncated:boolean}` and
+permits only the following additional fields. Omit absent fields.
+
+* `session_id` is the exact string copied by `:LouiselmSessionId`, the full
+  Agent name followed by `/` and the nonempty ACP Session ID. Omit it until
+  available or if the Agent label was shortened or the full value cannot be
+  sent intact within 8,192 UTF-8 bytes. Shorten only for display on the phone.
+* `unread_turn_id` is a nonzero `hex16` identifying the exact unread completion.
+  Only its absence from a valid v2 row indicates read. A disposing Session
+  cannot have an unread answer.
+* `failure` is `error`, `usage_limit` (confirmed error of category `limit`) or
+  `warning` from the typed Session failure. No failure text, messages or drafts
+  travel in discovery.
+
+Name, Agent and canonical absolute working directory labels are each bounded
+to 512 UTF-8 bytes. Preserve whole code points. Set `truncated` if any label
+was shortened. Set `name_truncated` only for a shortened name, which also
+requires `truncated`. Copy the name only when present and intact. Status is
+one of `starting`, `ready`, `admitting`, `configuring`, `preparing`, `prompting`,
+`running`, `waiting_permission`, `cancelling`, `disposing` or `error`.
+
+Return at most the signed limit in strictly ascending raw subject ID order
+after the cursor. A page may end early to fit the socket line bound. When
+more authorised rows remain, `next_after` must equal the last returned
+subject ID, otherwise it is empty. The exact controller and subject IDs
+select the live target. Neither copy field selects a target. A removed or
+replaced Session or controller cannot select its successor. The receiver
 rechecks pairing, grant, period and controller before protected delivery.
 
 Action `50`, `list_selection`, requires `read`. The signed controller ID is

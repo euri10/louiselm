@@ -2040,15 +2040,18 @@ mod tests {
         );
         let frame: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(frame["type"], "list_sessions");
-        let response = json!({"v":1,"type":"session_list","controller_id":controller,
-            "operation_id":frame["request"]["operation_id"],"sessions":[{"subject_id":"02".repeat(16),
-            "name":"same","agent":"codex","project":"/work","status":"ready","truncated":false}],"next_after":""});
+        let mut response: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/session-list-v2.json"
+        ))
+        .unwrap();
+        response["controller_id"] = json!(controller);
+        response["operation_id"] = frame["request"]["operation_id"].clone();
         stream
             .write_all(format!("{response}\n").as_bytes())
             .await
             .unwrap();
         let (_, result) = pending.await.unwrap();
-        assert_eq!(result["sessions"][0]["name"], "same");
+        assert_eq!(result, response);
 
         let request = signed_discovery(&fixture, &grant, &period, &controller, 49, 4);
         let pending = tokio::spawn({
@@ -2071,7 +2074,7 @@ mod tests {
             .unwrap();
         let frame: Value = serde_json::from_str(&line).unwrap();
         service.authority.disable(&phone.device_id).unwrap();
-        let response = json!({"v":1,"type":"session_list","controller_id":controller,
+        let response = json!({"v":2,"type":"session_list","list_revision":2,"controller_id":controller,
             "operation_id":frame["request"]["operation_id"],"sessions":[],"next_after":""});
         stream
             .write_all(format!("{response}\n").as_bytes())

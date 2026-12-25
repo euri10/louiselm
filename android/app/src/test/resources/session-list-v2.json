@@ -1,0 +1,20 @@
+{
+  "v": 2,
+  "type": "session_list",
+  "controller_id": "11111111111111111111111111111111",
+  "operation_id": "22222222222222222222222222222222",
+  "list_revision": 1,
+  "sessions": [{
+    "subject_id": "33333333333333333333333333333333",
+    "name": "same 🌿",
+    "agent": "codex",
+    "project": "/work",
+    "status": "ready",
+    "truncated": false,
+    "name_truncated": false,
+    "session_id": "codex/prior-acp",
+    "unread_turn_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "failure": "usage_limit"
+  }],
+  "next_after": ""
+}

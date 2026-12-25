@@ -115,7 +115,7 @@ class SettingScreenClient {
         controller: String, after: String?, limit: Int, interaction: Boolean,
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionList> =
         PhoneControlResult.Value(PhoneControlReply.SessionList(controller, "01".repeat(16),
-            listOf(PhoneControlSessionSummary(SettingScreenState.other.subjectId, "Other Session", "mock", "project", "ready", false)), ""))
+            listOf(PhoneControlSessionSummary(SettingScreenState.other.subjectId, "Other Session", "mock", "project", "ready", false, nameTruncated = false)), "", 1))
 
     @Implementation(methodName = "readSettings") internal fun readSettings(period: PhoneControlPeriod,
         target: PhoneControlTarget, revision: Long, now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionSettings> {
