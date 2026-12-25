@@ -50,14 +50,16 @@ for (const profile of ['core', 'enhanced']) {
         await expect(grid).toBeFocused();
         await page.keyboard.press('Enter');
       };
-      const choose = async (position, label) => {
+      // Snacks starts on `start`: the first row, or the current Session when switching.
+      const choose = async (position, label, start = 1) => {
         await submit();
         const separator = profile === 'core' ? ':' : '.';
         await expect(grid).toContainText(`${position}${separator} ${label}`);
         if (profile === 'core') {
           await page.keyboard.press(String(position));
         } else {
-          for (let row = 1; row < position; row += 1) await page.keyboard.press('ArrowDown');
+          const key = position < start ? 'ArrowUp' : 'ArrowDown';
+          for (let step = Math.abs(position - start); step > 0; step -= 1) await page.keyboard.press(key);
         }
         await page.keyboard.press('Enter');
       };
@@ -92,7 +94,7 @@ for (const profile of ['core', 'enhanced']) {
       await choose(2, 'your-claude-here');
       await expect(grid).toContainText('your-claude-here/scripted-new-3');
       await expect(title).toHaveText(english ? 'Switch back without losing either Session' : '切回且不丢失 Session');
-      await choose(1, 'demo-1 · Fix calculator');
+      await choose(1, 'demo-1 · Fix calculator', 3);
       await expect(title).toHaveText(english ? 'Inspect a simulated Agent limit' : '查看模拟的 Agent 限额');
       await expect(grid).toContainText('Scripted quota 0%');
       await submit();
@@ -115,7 +117,7 @@ for (const profile of ['core', 'enhanced']) {
       expect(handoff).toContain('your-claude-here/scripted-new-4');
       expect(handoff).toContain('takeover task: verify the calculator fix');
       await expect(title).toHaveText(english ? 'Return to the original Session' : '返回原始 Session');
-      await choose(1, 'demo-1 · Fix calculator');
+      await choose(1, 'demo-1 · Fix calculator', 4);
       await expect(grid).toContainText('louiselm://demo-1');
       await expect(page.locator('#completion-panel')).toBeVisible();
     });
