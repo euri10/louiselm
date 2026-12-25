@@ -372,9 +372,6 @@ local function routing_summary(state)
   if not classifier then
     return "Rules only · classifier off"
   end
-  if classifier.unsupported then
-    return "Classifier unsupported"
-  end
   local decision = state.routing_decision
   local selection = decision and decision.selection
   local receipt = selection and selection.classifier
@@ -642,18 +639,14 @@ end
 ---@param state louiselm.session.State
 ---@param limits? louiselm.ui.StatusLimits
 ---@param available? integer Display columns reserved for the active Session.
----@param allow_resume? boolean False when the owning Run requires its own recovery.
 ---@return string winbar
 ---@return string? limits_agent Absent when no Limits summary is supplied.
 ---@return boolean options_visible
 ---@return {first: integer, last: integer}? agent_span One-based display columns of the visible Agent name.
 ---@return boolean resume_visible
-function M.session_winbar(state, limits, available, allow_resume)
+function M.session_winbar(state, limits, available)
   local options = state.config_options or {}
-  local resume_visible = allow_resume ~= false
-    and (state.status == "disposed" or state.status == "error")
-    and state.acp_session_id ~= nil
-    and state.broker_session_id == nil
+  local resume_visible = (state.status == "disposed" or state.status == "error") and state.acp_session_id ~= nil
   local completed_compactions = 0
   for _, entity in ipairs(state.compactions or {}) do
     if entity.status == "completed" then

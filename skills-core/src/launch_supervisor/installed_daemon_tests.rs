@@ -22,13 +22,8 @@ pub(super) mod beads;
 #[path = "installed_daemon_state_tests.rs"]
 mod state;
 
-#[path = "installed_bead_executor_tests.rs"]
-mod bead_executor;
-
 #[path = "installed_qa_entrypoint_tests.rs"]
 mod qa_entrypoint;
-#[path = "installed_qualification_tests.rs"]
-mod qualification;
 
 fn completed<T: Send + 'static>(queue: impl FnOnce(Box<dyn FnOnce(T) + Send>)) -> T {
     let (tx, rx) = mpsc::channel();

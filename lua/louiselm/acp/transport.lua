@@ -1,6 +1,5 @@
 local Config = require("louiselm.agent.config")
 local Protocol = require("louiselm.acp.protocol")
-local Launch = require("louiselm.acp.launch")
 
 ---@class louiselm.acp.ProcessHandle
 ---@field write fun(self: louiselm.acp.ProcessHandle, data: string|nil)
@@ -10,7 +9,6 @@ local Launch = require("louiselm.acp.launch")
 ---@class louiselm.acp.TransportOptions
 ---@field cwd? string Working directory for the agent process.
 ---@field env? table<string, string> Per-Session process environment overrides.
----@field launch_request? louiselm.acp.LaunchRequest Exact authorized installed-launcher request.
 ---@field on_message? fun(message: louiselm.acp.JsonRpcMessage) Called for each decoded message.
 ---@field on_error? fun(message: string) Called for protocol, stream, or process errors.
 ---@field on_stderr? fun(message: string) Called for agent stderr chunks.
@@ -21,8 +19,6 @@ local Launch = require("louiselm.acp.launch")
 ---@field buffer string
 ---@field closed boolean
 ---@field exited boolean Whether the owned process has exited.
----@field contained boolean Whether supervisor-owned cleanup is required.
----@field disposed_session? string Broker Session with a confirmed durable Disposal for this launch.
 ---@field options louiselm.acp.TransportOptions
 ---@field send fun(self: louiselm.acp.Transport, message: louiselm.acp.JsonRpcMessage): boolean, string?
 ---@field close fun(self: louiselm.acp.Transport): boolean, string?
@@ -141,19 +137,10 @@ function M.start(definition, options, system)
   if normalized == nil then
     return nil, validation_error
   end
-  local launch_bytes
-  if options and options.launch_request ~= nil then
-    local launch_error
-    launch_bytes, launch_error = Launch.encode(options.launch_request)
-    if launch_bytes == nil then
-      return nil, launch_error
-    end
-  end
   local transport = setmetatable({
     buffer = "",
     closed = false,
     exited = false,
-    contained = launch_bytes ~= nil,
     options = options or {},
   }, Transport)
 
@@ -161,30 +148,12 @@ function M.start(definition, options, system)
   for _, argument in ipairs(normalized.args) do
     command[#command + 1] = argument
   end
-  -- Only the fixed installed launcher owns this pipe. The relay discards
-  -- Agent stderr. Accept exactly one complete frame, never a diagnostic
-  -- substring, ACP message or caller-supplied launch table after startup.
-  local subject = options and options.launch_request and options.launch_request.session_id
-  ---@diagnostic disable-next-line: undefined-global -- Neovim supplies SHA-256.
-  local prefix = launch_bytes and ("LOUISELM_DISPOSAL/1 " .. vim.fn.sha256(launch_bytes) .. " ")
-  ---@type string?
-  local frame = prefix and ""
-  local complete = false
   local process_options = {
     stdin = true,
     stdout = function(err, data)
       on_stdout(transport, err, data)
     end,
     stderr = function(err, data)
-      if frame and prefix then
-        if err or complete or (data and #frame + #data > #prefix + 65) then
-          frame = nil
-        elseif data then
-          frame = frame .. data
-        else
-          complete = true
-        end
-      end
       on_stderr(transport, err, data)
     end,
     text = true,
@@ -202,28 +171,9 @@ function M.start(definition, options, system)
   if transport.options.cwd ~= nil then
     process_options.cwd = transport.options.cwd
   end
-  if launch_bytes ~= nil then
-    command = { "/usr/bin/sudo", "-n", "/usr/local/lib/louiselm/current/bin/louiselm-launch", "run" }
-    -- The installed registry selects the Agent, environment and private cwd.
-    process_options.cwd = "/"
-    process_options.env = { PATH = "/usr/bin:/bin" }
-    process_options.clear_env = true
-  end
 
   ---@diagnostic disable-next-line: undefined-global -- vim.system is Neovim's stable process API.
   local call_ok, handle_or_error = pcall(system or vim.system, command, process_options, function(result)
-    if
-      complete
-      and frame
-      and prefix
-      and result.code == 0
-      and result.signal == 0
-      and #frame == #prefix + 65
-      and frame:sub(1, #prefix) == prefix
-      and frame:sub(#prefix + 1):match("^[0-9a-f]+\n$")
-    then
-      transport.disposed_session = subject
-    end
     on_exit(transport, result)
   end)
   if not call_ok then
@@ -231,13 +181,6 @@ function M.start(definition, options, system)
   end
   ---@cast handle_or_error louiselm.acp.ProcessHandle
   transport.handle = handle_or_error
-  if launch_bytes ~= nil then
-    local written, write_error = pcall(transport.handle.write, transport.handle, launch_bytes .. "\n")
-    if not written then
-      local closed, close_error = transport:close()
-      return nil, closed and "could not write launch request" or (close_error or tostring(write_error))
-    end
-  end
   return transport
 end
 
@@ -261,7 +204,7 @@ function Transport:send(message)
   return true
 end
 
----Close controller input; unmanaged agents also receive SIGTERM.
+---Close Agent input and send SIGTERM.
 ---@param self louiselm.acp.Transport
 ---@return boolean closed
 ---@return string? error_message
@@ -272,15 +215,7 @@ function Transport:close()
   self.closed = true
   local write_ok, write_error = pcall(self.handle.write, self.handle, nil)
   if not write_ok then
-    if self.contained then
-      self.closed = false
-    end
     return false, tostring(write_error)
-  end
-  if self.contained then
-    -- EOF starts the supervisor's authenticated Park/settlement/disposal path.
-    -- Killing sudo/the supervisor here could interrupt that cleanup proof.
-    return true
   end
   local kill_ok, kill_error = pcall(self.handle.kill, self.handle, "sigterm")
   if not kill_ok then

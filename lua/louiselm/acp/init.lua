@@ -10,7 +10,6 @@ local nvim = vim
 ---@field env? table<string, string> Per-Session process environment overrides.
 ---@field identity_handle? string Dedicated Session launch handle. Omit for shared processes and discovery.
 ---@field identity_agent? string Configured Agent key for offline attribution on a dedicated launch.
----@field launch_request? louiselm.acp.LaunchRequest Exact authorized installed-launcher request.
 ---@field on_notification? fun(message: louiselm.acp.JsonRpcNotification) Called for agent notifications.
 ---@field on_request? fun(message: louiselm.acp.JsonRpcRequest, respond: fun(result: unknown, error?: louiselm.acp.JsonRpcError): boolean, string?) Owns agent responses when set; otherwise requests receive -32601 and send failures reach on_error.
 ---@field on_error? fun(message: string) Called for transport or protocol errors.
@@ -116,7 +115,6 @@ local function transport_options(options)
       LOUISELM_SESSION_HANDLE = options.identity_handle or "",
       LOUISELM_AGENT_NAME = options.identity_agent or "",
     }),
-    launch_request = options.launch_request,
     on_message = function(message)
       -- Assigned by connect before a process can answer a request.
     end,

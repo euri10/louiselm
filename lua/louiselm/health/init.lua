@@ -1,16 +1,11 @@
 ---@class louiselm.health.Configuration
 ---@field config unknown Validated user configuration.
 ---@field schema louiselm.schema.Schema Schema used to validate the configuration.
----@field preflight_handle? louiselm.PreflightRead Owned pending artifact read.
----@field preflight_items? louiselm.PostureHealthItem[] Explicitly selected snapshot, never live state.
----@field preflight_error? string Fixed read/validation diagnostic.
----@field preflight_command? boolean Whether this lifecycle registered the preview command.
 ---@field phone_probe? {timer: table, process?: table, timed_out?: boolean} Pending helper check.
 
 local Agent = require("louiselm.agent")
 local Schema = require("louiselm.schema")
 local Skills = require("louiselm.skills")
-local Preflight = require("louiselm.preflight")
 local Config = require("louiselm.config")
 
 local M = {}
@@ -425,66 +420,31 @@ local function check_optional(config)
       "Beads inspection is disabled; set beads.enabled = true. Requires br and an existing .beads workspace; see :help louiselm-config-beads."
     )
   end
-  for _, feature in ipairs({ "attention", "workflows" }) do
-    if not Config.enabled(config.config, feature) then
-      health.info(
-        feature
-          .. " is disabled; set "
-          .. feature
-          .. ".enabled = true. Requires the corresponding local service capability; see :help louiselm-optional-capabilities."
-      )
-    else
-      health.info(
-        feature
-          .. " is enabled in the editor. Configure the service separately; this setting cannot start or reconfigure a shared daemon. See :help louiselm-optional-capabilities."
-      )
-      local editor = nvim()
-      local root = editor.env.LOUISELM_CAPTURE_STATE_DIR
-      if root == nil or root == "" then
-        root = editor.env.XDG_STATE_HOME
-      end
-      if root == nil or root == "" then
-        root = editor.fs.joinpath(editor.fn.expand("~"), ".local", "state")
-      end
-      local socket = feature == "attention" and "attention.sock" or "run.sock"
-      local path = editor.fs.joinpath(root, "louiselm", "workflow", socket)
-      local stat = editor.uv.fs_stat(path)
-      if stat == nil or stat.type ~= "socket" then
-        health.warn(
-          feature
-            .. " is blocked: no service socket at "
-            .. path
-            .. "; enable the service capability and start it manually"
-        )
-      else
-        health.info(feature .. " service socket exists; authentication and operation readiness are checked on use")
-      end
-      if feature == "workflows" then
-        for _, prerequisite in ipairs({ "attention", "beads" }) do
-          if not Config.enabled(config.config, prerequisite) then
-            health.warn("Cold Park is blocked: set " .. prerequisite .. ".enabled = true explicitly")
-          end
-        end
-      end
-    end
-  end
-  local value = type(config.config) == "table" and config.config.skills or nil
-  local management = type(value) == "table" and value.management or nil
-  if type(management) ~= "table" or management.enabled ~= true then
+  if not Config.enabled(config.config, "attention") then
     health.info(
-      "Trusted skill management is disabled; set skills.management.enabled = true. Requires louiselm-skills for :LouiselmPreflight; see :help louiselm-optional-capabilities. Installation does not grant Skill Admission or Verified posture."
-    )
-  elseif nvim().fn.executable("louiselm-skills") ~= 1 then
-    health.warn(
-      "Trusted skill management is blocked: install louiselm-skills manually; see skills-core/README.md, then rerun :checkhealth louiselm"
+      "attention is disabled; set attention.enabled = true. Requires the corresponding local service capability; see :help louiselm-optional-capabilities."
     )
   else
-    health.ok(
-      "Trusted skill management: louiselm-skills is executable; :LouiselmPreflight inspects explicitly selected artifacts"
-    )
     health.info(
-      "Packaging and Skill Admission remain explicit louiselm-skills CLI operations; no editor approval or verified-launch integration is implied. See skills-core/README.md."
+      "attention is enabled in the editor. Configure the service separately; this setting cannot start or reconfigure a shared daemon. See :help louiselm-optional-capabilities."
     )
+    local editor = nvim()
+    local root = editor.env.LOUISELM_CAPTURE_STATE_DIR
+    if root == nil or root == "" then
+      root = editor.env.XDG_STATE_HOME
+    end
+    if root == nil or root == "" then
+      root = editor.fs.joinpath(editor.fn.expand("~"), ".local", "state")
+    end
+    local path = editor.fs.joinpath(root, "louiselm", "workflow", "attention.sock")
+    local stat = editor.uv.fs_stat(path)
+    if stat == nil or stat.type ~= "socket" then
+      health.warn(
+        "attention is blocked: no service socket at " .. path .. "; enable the service capability and start it manually"
+      )
+    else
+      health.info("attention service socket exists; authentication and operation readiness are checked on use")
+    end
   end
 end
 
@@ -507,96 +467,8 @@ end
 function M.reset()
   if configuration ~= nil then
     stop_phone_probe(configuration)
-    if configuration.preflight_handle ~= nil then
-      configuration.preflight_handle.dispose()
-    end
-    if configuration.preflight_command then
-      nvim().api.nvim_del_user_command("LouiselmPreflight")
-    end
   end
   configuration = nil
-  return true
-end
-
----Select a prospective snapshot for health, replacing any pending read/result.
----The health configuration owns cancellation; reset/reconfigure suppresses late
----completion. This does not change any configured Agent's launch path.
----@param options louiselm.PreflightOptions Explicit input selection, only read.
----@param callback fun(ok: boolean, error_message: string?) Scheduled completion; suppressed on reset/replacement.
----@return boolean started
----@return string? error_message Fixed validation/spawn error; callback is not called.
-function M.preview(options, callback)
-  local owner = configuration
-  if owner == nil then
-    return false, "configure LouiseLM before selecting a preflight snapshot"
-  end
-  local config = type(owner.config) == "table" and owner.config or {}
-  local management = config.skills and config.skills.management
-  if management == nil or management.enabled ~= true then
-    return false,
-      "trusted skill management is disabled; set skills.management.enabled = true and run :checkhealth louiselm"
-  end
-  if type(callback) ~= "function" then
-    return false, "preflight requires a completion callback"
-  end
-  if owner.preflight_handle ~= nil then
-    owner.preflight_handle.dispose()
-  end
-  owner.preflight_handle, owner.preflight_items, owner.preflight_error = nil, nil, nil
-  local handle, read_error = Preflight.read(options, function(preview, err)
-    if configuration ~= owner then
-      return
-    end
-    owner.preflight_handle = nil
-    if preview ~= nil then
-      owner.preflight_items, owner.preflight_error = Preflight.health_items(preview)
-    else
-      owner.preflight_error = err
-    end
-    callback(owner.preflight_items ~= nil, owner.preflight_error)
-  end)
-  if handle == nil then
-    owner.preflight_error = read_error
-    return false, read_error
-  end
-  owner.preflight_handle = handle
-  return true
-end
-
----Register explicit file selection and open health after the asynchronous read.
----@return boolean registered False if setup has not registered a configuration.
-function M.register()
-  if configuration == nil then
-    return false
-  end
-  local editor = nvim()
-  editor.api.nvim_create_user_command(
-    "LouiselmPreflight",
-    function(args)
-      local files = args.fargs
-      if #files ~= 1 and #files ~= 2 and #files ~= 4 then
-        editor.notify(
-          "Usage: LouiselmPreflight request [manifest [prior-request prior-manifest]]",
-          editor.log.levels.ERROR
-        )
-        return
-      end
-      local started, err = M.preview({
-        request = files[1],
-        manifest = files[2],
-        previous_request = files[3],
-        previous_manifest = files[4],
-      }, function()
-        -- The reader schedules this callback, and reset/replacement suppresses it.
-        editor.api.nvim_cmd({ cmd = "checkhealth", args = { "louiselm" } }, {})
-      end)
-      if not started then
-        editor.notify(err, editor.log.levels.ERROR)
-      end
-    end,
-    { nargs = "+", complete = "file", force = true, desc = "Inspect prospective artifacts without launching an Agent" }
-  )
-  configuration.preflight_command = true
   return true
 end
 
@@ -621,26 +493,6 @@ function M.check()
     "turn recording requires sqlite3 >= 3.38 with JSON support on PATH (features verified at each write)",
     nvim().fn.executable("sqlite3") == 1
   )
-  health.info(
-    "Direct vendor launch: no LouiseLM Verified posture exists. A wrapper does not establish Verified posture."
-  )
-  if configuration.preflight_handle ~= nil then
-    health.info("Prospective artifact preflight is pending; no selected snapshot is available yet")
-  elseif configuration.preflight_error ~= nil then
-    health.warn(configuration.preflight_error)
-  elseif configuration.preflight_items ~= nil then
-    health.info("Selected prospective snapshot, not live state; refresh with :LouiselmPreflight before relying on it")
-    for _, item in ipairs(configuration.preflight_items) do
-      health[item.level == "error" and "warn" or item.level](item.message)
-    end
-  elseif
-    type(configuration.config) == "table"
-    and configuration.config.skills ~= nil
-    and configuration.config.skills.management ~= nil
-    and configuration.config.skills.management.enabled == true
-  then
-    health.info("No prospective snapshot selected; use :LouiselmPreflight with explicit request and manifest files")
-  end
   return true
 end
 

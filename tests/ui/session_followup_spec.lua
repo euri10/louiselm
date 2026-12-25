@@ -704,18 +704,15 @@ T["retirement during preparation leaves child and old receipt intact"] = functio
   eq(f.count(), 1)
 end
 
-T["wrong target, stale revision, managed and reloaded children cannot be proposed"] = function()
+T["wrong target, stale revision, and reloaded children cannot be proposed"] = function()
   local f = fixture()
   f.req.target = "missing"
   refusal("unknown launch", f.owner:request(f.req))
   f.req.target = "launch"
   f.req.if_revision = "old"
   refusal("stale revision", f.owner:request(f.req))
-  f.child.state.broker_session_id = "synthetic"
-  refusal("managed or reloaded Session", f.owner:request(f.req))
-  f.child.state.broker_session_id = nil
   f.child.state.source = "loaded"
-  refusal("managed or reloaded Session", f.owner:request(f.req))
+  refusal("reloaded Session", f.owner:request(f.req))
   f.child.state.source = "new"
   eq(f.count(), 1)
   assert(f.child:dispose())

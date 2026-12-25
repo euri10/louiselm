@@ -137,6 +137,9 @@ function M.setup(config)
   if type(config) == "table" then
     local seen = {}
     for _, err in ipairs(errors) do
+      if err.type == "unknown_key" and (err.path == "workflows" or err.path == "skills.management") then
+        err.type, err.message = "validation_failed", "key was removed"
+      end
       seen[err.path] = true
     end
     local _, reference_errors = Mcp.normalize(config.mcp, config.agents)
@@ -190,7 +193,6 @@ function M.setup(config)
   Command.surface_abandonment()
   Command.register()
   CaptureCommand.register()
-  Health.register()
   return true
 end
 

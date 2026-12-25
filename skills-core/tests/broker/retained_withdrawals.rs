@@ -3,15 +3,6 @@
 use super::*;
 use louiselm_skills::session_manifest::SkillInputs;
 
-fn drain(outbox: &Outbox) -> Vec<ProjectionChange> {
-    let mut changes = Vec::new();
-    while let Some(item) = outbox.next().unwrap() {
-        outbox.acknowledge(item.sequence, &item.digest()).unwrap();
-        changes.push(item.change);
-    }
-    changes
-}
-
 fn retained(
     supply: &Supply,
     broker: &BrokerService,
@@ -93,17 +84,6 @@ fn pin(supply: &Supply) -> SkillInputs {
 
 #[test]
 fn parked_pins_preserve_identity_and_strongest_urgency_until_last_disposal() {
-    assert_retained(&mut drain);
-}
-
-#[test]
-#[ignore = "requires scripts/test-skill-requests capture-service and Neovim"]
-fn retained_withdrawals_reach_neovim() {
-    let mut observer = crate::attention_delivery::Observer::new();
-    assert_retained(&mut |outbox| observer.drain(outbox));
-}
-
-fn assert_retained(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>) {
     let supply = Supply::new();
     let broker = supply.broker("broker.sock");
     let first = retained(&supply, &broker, "first", "codex", pin(&supply));
@@ -120,7 +100,7 @@ fn assert_retained(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>) {
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 20, verify_fixture_signature)
         .unwrap();
-    let original = upserts(observe(&outbox)).remove(0);
+    let original = upserts(drain(&outbox)).remove(0);
     assert_eq!(withdrawal(&original)["urgency"], "relied_on");
 
     // New Admission no longer relies on withdrawn evidence; parked views still do.
@@ -129,19 +109,19 @@ fn assert_retained(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>) {
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 24, verify_fixture_signature)
         .unwrap();
-    assert_eq!(observe(&outbox), [], "retained reliance prevents downgrade");
+    assert_eq!(drain(&outbox), [], "retained reliance prevents downgrade");
     drop(broker);
     let broker = supply.broker("restarted.sock");
     transition(&broker, &first, SessionState::Terminal);
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 25, verify_fixture_signature)
         .unwrap();
-    assert_eq!(observe(&outbox), [], "the second parked pin still relies");
+    assert_eq!(drain(&outbox), [], "the second parked pin still relies");
     transition(&broker, &second, SessionState::Terminal);
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 26, verify_fixture_signature)
         .unwrap();
-    let weaker = upserts(observe(&outbox));
+    let weaker = upserts(drain(&outbox));
     assert_eq!(weaker.len(), 1);
     assert_eq!(weaker[0].operation_id, original.operation_id);
     assert_eq!(weaker[0].created_at_ms, original.created_at_ms);
@@ -153,23 +133,16 @@ fn assert_retained(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>) {
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 30, verify_fixture_signature)
         .unwrap();
-    assert_eq!(
-        observe(&outbox),
-        [],
-        "leaving current supply is not disposal"
-    );
+    assert_eq!(drain(&outbox), [], "leaving current supply is not disposal");
     transition(&broker, &third, SessionState::Terminal);
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 31, verify_fixture_signature)
         .unwrap();
-    assert_eq!(
-        observe(&outbox),
-        [ProjectionChange::Clear(weaker[0].clone())]
-    );
+    assert_eq!(drain(&outbox), [ProjectionChange::Clear(weaker[0].clone())]);
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 32, verify_fixture_signature)
         .unwrap();
-    assert_eq!(observe(&outbox), []);
+    assert_eq!(drain(&outbox), []);
 }
 
 #[test]

@@ -542,8 +542,6 @@ function M.register()
       workflow = workflow,
       attention = Config.enabled(configured, "attention"),
       attention_paste = attention_paste,
-      workflows = Config.enabled(configured, "workflows"),
-      beads = Config.enabled(configured, "beads"),
     })
     if new_chat == nil then
       local disposed, dispose_error = sessions:dispose()
@@ -818,7 +816,7 @@ function M.register()
   })
 
   nvim.api.nvim_create_user_command("LouiselmInspectProvenance", inspect_provenance, {
-    desc = "Inspect commit, issue, mutation, or Session Provenance under the cursor",
+    desc = "Inspect commit, issue, or Session Provenance under the cursor",
     force = true,
   })
 
@@ -863,32 +861,6 @@ function M.register()
       current:recover_hit(hit, fallback)
     end)
   end, { desc = "Search Recall transcripts", force = true })
-
-  nvim.api.nvim_create_user_command("LouiselmResumePark", function()
-    if not Config.enabled(configured, "workflows") then
-      report_error("workflows are disabled; set workflows.enabled = true and run :checkhealth louiselm")
-      return
-    end
-    local current = ensure_chat()
-    if current == nil then
-      return
-    end
-    local _, resume_error = current:resume_park()
-    report_error(resume_error)
-  end, { desc = "Resume a durable cold-Parked Run", force = true })
-
-  nvim.api.nvim_create_user_command("LouiselmPark", function()
-    if not Config.enabled(configured, "workflows") then
-      report_error("workflows are disabled; set workflows.enabled = true and run :checkhealth louiselm")
-      return
-    end
-    local current = ensure_chat()
-    if current == nil then
-      return
-    end
-    local _, park_error = current:park()
-    report_error(park_error)
-  end, { desc = "Cold-Park the current louiselm Session", force = true })
 
   nvim.api.nvim_create_user_command(
     "LouiselmSessionSwitch",

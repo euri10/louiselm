@@ -20,10 +20,9 @@ local MAX_OUTPUT = 262144
 ---@param output_path string New destination; existing files are never replaced.
 ---@param selectors string[] observation:FIELD or source:INDEX:FIRST:LAST.
 ---@param callback louiselm.forensics.ExportCallback Completion, including cancellation.
----@param fetch? fun(session_id: string, callback: fun(payload: string?)): fun() In-memory broker test double.
 ---@return fun()? cancel
 ---@return string? error_message Invalid arguments; no work started.
-function M.write(record_path, output_path, selectors, callback, fetch)
+function M.write(record_path, output_path, selectors, callback)
   for _, path in ipairs({ record_path, output_path }) do
     if type(path) ~= "string" or path == "" or #path > 4096 or path:find("%z") then
       return nil, "record and output paths must be non-empty bounded paths"
@@ -182,7 +181,7 @@ function M.write(record_path, output_path, selectors, callback, fetch)
     local _, output_provenance = await(function(done)
       cancel_provenance = Provenance.read(record.provenance_binding, function(current)
         done(nil, current)
-      end, fetch)
+      end)
     end)
     cancel_provenance = nil
     if cancelled then

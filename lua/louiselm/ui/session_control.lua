@@ -362,7 +362,7 @@ function M.discover(api, definitions, request)
           break
         end
         local process
-        if session.client and not state.broker_session_id then
+        if session.client then
           process = session.shared_member and "shared" or "dedicated"
         end
         result.sessions[#result.sessions + 1] = {
@@ -1049,7 +1049,7 @@ function Control:coordinate(target, action, coordinator, issue, scope)
   local previous = launch.appointment
   if action == "revoke" then
     launch.appointment = nil
-  elseif not child or child.state.broker_session_id or child.state.source ~= "new" or not launch.terminal then
+  elseif not child or child.state.source ~= "new" or not launch.terminal then
     return nil, "ordinary child unavailable"
   elseif action == "handback" then
     if not previous or child.state.status ~= "ready" then

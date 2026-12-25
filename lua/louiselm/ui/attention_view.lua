@@ -36,107 +36,11 @@ View.__index = View
 local labels = {
   turn_ready = "Turn ready",
   permission_required = "Permission required",
-  run_parked = "Run parked",
-  promotion_pending = "Saved result awaits review",
   session_failed = "Session failed",
-  skill_approval_pending = "Skill approval pending",
-  skill_unverified = "Posture unverified",
-  endorsement_withdrawn = "Endorsement withdrawn",
-}
-
-local codes = {
-  admission_required = true,
-  root_trust_failed = true,
-  signature_invalid = true,
-  witness_missing = true,
-  native_supply_uncertain = true,
-  runtime_drift = true,
-  isolation_failed = true,
-  broker_unavailable = true,
-  audit_persistence_unavailable = true,
-  provider_disclosure_missing = true,
-  evidence_missing = true,
-  evidence_invalidated = true,
-  quarantined = true,
-  unknown_failure = true,
 }
 
 local function identifier(value)
   return type(value) == "string" and #value > 0 and #value <= 256 and value:find("[%s%c]") == nil
-end
-
-local function valid_supply(item)
-  local value = item.subject_id
-  if type(value) ~= "string" or #value > 10 or value:match("^[1-9]%d*$") == nil then
-    return false
-  end
-  local uid = tonumber(value)
-  return uid ~= nil
-    and uid <= 4294967295
-    and (item.kind == "skill_approval_pending" or item.kind == "endorsement_withdrawn")
-    and (item.linked_run_id == nil or item.linked_run_id == nvim.NIL)
-    and (item.stage == nil or item.stage == nvim.NIL)
-end
-
-local function digest(value)
-  return type(value) == "string" and #value == 71 and value:match("^sha256:[0-9a-f]+$") ~= nil
-end
-
-local function endorser_label(value)
-  if type(value) ~= "string" or #value > 256 then
-    return false
-  end
-  local nonempty = false
-  -- Match the trust store's Unicode control and whitespace validation.
-  for _, char in ipairs(nvim.fn.str2list(value)) do
-    if char < 32 or (char >= 127 and char <= 159) then
-      return false
-    end
-    local whitespace = char == 32
-      or char == 160
-      or char == 5760
-      or (char >= 8192 and char <= 8202)
-      or char == 8232
-      or char == 8233
-      or char == 8239
-      or char == 8287
-      or char == 12288
-    nonempty = nonempty or not whitespace
-  end
-  return nonempty
-end
-
-local function valid_withdrawal(item)
-  local value = item.withdrawal
-  if item.kind ~= "endorsement_withdrawn" then
-    return value == nil or value == nvim.NIL
-  end
-  if item.subject_kind ~= "supply" or item.code ~= nil or type(value) ~= "table" then
-    return false
-  end
-  for field in pairs(value) do
-    if field ~= "package_digest" and field ~= "withdrawal_digest" and field ~= "endorser" and field ~= "urgency" then
-      return false
-    end
-  end
-  return digest(value.package_digest)
-    and digest(value.withdrawal_digest)
-    and endorser_label(value.endorser)
-    and (value.urgency == "relied_on" or value.urgency == "subject_only")
-end
-
-local function valid_result(item)
-  local id = item.result_id
-  if item.kind ~= "promotion_pending" then
-    return id == nil or id == nvim.NIL
-  end
-  return item.subject_kind == "run"
-    and type(id) == "string"
-    and #id >= 1
-    and #id <= 128
-    and id:match("^[%w_%-]+$") ~= nil
-    and (item.stage == nil or item.stage == nvim.NIL)
-    and (item.linked_run_id == nil or item.linked_run_id == nvim.NIL)
 end
 
 local function write(view, lines)
@@ -155,42 +59,19 @@ local function render(view, snapshot)
     if
       type(item) ~= "table"
       or labels[item.kind] == nil
-      or (item.subject_kind ~= "session" and item.subject_kind ~= "run" and item.subject_kind ~= "supply")
+      or item.subject_kind ~= "session"
       or not identifier(item.subject_id)
-      or (item.subject_kind == "supply" and not valid_supply(item))
       or not identifier(item.source_operation_id)
-      or (item.code ~= nil and codes[item.code] ~= true)
-      or (item.kind == "skill_approval_pending" and item.code ~= "admission_required")
-      or (item.kind == "skill_unverified" and (item.code == nil or item.code == "admission_required"))
-      or not valid_withdrawal(item)
-      or not valid_result(item)
       or (item.stopped ~= nil and type(item.stopped) ~= "boolean")
-      or (item.stopped == true and (item.subject_kind ~= "session" or item.kind ~= "turn_ready"))
-      or (item.linked_run_id ~= nil and item.linked_run_id ~= nvim.NIL and not identifier(item.linked_run_id))
+      or (item.stopped == true and item.kind ~= "turn_ready")
     then
       write(view, { "Attention unavailable: invalid durable item" })
       return
     end
     local first_line = #lines + 1
-    lines[#lines + 1] = labels[item.kind]
-      .. (item.stopped and " (stopped)" or "")
-      .. (item.code and (" — " .. item.code) or "")
+    lines[#lines + 1] = labels[item.kind] .. (item.stopped and " (stopped)" or "")
     lines[#lines + 1] = "  " .. item.subject_kind .. ": " .. item.subject_id
     lines[#lines + 1] = "  operation: " .. item.source_operation_id
-    if item.kind == "promotion_pending" then
-      lines[#lines + 1] = "  saved result: " .. item.result_id
-      lines[#lines + 1] = "  Inspect locally; only acceptance or explicit discard resolves this decision."
-    end
-    if type(item.linked_run_id) == "string" then
-      lines[#lines + 1] = "  Run: " .. item.linked_run_id
-    end
-    if item.kind == "endorsement_withdrawn" then
-      lines[#lines + 1] = "  package: " .. item.withdrawal.package_digest
-      lines[#lines + 1] = "  withdrawal: " .. item.withdrawal.withdrawal_digest
-      lines[#lines + 1] = "  endorser: " .. item.withdrawal.endorser
-      lines[#lines + 1] = "  urgency: " .. item.withdrawal.urgency
-      lines[#lines + 1] = "  Review the withdrawal; consider quarantine."
-    end
     for row = first_line, #lines do
       row_items[row] = item
     end

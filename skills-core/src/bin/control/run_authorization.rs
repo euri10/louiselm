@@ -18,11 +18,6 @@ fn parse(bytes: &[u8]) -> Result<AuthorizationRequest, InspectError> {
 }
 
 pub(super) fn cli(arguments: Result<&clap::ArgMatches, ()>) -> u8 {
-    if let Ok((verb @ ("rehearse" | "rehearsal-check"), arguments)) =
-        super::arguments::operation(arguments)
-    {
-        return super::rehearsal::cli(verb, arguments);
-    }
     let result: Result<_, InspectError> = (|| {
         arguments.map_err(|()| InspectError::InvalidRequest)?;
         let mut bytes = Vec::new();

@@ -133,40 +133,6 @@ local function parse_payload(payload)
   return before, limit
 end
 
-local function parse_run_session_payload(payload)
-  if
-    type(payload) ~= "string"
-    or #payload ~= 102
-    or payload:match("^[0-9a-f]+$") == nil
-    or payload:sub(1, 2) ~= "01"
-  then
-    return nil
-  end
-  local uuid, owner = payload:sub(3, 34), payload:sub(35, 66)
-  local revision = tonumber(payload:sub(67, 82), 16)
-  local before, limit = parse_payload(payload:sub(83))
-  if
-    uuid == string.rep("0", 32)
-    or owner == string.rep("0", 32)
-    or revision == nil
-    or revision < 1
-    or revision > MAX_INTEGER
-    or before == nil
-  then
-    return nil
-  end
-  local id = uuid:sub(1, 8)
-    .. "-"
-    .. uuid:sub(9, 12)
-    .. "-"
-    .. uuid:sub(13, 16)
-    .. "-"
-    .. uuid:sub(17, 20)
-    .. "-"
-    .. uuid:sub(21, 32)
-  return { id = id, owner_id = owner, before = before, limit = limit }
-end
-
 local function parse_send_payload(request)
   local payload = request.payload
   if
@@ -393,94 +359,6 @@ local function current(self, subject_id)
     return nil
   end
   return subject, state
-end
-
-local function run_snapshot(self, id)
-  if self.runs == nil then
-    return nil
-  end
-  return self.runs:snapshot(id, self.controller_id, function(session)
-    local tracked = self.sessions[session]
-    if tracked and tracked.id and current(self, tracked.id) == tracked then
-      return { controller_id = self.controller_id, subject_id = tracked.id }
-    end
-  end)
-end
-
-local function current_run_session(self, linked, subject_id)
-  local snapshot = run_snapshot(self, linked.id)
-  if snapshot == nil or not snapshot.admitted or snapshot.owner_id ~= linked.owner_id then
-    return false
-  end
-  for _, session in ipairs(snapshot.sessions) do
-    if session.subject_id == subject_id then
-      return true
-    end
-  end
-  return false
-end
-
--- This private receiver-to-controller probe carries no phone authority. The
--- receiver must separately fence the saved Run binding and current grant.
-local function run_probe(self, message, line, callback)
-  local allowed = { v = true, type = true, controller_id = true, run_id = true }
-  local seen, count = {}, 0
-  if line:find("\\", 1, true) then
-    nvim.schedule(function()
-      callback(error_result("malformed"))
-    end)
-    return
-  end
-  for name in line:gmatch('"([a-z_]+)"%s*:') do
-    if seen[name] then
-      nvim.schedule(function()
-        callback(error_result("malformed"))
-      end)
-      return
-    end
-    seen[name] = true
-  end
-  for name in pairs(message) do
-    if not allowed[name] then
-      nvim.schedule(function()
-        callback(error_result("malformed"))
-      end)
-      return
-    end
-    count = count + 1
-  end
-  if
-    count ~= 4
-    or message.v ~= 1
-    or not line:match('"v"%s*:%s*1%s*[,}]')
-    or not hex_id(message.controller_id)
-    or not require("louiselm.workflow.run_owner").valid_run_id(message.run_id)
-  then
-    nvim.schedule(function()
-      callback(error_result("malformed"))
-    end)
-    return
-  end
-  local generation = self.generation
-  nvim.schedule(function()
-    if self.disposed or self.generation ~= generation or self.controller_id ~= message.controller_id then
-      callback(error_result("stale_subject"))
-      return
-    end
-    local snapshot, err = run_snapshot(self, message.run_id)
-    if err then
-      callback(error_result(err))
-    else
-      callback({
-        v = 1,
-        type = "run_probe",
-        controller_id = self.controller_id,
-        run_id = message.run_id,
-        state = snapshot and "found" or "absent",
-        run = snapshot,
-      })
-    end
-  end)
 end
 
 local function action_scope(self, message, line, callback)
@@ -1021,13 +899,6 @@ function Controller:attach(controller_id, registration)
   self.seen_controllers[controller_id] = true
   self.controller_id = controller_id
   self.registration = registration
-  if self.runs ~= nil then
-    local refreshed, refresh_error = self.runs:reidentify()
-    if not refreshed then
-      self:detach()
-      return false, refresh_error
-    end
-  end
   for _, subject in pairs(self.sessions) do
     local id, err = allocate(self, subject)
     if id == nil then
@@ -1131,26 +1002,6 @@ function Controller:untrack(session)
   end
   self.sessions[session] = nil
   self.uncertain_sessions[session] = nil
-end
-
----Associate an exact registered Run controller with this connection owner.
----@param executor louiselm.workflow.BeadExecutor
----@return boolean tracked
----@return string? error_message
-function Controller:track_run(executor)
-  if self.disposed then
-    return false, "controller is disposed"
-  end
-  self.runs = self.runs or require("louiselm.workflow.run_owner").new()
-  return self.runs:track(executor)
-end
-
----Release this exact association, without affecting a replacement.
----@param executor louiselm.workflow.BeadExecutor
-function Controller:untrack_run(executor)
-  if self.runs ~= nil then
-    self.runs:untrack(executor)
-  end
 end
 
 local function prepare_creation(self, grant, request, selection, attached, generation, finish)
@@ -1311,10 +1162,6 @@ function Controller:read(line, callback)
     queued_commit(self, message, line, callback)
     return
   end
-  if type(message) == "table" and message.type == "run_probe" then
-    run_probe(self, message, line, callback)
-    return
-  end
   if type(message) ~= "table" or type(message.request) ~= "table" or type(message.grant) ~= "table" then
     nvim.schedule(function()
       callback(error_result("malformed"))
@@ -1337,7 +1184,6 @@ function Controller:read(line, callback)
     or (message.type == "queue_replace" and request.action == 7)
     or (message.type == "queue_continue" and request.action == 8)
   local writing = sending or answering or stopping or replacing or queueing or changing_setting
-  local linked_read = message.type == "read_run_session" and request.action == 57
   if (writing or creating) and self.registration == nil then
     nvim.schedule(function()
       callback(error_result("unsupported"))
@@ -1352,7 +1198,6 @@ function Controller:read(line, callback)
       or creating
       or reading_settings
       or writing
-      or linked_read
       or (message.type == "read_session" and request.action == 1)
     )
   then
@@ -1361,15 +1206,11 @@ function Controller:read(line, callback)
     end)
     return
   end
-  local linked = linked_read and parse_run_session_payload(request.payload) or nil
   local before, limit
   if creating or queueing then
     before, limit = 0, 1
   else
     before, limit = parse_payload(request.payload)
-  end
-  if linked ~= nil then
-    before, limit = linked.before, linked.limit
   end
   if reading_settings and request.payload == "01" then
     before, limit = 0, 1
@@ -1403,7 +1244,6 @@ function Controller:read(line, callback)
   local expected = request.expected_revision
   if
     before == nil
-    or (linked_read and linked == nil)
     or (creating and selection == nil)
     or (creating and (request.subject_id == string.rep("0", 32) or expected ~= 0 or self.pending_action ~= nil))
     or (reading_settings and (request.payload ~= "01" or expected == 0))
@@ -1518,17 +1358,7 @@ function Controller:read(line, callback)
         finish(error_result("unavailable"))
         return
       end
-      local resolve = nvim.uv.fs_realpath
-      if linked ~= nil then
-        if not current_run_session(self, linked, request.subject_id) then
-          finish(error_result("stale_subject"))
-          return
-        end
-        resolve = function(_, callback)
-          callback(nil, working_dir)
-        end
-      end
-      resolve(working_dir, function(path_error, canonical)
+      nvim.uv.fs_realpath(working_dir, function(path_error, canonical)
         nvim.schedule(function()
           if self.disposed or self.generation ~= generation then
             return
@@ -1540,12 +1370,11 @@ function Controller:read(line, callback)
             or latest.working_dir ~= working_dir
             or latest.agent ~= agent
             or self.controller_id ~= attached
-            or (linked ~= nil and not current_run_session(self, linked, request.subject_id))
           then
             finish(error_result("stale_subject"))
           elseif path_error ~= nil or type(canonical) ~= "string" then
             finish(error_result("unavailable"))
-          elseif linked == nil and not within_project(grant.projects, canonical) then
+          elseif not within_project(grant.projects, canonical) then
             finish(error_result("out_of_scope"))
           elseif reading_settings then
             if expected ~= subject.projection.revision then
@@ -1740,7 +1569,6 @@ function Controller:read(line, callback)
                 or state_now.working_dir ~= working_dir
                 or state_now.agent ~= agent
                 or self.controller_id ~= attached
-                or (linked ~= nil and not current_run_session(self, linked, request.subject_id))
               then
                 finish(error_result("stale_subject"))
               elseif page == nil then
@@ -1891,7 +1719,6 @@ function Controller:dispose()
   self.seen_subjects = {}
   self.seen_controllers = {}
   self.uncertain_sessions = {}
-  self.runs = nil
   return detached, detach_error
 end
 

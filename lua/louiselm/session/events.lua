@@ -129,7 +129,6 @@
 
 ---@class louiselm.session.ClassifierState: louiselm.routing.ClassifierScope
 ---@field classifying boolean Waiting for advice. Scope fields give configured maxima.
----@field unsupported boolean Broker-managed Sessions bypass classification.
 ---@field usage? louiselm.session.UsageTotals Recorded helper turn only. Missing metrics are unknown.
 
 ---@class louiselm.session.ClassifierChangedEvent: louiselm.session.EventBase

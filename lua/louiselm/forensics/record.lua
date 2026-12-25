@@ -17,14 +17,14 @@
 ---@field diagnosing_session? string Durable diagnosing Session identity.
 ---@field observations table<string, unknown> Fixed, sanitized observations.
 ---@field evidence_sources louiselm.forensics.EvidenceSource[] Known evidence pointers.
----@field provenance_binding? louiselm.ProvenanceBinding Private broker binding; absent on legacy records.
+---@field provenance_binding? louiselm.ProvenanceBinding Absent for unverifiable sources.
 ---@field output_provenance? louiselm.OutputProvenance Collection-time observation, not current evidence; absent on legacy input.
 
 ---@alias louiselm.forensics.AvailabilityState "available"|"missing"|"unreadable"
 
 ---@class louiselm.forensics.Inspection : louiselm.forensics.Record
 ---@field evidence_availability table<string, louiselm.forensics.AvailabilityState> Current availability by supported evidence property.
----@field output_provenance louiselm.OutputProvenance Current broker-derived state, unknown until checked.
+---@field output_provenance louiselm.OutputProvenance Output provenance, unknown when unverifiable.
 
 local Provenance = require("louiselm.output_provenance")
 local M = {}
@@ -215,7 +215,7 @@ end
 ---Create a detached inspection projection from current source availability.
 ---@param record louiselm.forensics.Record Persisted record; never mutated.
 ---@param source_availability louiselm.forensics.AvailabilityState[] Current state for each evidence source.
----@param output_provenance? louiselm.OutputProvenance Fresh broker observation.
+---@param output_provenance? louiselm.OutputProvenance Observed export metadata.
 ---@return louiselm.forensics.Inspection inspection
 function M.with_availability(record, source_availability, output_provenance)
   local inspection = copy(record) --[[@as louiselm.forensics.Inspection]]

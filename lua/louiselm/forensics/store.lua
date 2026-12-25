@@ -7,7 +7,7 @@ local Provenance = require("louiselm.output_provenance")
 ---@field write fun(self: louiselm.forensics.Store, record: louiselm.forensics.Record): string?, string? Write one immutable record.
 ---@field read fun(self: louiselm.forensics.Store, path: string): louiselm.forensics.Record?, string? Read and validate one record.
 ---@field inspect fun(self: louiselm.forensics.Store, path: string): louiselm.forensics.Inspection?, string? Read a record and report current evidence availability without mutating it.
----@field inspect_current fun(self: louiselm.forensics.Store, path: string, callback: fun(inspection: louiselm.forensics.Inspection), fetch?: fun(session_id: string, callback: fun(payload: string?)): fun()): fun()?, string? Refresh broker provenance asynchronously.
+---@field inspect_current fun(self: louiselm.forensics.Store, path: string, callback: fun(inspection: louiselm.forensics.Inspection)): fun()?, string? Resolve saved provenance asynchronously.
 
 local M = {}
 local Store = {}
@@ -171,14 +171,13 @@ function Store:inspect(path)
 end
 
 ---Refresh producer provenance before presenting a private Forensics inspection.
----A saved clean observation is never a substitute for the current broker read.
+---A saved clean observation cannot establish current provenance.
 ---@param self louiselm.forensics.Store
 ---@param path string Private Forensics record path.
 ---@param callback fun(inspection: louiselm.forensics.Inspection) Scheduled on the editor loop.
----@param fetch? fun(session_id: string, callback: fun(payload: string?)): fun() In-memory broker test double.
 ---@return fun()? cancel
 ---@return string? error_message
-function Store:inspect_current(path, callback, fetch)
+function Store:inspect_current(path, callback)
   if type(callback) ~= "function" then
     return nil, "Forensics inspection requires a callback"
   end
@@ -189,7 +188,7 @@ function Store:inspect_current(path, callback, fetch)
   local cancel = Provenance.read(inspection.provenance_binding, function(value)
     inspection.output_provenance = value
     callback(inspection)
-  end, fetch)
+  end)
   return cancel, nil
 end
 

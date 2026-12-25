@@ -339,9 +339,8 @@ T["to_markdown"]["reports an error once the chat UI is disposed"] = function()
   MiniTest.expect.equality(write_error, "chat UI is disposed")
 end
 
-T["to_markdown"]["adds current broker taint metadata without changing transcript content"] = function()
+T["to_markdown"]["adds portable provenance metadata without changing transcript content"] = function()
   local session = fake_session("session-1", "codex")
-  session.state.broker_session_id = "broker-session"
   local chat = assert(Chat.new(fake_api()))
   assert(chat:attach(session))
   submit(chat, "secret original prompt")
@@ -349,20 +348,6 @@ T["to_markdown"]["adds current broker taint metadata without changing transcript
   local result, failure
   local cancel = assert(chat:to_markdown(nil, path, function(value, err)
     result, failure = value, err
-  end, function(_, callback)
-    nvim.schedule(function()
-      callback(nvim.json.encode({
-        record = { launch = { session_id = "broker-session" } },
-        quarantined = true,
-        output_provenance = {
-          schema = "louiselm.workspace.output-provenance/1",
-          code = "session_output_tainted",
-          taint_digest = "sha256:" .. string.rep("e", 64),
-          clean_review_refs = {},
-        },
-      }))
-    end)
-    return function() end
   end))
   assert(nvim.wait(1000, function()
     return result ~= nil or failure ~= nil
@@ -371,38 +356,28 @@ T["to_markdown"]["adds current broker taint metadata without changing transcript
   MiniTest.expect.equality(failure, nil)
   MiniTest.expect.equality(result, path)
   local marked = read_bytes(path)
-  MiniTest.expect.equality(Provenance.inspect_markdown(marked).code, "session_output_tainted")
+  MiniTest.expect.equality(Provenance.inspect_markdown(marked).code, "not_managed")
   MiniTest.expect.equality(marked:find("secret original prompt", 1, true) ~= nil, true)
-  MiniTest.expect.equality(marked:find("broker-session", 1, true), nil)
   MiniTest.expect.equality(nvim.uv.fs_stat(path).mode % 512, 384)
   nvim.fn.delete(path)
   chat:dispose()
 end
 
-T["to_markdown"]["cancellation during broker inspection leaves no transcript file"] = function()
+T["to_markdown"]["cancellation before the scheduled write leaves no transcript file"] = function()
   local session = fake_session("session-1", "codex")
-  session.state.broker_session_id = "broker-session"
   local chat = assert(Chat.new(fake_api()))
   assert(chat:attach(session))
   local path = nvim.fn.tempname() .. ".md"
-  local pending, called, cancelled = nil, 0, false
+  local called = 0
   local cancel = assert(chat:to_markdown(nil, path, function(value, err)
     called = called + 1
     MiniTest.expect.equality(value, nil)
     MiniTest.expect.equality(err, "transcript export cancelled")
-  end, function(_, callback)
-    pending = callback
-    return function()
-      cancelled = true
-    end
   end))
   cancel()
-  local reply = assert(pending)
-  reply(nil)
   assert(nvim.wait(1000, function()
     return called == 1
   end))
-  MiniTest.expect.equality(cancelled, true)
   MiniTest.expect.equality(nvim.uv.fs_stat(path), nil)
   chat:dispose()
 end

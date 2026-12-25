@@ -248,7 +248,6 @@ string|table
 - `agent: string` -- Named agent definition.
 - `auto_available: boolean?` -- Whether this Agent configures a baseline for explicit return to Auto.
 - `auto_mode: ("auto"|"manual")?` -- Durable Session authority; absent for ordinary Sessions without routing preferences.
-- `broker_session_id: string?` -- Trusted Control broker Session binding, distinct from the ACP Session ID.
 - `classifier: (louiselm.session.ClassifierState)?` -- Standing conversation grant, separate from Reader.
 - `commands: louiselm.session.AvailableCommand[]` -- Latest agent-advertised commands, replaced wholesale on each update.
 - `compactions: louiselm.session.Compaction[]` -- Compaction snapshots in first-seen order, including replay.
@@ -292,17 +291,15 @@ string|table
 
 ### louiselm.session.Options
 
-- `broker_session_id: string?` -- Control broker Session ID supplied by the owning controller; absent for unmanaged Sessions.
 - `cwd: string?` -- Working directory for the ACP session.
 - `delegated: boolean?` -- Mark an ordinary worker eligible for the Agent's opt-in process sharing.
 - `disable_mcp: boolean?` -- Suppress LouiseLM-supplied MCP servers, for example during transcript replay. Does not control Agent-native configuration.
 - `env: table<string, string>?` -- Per-Session Agent process environment overrides. LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE are reserved.
-- `launch_request: (louiselm.acp.LaunchRequest)?` -- Launch through the installed supervisor instead of the configured command.
 - `name: string?` -- Explicit persistent display name; loading without one restores the saved name.
 - `on_event: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent|louiselm.session.CompactionUpdatedEvent...(+16))?` -- Initial event listener.
 - `permission_policy: (louiselm.permission.Policy)?` -- Policy for agent-requested operations.
 - `permission_store: (louiselm.permission.Store)?` -- Remembered-permission owner.
-- `resume_mode: string?` -- Explicit replacement permission mode for an unmanaged load only; the Agent must acknowledge it. Never inferred from defaults.
+- `resume_mode: string?` -- Explicit replacement permission mode for a load only; the Agent must acknowledge it. Never inferred from defaults.
 - `schedule: fun(delay_ms: integer, callback: fun())?` -- Testable scheduling boundary; defaults to `vim.defer_fn`.
 - `selected_content: (louiselm.session.SelectedContentLimits)?` -- Immutable tool-less one-attempt contract; unsupported Agents fail before session/new.
 - `start_timeout_ms: integer?` -- Startup inactivity-check interval in milliseconds; defaults to 20000. A full interval without progress fails startup.
@@ -332,7 +329,7 @@ string|table
 - `admission: (louiselm.session.Admission)?` -- Admission ownership until a terminal settlement.
 - `agent_running: boolean?` -- Agent-reported processing, independent of the client prompt response; nil until observed.
 - `answer_phone: fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: string|integer, gate: table):string, string?` -- Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
-- `attention_stop_verified: fun(self: louiselm.session.Session):boolean, string?` -- Confirmed exit and, for supervised Disposal, the exact broker Session ID.
+- `attention_stop_verified: fun(self: louiselm.session.Session):boolean` -- Confirmed process exit.
 - `attribution_error: (louiselm.session.RecordingError)?` -- Unresolved current Provider; cleared only by a confirmed correction.
 - `cancel: fun(self: louiselm.session.Session):boolean, string?`
 - `chat_views: table<table, louiselm.ui.Chat>?` -- Attached desktop view owners.
@@ -360,7 +357,6 @@ string|table
 - `option_usage: fun(self: louiselm.session.Session, option_id: string, callback: fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.RecordingError))`
 - `options: louiselm.session.Options` -- Session options.
 - `owner: louiselm.session.Registry` -- Registry that owns this session.
-- `owner_run: (louiselm.workflow.Run)?` -- Run that supervised construction of this Session.
 - `permission_active: (louiselm.session.PermissionEntry)?` -- Permission request published for a decision.
 - `permission_event: (louiselm.session.PermissionEvent)?` -- Live request for newly attached views.
 - `permission_policy: louiselm.permission.Policy` -- Policy for agent-requested operations.
@@ -1334,7 +1330,6 @@ louiselm.session.EventType:
 - `model: string` -- Helper Model, independent of the main request.
 - `provider: string` -- Access Provider.
 - `recent_turns: integer` -- Complete local exchanges.
-- `unsupported: boolean` -- Broker-managed Sessions bypass classification.
 - `usage: (louiselm.session.UsageTotals)?` -- Recorded helper turn only. Missing metrics are unknown.
 
 ### louiselm.session.ClassifierChangedEvent

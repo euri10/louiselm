@@ -91,9 +91,6 @@ T["routing shows the decision separately from the grant and confirmed Model"] = 
   state.auto_mode = "manual"
   shows("Classifier bypassed by pin")
   state.auto_mode = "auto"
-  state.classifier.unsupported = true
-  shows("Classifier unsupported")
-  state.classifier.unsupported = false
   local selection = { reason = "qualified", rule = "implementation", requested = { model = "small", effort = "low" } }
   state.routing_decision = { selection = selection }
   shows("Rules · implementation · main request small / low")

@@ -2,7 +2,6 @@ local MiniTest = require("mini.test")
 local T = MiniTest.new_set()
 
 T["ordinary Session consumers never load Run modules"] = function()
-  -- Other specs exercise Runs in the parent, so inspect a fresh module cache.
   local child = MiniTest.new_child_neovim()
   MiniTest.finally(function()
     child.stop()
@@ -17,12 +16,18 @@ T["ordinary Session consumers never load Run modules"] = function()
       mock = { provider = "test", command = vim.v.progpath },
     }))
     local paste = require("louiselm.ui.attention_paste").new()
-    for _, options in ipairs({ {}, { workflows = true, beads = true } }) do
+    for _ = 1, 2 do
       assert(require("louiselm").setup({
         attention = { enabled = true },
-        workflows = options.workflows and { enabled = true },
       }))
-      options.attention, options.attention_paste = true, paste
+      local commands = vim.api.nvim_get_commands({ builtin = false })
+      for _, name in ipairs({ "Chat", "Resume", "Attention", "PickSkill", "CaptureInbox" }) do
+        assert(commands["Louiselm" .. name], name)
+      end
+      for _, name in ipairs({ "Park", "ResumePark", "Preflight" }) do
+        assert(not commands["Louiselm" .. name], name)
+      end
+      local options = { attention = true, attention_paste = paste }
       local chat = assert(require("louiselm.ui.chat").new(api, options))
       chat.attention:seen("ordinary")
       local inbox = assert(require("louiselm.ui.attention_view").open())

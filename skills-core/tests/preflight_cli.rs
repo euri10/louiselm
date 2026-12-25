@@ -31,7 +31,7 @@ fn run(fixture: &DiscoveryFixture, args: &[&str]) -> Output {
 }
 
 #[test]
-fn neovim_and_cli_help_match_the_accepted_input_schemas() {
+fn cli_help_matches_the_accepted_input_schemas() {
     let request = REQUEST_SCHEMA.strip_prefix("louiselm.launch.").unwrap();
     let manifest = INPUT_MANIFEST_SCHEMA
         .strip_prefix("louiselm.session.")
@@ -43,13 +43,8 @@ fn neovim_and_cli_help_match_the_accepted_input_schemas() {
         .unwrap();
     assert!(output.status.success());
     let cli_help = String::from_utf8(output.stdout).unwrap();
-    let vimdoc =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../doc/louiselm.txt"))
-            .unwrap();
-    for help in [vimdoc.as_str(), cli_help.as_str()] {
-        let normalized = help.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(normalized.contains(&expected), "missing {expected} in help");
-    }
+    let normalized = cli_help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(normalized.contains(&expected), "missing {expected} in help");
 }
 
 #[test]
@@ -170,7 +165,7 @@ fn regenerate_preflight_fixture() {
 }
 
 #[test]
-fn shared_neovim_fixture_is_emitted_by_the_real_preflight_producer() {
+fn shared_fixture_is_emitted_by_the_real_preflight_producer() {
     let (preview, request) = shared_preflight();
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/preflight_v1.json")).unwrap();

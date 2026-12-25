@@ -185,33 +185,6 @@ function M.session(presentation)
   return lines
 end
 
----Render a broker mutation projection as Markdown lines.
----@param mutation louiselm.provenance.BeadsMutation
----@return string[] lines
-function M.mutation(mutation)
-  local provenance = mutation.output_provenance
-  local lines = {
-    "# Beads mutation " .. mutation.operation_id,
-    "",
-    "Broker audit fact (unchanged):",
-    "- Original outcome: " .. mutation.outcome,
-    "- Request digest: " .. mutation.request_digest,
-    "- Project digest: " .. mutation.project_digest,
-    "",
-    "Session-authored mutation content:",
-  }
-  if provenance.code == "session_output_tainted" then
-    lines[#lines + 1] = "- Tainted across the Session lifetime; operator review required"
-    lines[#lines + 1] = "- Taint digest: " .. provenance.taint_digest
-  elseif provenance.code == "untainted" then
-    lines[#lines + 1] = "- No Session output taint currently recorded"
-  else
-    lines[#lines + 1] = "- Unknown: missing or corrupt taint evidence; do not treat content as clean"
-  end
-  lines[#lines + 1] = "- Completed effects remain in canonical Beads; inspection never rolls them back"
-  return lines
-end
-
 ---@param edge louiselm.provenance.Edge
 ---@return string
 local function evidence_edge_line(edge)

@@ -50,8 +50,7 @@ T["setup"]["accepts independent explicit optional capability opt-ins"] = functio
     attention = { enabled = true },
     beads = { enabled = true },
     capture = { enabled = true },
-    workflows = { enabled = true },
-    skills = { management = { enabled = true } },
+    skills = { policy = "native", paths = { "~/skills" } },
   }
   local original = nvim.deepcopy(config)
   local ok, report = capture_setup(config)
@@ -65,11 +64,23 @@ T["setup"]["validates disabled sections and every optional switch"] = function()
     attention = { enabled = "yes" },
     beads = { enabled = false, surprise = true },
     capture = { enabled = false, recorder = {} },
-    workflows = { enabled = 1 },
-    skills = { management = { enabled = "yes" } },
+    skills = { policy = false },
   })
   MiniTest.expect.equality(ok, false)
-  MiniTest.expect.equality(report.count, 5)
+  MiniTest.expect.equality(report.count, 4)
+end
+
+T["setup"]["names both removed keys without hiding independent errors"] = function()
+  local ok, report = capture_setup({
+    workflows = { enabled = true },
+    skills = { policy = "native", management = { enabled = true } },
+    surprise = true,
+  })
+  MiniTest.expect.equality(ok, false)
+  MiniTest.expect.equality(report.count, 3)
+  for _, key in ipairs({ "workflows", "skills.management" }) do
+    MiniTest.expect.equality(report.text:find(key .. ": validation failed (key was removed)", 1, true) ~= nil, true)
+  end
 end
 
 T["setup"]["leaves Agent skill automation off unless explicitly selected"] = function()

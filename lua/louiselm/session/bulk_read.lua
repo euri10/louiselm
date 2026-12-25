@@ -17,7 +17,7 @@ local M = { key = "io.github.euri10.louiselm.bulkRead" }
 ---@field failed table<string,boolean> Turn-local digests only.
 ---@field answered? string Digest awaiting the adapter's source recheck.
 
----Only dedicated, unmanaged main Sessions on the advertised v1 contract qualify.
+---Only dedicated main Sessions on the advertised v1 contract qualify.
 ---@param session louiselm.session.Session
 ---@return boolean supported
 function M.supported(session)
@@ -26,11 +26,8 @@ function M.supported(session)
   local cap = type(meta) == "table" and meta[M.key] or nil
   return type(cap) == "table"
     and cap.version == VERSION
-    and not session.owner_run
     and not session.shared_member
     and not session.options.selected_content
-    and not session.options.broker_session_id
-    and not session.options.launch_request
 end
 
 ---Project only the public status, never sources, options or questions.

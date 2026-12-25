@@ -37,34 +37,16 @@ fn isolation(status: &SessionStatus) -> &louiselm_skills::launch_protocol::Dimen
 
 #[test]
 fn operator_approval_reaches_current_posture_without_rewriting_admission() {
-    assert_waiver_attention(false, &mut crate::posture_attention::drain);
-    assert_waiver_attention(true, &mut crate::posture_attention::drain);
-}
-
-#[test]
-#[ignore = "requires scripts/test-skill-requests capture-service and Neovim"]
-fn posture_waiver_reaches_neovim() {
-    let mut observer = crate::attention_delivery::Observer::new();
-    assert_waiver_attention(false, &mut |outbox| observer.drain(outbox));
-}
-
-#[test]
-#[ignore = "requires scripts/test-skill-requests capture-service and Neovim"]
-fn posture_revocation_reaches_neovim() {
-    let mut observer = crate::attention_delivery::Observer::new();
-    assert_waiver_attention(true, &mut |outbox| observer.drain(outbox));
+    assert_waiver_attention(false);
+    assert_waiver_attention(true);
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "Ordered authenticated peer exchange proves the decision reaches current posture without rewriting admission."
 )]
-fn assert_waiver_attention(
-    revoke: bool,
-    drain: &mut dyn FnMut(
-        &louiselm_skills::broker::attention::Outbox,
-    ) -> Vec<louiselm_skills::broker::attention::ProjectionChange>,
-) {
+fn assert_waiver_attention(revoke: bool) {
+    use crate::posture_attention::drain;
     use louiselm_skills::broker::attention::{Outbox, ProjectionChange};
     use louiselm_skills::broker::waiver::{Proposal, Request};
     let root = TempDir::new().unwrap();

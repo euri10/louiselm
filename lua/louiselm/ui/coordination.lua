@@ -16,7 +16,7 @@ local M = {}
 ---@field turn? string Last launch, handback or coordinated admission.
 
 local function identity(owner, session)
-  if not session or session.state.broker_session_id or owner.api:get_session(session.state.id) ~= session then
+  if not session or owner.api:get_session(session.state.id) ~= session then
     return
   end
   if session.acp_session_id and session.option_observer_id then
@@ -32,7 +32,7 @@ end
 ---@param owner louiselm.ui.SessionControl
 ---@param id string
 ---@return louiselm.ui.CoordinatorProof? proof
----@return string? error_message Unknown, ambiguous, foreign or managed Session.
+---@return string? error_message Unknown, ambiguous or foreign Session.
 function M.declared(owner, id)
   local actor, err, session = Session.identity(id)
   if not session or not actor then
@@ -41,7 +41,7 @@ function M.declared(owner, id)
   if owner.api:get_session(session.state.id) ~= session then
     return nil, "coordinator belongs to a different Session owner"
   end
-  if session.state.broker_session_id or not session.option_observer_id then
+  if not session.option_observer_id then
     return nil, "ordinary coordinator required"
   end
   local subject = session.option_observer_id
@@ -186,8 +186,8 @@ end
 -- that check only our own exact turn may account for the busy state.
 local function eligible(child, appointment, turn)
   local state = child.state
-  if state.broker_session_id or state.source ~= "new" then
-    return nil, "managed or reloaded Session"
+  if state.source ~= "new" then
+    return nil, "reloaded Session"
   end
   if state.auto_mode == "auto" then
     return nil, "automatic option selection"

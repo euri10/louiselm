@@ -223,12 +223,11 @@ local function permission_outcomes(process)
   return outcomes
 end
 
-local function start_ready_session(api, processes, name, cwd, agent_capabilities, broker_session_id)
+local function start_ready_session(api, processes, name, cwd, agent_capabilities)
   local ready
-  local session =
-    assert(api:create_session(name, { cwd = cwd, broker_session_id = broker_session_id }, function(value, err)
-      ready = { session = value, error = err }
-    end))
+  local session = assert(api:create_session(name, { cwd = cwd }, function(value, err)
+    ready = { session = value, error = err }
+  end))
   local process = processes[#processes]
   respond(process, 1, { protocolVersion = 1, agentCapabilities = agent_capabilities or {} })
   -- Assert only what this helper is about. Session metadata rides in `_meta`
@@ -278,11 +277,10 @@ T["delegated processes"]["require explicit delegation, same owner, Agent, worksp
     { env = { EXTRA = "1" } },
     { disable_mcp = true },
     { permission_policy = Permission.policy() },
-    { broker_session_id = "broker-one" },
   }) do
     assert(api:create_session("agent", nvim.tbl_extend("force", worker, extra)))
   end
-  MiniTest.expect.equality(#processes, 11)
+  MiniTest.expect.equality(#processes, 10)
 end
 
 T["delegated processes"]["unsupported close fails every waiter before session creation"] = function()
@@ -653,7 +651,7 @@ T["MCP"]["refuses unsupported HTTP before session creation with a safe actionabl
   end
 end
 
-T["MCP"]["suppresses MCP for selected-content, explicit replay and contained Sessions"] = function()
+T["MCP"]["suppresses MCP for selected-content and explicit replay Sessions"] = function()
   local processes = fake_processes()
   local api = assert(
     new_api(
@@ -666,26 +664,6 @@ T["MCP"]["suppresses MCP for selected-content, explicit replay and contained Ses
   for _, options in ipairs({
     { disable_mcp = true },
     { selected_content = selected },
-    {
-      broker_session_id = "worker",
-      launch_request = {
-        schema = "louiselm.launch.request/3",
-        protocol_version = 1,
-        request_id = "launch",
-        authorization_id = "authorization",
-        session_id = "worker",
-        run_id = "run",
-        agent_id = "agent",
-        envelope_id = "envelope",
-        envelope_revision = 1,
-        skills = {
-          mode = "enabled",
-          generation_digest = "sha256:" .. string.rep("a", 64),
-          view_digest = "sha256:" .. string.rep("c", 64),
-        },
-        session_input_manifest_id = "sha256:" .. string.rep("b", 64),
-      },
-    },
   }) do
     options.delegated = true
     local session = assert(api:create_session("agent", options))
@@ -770,7 +748,7 @@ T["MCP"]["keeps local startup failures while redacting peer and transport detail
     elseif case == "missing" then
       MiniTest.expect.equality(
         failure,
-        "the Agent no longer has this Park's session; it may have expired, been evicted from the Agent's"
+        "the Agent no longer has this Session; it may have expired, been evicted from the Agent's"
           .. " session store, or the Agent was reinstalled or upgraded"
       )
     end
@@ -1497,43 +1475,6 @@ T["forensics"]["distinguishes denied reads from a source disappearing during met
     local record = nvim.json.decode(table.concat(nvim.fn.readfile(path), "\n"))
     MiniTest.expect.equality(record.evidence_sources[1].state, case.state)
   end
-end
-
-T["forensics"]["keeps a managed broker binding private for later fresh inspection"] = function()
-  local root = nvim.fn.tempname()
-  assert(nvim.fn.mkdir(root, "p") == 1)
-  local processes, original_system = fake_processes()
-  local fake_system = nvim.system
-  rawset(nvim, "system", function(command, options, on_exit)
-    if command[1] == "/usr/local/lib/louiselm/current/bin/louiselm-control" then
-      nvim.schedule(function()
-        on_exit({ code = 1, signal = 0 })
-      end)
-      return { kill = function() end }
-    end
-    return fake_system(command, options, on_exit)
-  end)
-  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }, nil, {
-    forensics_directory = root,
-  }))
-  MiniTest.finally(function()
-    api:dispose()
-    restore_processes(original_system)
-    nvim.fn.delete(root, "rf")
-  end)
-  local session = start_ready_session(api, processes, "agent", "/tmp/project", nil, "broker-session")
-  MiniTest.expect.equality(session:inspect().broker_session_id, "broker-session")
-  local path, failure
-  assert(api:collect_forensics("agent", "agent-acp", nil, function(value, err)
-    path, failure = value, err
-  end))
-  assert(nvim.wait(1000, function()
-    return path ~= nil or failure ~= nil
-  end))
-  MiniTest.expect.equality(failure, nil)
-  local record = nvim.json.decode(table.concat(nvim.fn.readfile(path), "\n"))
-  MiniTest.expect.equality(record.provenance_binding, { kind = "broker", session_id = "broker-session" })
-  MiniTest.expect.equality(record.output_provenance.code, "unknown")
 end
 
 T["forensics"]["records embedded_context from nested promptCapabilities, not a top-level field"] = function()
@@ -2872,14 +2813,11 @@ T["new"]["rejects invalid or implicit Resume mode selection before starting an A
   for _, mode in ipairs({ "", false, "bad\nmode", string.rep("x", 129) }) do
     local session, err = api:load_session("agent", "prior-acp", { resume_mode = mode })
     MiniTest.expect.equality(session, nil)
-    MiniTest.expect.equality(err, "resume_mode requires a valid explicit mode for an unmanaged load")
+    MiniTest.expect.equality(err, "resume_mode requires a valid explicit mode for a load")
   end
   local session, err = api:create_session("agent", { resume_mode = "read-only" })
   MiniTest.expect.equality(session, nil)
-  MiniTest.expect.equality(err, "resume_mode requires a valid explicit mode for an unmanaged load")
-  session, err = api:load_session("agent", "prior-acp", { resume_mode = "read-only", broker_session_id = "worker" })
-  MiniTest.expect.equality(session, nil)
-  MiniTest.expect.equality(err, "resume_mode requires a valid explicit mode for an unmanaged load")
+  MiniTest.expect.equality(err, "resume_mode requires a valid explicit mode for a load")
   local configured = assert(new_api({
     agent = {
       provider = "test-service",
@@ -3077,7 +3015,7 @@ T["new"]["names a resource-not-found session/load failure instead of the raw ACP
   local processes, original_system = fake_processes()
   local ready
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
-  local session = assert(api:load_session("agent", "expired-park", nil, function(value, err)
+  local session = assert(api:load_session("agent", "expired-session", nil, function(value, err)
     ready = { session = value, error = err }
   end))
   local process = processes[#processes]
@@ -3085,13 +3023,13 @@ T["new"]["names a resource-not-found session/load failure instead of the raw ACP
   respond(process, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
   respond_error(process, 2, {
     code = -32002,
-    message = "Resource not found: expired-park",
+    message = "Resource not found: expired-session",
   })
 
   MiniTest.expect.equality(ready.session, nil)
   MiniTest.expect.equality(
     ready.error,
-    "the Agent no longer has this Park's session; it may have expired, been evicted from the Agent's"
+    "the Agent no longer has this Session; it may have expired, been evicted from the Agent's"
       .. " session store, or the Agent was reinstalled or upgraded"
   )
   MiniTest.expect.equality(session:inspect().status, "error")
@@ -5268,63 +5206,6 @@ T["new"]["automatically responds only to explicitly scoped permission requests"]
 
   api:dispose()
   restore_processes(original_system)
-end
-
-T["new"]["contained automatic approval cancels an unapprovable request without human fallback"] = function()
-  local processes = fake_processes()
-  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
-  local session = assert(api:create_session("agent", {
-    cwd = "/tmp/project",
-    broker_session_id = "worker",
-    launch_request = {
-      schema = "louiselm.launch.request/3",
-      protocol_version = 1,
-      request_id = "launch",
-      authorization_id = "authorization",
-      session_id = "worker",
-      run_id = "run",
-      agent_id = "agent",
-      envelope_id = "envelope",
-      envelope_revision = 1,
-      skills = {
-        mode = "enabled",
-        generation_digest = "sha256:" .. string.rep("a", 64),
-        view_digest = "sha256:" .. string.rep("c", 64),
-      },
-      session_input_manifest_id = "sha256:" .. string.rep("b", 64),
-    },
-    permission_policy = {
-      name = "automatic",
-      evaluate = function()
-        return "allow"
-      end,
-    },
-  }))
-  local process = processes[#processes]
-  respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
-  respond(process, 2, { sessionId = "agent-acp" })
-  local permissions = 0
-  session:on(function(event)
-    if event.type == "permission_requested" then
-      permissions = permissions + 1
-    end
-  end)
-  local request = assert(Protocol.request(9, "session/request_permission", {
-    sessionId = "agent-acp",
-    options = { { optionId = "reject", kind = "reject_once" } },
-  }))
-  process.options.stdout(nil, assert(Protocol.encode(request)) .. "\n")
-  MiniTest.expect.equality(permissions, 0)
-  MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, {
-    outcome = { outcome = "cancelled" },
-  })
-
-  local attempts = fail_permission_write(process, 10)
-  request.id = 10
-  process.options.stdout(nil, assert(Protocol.encode(request)) .. "\n")
-  MiniTest.expect.equality(attempts[1].result, { outcome = { outcome = "cancelled" } })
-  MiniTest.expect.equality(permissions, 0)
-  MiniTest.expect.equality(session:inspect().status, "error")
 end
 
 T["new"]["history follows queued permission replacement"] = function()

@@ -1,4 +1,4 @@
----Bounded export provenance derived from the Control broker, never from Agent content.
+---Bounded export provenance derived from Session records, never from Agent content.
 ---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
 local nvim = vim
 local M = {}
@@ -12,20 +12,10 @@ local M = {}
 ---@field clean_review_refs string[] Empty until exact-use acceptance exists.
 
 ---@class louiselm.ProvenanceBinding
----@field kind "broker"|"not_managed"
----@field session_id? string Private Control broker Session ID, never exported.
+---@field kind "not_managed"
 
 local SCHEMA = "louiselm.session.output-provenance/1"
-local BROKER_SCHEMA = "louiselm.workspace.output-provenance/1"
 local MARKDOWN_SCHEMA = "louiselm.transcript-provenance/1"
-local COMMAND = "/usr/local/lib/louiselm/current/bin/louiselm-control"
-local LIMIT = 1048576
-
----@param value unknown
----@return boolean
-local function identifier(value)
-  return type(value) == "string" and #value > 0 and #value <= 128 and value:match("^[A-Za-z0-9_%-]+$") ~= nil
-end
 
 ---@param value unknown
 ---@return boolean
@@ -73,23 +63,18 @@ function M.unknown()
   return projection("unknown")
 end
 
----Validate a private broker binding; absent bindings are legacy/unknown.
+---Only ordinary Session bindings can establish non-management.
 ---@param binding unknown
 ---@return boolean valid
 function M.valid_binding(binding)
-  if exact(binding, { kind = true }) then
-    return binding.kind == "not_managed"
-  end
-  return exact(binding, { kind = true, session_id = true })
-    and binding.kind == "broker"
-    and identifier(binding.session_id)
+  return exact(binding, { kind = true }) and binding.kind == "not_managed"
 end
 
----Initial state before a current broker read; only explicit non-management is known.
+---Only explicit non-management is known.
 ---@param binding unknown
 ---@return louiselm.OutputProvenance
 function M.initial(binding)
-  if M.valid_binding(binding) and binding.kind == "not_managed" then
+  if M.valid_binding(binding) then
     return projection("not_managed")
   end
   return M.unknown()
@@ -122,141 +107,17 @@ function M.normalize(value)
   return projection(value.code, value.code == "session_output_tainted" and value.taint_digest or nil)
 end
 
----Project only validated broker provenance for the exact requested Session.
----@param value unknown Decoded `session retention ID --json` response.
----@param session_id string Requested broker Session ID.
----@return louiselm.OutputProvenance
-function M.from_broker(value, session_id)
-  if
-    type(value) ~= "table"
-    or type(value.record) ~= "table"
-    or type(value.record.launch) ~= "table"
-    or value.record.launch.session_id ~= session_id
-    or type(value.quarantined) ~= "boolean"
-  then
-    return M.unknown()
-  end
-  local source = value.output_provenance
-  if not exact(source, PROJECTION_KEYS) or source.schema ~= BROKER_SCHEMA then
-    return M.unknown()
-  end
-  if type(source.clean_review_refs) ~= "table" or next(source.clean_review_refs) ~= nil then
-    return M.unknown()
-  end
-  if source.code == "session_output_tainted" and value.quarantined and digest(source.taint_digest) then
-    return projection("session_output_tainted", source.taint_digest)
-  end
-  if source.code == "untainted" and not value.quarantined and source.taint_digest == nvim.NIL then
-    return projection("untainted")
-  end
-  return M.unknown()
-end
-
----Validate the broker's portable output projection for a Beads mutation.
----@param source unknown
----@return louiselm.OutputProvenance
-function M.from_broker_output(source)
-  if not exact(source, PROJECTION_KEYS) or source.schema ~= BROKER_SCHEMA then
-    return M.unknown()
-  end
-  if type(source.clean_review_refs) ~= "table" or next(source.clean_review_refs) ~= nil then
-    return M.unknown()
-  end
-  if source.code == "session_output_tainted" and digest(source.taint_digest) then
-    return projection("session_output_tainted", source.taint_digest)
-  end
-  if (source.code == "untainted" or source.code == "unknown") and source.taint_digest == nvim.NIL then
-    return projection(source.code)
-  end
-  return M.unknown()
-end
-
----@param session_id string
----@param callback fun(payload: string?)
----@return fun() cancel
-local function fetch_broker(session_id, callback)
-  local chunks, size, failed = {}, 0, false
-  local process
-  local ok, result = pcall(nvim.system, { COMMAND, "session", "retention", session_id, "--json" }, {
-    cwd = "/",
-    env = {},
-    clear_env = true,
-    text = true,
-    timeout = 30000,
-    stderr = false,
-    stdout = function(err, data)
-      if err then
-        failed = true
-      elseif data ~= nil then
-        size = size + #data
-        if size > LIMIT then
-          failed, chunks = true, {}
-          if process ~= nil then
-            process:kill(9)
-          end
-        elseif not failed then
-          chunks[#chunks + 1] = data
-        end
-      end
-    end,
-  }, function(exit)
-    local payload = not failed and exit.code == 0 and exit.signal == 0 and table.concat(chunks) or nil
-    nvim.schedule(function()
-      callback(payload)
-    end)
-  end)
-  if not ok then
-    nvim.schedule(function()
-      callback(nil)
-    end)
-    return function() end
-  end
-  process = result
-  return function()
-    process:kill(9)
-  end
-end
-
----Read current broker provenance asynchronously; failure stays unknown.
----The optional fetch callback is an in-memory test seam with the production shape.
+---Resolve saved provenance on the editor loop. Unverifiable bindings stay unknown.
 ---@param binding unknown Private binding from a Forensics record or Session owner.
----@param callback fun(value: louiselm.OutputProvenance) Scheduled once on the editor loop.
----@param fetch? fun(session_id: string, callback: fun(payload: string?)): fun() Test double.
----@return fun() cancel Completes with unknown and stops pending broker work.
-function M.read(binding, callback, fetch)
-  local done = false
-  local cancel_fetch
-  local function finish(value)
-    if done then
-      return
-    end
-    done = true
-    nvim.schedule(function()
-      callback(value)
-    end)
-  end
-  if not M.valid_binding(binding) or binding.kind == "not_managed" then
-    finish(M.initial(binding))
-  else
-    local worker = fetch or fetch_broker
-    local ok, cancel = pcall(worker, binding.session_id, function(payload)
-      local decoded_ok, value = pcall(nvim.json.decode, payload or "")
-      finish(decoded_ok and M.from_broker(value, binding.session_id) or M.unknown())
-    end)
-    if ok and type(cancel) == "function" then
-      cancel_fetch = cancel
-    else
-      finish(M.unknown())
-    end
-  end
+---@param callback fun(value: louiselm.OutputProvenance) Scheduled once.
+---@return fun() cancel Deliver unknown instead if cancelled before dispatch.
+function M.read(binding, callback)
+  local value = M.initial(binding)
+  nvim.schedule(function()
+    callback(value)
+  end)
   return function()
-    if done then
-      return
-    end
-    if cancel_fetch ~= nil then
-      cancel_fetch()
-    end
-    finish(M.unknown())
+    value = M.unknown()
   end
 end
 
@@ -294,8 +155,7 @@ function M.inspect_markdown(marked)
     return M.unknown()
   end
   local observed = M.normalize(manifest.output_provenance)
-  -- A portable file proves what was observed at export, not that a broker still
-  -- reports clean now. Positive taint and explicit non-management are durable.
+  -- An export cannot prove that a past clean observation is still current.
   if observed.code == "untainted" then
     return M.unknown()
   end

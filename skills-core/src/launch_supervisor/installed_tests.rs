@@ -80,9 +80,6 @@ mod guard;
 #[path = "installed_guard_cleanup.rs"]
 mod guard_cleanup;
 
-#[path = "installed_launcher_cleanup.rs"]
-mod launcher_cleanup;
-
 struct BrokerAccount;
 
 impl BrokerAccount {

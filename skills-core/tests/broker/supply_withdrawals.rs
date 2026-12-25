@@ -1,6 +1,7 @@
 //! Signed current-supply withdrawals through broker reconciliation without a Session.
 
 use super::*;
+use crate::posture_attention::drain;
 use louiselm_skills::{
     Policy, Store,
     admission::{self, AdmissionMember, AdmissionRequest},
@@ -191,18 +192,6 @@ fn withdrawal(condition: &AttentionCondition) -> serde_json::Value {
     }
     .wire()["change"]["attention"]["withdrawal"]
         .clone()
-}
-
-#[test]
-fn signed_withdrawals_reconcile_without_sessions_and_preserve_unresolved_evidence() {
-    assert_withdrawals(&mut |outbox| {
-        let mut changes = Vec::new();
-        while let Some(item) = outbox.next().unwrap() {
-            outbox.acknowledge(item.sequence, &item.digest()).unwrap();
-            changes.push(item.change);
-        }
-        changes
-    });
 }
 
 #[test]
@@ -468,13 +457,6 @@ fn unsettled_or_incomplete_evidence_cannot_resolve_withdrawals() {
 }
 
 #[test]
-#[ignore = "requires scripts/test-skill-requests capture-service and Neovim"]
-fn withdrawals_reach_neovim() {
-    let mut observer = crate::attention_delivery::Observer::new();
-    assert_withdrawals(&mut |outbox| observer.drain(outbox));
-}
-
-#[test]
 #[ignore = "requires scripts/test-broker-admission.py private mount namespace and distinct UIDs"]
 fn installed_supply_withdrawal_source() {
     let source = AdmissionSource::installed().unwrap().unwrap();
@@ -512,11 +494,12 @@ fn installed_supply_withdrawal_source() {
     assert_eq!(observed, 1, "one installed withdrawal transition");
 }
 
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "One signed supply history checks offline catch-up, durable identity, failure retention and exact resolution through the same broker owner."
 )]
-fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>) {
+fn signed_withdrawals_reconcile_without_sessions_and_preserve_unresolved_evidence() {
     let supply = Supply::new();
     let withdrawals = supply
         .members
@@ -560,7 +543,7 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
     ] {
         assert!(!encoded.contains(private));
     }
-    let initial = upserts(observe(&outbox));
+    let initial = upserts(drain(&outbox));
     assert_eq!(initial.len(), 2);
     for (index, member) in supply.members.iter().enumerate() {
         let condition = initial
@@ -595,13 +578,13 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 21, verify_fixture_signature)
         .unwrap();
-    assert_eq!(observe(&outbox), [] as [ProjectionChange; 0]);
+    assert_eq!(drain(&outbox), [] as [ProjectionChange; 0]);
     drop(broker);
     let broker = supply.broker("restarted.sock");
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 22, verify_fixture_signature)
         .unwrap();
-    assert_eq!(observe(&outbox), [] as [ProjectionChange; 0]);
+    assert_eq!(drain(&outbox), [] as [ProjectionChange; 0]);
 
     let record = supply
         .store
@@ -617,7 +600,7 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
             if reason.contains("unreadable Endorsement evidence")),
         "{failure:?}"
     );
-    assert_eq!(observe(&outbox), [] as [ProjectionChange; 0]);
+    assert_eq!(drain(&outbox), [] as [ProjectionChange; 0]);
     fs::write(&record, &withdrawals[0]).unwrap();
     supply.protect();
 
@@ -626,7 +609,7 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 24, verify_fixture_signature)
         .unwrap();
-    let changed = observe(&outbox);
+    let changed = drain(&outbox);
     assert_eq!(
         changed
             .iter()
@@ -653,7 +636,7 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 26, verify_fixture_signature)
         .unwrap();
-    let restored = upserts(observe(&outbox));
+    let restored = upserts(drain(&outbox));
     assert_eq!(restored.len(), 2);
     let subject = restored
         .iter()
@@ -684,7 +667,7 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 30, verify_fixture_signature)
         .unwrap();
-    let updated = observe(&outbox);
+    let updated = drain(&outbox);
     assert_eq!(
         updated.len(),
         1,
@@ -710,7 +693,7 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 32, verify_fixture_signature)
         .unwrap();
-    let cleared = observe(&outbox);
+    let cleared = drain(&outbox);
     assert_eq!(cleared.len(), 2);
     assert!(
         cleared
@@ -720,5 +703,5 @@ fn assert_withdrawals(observe: &mut dyn FnMut(&Outbox) -> Vec<ProjectionChange>)
     broker
         .reconcile_supply_withdrawals(&supply.source, NOW + 33, verify_fixture_signature)
         .unwrap();
-    assert_eq!(observe(&outbox), [] as [ProjectionChange; 0]);
+    assert_eq!(drain(&outbox), [] as [ProjectionChange; 0]);
 }

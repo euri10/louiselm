@@ -193,7 +193,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 scripts/test-qualification-preview.py
-      - run: python3 scripts/test-qualification-run.py
       - run: python3 scripts/test-conformance-qa.py
       - run: python3 scripts/test-install-qa-runtime.py
 

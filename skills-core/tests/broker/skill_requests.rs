@@ -666,33 +666,15 @@ fn fixture_for_agents(
 #[test]
 fn verified_admission_resolves_pending_witness_and_terminal_decisions_win() {
     for subject in [SkillSubject::Session, SkillSubject::Supply] {
-        assert_verified_admission(subject, &mut |_| {});
+        assert_verified_admission(subject);
     }
-}
-
-#[test]
-#[ignore = "requires scripts/test-skill-requests capture-service and Neovim"]
-fn verified_admission_reaches_neovim() {
-    let mut observer = crate::attention_delivery::Observer::new();
-    assert_verified_admission(SkillSubject::Session, &mut |outbox| {
-        observer.drain(outbox);
-    });
-}
-
-#[test]
-#[ignore = "requires scripts/test-skill-requests capture-service and Neovim"]
-fn supply_admission_reaches_neovim() {
-    let mut observer = crate::attention_delivery::Observer::new();
-    assert_verified_admission(SkillSubject::Supply, &mut |outbox| {
-        observer.drain(outbox);
-    });
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "One real-signing scenario follows approval and competing terminal decisions through the same broker owner."
 )]
-fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Outbox)) {
+fn assert_verified_admission(subject: SkillSubject) {
     use louiselm_skills::{
         Policy, Store,
         admission::{self, AdmissionMember, AdmissionRequest},
@@ -807,7 +789,6 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
             Err(louiselm_skills::broker::BrokerError::ControllerMismatch)
         ));
     }
-    observe(&outbox);
     let launch_history = service.receipts().stored_bytes("skill-session").unwrap();
     assert!(
         service
@@ -861,7 +842,6 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
     service
         .reconcile_skill_admissions(None, None, verify_fixture_signature)
         .unwrap();
-    observe(&outbox);
     assert_eq!(
         service
             .skill_request_control(uid, &first.operation_id, None)
@@ -876,7 +856,6 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
         .skill_request_control(uid, &first.operation_id, None)
         .unwrap();
     assert_eq!(approved.outcome, SkillRequestOutcome::Approved);
-    observe(&outbox);
     assert_eq!(
         approved.admission.as_deref(),
         Some(record.generation.as_str())
@@ -894,11 +873,9 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
         };
         request.request_id = format!("request-{outcome:?}");
         let pending = accepted(exchange(&service, &mut session, &peer, &message, true));
-        observe(&outbox);
         service
             .skill_request_control(uid, &pending.operation_id, Some(outcome))
             .unwrap();
-        observe(&outbox);
         let attempt = admission::admit_linked(
             &store,
             &Policy::embedded(),
@@ -948,7 +925,6 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
     };
     request.request_id = "disposed-request".into();
     let pending = accepted(exchange(&service, &mut session, &peer, &message, true));
-    observe(&outbox);
     let current = lifecycle::status(session.authorization());
     let mut change = lifecycle::park(session.authorization());
     change.action = LifecycleAction::Disposal;
@@ -976,7 +952,6 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
             SkillRequestOutcome::Cancelled
         }
     );
-    observe(&outbox);
     peer.close();
     drop(session);
     drop(service);
@@ -1003,7 +978,6 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
             .unwrap(),
         after_disposal
     );
-    observe(&outbox);
     let late = admission::admit_linked(
         &store,
         &Policy::embedded(),
@@ -1049,7 +1023,6 @@ fn assert_verified_admission(subject: SkillSubject, observe: &mut dyn FnMut(&Out
             .unwrap(),
         approved
     );
-    observe(&outbox);
 }
 
 pub(super) fn protect_fixture_directories(root: &Path) {
@@ -1223,111 +1196,6 @@ fn installed_linked_admission_server() {
             )
             .unwrap();
     }
-}
-
-#[test]
-#[ignore = "invoked with a disposable capture-service by scripts/test-skill-requests"]
-fn cross_service_requests() {
-    use louiselm_skills::broker::attention::AttentionEndpoint;
-    let root = PathBuf::from(std::env::var_os("LOUISELM_REQUEST_STATE").unwrap());
-    let endpoint: AttentionEndpoint = serde_json::from_slice(
-        &fs::read(std::env::var_os("LOUISELM_REQUEST_ENDPOINT").unwrap()).unwrap(),
-    )
-    .unwrap();
-    let proposal =
-        ProfileCandidate("---\ntype: louiselm/operator-profile\n---\nPrivate canary.\n".into());
-    let phase = std::env::var("LOUISELM_REQUEST_PHASE").unwrap();
-    let service = if phase == "accept" {
-        let (service, mut session, peer) = fixture_for(&root, true, true, true, CONTROLLER_UID);
-        let mut message = query(session.authorization());
-        let session_request = accepted(exchange(&service, &mut session, &peer, &message, true));
-        let CommandOperation::SkillRequest { request, profile } = &mut message.operation else {
-            unreachable!()
-        };
-        request.subject = SkillSubject::Supply;
-        request.request_id = "supply-batch".into();
-        request
-            .packages
-            .push(proposal.package().unwrap().to_string());
-        *profile = Some(proposal.clone());
-        request.packages.sort();
-        let supply_request = accepted(exchange(&service, &mut session, &peer, &message, true));
-        fs::write(root.join("supply-id"), &supply_request.operation_id).unwrap();
-        assert_eq!(
-            accepted(exchange(&service, &mut session, &peer, &message, true)),
-            supply_request
-        );
-        let CommandOperation::SkillRequest { request, profile } = &mut message.operation else {
-            unreachable!()
-        };
-        *profile = None;
-        request.subject = SkillSubject::Run;
-        request.request_id = "run-request".into();
-        let current = lifecycle::status(session.authorization());
-        thread::scope(|scope| {
-            let worker = scope.spawn(|| {
-                for _ in 0..2 {
-                    settle(|done| peer.send(message.canonical_bytes(), done));
-                    lifecycle::answer_one_status_query(&peer, &current);
-                    let LauncherPacket::Request(ProtocolMessage::Command(reply)) =
-                        settle(|done| peer.receive(done)).packet
-                    else {
-                        panic!("request result");
-                    };
-                    assert_eq!(
-                        accepted(reply.operation).outcome,
-                        SkillRequestOutcome::Pending
-                    );
-                }
-            });
-            service
-                .step(
-                    &mut session,
-                    3000,
-                    Some(&endpoint),
-                    verify_fixture_signature,
-                )
-                .unwrap();
-            // An accepted retry needs no receiver connection; no second request is created.
-            service
-                .step(&mut session, 3000, None, verify_fixture_signature)
-                .unwrap();
-            worker.join().unwrap();
-        });
-        assert_eq!(
-            service
-                .skill_request_control(CONTROLLER_UID, &session_request.operation_id, None)
-                .unwrap(),
-            session_request
-        );
-        assert_eq!(
-            service
-                .skill_request_control(CONTROLLER_UID, &supply_request.operation_id, None)
-                .unwrap(),
-            supply_request
-        );
-        service
-    } else {
-        BrokerService::bind(
-            &root.join(format!("{phase}.sock")),
-            AuthorizationStore::open(&root.join("authorizations"), pool(4)).unwrap(),
-            ReceiptStore::open(&root.join("receipts"), trusted_release()).unwrap(),
-            AuditLog::open(&root.join("audit")).unwrap(),
-            local_pin(),
-        )
-        .unwrap()
-    };
-    service
-        .reconcile_skill_requests(Some(&endpoint), verify_fixture_signature)
-        .unwrap();
-    let operation = fs::read_to_string(root.join("supply-id")).unwrap();
-    let pending = service.skill_profile(CONTROLLER_UID, &operation).unwrap();
-    assert_eq!(pending.profile, proposal);
-    assert_eq!(pending.status.outcome, SkillRequestOutcome::Pending);
-    let audit = serde_json::to_string(&service.audit().unwrap()).unwrap();
-    assert!(!audit.contains("canary") && !audit.contains("profiles/"));
-    let outbox = Outbox::open(&root.join("authorizations/attention-outbox")).unwrap();
-    while outbox.deliver_next(&endpoint).unwrap() {}
 }
 
 fn exchange(

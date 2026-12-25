@@ -39,7 +39,7 @@ end
 ---@param event louiselm.session.Event
 function M.observe(parent, event)
   local policy = parent.definition.auto and parent.definition.auto.classifier
-  if not policy or parent.options.broker_session_id then
+  if not policy then
     return
   end
   local recent = parent.recent

@@ -187,7 +187,7 @@ end
 local function emit_mappings(lines, context)
   append_prose(
     lines,
-    "Installed by |louiselm.setup()| unless |louiselm-config-keymaps| is false. Capture, Beads, skill and Park mappings are installed only when their integration is enabled. Existing user mappings are preserved. Each mapping runs the command it links to; |mapleader| decides what <leader> expands to.",
+    "Installed by |louiselm.setup()| unless |louiselm-config-keymaps| is false. Capture, Beads and skill mappings are installed only when their integration is enabled. Existing user mappings are preserved. Each mapping runs the command it links to; |mapleader| decides what <leader> expands to.",
     context
   )
   lines[#lines + 1] = ""
@@ -221,7 +221,7 @@ end
 local function emit_configuration(lines, context)
   append_prose(
     lines,
-    "MCP: define named servers in mcp.servers and choose mcp.default_servers. Agent mcp_servers lists replace the defaults; omission inherits and an empty list disables supplied servers. Stdio uses an absolute executable path; HTTP requires the Agent's advertised support. env and headers are string maps. New and loaded Sessions use the selected catalog; live Sessions keep their configuration. :LouiselmMcp shows names, transports and forwarding status only, never connection health or credentials. Selected-content, transcript replay and supervisor-launched Sessions receive no supplied MCP servers. Agent-native configuration remains owned by the Agent.",
+    "MCP: define named servers in mcp.servers and choose mcp.default_servers. Agent mcp_servers lists replace the defaults; omission inherits and an empty list disables supplied servers. Stdio uses an absolute executable path; HTTP requires the Agent's advertised support. env and headers are string maps. New and loaded Sessions use the selected catalog; live Sessions keep their configuration. :LouiselmMcp shows names, transports and forwarding status only, never connection health or credentials. LouiseLM supplies no MCP servers for selected-content readers or transcript replay. Agent-native configuration remains owned by the Agent.",
     context
   )
   SchemaVimdoc.append_configuration_fields(lines, context.schema, function(text)
@@ -239,7 +239,7 @@ local function emit_api(lines, context)
   )
   append_prose(
     lines,
-    "An unmanaged load refused because saved permissions cannot be preserved may expose session:inspect().resume_permission_modes. An explicit operator choice can retry api:load_session with options.resume_mode set to an advertised id. This replaces the saved policy, never preserves it implicitly. The Agent must acknowledge the selected mode; absence or mismatch fails the load. No prompt is sent. New Sessions, managed launches and Agent-default metadata cannot supply resume_mode.",
+    "A load refused because saved permissions cannot be preserved may expose session:inspect().resume_permission_modes. An explicit operator choice can retry api:load_session with options.resume_mode set to an advertised id. This replaces the saved policy, never preserves it implicitly. The Agent must acknowledge the selected mode; absence or mismatch fails the load. No prompt is sent. New Sessions and Agent-default metadata cannot supply resume_mode.",
     context
   )
   append_prose(
@@ -402,7 +402,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Delegated Sessions have a separate operation deadline. Expiry shows Timed out after the configured duration. In a stopped ordinary Session with a saved conversation, click Resume this Session in the winbar or run :LouiselmResume. Loading replaces the stopped view only after success and retains its latest draft and staged context; failed loads leave them available for retry. No prompt or queued follow-up is sent automatically. Managed Sessions require their Run recovery. From an active Session, :LouiselmResume opens the workspace history picker; :LouiselmResume! always opens history across all workspaces.",
+        "Delegated Sessions have a separate operation deadline. Expiry shows Timed out after the configured duration. In a stopped ordinary Session with a saved conversation, click Resume this Session in the winbar or run :LouiselmResume. Loading replaces the stopped view only after success and retains its latest draft and staged context; failed loads leave them available for retry. No prompt or queued follow-up is sent automatically. From an active Session, :LouiselmResume opens the workspace history picker; :LouiselmResume! always opens history across all workspaces.",
         context
       )
       append_prose(
@@ -448,11 +448,6 @@ local SECTIONS = {
       append_prose(
         lines,
         "The winbar shows compact ×N beside context utilization, or on its own when usage is unavailable, after at least one completed ACP compaction is reported. It counts distinct completed records including replayed history; progress, failures, cancellations and repeated patches do not increase it. The neutral indicator disappears with context telemetry in narrow windows. Reporting varies by Agent: this is an observed count, not a guaranteed lifetime total or a measure of Model quality.",
-        context
-      )
-      append_prose(
-        lines,
-        "Cold Park requires an Agent that supports session/load and persisted conversation history. A fresh Session must send a prompt first; a successfully loaded, ready Session can Park immediately without another prompt. Cold resume restores recoverable history after editor exit, but staged context is lost.",
         context
       )
     end,
@@ -581,7 +576,7 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
-        "Attention, Beads, desktop capture, workflow Runs and trusted skill management default to disabled. skills.policy defaults to off; explicit native/inject choices and per-Agent overrides remain available. Installed tools, skill paths, tracker directories and credentials never enable integrations. Agent permission and YOLO choices are independent.",
+        "Attention, Beads and desktop capture default to disabled. skills.policy defaults to off; explicit native/inject choices and per-Agent overrides remain available. Installed tools, skill paths, tracker directories and credentials never enable integrations. Agent permission and YOLO choices are independent.",
         context
       )
       append_code(lines, {
@@ -589,17 +584,16 @@ local SECTIONS = {
         "attention = { enabled = true },",
         "beads = { enabled = true },",
         "capture = { enabled = true },",
-        "workflows = { enabled = true },",
-        'skills = { policy = "native", paths = {}, management = { enabled = true } },',
+        'skills = { policy = "native", paths = {} },',
       })
       append_prose(
         lines,
-        "These fields belong inside setup({...}). Run |:checkhealth| louiselm for setup guidance and readiness. It never installs dependencies, starts services, initializes Beads, pairs devices, enrolls trust or admits skills. Disabled commands explain the required setting. Close live Sessions and finish recording/ingestion before reconfiguring; retained data is never deleted by a toggle.",
+        "These fields belong inside setup({...}). Run |:checkhealth| louiselm for setup guidance and readiness. It never installs dependencies, starts services, initializes Beads or pairs devices. Disabled commands explain the required setting. Close live Sessions and finish recording/ingestion before reconfiguring; retained data is never deleted by a toggle.",
         context
       )
       append_prose(
         lines,
-        "Service choices belong in ~/.config/louiselm/capture.env: LOUISELM_ATTENTION_ENABLED, LOUISELM_RUNS_ENABLED, LOUISELM_RECEIVER_ENABLED, LOUISELM_TRANSCRIPTION_ENABLED and LOUISELM_PUSH_ENABLED each require true. Omission means false. Attention-only startup needs no microphone, receiver or cloud credentials. Runs require LOUISELM_BEADS_WORKSPACE and LOUISELM_REAL_BR for cleanup. Cold Park also requires explicit editor Attention and Beads opt-ins, a ready service, and resumable Agent history. Keep Run support enabled while retained Runs have obligations.",
+        "Service choices belong in ~/.config/louiselm/capture.env: LOUISELM_ATTENTION_ENABLED, LOUISELM_RECEIVER_ENABLED, LOUISELM_TRANSCRIPTION_ENABLED and LOUISELM_PUSH_ENABLED each require true. Omission means false. Attention-only startup needs no microphone, receiver or cloud credentials.",
         context
       )
       append_prose(
@@ -612,11 +606,6 @@ local SECTIONS = {
         "When phone control is enabled, :checkhealth louiselm checks the configured capture.service command with phone-control verify-process --help, independently of desktop capture. The result arrives as a notification; success checks only that the help command exited successfully, not Send readiness. See capture-service/README.md for manual helper updates.",
         context
       )
-      append_prose(
-        lines,
-        "Trusted skill management currently exposes :LouiselmPreflight for selected artifacts. Packaging, Admission, and trust operations remain explicit installed CLI operations documented in skills-core/README.md. Enabling management never grants Verified posture or changes an Agent launch command.",
-        context
-      )
     end,
   },
   { title = "Session API", tag = "louiselm-api", emit = emit_api },
@@ -627,16 +616,6 @@ local SECTIONS = {
       append_prose(
         lines,
         "Run |:checkhealth| louiselm to validate configuration and local tool availability. For Session-specific reports, :LouiselmSessionId copies the Agent-scoped ACP Session identifier.",
-        context
-      )
-      append_prose(
-        lines,
-        "Direct vendor commands, including wrappers, have no LouiseLM Verified posture. With skills.management.enabled = true and louiselm-skills on PATH, :LouiselmPreflight {request-file} [{manifest-file} [{prior-request-file} {prior-manifest-file}]] asynchronously inspects selected artifacts and opens health. A CLI built from this source accepts canonical launch request/3 and Session input-manifest/4 artifacts. Installed releases may accept different schemas; check louiselm-skills preflight --help for the CLI on PATH. Prior files are explicitly selected, never inferred from history.",
-        context
-      )
-      append_prose(
-        lines,
-        "The selected prospective snapshot separates proposed identities from independently checked supply/runtime artifacts. Native loading, isolation, network enforcement and disclosure remain unproven; proposed contract and network scope describe intended settings only. The snapshot is not approval, launch authority or live Session status. Refresh after input changes; future launch integration must bind the exact displayed request digest. Setup/reset forgets the selection and cancels pending reads.",
         context
       )
     end,

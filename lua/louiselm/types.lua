@@ -8,7 +8,6 @@
 ---@field mcp? louiselm.ConfigMcp MCP servers supplied to ACP Agents; the Agent owns server connections and tools.
 ---@field phone_control? louiselm.ConfigPhoneControl Local phone-control Session integration; phone access still requires an approved grant.
 ---@field skills? louiselm.ConfigSkills Agent Skill discovery and injection settings.
----@field workflows? louiselm.ConfigWorkflows Workflow Run and Park integration; ordinary Handoff remains available independently.
 
 ---@class louiselm.ConfigAgentsValue
 ---@field args? string[] Arguments passed after the executable.
@@ -136,12 +135,5 @@
 ---@field enabled? boolean Attach this Neovim to the local phone-control service unless false; a separately approved phone grant is still required.
 
 ---@class louiselm.ConfigSkills
----@field management? louiselm.ConfigSkillsManagement Trusted skill-management integration; independent of skill invocation and Admission.
 ---@field paths? string[] Skill directories. Relative paths resolve in each Session workspace. Absolute paths are shared across workspaces.
 ---@field policy? string Default Agent Skills policy: native delegates to the adapter, inject uses LouiseLM discovery, and off disables automation.
-
----@class louiselm.ConfigSkillsManagement
----@field enabled? boolean Expose installed trusted skill-management operations; never install tools or admit skills automatically.
-
----@class louiselm.ConfigWorkflows
----@field enabled? boolean Enable workflow Runs and Park, subject to operation-specific prerequisites.

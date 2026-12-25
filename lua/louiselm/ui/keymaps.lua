@@ -40,7 +40,6 @@ local DEFAULTS = {
   { mode = "n", lhs = "<leader>lV", rhs = "<cmd>LouiselmForensicsView<cr>", desc = "Louiselm view forensics" },
   { mode = "n", lhs = "<leader>lL", rhs = "<cmd>LouiselmLimits<cr>", desc = "Louiselm inspect limits" },
   { mode = "n", lhs = "<leader>ld", rhs = "<cmd>LouiselmDiagnostics<cr>", desc = "Louiselm queue diagnostics" },
-  { mode = "n", lhs = "<leader>lz", rhs = "<cmd>LouiselmResumePark<cr>", desc = "Louiselm resume parked run" },
 }
 
 ---Default mappings installed unless `keymaps` is disabled.
@@ -119,7 +118,6 @@ function M.configure(config)
   local optional = {
     ["<leader>lI"] = Config.enabled(config, "capture"),
     ["<leader>lB"] = Config.enabled(config, "beads"),
-    ["<leader>lz"] = Config.enabled(config, "workflows"),
     ["<leader>lk"] = Config.skills_enabled(config),
   }
   for _, mapping in ipairs(DEFAULTS) do

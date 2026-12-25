@@ -26,7 +26,7 @@ T["disposal clears durable turn alerts even without local entries and cancels de
   -- from the editor on 2026-11-08 (louiselm-3phjr). Other kinds must survive.
   local retained = {
     { subject_id = "ended", kind = "turn_ready" },
-    { subject_id = "ended", kind = "skill_unverified" },
+    { subject_id = "ended", kind = "session_failed" },
     { subject_id = "other", kind = "turn_ready" },
   }
   local scheduled = {}
@@ -74,7 +74,7 @@ T["disposal clears durable turn alerts even without local entries and cancels de
   fake.ready = true
   connected({ generation = 0, items = retained })
   MiniTest.expect.equality(retained, {
-    { subject_id = "ended", kind = "skill_unverified" },
+    { subject_id = "ended", kind = "session_failed" },
     { subject_id = "other", kind = "turn_ready" },
   })
   attention:turn_done(
@@ -108,7 +108,6 @@ T["resuming in a fresh controller durably clears only that Session failure"] = f
     { subject_id = "resumed", kind = "session_failed" },
     { subject_id = "other", kind = "session_failed" },
     { subject_id = "resumed", kind = "permission_required" },
-    { subject_id = "resumed", kind = "skill_approval_pending" },
     { subject_id = "resumed", kind = "turn_ready" },
   }
   local fake = { ready = false }
@@ -139,14 +138,13 @@ T["resuming in a fresh controller durably clears only that Session failure"] = f
     paste_dispatcher = paste_dispatcher,
   }))
   attention:session_resumed("resumed")
-  MiniTest.expect.equality(#retained, 6)
+  MiniTest.expect.equality(#retained, 5)
   MiniTest.expect.equality(type(connected), "function")
   fake.ready = true
   connected({ generation = 0, items = retained })
   MiniTest.expect.equality(retained, {
     { subject_id = "other", kind = "session_failed" },
     { subject_id = "resumed", kind = "permission_required" },
-    { subject_id = "resumed", kind = "skill_approval_pending" },
     { subject_id = "resumed", kind = "turn_ready" },
   })
 end
@@ -383,9 +381,8 @@ T["deduplicates typed conditions and clears their authoritative transitions"] = 
   MiniTest.expect.equality(fake.upserts[1].session_name, "Permissions test")
   MiniTest.expect.equality(#fake.clears, 1)
 
-  attention:session_failed(state, "11111111-2222-4333-8444-555555555555")
+  attention:session_failed(state)
   MiniTest.expect.equality(#fake.upserts, 2)
-  MiniTest.expect.equality(fake.upserts[2].linked_run_id, "11111111-2222-4333-8444-555555555555")
   MiniTest.expect.equality(fake.upserts[2].session_name, "Permissions test")
   attention:prompt_started("session-1")
   MiniTest.expect.equality(#fake.clears, 1)
@@ -394,12 +391,6 @@ T["deduplicates typed conditions and clears their authoritative transitions"] = 
     { session_id = "session-1", kind = "session_failed" },
   })
   MiniTest.expect.equality(fake.clear_sessions, {})
-
-  attention:run_parked("11111111-2222-4333-8444-555555555555")
-  MiniTest.expect.equality(#fake.upserts, 3)
-  MiniTest.expect.equality(fake.upserts[3].session_name, nil)
-  attention:run_resumed("11111111-2222-4333-8444-555555555555")
-  MiniTest.expect.equality(#fake.clears, 2)
 
   attention:dispose()
   for _, callback in ipairs(scheduled) do
@@ -421,8 +412,6 @@ T["deduplicates typed conditions and clears their authoritative transitions"] = 
   attention:permission_resolved("session-2", 1)
   attention:permission_cancelled("session-2", { 1 })
   attention:session_failed({ acp_session_id = "session-2", current_turn = 1 })
-  attention:run_parked("11111111-2222-4333-8444-555555555555")
-  attention:run_resumed("11111111-2222-4333-8444-555555555555")
   attention:session_disposed("session-1")
   attention:activity()
   MiniTest.expect.equality(connections, 1)

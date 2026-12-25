@@ -198,9 +198,8 @@ Sessions                                                   *louiselm-sessions*
   |:LouiselmResume|. Loading replaces the stopped view only after success and
   retains its latest draft and staged context; failed loads leave them
   available for retry. No prompt or queued follow-up is sent automatically.
-  Managed Sessions require their Run recovery. From an active Session,
-  |:LouiselmResume| opens the workspace history picker; |:LouiselmResume|!
-  always opens history across all workspaces.
+  From an active Session, |:LouiselmResume| opens the workspace history
+  picker; |:LouiselmResume|! always opens history across all workspaces.
 
   Both Resume pickers switch to the existing chat when that conversation is
   already open here. If Codex says a Session is still in use, match the
@@ -260,12 +259,6 @@ Sessions                                                   *louiselm-sessions*
   The neutral indicator disappears with context telemetry in narrow windows.
   Reporting varies by Agent: this is an observed count, not a guaranteed
   lifetime total or a measure of Model quality.
-
-  Cold Park requires an Agent that supports session/load and persisted
-  conversation history. A fresh Session must send a prompt first; a
-  successfully loaded, ready Session can Park immediately without another
-  prompt. Cold resume restores recoverable history after editor exit, but
-  staged context is lost.
 
 ==============================================================================
 Workflow                                                   *louiselm-workflow*
@@ -426,9 +419,9 @@ Context and skills                                          *louiselm-context*
 Default mappings                                           *louiselm-mappings*
 
   Installed by |louiselm.setup()| unless |louiselm-config-keymaps| is false.
-  Capture, Beads, skill and Park mappings are installed only when their
-  integration is enabled. Existing user mappings are preserved. Each mapping
-  runs the command it links to; |mapleader| decides what <leader> expands to.
+  Capture, Beads and skill mappings are installed only when their integration
+  is enabled. Existing user mappings are preserved. Each mapping runs the
+  command it links to; |mapleader| decides what <leader> expands to.
 
   n   <leader>lc     Louiselm chat                             |:LouiselmChat|
   n   <leader>lr     Louiselm resume session                 |:LouiselmResume|
@@ -458,7 +451,6 @@ Default mappings                                           *louiselm-mappings*
   n   <leader>lV     Louiselm view forensics          |:LouiselmForensicsView|
   n   <leader>lL     Louiselm inspect limits                 |:LouiselmLimits|
   n   <leader>ld     Louiselm queue diagnostics         |:LouiselmDiagnostics|
-  n   <leader>lz     Louiselm resume parked run          |:LouiselmResumePark|
 
 ==============================================================================
 Commands                                                   *louiselm-commands*
@@ -542,7 +534,7 @@ Commands                                                   *louiselm-commands*
     Arguments: none
 
 :LouiselmInspectProvenance                        *:LouiselmInspectProvenance*
-    Inspect commit, issue, mutation, or Session Provenance under the cursor
+    Inspect commit, issue, or Session Provenance under the cursor
     Arguments: none
 
 :LouiselmInspectTool                                    *:LouiselmInspectTool*
@@ -565,10 +557,6 @@ Commands                                                   *louiselm-commands*
     Queue the current buffer path or Chat source path
     Arguments: none
 
-:LouiselmPark                                                  *:LouiselmPark*
-    Cold-Park the current louiselm Session
-    Arguments: none
-
 :LouiselmPermissions                                    *:LouiselmPermissions*
     Inspect and revoke remembered louiselm permissions
     Arguments: none
@@ -580,10 +568,6 @@ Commands                                                   *louiselm-commands*
 :LouiselmPickSkill                                        *:LouiselmPickSkill*
     Pick a louiselm skill to invoke
     Arguments: none
-
-:LouiselmPreflight                                        *:LouiselmPreflight*
-    Inspect prospective artifacts without launching an Agent
-    Arguments: one or more
 
 :LouiselmProvenanceDecisions                    *:LouiselmProvenanceDecisions*
     Show the Provenance Decision index
@@ -603,10 +587,6 @@ Commands                                                   *louiselm-commands*
 
 :LouiselmResume[!]                                           *:LouiselmResume*
     Recover the stopped Session or select a prior one; ! lists all workspaces
-    Arguments: none
-
-:LouiselmResumePark                                      *:LouiselmResumePark*
-    Resume a durable cold-Parked Run
     Arguments: none
 
 :LouiselmReviewAssignments                        *:LouiselmReviewAssignments*
@@ -676,9 +656,9 @@ Configuration                                         *louiselm-configuration*
   requires the Agent's advertised support. env and headers are string maps.
   New and loaded Sessions use the selected catalog; live Sessions keep their
   configuration. |:LouiselmMcp| shows names, transports and forwarding status
-  only, never connection health or credentials. Selected-content, transcript
-  replay and supervisor-launched Sessions receive no supplied MCP servers.
-  Agent-native configuration remains owned by the Agent.
+  only, never connection health or credentials. LouiseLM supplies no MCP
+  servers for selected-content readers or transcript replay. Agent-native
+  configuration remains owned by the Agent.
 
 ------------------------------------------------------------------------------
 agents                                                *louiselm-config-agents*
@@ -1278,20 +1258,6 @@ skills                                                *louiselm-config-skills*
     Description: Agent Skill discovery and injection settings.
 
 ------------------------------------------------------------------------------
-skills.management                          *louiselm-config-skills-management*
-    Type: table
-    Default: {}
-    Description: Trusted skill-management integration; independent of skill
-    invocation and Admission.
-
-------------------------------------------------------------------------------
-skills.management.enabled          *louiselm-config-skills-management-enabled*
-    Type: boolean
-    Default: false
-    Description: Expose installed trusted skill-management operations; never
-    install tools or admit skills automatically.
-
-------------------------------------------------------------------------------
 skills.paths                                    *louiselm-config-skills-paths*
     Type: array of string
     Default: {}
@@ -1305,53 +1271,33 @@ skills.policy                                  *louiselm-config-skills-policy*
     Description: Default Agent Skills policy: native delegates to the adapter,
     inject uses LouiseLM discovery, and off disables automation.
 
-------------------------------------------------------------------------------
-workflows                                          *louiselm-config-workflows*
-    Type: table
-    Default: {}
-    Description: Workflow Run and Park integration; ordinary Handoff remains
-    available independently.
-
-------------------------------------------------------------------------------
-workflows.enabled                          *louiselm-config-workflows-enabled*
-    Type: boolean
-    Default: false
-    Description: Enable workflow Runs and Park, subject to operation-specific
-    prerequisites.
-
 ==============================================================================
 Optional capabilities                         *louiselm-optional-capabilities*
 
-  Attention, Beads, desktop capture, workflow Runs and trusted skill
-  management default to disabled. skills.policy defaults to off; explicit
-  native/inject choices and per-Agent overrides remain available. Installed
-  tools, skill paths, tracker directories and credentials never enable
-  integrations. Agent permission and YOLO choices are independent.
+  Attention, Beads and desktop capture default to disabled. skills.policy
+  defaults to off; explicit native/inject choices and per-Agent overrides
+  remain available. Installed tools, skill paths, tracker directories and
+  credentials never enable integrations. Agent permission and YOLO choices are
+  independent.
 >lua
   -- Explicit opt-ins for an operator who wants every delivered integration:
   attention = { enabled = true },
   beads = { enabled = true },
   capture = { enabled = true },
-  workflows = { enabled = true },
-  skills = { policy = "native", paths = {}, management = { enabled = true } },
+  skills = { policy = "native", paths = {} },
 <
 
   These fields belong inside setup({...}). Run |:checkhealth| louiselm for
   setup guidance and readiness. It never installs dependencies, starts
-  services, initializes Beads, pairs devices, enrolls trust or admits skills.
-  Disabled commands explain the required setting. Close live Sessions and
-  finish recording/ingestion before reconfiguring; retained data is never
-  deleted by a toggle.
+  services, initializes Beads or pairs devices. Disabled commands explain the
+  required setting. Close live Sessions and finish recording/ingestion before
+  reconfiguring; retained data is never deleted by a toggle.
 
   Service choices belong in ~/.config/louiselm/capture.env:
-  LOUISELM_ATTENTION_ENABLED, LOUISELM_RUNS_ENABLED,
-  LOUISELM_RECEIVER_ENABLED, LOUISELM_TRANSCRIPTION_ENABLED and
-  LOUISELM_PUSH_ENABLED each require true. Omission means false.
-  Attention-only startup needs no microphone, receiver or cloud credentials.
-  Runs require LOUISELM_BEADS_WORKSPACE and LOUISELM_REAL_BR for cleanup. Cold
-  Park also requires explicit editor Attention and Beads opt-ins, a ready
-  service, and resumable Agent history. Keep Run support enabled while
-  retained Runs have obligations.
+  LOUISELM_ATTENTION_ENABLED, LOUISELM_RECEIVER_ENABLED,
+  LOUISELM_TRANSCRIPTION_ENABLED and LOUISELM_PUSH_ENABLED each require true.
+  Omission means false. Attention-only startup needs no microphone, receiver
+  or cloud credentials.
 
   Manual installation and service setup are documented in
   capture-service/README.md in the plugin checkout. Desktop capture retains
@@ -1365,11 +1311,6 @@ Optional capabilities                         *louiselm-optional-capabilities*
   success checks only that the help command exited successfully, not Send
   readiness. See capture-service/README.md for manual helper updates.
 
-  Trusted skill management currently exposes |:LouiselmPreflight| for selected
-  artifacts. Packaging, Admission, and trust operations remain explicit
-  installed CLI operations documented in skills-core/README.md. Enabling
-  management never grants Verified posture or changes an Agent launch command.
-
 ==============================================================================
 Session API                                                     *louiselm-api*
 
@@ -1382,13 +1323,13 @@ Session API                                                     *louiselm-api*
   codes; raw Agent errors and process stderr are withheld because they may
   contain credentials.
 
-  An unmanaged load refused because saved permissions cannot be preserved may
-  expose session:inspect().resume_permission_modes. An explicit operator
-  choice can retry api:load_session with options.resume_mode set to an
-  advertised id. This replaces the saved policy, never preserves it
-  implicitly. The Agent must acknowledge the selected mode; absence or
-  mismatch fails the load. No prompt is sent. New Sessions, managed launches
-  and Agent-default metadata cannot supply resume_mode.
+  A load refused because saved permissions cannot be preserved may expose
+  session:inspect().resume_permission_modes. An explicit operator choice can
+  retry api:load_session with options.resume_mode set to an advertised id.
+  This replaces the saved policy, never preserves it implicitly. The Agent
+  must acknowledge the selected mode; absence or mismatch fails the load. No
+  prompt is sent. New Sessions and Agent-default metadata cannot supply
+  resume_mode.
 
   api:read_selected_content(job, callback) answers one explicit question about
   selected line snapshots in a separate tool-less Session. A current approved
@@ -1466,22 +1407,5 @@ Troubleshooting                                     *louiselm-troubleshooting*
   Run |:checkhealth| louiselm to validate configuration and local tool
   availability. For Session-specific reports, |:LouiselmSessionId| copies the
   Agent-scoped ACP Session identifier.
-
-  Direct vendor commands, including wrappers, have no LouiseLM Verified
-  posture. With skills.management.enabled = true and louiselm-skills on PATH,
-  |:LouiselmPreflight| {request-file} [{manifest-file} [{prior-request-file}
-  {prior-manifest-file}]] asynchronously inspects selected artifacts and opens
-  health. A CLI built from this source accepts canonical launch request/3 and
-  Session input-manifest/4 artifacts. Installed releases may accept different
-  schemas; check louiselm-skills preflight --help for the CLI on PATH. Prior
-  files are explicitly selected, never inferred from history.
-
-  The selected prospective snapshot separates proposed identities from
-  independently checked supply/runtime artifacts. Native loading, isolation,
-  network enforcement and disclosure remain unproven; proposed contract and
-  network scope describe intended settings only. The snapshot is not approval,
-  launch authority or live Session status. Refresh after input changes; future
-  launch integration must bind the exact displayed request digest. Setup/reset
-  forgets the selection and cancels pending reads.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

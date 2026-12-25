@@ -97,8 +97,6 @@ function M.export(api, agent_name, acp_session_id, path, timeout_ms)
   end
 
   local state = session:inspect()
-  -- This entry point creates an ordinary Agent Session with no Control broker
-  -- binding. Its status is explicitly not_managed, not an inferred clean bill.
   local provenance = Provenance.initial({ kind = "not_managed" })
   local markdown = Provenance.markdown(Transcript.render(transcript:snapshot(), state), provenance)
   local written = PrivateFile.write(nvim.uv, path, markdown, "markdown transcript", "replace")

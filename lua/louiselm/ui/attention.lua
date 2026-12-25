@@ -39,10 +39,8 @@ local PrivateFile = require("louiselm.private_file")
 ---@field permission_required fun(self: louiselm.ui.Attention, state: table, data: table, phone_control?: table)
 ---@field permission_resolved fun(self: louiselm.ui.Attention, session_id: string, request_id: string|number)
 ---@field permission_cancelled fun(self: louiselm.ui.Attention, session_id: string, request_ids: table)
----@field session_failed fun(self: louiselm.ui.Attention, state: table, linked_run_id?: string, phone_control?: table)
+---@field session_failed fun(self: louiselm.ui.Attention, state: table, phone_control?: table)
 ---@field session_resumed fun(self: louiselm.ui.Attention, session_id: string)
----@field run_parked fun(self: louiselm.ui.Attention, run_id: string)
----@field run_resumed fun(self: louiselm.ui.Attention, run_id: string)
 ---@field session_disposed fun(self: louiselm.ui.Attention, session_id: string)
 ---@field begin_exit fun(self: louiselm.ui.Attention)
 ---@field end_exit fun(self: louiselm.ui.Attention, sessions: table[], stopped: boolean): boolean, string?
@@ -88,18 +86,6 @@ local function session_name(state)
   end
   local label = nvim.trim(table.concat(parts))
   return has_text and label or state.id
-end
-
-local function valid_uuid(value)
-  local compact = type(value) == "string" and value:gsub("-", "") or ""
-  return type(value) == "string"
-    and #value == 36
-    and #compact == 32
-    and value:sub(9, 9) == "-"
-    and value:sub(14, 14) == "-"
-    and value:sub(19, 19) == "-"
-    and value:sub(24, 24) == "-"
-    and compact:match("^[0-9a-fA-F]+$") ~= nil
 end
 
 local function entry_id(key)
@@ -363,12 +349,7 @@ end
 -- Only an ordinary editor-owned process shares this kernel's lifetime.
 -- A missing boot ID must never prevent the normal Attention upsert.
 local function local_origin(state)
-  if
-    state.broker_session_id ~= nil
-    or type(state.agent) ~= "string"
-    or type(state.working_dir) ~= "string"
-    or state.working_dir:sub(1, 1) ~= "/"
-  then
+  if type(state.agent) ~= "string" or type(state.working_dir) ~= "string" or state.working_dir:sub(1, 1) ~= "/" then
     return nil
   end
   local fd = nvim.uv.fs_open("/proc/sys/kernel/random/boot_id", "r", 0)
@@ -407,7 +388,6 @@ function Attention:turn_done(state, seen, phone_control)
   self:prompt_started(state.acp_session_id)
   local entry = {
     session_id = state.acp_session_id,
-    broker_session_id = state.broker_session_id,
     turn_id = state.turn_id,
     origin = local_origin(state),
     key = key_for(state),
@@ -420,8 +400,6 @@ function Attention:turn_done(state, seen, phone_control)
       kind = "turn_ready",
       source_operation_id = operation_id(state),
       created_at_ms = self.now_ms(),
-      linked_run_id = nil,
-      stage = nil,
     },
   }
   enqueue_entry(self, entry)
@@ -505,8 +483,6 @@ function Attention:permission_required(state, data, phone_control)
       kind = key.kind,
       source_operation_id = key.source_operation_id,
       created_at_ms = self.now_ms(),
-      linked_run_id = nil,
-      stage = nil,
     },
   })
 end
@@ -545,12 +521,11 @@ function Attention:permission_cancelled(session_id, request_ids)
   end)
 end
 
----Record a terminal Session failure with an optional linked workflow Run.
+---Record a terminal Session failure.
 ---@param self louiselm.ui.Attention
 ---@param state table Session state.
----@param linked_run_id? string Durable workflow Run UUID.
 ---@param phone_control? table Exact controller and Session incarnation at this event.
-function Attention:session_failed(state, linked_run_id, phone_control)
+function Attention:session_failed(state, phone_control)
   if self.disposed or type(state.acp_session_id) ~= "string" or state.acp_session_id == "" then
     return
   end
@@ -572,52 +547,10 @@ function Attention:session_failed(state, linked_run_id, phone_control)
       kind = key.kind,
       source_operation_id = key.source_operation_id,
       created_at_ms = self.now_ms(),
-      linked_run_id = valid_uuid(linked_run_id) and linked_run_id or nil,
-      stage = nil,
       session_name = session_name(state),
       phone_control = phone_control,
     },
   })
-end
-
----Record an authoritative durable workflow Run Park.
----@param self louiselm.ui.Attention
----@param run_id string Durable Run UUID.
-function Attention:run_parked(run_id)
-  if self.disposed or not valid_uuid(run_id) then
-    return
-  end
-  local key = {
-    subject_kind = "run",
-    subject_id = run_id,
-    kind = "run_parked",
-    source_operation_id = uuid_from_seed("run_parked:" .. run_id),
-  }
-  enqueue_entry(self, {
-    key = key,
-    kind = key.kind,
-    draft = {
-      subject_kind = key.subject_kind,
-      subject_id = key.subject_id,
-      kind = key.kind,
-      source_operation_id = key.source_operation_id,
-      created_at_ms = self.now_ms(),
-      linked_run_id = nil,
-      stage = nil,
-    },
-  })
-end
-
----Clear an authoritative durable workflow Run Park.
----@param self louiselm.ui.Attention
----@param run_id string Durable Run UUID.
-function Attention:run_resumed(run_id)
-  if self.disposed then
-    return
-  end
-  clear_entries(self, function(entry)
-    return entry.kind == "run_parked" and entry.key.subject_id == run_id
-  end)
 end
 
 ---Clear turn-ready, failure and permission conditions when a Session ends.
@@ -676,12 +609,7 @@ function Attention:end_exit(sessions, stopped)
     then
       local key = key_for(state)
       local entry = self.entries[entry_id(key)]
-      if
-        entry ~= nil
-        and entry.kind == "turn_ready"
-        and entry.turn_id == state.turn_id
-        and entry.broker_session_id == state.broker_session_id
-      then
+      if entry ~= nil and entry.kind == "turn_ready" and entry.turn_id == state.turn_id then
         if state.status ~= "disposed" then
           return false, "Session stop has not completed"
         end
@@ -692,7 +620,7 @@ function Attention:end_exit(sessions, stopped)
   if #pending == 0 then
     return true
   end
-  -- Share one deadline, but a delayed supervisor cannot suppress a peer's
+  -- Share one deadline, but a delayed process cannot suppress a peer's
   -- confirmed exit. Recheck ownership after processing callbacks in wait.
   nvim.wait(1000, function()
     for _, item in ipairs(pending) do
@@ -704,9 +632,8 @@ function Attention:end_exit(sessions, stopped)
   end, 10)
   local verified = {}
   for _, item in ipairs(pending) do
-    local confirmed, subject = item.session:attention_stop_verified()
+    local confirmed = item.session:attention_stop_verified()
     if confirmed and self.entries[entry_id(item.key)] == item.entry then
-      item.supervised = subject
       verified[#verified + 1] = item
     end
   end
@@ -738,12 +665,8 @@ function Attention:end_exit(sessions, stopped)
   end
   for _, item in ipairs(verified) do
     local state, key = item.state, item.key
-    -- Disposal seals the installed workspace against operator traversal.
-    -- Keep only that exact fixed path. Never substitute the editor's cwd.
     local cwd
-    if item.supervised and state.working_dir == "/var/lib/louiselm/sessions/" .. item.supervised .. "/workspace" then
-      cwd = state.working_dir
-    elseif type(state.working_dir) == "string" then
+    if type(state.working_dir) == "string" then
       cwd = nvim.uv.fs_realpath(state.working_dir)
     end
     if cwd == nil or type(state.agent) ~= "string" or state.agent == "" or #state.agent > 256 then

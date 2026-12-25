@@ -93,22 +93,17 @@ T["first turns in separate Session incarnations have different Attention keys"] 
   second.turn_id = string.rep("b", 32)
   attention:turn_done(first, false)
   attention:turn_done(second, false)
-  local supervised = nvim.deepcopy(first)
-  supervised.turn_id = string.rep("c", 32)
-  supervised.broker_session_id = "broker"
-  attention:turn_done(supervised, false)
   assert(nvim.wait(1000, function()
-    return #upserts == 3 or #errors > 0
+    return #upserts == 2 or #errors > 0
   end))
   MiniTest.expect.equality(errors, {})
-  MiniTest.expect.equality(#upserts, 3)
+  MiniTest.expect.equality(#upserts, 2)
   assert(upserts[1].attention.source_operation_id ~= upserts[2].attention.source_operation_id)
   local boot = nvim.fn.readfile("/proc/sys/kernel/random/boot_id")[1]
   for i = 1, 2 do
     MiniTest.expect.equality(upserts[i].local_turn, { agent = "codex", working_dir = root, boot = boot })
     MiniTest.expect.equality(upserts[i].attention.boot, nil)
   end
-  MiniTest.expect.equality(upserts[3].local_turn, nil)
 end
 
 T["editor exit retains unread turns and records only successful stops"] = function()
@@ -244,66 +239,6 @@ T["editor exit retains unread turns and records only successful stops"] = functi
   local replaced, failure = attention:end_exit({ { session = session } }, true)
   assert(not replaced and failure and failure:match("EEXIST"))
   MiniTest.expect.equality(nvim.json.decode(table.concat(nvim.fn.readfile(proof_path), "\n")), proof)
-end
-
-T["supervised exit binds the exact unread turn independently of delayed cleanup"] = function()
-  local root = assert(nvim.uv.fs_mkdtemp("/tmp/louiselm-stop-XXXXXX"))
-  local paste = AttentionPaste.new()
-  local attention = assert(Attention.new({
-    state_root = root,
-    paste_dispatcher = paste,
-    on_error = function() end, -- Capture offline
-    schedule = function() end,
-  }))
-  MiniTest.finally(function()
-    attention:dispose()
-    paste:dispose()
-    assert(nvim.fn.delete(root, "rf") == 0)
-  end)
-  local function unread(id, turn, verified)
-    local state = {
-      status = "ready",
-      agent = "codex",
-      working_dir = root,
-      acp_session_id = id,
-      broker_session_id = "broker-" .. id,
-      turn_id = turn,
-    }
-    attention:turn_done(state, false)
-    state.status = "disposed"
-    local operation = require("louiselm.capture.attention_key").uuid_from_seed("turn:" .. turn)
-    local path = nvim.fs.joinpath(root, "louiselm", "workflow", "attention", operation .. ".pending")
-    return {
-      session = {
-        inspect = function()
-          return nvim.deepcopy(state)
-        end,
-        attention_stop_verified = verified,
-      },
-    },
-      state,
-      path
-  end
-  local function confirmed()
-    return true
-  end
-  local done, _, proof = unread("done", string.rep("a", 32), confirmed)
-  local late = false
-  local delayed, _, no_proof = unread("pending", string.rep("b", 32), function()
-    return late
-  end)
-  local wrong, other, stale = unread("reused", string.rep("c", 32), confirmed)
-  other.broker_session_id = "previous-incarnation"
-  local retry, changed, previous = unread("another", string.rep("d", 32), confirmed)
-  changed.turn_id = string.rep("e", 32)
-  attention:begin_exit()
-  local ok, err = attention:end_exit({ wrong, retry, delayed, done }, true)
-  late = true
-  MiniTest.expect.equality({ ok, err }, { false, "Session process exit was not confirmed" })
-  MiniTest.expect.equality(nvim.fn.getftype(stale), "")
-  MiniTest.expect.equality(nvim.fn.getftype(previous), "")
-  MiniTest.expect.equality(nvim.fn.getftype(no_proof), "")
-  MiniTest.expect.equality(nvim.fn.getftype(proof), "file")
 end
 
 return T

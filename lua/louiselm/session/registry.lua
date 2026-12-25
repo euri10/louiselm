@@ -228,8 +228,6 @@ local function valid_options(value)
       and key ~= "permission_policy"
       and key ~= "schedule"
       and key ~= "start_timeout_ms"
-      and key ~= "broker_session_id"
-      and key ~= "launch_request"
       and key ~= "selected_content"
       and key ~= "resume_mode"
       and key ~= "disable_mcp"
@@ -251,10 +249,6 @@ local function valid_options(value)
     and (value.delegated == nil or type(value.delegated) == "boolean")
     and (value.disable_mcp == nil or type(value.disable_mcp) == "boolean")
     and (value.name == nil or (type(value.name) == "string" and value.name ~= ""))
-    and (
-      value.broker_session_id == nil
-      or Provenance.valid_binding({ kind = "broker", session_id = value.broker_session_id })
-    )
 end
 
 ---Create a registry after strictly normalizing named agent definitions.
@@ -646,8 +640,7 @@ function Registry:collect_forensics(agent_name, acp_session_id, options, callbac
     observed_at = os.time(),
     subject = { agent = agent_name, acp_session_id = acp_session_id },
     diagnosing_session = options.diagnosing_session_id,
-    provenance_binding = subject.broker_session_id and { kind = "broker", session_id = subject.broker_session_id }
-      or { kind = "not_managed" },
+    provenance_binding = { kind = "not_managed" },
     observations = {
       agent = agent_name,
       cwd = subject.working_dir,
@@ -784,13 +777,8 @@ local function start_session(self, agent_name, options, ready_callback, load_id)
     options = {}
   end
   if options.resume_mode ~= nil then
-    if
-      load_id == nil
-      or options.broker_session_id ~= nil
-      or options.launch_request ~= nil
-      or not ResumePermissions.valid_mode(options.resume_mode)
-    then
-      return nil, "resume_mode requires a valid explicit mode for an unmanaged load"
+    if load_id == nil or not ResumePermissions.valid_mode(options.resume_mode) then
+      return nil, "resume_mode requires a valid explicit mode for a load"
     end
   end
   local configured_meta = definition.options and definition.options._meta
@@ -821,20 +809,9 @@ local function start_session(self, agent_name, options, ready_callback, load_id)
   if permission_policy == nil then
     return nil, "invalid session permission policy: " .. (policy_error or "invalid policy")
   end
-  if options.launch_request ~= nil then
-    local bytes, launch_error = require("louiselm.acp.launch").encode(options.launch_request)
-    if bytes == nil then
-      return nil, launch_error
-    end
-    if options.broker_session_id ~= options.launch_request.session_id then
-      return nil, "launch request must match the broker Session binding"
-    end
-  end
   local session_options = {
     delegated = options.delegated == true
       and (options.cwd == nil or Validation.discovery_cwd(options.cwd))
-      and options.broker_session_id == nil
-      and options.launch_request == nil
       and options.selected_content == nil
       and options.env == nil
       and options.permission_policy == nil
@@ -843,8 +820,6 @@ local function start_session(self, agent_name, options, ready_callback, load_id)
     env = options.env,
     name = options.name,
     on_event = options.on_event,
-    broker_session_id = options.broker_session_id,
-    launch_request = options.launch_request and nvim.deepcopy(options.launch_request) or nil,
     selected_content = options.selected_content and nvim.deepcopy(options.selected_content) or nil,
     resume_mode = options.resume_mode,
     disable_mcp = options.disable_mcp,

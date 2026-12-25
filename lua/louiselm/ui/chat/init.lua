@@ -41,8 +41,6 @@ local nvim = vim
 ---@field workflow? louiselm.routing.Coordinator Phase-aware routing coordinator.
 ---@field attention? boolean Explicit durable Attention opt-in; defaults to false.
 ---@field attention_paste? louiselm.ui.AttentionPaste Shared paste dispatcher required when Attention is enabled.
----@field workflows? boolean Explicit workflow Run opt-in; defaults to false.
----@field beads? boolean Explicit Beads integration opt-in; defaults to false.
 ---@field markdown_highlighting? boolean Whether chat buffers start Markdown tree-sitter highlighting; defaults to true.
 ---@field start_insert_on_switch? boolean Whether switching to a chat starts Insert mode; defaults to true.
 ---@field decisions? louiselm.ui.Decisions Shared permission owner; the caller retains its lifecycle.
@@ -120,8 +118,6 @@ local nvim = vim
 ---@field resume_discovery? {session?: louiselm.session.Session} Pending discovery/load owned by this chat.
 ---@field overview? louiselm.ui.OverviewState Current-Session sidebar owned by this chat.
 ---@field handoffs louiselm.ui.Handoffs Review buffers and takeover validation.
----@field recovery_options louiselm.workflow.RecoveryOptions Configuration for explicit Park commands.
----@field recovery? louiselm.workflow.Recovery Park admission and pending resume resources.
 ---@field disposed boolean Whether the chat UI has been disposed.
 ---@field attach fun(self: louiselm.ui.Chat, session: louiselm.session.Session, options?: louiselm.ui.AttachOptions): boolean, string? Attach or focus a session.
 ---@field buffer fun(self: louiselm.ui.Chat, session_id?: string): integer? Return a session buffer.
@@ -144,7 +140,7 @@ local nvim = vim
 ---@field session_id fun(self: louiselm.ui.Chat): string?, string? Return the current agent-scoped ACP session identifier.
 ---@field collect_forensics fun(self: louiselm.ui.Chat, callback?: fun(path: string?, error_message?: string)): boolean, string? Collect and queue a Forensics resource link.
 ---@field latest_forensics_path fun(self: louiselm.ui.Chat): string?, string? Return the most recently collected Forensics record path for the current session.
----@field to_markdown fun(self: louiselm.ui.Chat, session_id: string?, path: string?, callback: fun(path: string?, error_message: string?), fetch?: fun(session_id: string, callback: fun(payload: string?)): fun()): fun()?, string? Export a full transcript after a current provenance read.
+---@field to_markdown fun(self: louiselm.ui.Chat, session_id: string?, path: string?, callback: fun(path: string?, error_message: string?)): fun()?, string? Export a full transcript after a current provenance read.
 ---@field open_handoff fun(self: louiselm.ui.Chat, target_session: louiselm.session.Session, source_session_id?: string): integer?, string? Open an editable Handoff brief and compacted context for a target Session.
 ---@field submit_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Start admission with one filled takeover task. The review closes on dispatch and stays editable after refusal.
 ---@field abandon_handoff fun(self: louiselm.ui.Chat, buffer: integer): boolean, string? Close a review unless admission is pending.
@@ -162,8 +158,6 @@ local nvim = vim
 ---@field recover_hit fun(self: louiselm.ui.Chat, hit: louiselm.ui.RecallHit, fallback: fun(reason:string)) Switch or recover a Recall hit.
 ---@field resume_session fun(self: louiselm.ui.Chat, all_workspaces?: boolean): boolean, string? Recover the current stopped Session or discover a prior ACP session.
 ---@field resume_current_session fun(self: louiselm.ui.Chat): boolean, string? Reload the current stopped conversation and retain its draft.
----@field resume_park fun(self: louiselm.ui.Chat): boolean, string? Discover and load a durable cold-Parked Run.
----@field park fun(self: louiselm.ui.Chat): boolean, string? Cold-Park the current Session through a Run.
 ---@field session_overview fun(self: louiselm.ui.Chat): boolean, string? Open a left sidebar with the invoking Session's modified files and edition lines.
 ---@field dispose fun(self: louiselm.ui.Chat): boolean Dispose buffers and listeners.
 
@@ -421,7 +415,7 @@ local function chat_winbar(self, view, win)
   end
   local width = nvim.api.nvim_win_get_width(win)
   local base, limits_agent, options_visible, agent_span, resume_visible =
-    Status.session_winbar(state, limits, width - Status.background_width(backgrounds), view.session.owner_run == nil)
+    Status.session_winbar(state, limits, width - Status.background_width(backgrounds))
   local available = width
     - nvim.api.nvim_eval_statusline(base, { winid = win, use_winbar = true, maxwidth = 100000 }).width
   local winbar, targets = Status.layout_winbar(
@@ -1431,13 +1425,8 @@ local function handle_event(self, view, event, completed_state)
         })
       end
     end
-    local run = view.session.owner_run
     if self.attention ~= nil then
-      self.attention:session_failed(
-        state,
-        run and run.id or nil,
-        require("louiselm.ui.chat.command").phone_control_subject(view.session)
-      )
+      self.attention:session_failed(state, require("louiselm.ui.chat.command").phone_control_subject(view.session))
     end
   elseif event.type == "interaction_requested" then
     if event.data.kind == "plan_review" and event.data.plan_content ~= nil then
@@ -1593,25 +1582,6 @@ local function observe_view_event(self, view, event)
   end
 end
 
----@param self louiselm.ui.Chat
----@param presentation louiselm.workflow.ParkPresentation
-local function present_park(self, presentation)
-  if self.attention ~= nil then
-    self.attention:run_parked(presentation.id)
-  end
-  nvim.notify(
-    string.format(
-      "louiselm: budget Park: generated work %d/%d, reserved %d, pending %d, mutation %s",
-      presentation.consumed,
-      presentation.ceiling,
-      presentation.reserved,
-      #presentation.pending_mutation_ids,
-      presentation.triggering_mutation_id or "none"
-    ),
-    nvim.log.levels.WARN
-  )
-end
-
 ---@param rule louiselm.permission.Rule
 ---@return string
 local function permission_rule_label(rule)
@@ -1693,8 +1663,6 @@ function M.new(api, options)
         and key ~= "workflow"
         and key ~= "attention"
         and key ~= "attention_paste"
-        and key ~= "workflows"
-        and key ~= "beads"
         and key ~= "markdown_highlighting"
         and key ~= "start_insert_on_switch"
         and key ~= "decisions"
@@ -1708,11 +1676,6 @@ function M.new(api, options)
   end
   if options ~= nil and options.decisions ~= nil and type(options.decisions) ~= "table" then
     return nil, "chat decisions must be a permission controller"
-  end
-  for _, key in ipairs({ "workflows", "beads" }) do
-    if options ~= nil and options[key] ~= nil and type(options[key]) ~= "boolean" then
-      return nil, "chat " .. key .. " must be a boolean"
-    end
   end
   local agents, agents_error = copy_string_array(options and options.agents, "agents")
   if agents == nil then
@@ -1819,32 +1782,6 @@ function M.new(api, options)
       end
     end,
   })
-  chat.recovery_options = {
-    enabled = options and options.workflows == true,
-    attention = options and options.attention == true,
-    beads = options and options.beads == true,
-    load_session = function(agent, acp_session_id, load_options, callback)
-      return api:load_session(agent, acp_session_id, load_options, callback)
-    end,
-    find_run = function(id)
-      for _, view in pairs(chat.views) do
-        local run = view.session.owner_run
-        if run ~= nil and run.id == id then
-          return run
-        end
-      end
-    end,
-    is_live = function(session)
-      local view = chat.views[session:inspect().id]
-      return not chat.disposed and view ~= nil and view.session == session
-    end,
-    on_park = function(presentation)
-      present_park(chat, presentation)
-    end,
-    on_error = function(message)
-      nvim.notify("louiselm: " .. message, nvim.log.levels.ERROR)
-    end,
-  }
   local limits_unsubscribe, limits_error = api:on_agent_limits(function(state)
     -- ACP notifications can arrive in a fast event; UI work belongs on the main loop.
     nvim.schedule(function()
@@ -1966,11 +1903,10 @@ end
 ---cold-resume event relay.
 ---@param self louiselm.ui.Chat
 ---@param session louiselm.session.Session Session to display.
----@param event_relay? louiselm.workflow.EventRelay Events captured before Run finalization.
 ---@param background? boolean Preserve focus and suppress the initial options picker.
 ---@return boolean attached
 ---@return string? error_message Validation or buffer creation error.
-local function attach_session(self, session, event_relay, background)
+local function attach_session(self, session, background)
   if self.disposed then
     return false, "chat UI is disposed"
   end
@@ -1997,8 +1933,7 @@ local function attach_session(self, session, event_relay, background)
 
   local restored_usage = {}
   local restore_error
-  local replay_active = state.source == "loaded"
-    and (state.status ~= "ready" or (event_relay ~= nil and event_relay.events ~= nil))
+  local replay_active = state.source == "loaded" and state.status ~= "ready"
   if replay_active and state.acp_session_id ~= nil then
     local turns
     turns, restore_error = self.usage:turns(state.agent, state.acp_session_id)
@@ -2047,38 +1982,20 @@ local function attach_session(self, session, event_relay, background)
     view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
   end
   local buffer = view.renderer.buffer
-  if event_relay == nil then
-    view.unsubscribe = session:on(function(event)
-      observe_view_event(self, view, event)
-    end)
-  else
-    view.unsubscribe = function()
-      require("louiselm.workflow.recovery").discard_relay(event_relay)
-    end
-  end
+  view.unsubscribe = session:on(function(event)
+    observe_view_event(self, view, event)
+  end)
   self.views[state.id] = view
   session.chat_views = session.chat_views or {}
   session.chat_views[view] = self
   self.decisions.chat_owners = (self.decisions.chat_owners or 0) + 1
   self.view_order[#self.view_order + 1] = state.id
-  if event_relay == nil then
-    if session.permission_event ~= nil then
-      observe_view_event(self, view, session.permission_event)
-    end
-    for _, interaction in ipairs(session.interactions or {}) do
-      if not interaction.answered and interaction.event ~= nil then
-        observe_view_event(self, view, interaction.event)
-      end
-    end
+  if session.permission_event ~= nil then
+    observe_view_event(self, view, session.permission_event)
   end
-  if event_relay ~= nil then
-    local events = event_relay.events or {}
-    event_relay.events = nil
-    event_relay.deliver = function(event)
-      observe_view_event(self, view, event)
-    end
-    for _, event in ipairs(events) do
-      observe_view_event(self, view, event)
+  for _, interaction in ipairs(session.interactions or {}) do
+    if not interaction.answered and interaction.event ~= nil then
+      observe_view_event(self, view, interaction.event)
     end
   end
   view.renderer:header(view.session:inspect())
@@ -2144,7 +2061,7 @@ function Chat:attach(session, options)
       end
     end
   end
-  return attach_session(self, session, nil, options ~= nil and options.background)
+  return attach_session(self, session, options ~= nil and options.background)
 end
 
 ---Return the buffer for a session, or the current chat buffer.
@@ -2289,78 +2206,6 @@ function Chat:staged_context()
     end
   end
   return staged
-end
-
----@param chat louiselm.ui.Chat
----@return louiselm.workflow.Recovery
-local function park_recovery(chat)
-  chat.recovery = chat.recovery or require("louiselm.workflow.recovery").new(chat.recovery_options)
-  return chat.recovery
-end
-
----Cold-Park the current Session through a newly admitted Run.
----@param self louiselm.ui.Chat
----@return boolean started
----@return string? error_message
-function Chat:park()
-  if self.disposed then
-    return false, "chat UI is disposed"
-  end
-  local recovery = park_recovery(self)
-  if recovery.prerequisite_error ~= nil then
-    return false, recovery.prerequisite_error
-  end
-  local view = self.current_id and self.views[self.current_id]
-  if view == nil then
-    return false, "no chat session is attached"
-  end
-  local session = view.session
-  local state = session:inspect()
-  if state.acp_session_id == nil then
-    return false, "current Session has no ACP Session id yet"
-  end
-  local staged = self:staged_context()[session]
-  local staged_count = staged.contexts
-  local has_staged = staged_count > 0 or staged.pending_skill
-
-  local function begin()
-    local started, park_error = recovery:park(session, function(run_id, error_message)
-      if self.disposed or self.views[state.id] ~= view then
-        return
-      end
-      if run_id == nil then
-        nvim.notify("louiselm: " .. (error_message or "could not cold-Park Session"), nvim.log.levels.ERROR)
-        return
-      end
-      if self.attention ~= nil then
-        self.attention:run_parked(run_id)
-      end
-      nvim.notify("louiselm: Session cold-Parked", nvim.log.levels.INFO)
-    end)
-    if not started then
-      nvim.notify("louiselm: " .. (park_error or "could not query live Beads claims"), nvim.log.levels.ERROR)
-    end
-  end
-
-  if not has_staged then
-    begin()
-    return true
-  end
-  local reasons = {}
-  if staged_count > 0 then
-    reasons[#reasons + 1] = string.format("%d queued context item%s", staged_count, staged_count == 1 and "" or "s")
-  end
-  if staged.pending_skill then
-    reasons[#reasons + 1] = "pending skill selection"
-  end
-  Picker.select({ "Park", "Cancel" }, {
-    prompt = "louiselm: " .. table.concat(reasons, ", ") .. " will not survive cold Park; proceed? ",
-  }, function(choice)
-    if choice == "Park" and not self.disposed and self.views[state.id] == view then
-      begin()
-    end
-  end)
-  return true
 end
 
 ---Switch focus to an attached session buffer.
@@ -2634,10 +2479,9 @@ end
 ---@param session_id? string Session id; defaults to the current session.
 ---@param path? string Destination file path; defaults to a generated path in the current working directory.
 ---@param callback fun(path: string?, error_message: string?) Completion on the editor loop.
----@param fetch? fun(session_id: string, callback: fun(payload: string?)): fun() In-memory broker test double.
 ---@return fun()? cancel
 ---@return string? error_message Immediate validation error.
-function Chat:to_markdown(session_id, path, callback, fetch)
+function Chat:to_markdown(session_id, path, callback)
   if self.disposed then
     return nil, "chat UI is disposed"
   end
@@ -2651,8 +2495,7 @@ function Chat:to_markdown(session_id, path, callback, fetch)
   end
   local state = view.session:inspect()
   local destination = path or default_markdown_path(state)
-  local binding = state.broker_session_id and { kind = "broker", session_id = state.broker_session_id }
-    or { kind = "not_managed" }
+  local binding = { kind = "not_managed" }
   local completed = false
   local cancel_read
   local cancel
@@ -2690,7 +2533,7 @@ function Chat:to_markdown(session_id, path, callback, fetch)
     else
       finish(destination, nil)
     end
-  end, fetch)
+  end)
   self.markdown_reads[cancel] = view
   return cancel, nil
 end
@@ -3643,9 +3486,6 @@ resume_current_session = function(self, resume_mode)
     return false, "no chat session is attached"
   end
   local state = view.session:inspect()
-  if state.broker_session_id ~= nil or view.session.owner_run ~= nil then
-    return false, "managed Sessions require Run recovery"
-  end
   if state.status ~= "disposed" and state.status ~= "error" then
     return false, "current Session is still active"
   end
@@ -3956,68 +3796,6 @@ function Chat:recover_hit(hit, fallback)
   end
 end
 
----Discover and load a durable cold-Parked Run through an operator picker.
----@param self louiselm.ui.Chat
----@return boolean started
----@return string? error_message
-function Chat:resume_park()
-  if self.disposed then
-    return false, "chat UI is disposed"
-  end
-  local recovery = park_recovery(self)
-  return recovery:list(function(runs, list_error)
-    if self.disposed then
-      return
-    end
-    if list_error ~= nil or runs == nil then
-      nvim.notify("louiselm: " .. (list_error or "could not list cold Parks"), nvim.log.levels.ERROR)
-      return
-    end
-    if #runs == 0 then
-      nvim.notify("louiselm: no durable cold Parks found", nvim.log.levels.INFO)
-      return
-    end
-    Picker.select(runs, {
-      prompt = "louiselm cold Park: ",
-      format_item = function(run)
-        return string.format("%s/%s · %s · cwd=%s", run.agent, run.acp_session_id, run.id, run.cwd)
-      end,
-    }, function(selected)
-      if selected == nil or self.disposed then
-        return
-      end
-      local started, resume_error = recovery:resume(selected, function(result, error_message)
-        if result == nil then
-          nvim.notify("louiselm: " .. (error_message or "could not resume cold Park"), nvim.log.levels.ERROR)
-          return
-        end
-        local attached, attach_error = attach_session(self, result.session, result.relay)
-        if not attached then
-          require("louiselm.workflow.recovery").discard_relay(result.relay)
-          if result.relay ~= nil then
-            result.session:dispose()
-          end
-          nvim.notify("louiselm: " .. (attach_error or "could not attach loaded session"), nvim.log.levels.ERROR)
-          return
-        end
-        if self.attention ~= nil then
-          self.attention:run_resumed(selected.id)
-          local state = result.session:inspect()
-          if state.acp_session_id ~= nil then
-            self.attention:session_resumed(state.acp_session_id)
-          end
-        end
-        local message = result.relay == nil and "louiselm: Park resumed"
-          or "louiselm: cold Park resumed (recoverable, lossy)"
-        nvim.notify(message, nvim.log.levels.INFO)
-      end)
-      if not started then
-        nvim.notify("louiselm: " .. (resume_error or "could not resume cold Park"), nvim.log.levels.ERROR)
-      end
-    end)
-  end)
-end
-
 ---Open a left sidebar with the invoking Session's modified files and edition lines.
 ---@param self louiselm.ui.Chat
 ---@return boolean opened
@@ -4071,9 +3849,6 @@ function Chat:dispose()
   end
   if self.attention ~= nil then
     self.attention:dispose()
-  end
-  if self.recovery ~= nil then
-    self.recovery:dispose()
   end
   self.limits_unsubscribe()
   for agent_name in pairs(self.limits_timers) do

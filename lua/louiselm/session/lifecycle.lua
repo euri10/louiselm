@@ -42,7 +42,6 @@ local nvim = vim
 ---@field source "new"|"loaded" Whether the session was created or restored.
 ---@field agent string Named agent definition.
 ---@field acp_session_id? string Agent-side persistent conversation identifier, once available.
----@field broker_session_id? string Trusted Control broker Session binding, distinct from the ACP Session ID.
 ---@field status louiselm.session.Status Lifecycle state.
 ---@field disposal_reason? string Operator-facing reason retained after explicit disposal.
 ---@field working_dir string ACP working directory.
@@ -87,10 +86,8 @@ local nvim = vim
 ---@field env? table<string, string> Per-Session Agent process environment overrides. LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE are reserved.
 ---@field name? string Explicit persistent display name; loading without one restores the saved name.
 ---@field on_event? louiselm.session.EventCallback Initial event listener.
----@field broker_session_id? string Control broker Session ID supplied by the owning controller; absent for unmanaged Sessions.
----@field launch_request? louiselm.acp.LaunchRequest Launch through the installed supervisor instead of the configured command.
 ---@field selected_content? louiselm.session.SelectedContentLimits Immutable tool-less one-attempt contract; unsupported Agents fail before session/new.
----@field resume_mode? string Explicit replacement permission mode for an unmanaged load only; the Agent must acknowledge it. Never inferred from defaults.
+---@field resume_mode? string Explicit replacement permission mode for a load only; the Agent must acknowledge it. Never inferred from defaults.
 ---@field disable_mcp? boolean Suppress LouiseLM-supplied MCP servers, for example during transcript replay. Does not control Agent-native configuration.
 ---@field permission_policy? louiselm.permission.Policy Policy for agent-requested operations.
 ---@field permission_store? louiselm.permission.Store Remembered-permission owner.
@@ -125,7 +122,7 @@ local nvim = vim
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
 ---@field shared_member? louiselm.session.SharedMember Internal registration for a delegated worker sharing its ACP connection.
----@field attention_stop_verified fun(self: louiselm.session.Session): boolean, string? Confirmed exit and, for supervised Disposal, the exact broker Session ID.
+---@field attention_stop_verified fun(self: louiselm.session.Session): boolean Confirmed process exit.
 ---@field acp_session_id string? Agent-side session identifier.
 ---@field load_session_id string? Agent-side session identifier to load.
 ---@field routing_read? fun() Cancel a pending routing preference read.
@@ -146,7 +143,6 @@ local nvim = vim
 ---@field codex_turn_failed? boolean Active prompt received systemError before its terminal response.
 ---@field agent_running? boolean Agent-reported processing, independent of the client prompt response; nil until observed.
 ---@field owner louiselm.session.Registry Registry that owns this session.
----@field owner_run? louiselm.workflow.Run Run that supervised construction of this Session.
 ---@field definition louiselm.agent.Definition Agent process definition.
 ---@field options louiselm.session.Options Session options.
 ---@field mcp_servers louiselm.mcp.WireServer[] Owned ACP configuration; never included in inspectable state or recordings.
@@ -1248,12 +1244,6 @@ local function handle_request(self, request, respond)
       send_automatic_permission(self, respond, automatic_response)
       return
     end
-    if self.options.launch_request ~= nil then
-      -- An automatic contained decision must never turn into human attendance
-      -- when the peer offers no compatible option. Refuse that request instead.
-      send_automatic_permission(self, respond, { outcome = { outcome = "cancelled" } })
-      return
-    end
   end
   self.permission_queue[#self.permission_queue + 1] = { data = data, respond = respond, answered = false }
   pump_permissions(self)
@@ -1620,7 +1610,7 @@ local function handle_initialized(self, result, rpc_error)
       if method == "load" and type(session_error) == "table" and session_error.code == ACP_RESOURCE_NOT_FOUND then
         fail_local(
           self,
-          "the Agent no longer has this Park's session; it may have expired, been evicted from the Agent's"
+          "the Agent no longer has this Session; it may have expired, been evicted from the Agent's"
             .. " session store, or the Agent was reinstalled or upgraded"
         )
         return
@@ -1838,7 +1828,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
   ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
   local working_dir = options.cwd or vim.fn.getcwd()
   -- These consumers intentionally cannot acquire desktop MCP capabilities.
-  local mcp_servers = (options.disable_mcp or options.selected_content ~= nil or options.launch_request ~= nil) and {}
+  local mcp_servers = (options.disable_mcp or options.selected_content ~= nil) and {}
     or Mcp.resolve(owner.mcp, definition.mcp_servers)
   local mcp_summaries = {}
   for _, server in ipairs(mcp_servers) do
@@ -1851,7 +1841,6 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
       name = options.name or load_session_id or id,
       source = load_session_id == nil and "new" or "loaded",
       agent = agent_name,
-      broker_session_id = options.broker_session_id,
       status = "starting",
       working_dir = working_dir,
       current_turn = 0,
@@ -1927,7 +1916,6 @@ function Session:start()
   local options = {
     cwd = self.state.working_dir,
     env = self.options.env,
-    launch_request = self.options.launch_request,
     on_notification = function(message)
       if self.state.status ~= "disposing" then
         handle_notification(self, message)
@@ -1961,19 +1949,17 @@ function Session:start()
     end
   else
     -- The Agent process starts before session/new assigns an ACP id.
-    -- Only a dedicated, unmanaged process can carry a per-Session handle.
-    if self.options.launch_request == nil then
-      local handle, handle_error = random_id()
-      if handle == nil then
-        fail(self, handle_error or "could not allocate Session handle")
-        return false, handle_error
-      end
-      self.identity_handle = handle
-      options.identity_handle = handle
-      -- A sandboxed tool may know its ACP id but have no editor socket.
-      -- Only export names that form one unambiguous actor component.
-      options.identity_agent = self.state.agent:match("^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
+    -- Only a dedicated process can carry a per-Session handle.
+    local handle, handle_error = random_id()
+    if handle == nil then
+      fail(self, handle_error or "could not allocate Session handle")
+      return false, handle_error
     end
+    self.identity_handle = handle
+    options.identity_handle = handle
+    -- A sandboxed tool may know its ACP id but have no editor socket.
+    -- Only export names that form one unambiguous actor component.
+    options.identity_agent = self.state.agent:match("^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
     local client, connect_error = Acp.connect(self.definition, options)
     if client == nil then
       fail(self, connect_error or "could not connect to ACP agent")
@@ -2027,7 +2013,6 @@ function Session:inspect()
       model = policy.route.model,
       input_bytes = policy.limits.input_bytes,
       recent_turns = policy.recent_turns,
-      unsupported = self.options.broker_session_id ~= nil,
       classifying = admission ~= nil and admission.stop_classifier ~= nil,
       usage = admission and nvim.deepcopy(admission.classifier_usage),
     }
@@ -2037,20 +2022,13 @@ function Session:inspect()
   return state
 end
 
----Confirm owned process exit or acknowledged supervisor cleanup after local Disposal.
+---Confirm owned process exit after local Disposal.
 ---@param self louiselm.session.Session
 ---@return boolean verified
----@return string? broker_session_id Only after verified supervised Disposal.
 function Session:attention_stop_verified()
   local transport = self.client and self.client.transport or nil
   if self.state.status ~= "disposed" or self.disposal_local_failure or not transport or not transport.exited then
     return false
-  end
-  if transport.contained then
-    if transport.disposed_session == nil or transport.disposed_session ~= self.state.broker_session_id then
-      return false
-    end
-    return true, transport.disposed_session
   end
   return true
 end
@@ -2884,7 +2862,6 @@ local function select_auto(self, prompt, metadata, callback)
   if scope == nil then
     if
       auto.classifier
-      and not self.options.broker_session_id
       and not (metadata and (metadata.workload or metadata.parent_turn_id))
       and (reason == "workload_unknown" or reason == "rule_missing")
     then

@@ -191,18 +191,6 @@ M.schema = assert(Schema.define({
         validator = valid_skill_policy,
         description = "Default Agent Skills policy: native delegates to the adapter, inject uses LouiseLM discovery, and off disables automation.",
       },
-      management = {
-        type = "table",
-        default = {},
-        description = "Trusted skill-management integration; independent of skill invocation and Admission.",
-        fields = {
-          enabled = {
-            type = "boolean",
-            default = false,
-            description = "Expose installed trusted skill-management operations; never install tools or admit skills automatically.",
-          },
-        },
-      },
     },
   },
   context = {
@@ -290,23 +278,11 @@ M.schema = assert(Schema.define({
       },
     },
   },
-  workflows = {
-    type = "table",
-    default = {},
-    description = "Workflow Run and Park integration; ordinary Handoff remains available independently.",
-    fields = {
-      enabled = {
-        type = "boolean",
-        default = false,
-        description = "Enable workflow Runs and Park, subject to operation-specific prerequisites.",
-      },
-    },
-  },
 }))
 
 ---Read one explicit optional integration choice from validated configuration.
 ---@param config? table Validated user configuration; never mutated.
----@param name "attention"|"beads"|"capture"|"phone_control"|"workflows"
+---@param name "attention"|"beads"|"capture"|"phone_control"
 ---@return boolean enabled Phone control attaches by default; other integrations require explicit enablement.
 function M.enabled(config, name)
   if name == "phone_control" then

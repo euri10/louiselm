@@ -1,6 +1,6 @@
 # LouiseLM
 
-**Chat with ACP Agents inside Neovim.**
+**LouiseLM lets you run and supervise many Agents at once, from any Provider, without leaving Neovim.**
 
 LouiseLM runs the Agent commands you configure and gives each one a streaming
 chat Session. Keep several Sessions open, attach editor context, review file
@@ -80,16 +80,8 @@ The quickstart does not modify your normal Neovim configuration. Move the same
 setup block into your regular configuration when ready, or see the
 [Agent table](#agents-and-adapters) for other paths.
 
-Direct Agent commands, including wrappers, have no LouiseLM Verified posture.
-For an explicit **prospective artifact snapshot**, use
-`:LouiselmPreflight request.json manifest.json` with `skills.management.enabled = true`
-and `louiselm-skills` on PATH.
-It reads asynchronously and opens health; it does not authorize or start an Agent.
-See [artifact preflight](https://github.com/euri10/louiselm/blob/main/skills-core/README.md#prospective-artifact-preflight)
-for the input contract, prior comparison and evidence limits.
-
-Attention, Beads, capture, workflow Runs, skill invocation and trusted skill
-management start disabled. See `:help louiselm-optional-capabilities` and
+Attention, Beads, capture and skill invocation start disabled.
+See `:help louiselm-optional-capabilities` and
 `:checkhealth louiselm` for setup instructions.
 
 By default, Neovim tries to attach to the local phone-control service. Set
@@ -178,9 +170,8 @@ its tools became available. The view omits commands, arguments, URLs,
 environment values, and headers. Server settings stay fixed for an existing
 Session; loading a Session uses the current configuration.
 
-Selected-content readers, transcript export, and Sessions launched through the
-installed supervisor receive no LouiseLM-supplied MCP servers. This does not
-disable servers discovered independently by an Agent from its native settings.
+LouiseLM supplies no MCP servers for selected-content readers or transcript
+export. Agents can still discover servers through their native settings.
 Startup errors for MCP Sessions report safe context and protocol codes; raw
 peer error text and process stderr are withheld because they can echo credentials.
 
@@ -245,13 +236,9 @@ Session creation/loading options when an operation needs no supplied servers.
   (or `agent_transcript:/absolute/session.jsonl`). Collection records this
   caller-declared source using metadata only; it does not verify Session
   ownership or read its contents.
-  New Forensics and transcript exports report broker-derived output taint when
-  available; a missing or unavailable broker never counts as clean. Markdown
-  exports prepend a provenance comment and keep the full transcript text intact.
-  The comment describes export-time evidence, not a perpetual clean bill: a
-  detached or previously clean file needs a fresh broker check before anyone
-  treats it as currently untainted. Ordinary headless Agent exports are
-  explicitly `not_managed` by Verified posture.
+  Markdown exports include a provenance comment and the full transcript.
+  Ordinary Sessions report `not_managed`. Missing or unverifiable provenance
+  is reported as `unknown`.
 - **Read JSONL in place.** `:LouiselmJsonl` toggles compact summaries in the
   current text buffer, regardless of its JSON schema. The cursor record and
   Visual selections stay raw for editing and copying; file contents never
@@ -261,12 +248,8 @@ Session creation/loading options when an operation needs no supplied servers.
 - **Use Agent Skills.** Discover and pick local skills, delegate to an Agent's
   native skill support, inject a bounded catalog, or turn skill automation off
   per Agent.
-- **Track Attention and Park work.** The optional capture service stores current
-  typed conditions such as ready turns, permission requests, failures, and
-  Parks. With `br`, a Beads workspace, and the capture service, cold-Park
-  eligible Runs and reconstruct them later through ACP `session/load`; recovery
-  is not lossless. After a receiver restart, the next Park or ResumePark action
-  reconnects and reads fresh Run state; Neovim need not be restarted.
+- **Track Attention.** Open `:LouiselmAttention` to see ready turns, permission
+  requests and Session failures stored by the optional capture service.
 - **Capture speech.** Optional desktop commands record durable local audio and
   manage transcription. `:LouiselmCaptureInbox` shows pending captures alongside
   completed transcripts in a read-only buffer. It preserves line breaks and
@@ -402,8 +385,7 @@ entry points are grouped by purpose:
   `:LouiselmPermissions`, `:LouiselmCancel`, `:LouiselmQueue`.
 - Inspection: `:LouiselmMcp`, `:LouiselmInspectTool`, `:LouiselmInspectProvenance`,
   `:LouiselmToMarkdown`, `:LouiselmForensics`.
-- Optional capture and Park: `:LouiselmCapture`, `:LouiselmCaptureInbox`,
-  `:LouiselmPark`, `:LouiselmResumePark`.
+- Optional capture commands include `:LouiselmCapture` and `:LouiselmCaptureInbox`.
 
 (agents-and-adapters)=
 ## Agents and adapters
@@ -436,19 +418,13 @@ the advertised `accountLimits` v1 extension. Ordinary chat works with neither.
 ## Optional components
 
 - The [capture service](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#explicit-capability-selection)
-  stores recordings, transcription state, Attention and cold-Parked Run records.
+  stores recordings, transcription state and Attention items.
   You enable the receiver, phone control, transcription and push separately.
 - The [Android app](https://github.com/euri10/louiselm/blob/main/android/README.md#build)
   records offline. Pair it to upload recordings and view the Attention inbox
   when enabled. To read Sessions or send messages, also enable phone control
   on the receiver and [enroll the phone](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace).
   You choose which projects, Agents and actions to allow on the computer.
-- `skills-core/README.md`: experimental, source-built immutable skill packages,
-  deterministic Inspection, reviewer Dossiers, and Skill Admission. Root-owned
-  installation and protected trust have passed release acceptance in a disposable
-  VM; desktop deployment and end-to-end Verified Session cutover remain pending. This is separate
-  from ordinary chat skill discovery and does not decide whether a skill is
-  safe.
 
 ## Scope
 
