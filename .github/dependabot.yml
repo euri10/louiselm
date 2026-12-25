@@ -17,6 +17,14 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # Known broken here. The next version is proposed again.
+    ignore:
+      # Incremental builds crash (louiselm-7kzku).
+      - dependency-name: org.jetbrains.kotlin:kotlin-gradle-plugin
+        versions: ["[2.4.0,2.5.0]"]
+      # Cannot load the reply decoder in tests (louiselm-0iqok).
+      - dependency-name: org.robolectric:robolectric
+        versions: ["[4.18,4.18.1]"]
     commit-message:
       prefix: chore
       include: scope
