@@ -15,20 +15,8 @@ mod legacy_recovery_tests;
 mod managed_registration;
 pub(crate) mod owner_journal;
 pub(crate) mod personal_startup;
-mod prepared_owner;
-#[cfg(test)]
-mod prepared_owner_tests;
-mod prepared_selection;
-mod run_probe;
-mod saved_review;
 mod socket;
 pub(crate) use socket::{ReservedListener, prepare_listener};
-mod source;
-mod source_checkout;
-#[cfg(test)]
-mod source_checkout_tests;
-#[cfg(test)]
-mod source_tests;
 mod voice_job;
 #[cfg(test)]
 mod voice_job_tests;
@@ -52,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::{AttentionStore, PairingRegistry, RunStore};
+use crate::{AttentionStore, PairingRegistry};
 
 pub(crate) fn offline_forget(
     authority_path: &Path,
@@ -91,8 +79,6 @@ pub(crate) struct Service {
     pairing: Arc<PairingRegistry>,
     controllers: Arc<socket::ControllerRegistry>,
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
-    state_root: PathBuf,
-    prepared: Option<prepared_owner::PreparedOwner>,
     attention: Option<AttentionStore>,
     attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
@@ -160,8 +146,6 @@ impl Service {
             pairing,
             controllers: Arc::new(controllers),
             evidence: Arc::new(evidence),
-            state_root: state_root.to_owned(),
-            prepared: None,
             attention: None,
             attention_history_root: None,
             voice_root: None,
@@ -172,12 +156,6 @@ impl Service {
 
     pub(crate) fn authority_available(&self) -> bool {
         self.authority_available
-    }
-
-    pub(crate) fn with_runs(mut self, runs: Option<RunStore>) -> Self {
-        self.prepared =
-            runs.map(|runs| prepared_owner::PreparedOwner::new(self.state_root.clone(), runs));
-        self
     }
 
     pub(crate) fn with_attention(mut self, attention: Option<AttentionStore>) -> Self {
@@ -206,9 +184,6 @@ impl Service {
             self.pairing.clone(),
             self.controllers.clone(),
             self.evidence.clone(),
-            self.prepared
-                .as_ref()
-                .map(prepared_owner::PreparedOwner::reader),
             self.attention.clone(),
             self.attention_history_root.clone(),
             self.voice_root.clone(),
@@ -244,7 +219,6 @@ impl Service {
             self.controllers.clone(),
         )
         .await?
-        .with_prepared(self.prepared.clone())
         .with_evidence(self.evidence.clone());
         let controller =
             socket::ControllerSocket::bind(controller_path, capability, self.controllers.clone())
@@ -447,13 +421,6 @@ pub fn verify_phone_control_frame(
             | "list_sessions"
             | "list_selection"
             | "create_session"
-            | "list_prepared"
-            | "read_prepared"
-            | "list_runs"
-            | "read_run"
-            | "read_run_live"
-            | "read_run_session"
-            | "read_saved_review"
             | "voice_history"
             | "voice_result"
             | "voice_admit"
@@ -489,13 +456,6 @@ pub fn verify_phone_control_frame(
                 | ("list_sessions", 49)
                 | ("list_selection", 50)
                 | ("create_session", 51)
-                | ("list_prepared", 52)
-                | ("read_prepared", 53)
-                | ("list_runs", 54)
-                | ("read_run", 55)
-                | ("read_run_live", 56)
-                | ("read_run_session", 57)
-                | ("read_saved_review", 80)
                 | ("voice_history", 81)
                 | ("voice_result", 82)
                 | ("voice_admit", 83)
@@ -512,10 +472,6 @@ pub fn verify_phone_control_frame(
 }
 
 impl Frame {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep signed request validation together"
-    )]
     fn verify(&self, receiver_identity: &str) -> Result<(), PhoneControlError> {
         use PhoneControlError::{Malformed, Unauthenticated, Unsupported};
         let grant = &self.grant;
@@ -535,16 +491,6 @@ impl Frame {
             12 | 13 => validate_setting_request_shape(request)?,
             48..=50 => validate_discovery_request_shape(request)?,
             51 => validate_create_session_request_shape(request)?,
-            52 => validate_prepared_list_request_shape(request)?,
-            53 => validate_prepared_request_shape(request)?,
-            54 => validate_run_list_request_shape(request)?,
-            55 | 56 => validate_run_request_shape(request)?,
-            57 => {
-                run_session_query(request)?;
-            }
-            80 => {
-                saved_review_query(request)?;
-            }
             81 | 82 => {
                 voice_query(request)?;
             }
@@ -575,12 +521,11 @@ impl Frame {
         validate_list(&grant.projects)?;
         validate_list(&grant.agents)?;
         validate_list(&grant.groups)?;
-        if grant.groups.iter().any(|group| {
-            !matches!(
-                group.as_str(),
-                "read" | "operate_sessions" | "control_runs" | "saved_results"
-            )
-        }) {
+        if grant
+            .groups
+            .iter()
+            .any(|group| !matches!(group.as_str(), "read" | "operate_sessions"))
+        {
             return Err(Unsupported);
         }
         let grant_id = fixed::<16>(&grant.grant_id)?;
@@ -942,181 +887,6 @@ fn voice_query(request: &Request) -> Result<VoiceQuery, PhoneControlError> {
     }
 }
 
-fn validate_prepared_request_shape(request: &Request) -> Result<(), PhoneControlError> {
-    validate_common_request_shape(request)?;
-    if request.action != 53 || request.interaction > 1 {
-        return Err(PhoneControlError::Unsupported);
-    }
-    if fixed::<16>(&request.controller_id)? != [0; 16]
-        || fixed::<16>(&request.subject_id)? == [0; 16]
-        || request.expected_revision == 0
-        || !request.payload.is_empty()
-    {
-        return Err(PhoneControlError::Malformed);
-    }
-    Ok(())
-}
-
-fn validate_prepared_list_request_shape(request: &Request) -> Result<(), PhoneControlError> {
-    validate_common_request_shape(request)?;
-    if request.action != 52 || request.interaction > 1 {
-        return Err(PhoneControlError::Unsupported);
-    }
-    if fixed::<16>(&request.controller_id)? != [0; 16]
-        || fixed::<16>(&request.subject_id)? != [0; 16]
-        || request.expected_revision != 0
-    {
-        return Err(PhoneControlError::Malformed);
-    }
-    fixed::<16>(&request.payload)?;
-    Ok(())
-}
-
-fn validate_run_list_request_shape(request: &Request) -> Result<(), PhoneControlError> {
-    validate_common_request_shape(request)?;
-    if request.action != 54 || request.interaction > 1 {
-        return Err(PhoneControlError::Unsupported);
-    }
-    let cursor = fixed::<17>(&request.payload)?;
-    if fixed::<16>(&request.controller_id)? != [0; 16]
-        || fixed::<16>(&request.subject_id)? != [0; 16]
-        || request.expected_revision != 0
-        || cursor[0] > 1
-        || (cursor[0] == 0 && cursor[1..] != [0; 16])
-    {
-        return Err(PhoneControlError::Malformed);
-    }
-    Ok(())
-}
-
-fn validate_run_request_shape(request: &Request) -> Result<(), PhoneControlError> {
-    validate_common_request_shape(request)?;
-    if !matches!(request.action, 55 | 56) || request.interaction > 1 {
-        return Err(PhoneControlError::Unsupported);
-    }
-    if fixed::<16>(&request.controller_id)? != [0; 16] || !request.payload.is_empty() {
-        return Err(PhoneControlError::Malformed);
-    }
-    Ok(())
-}
-
-struct SavedReviewQuery {
-    run_id: String,
-    result_id: String,
-    revision: Option<String>,
-    file: u32,
-    side: u8,
-    offset: u32,
-}
-
-fn saved_review_query(request: &Request) -> Result<SavedReviewQuery, PhoneControlError> {
-    validate_common_request_shape(request)?;
-    if request.action != 80 || request.interaction > 1 {
-        return Err(PhoneControlError::Unsupported);
-    }
-    if fixed::<16>(&request.controller_id)? != [0; 16]
-        || fixed::<16>(&request.subject_id)? == [0; 16]
-        || request.expected_revision != 0
-        || !(88..=342).contains(&request.payload.len())
-    {
-        return Err(PhoneControlError::Malformed);
-    }
-    let payload = decode_hex(&request.payload)?;
-    let name_len = usize::from(payload[1]);
-    if payload[0] != 1 || !(1..=128).contains(&name_len) || payload.len() != 43 + name_len {
-        return Err(PhoneControlError::Malformed);
-    }
-    if !payload[2..2 + name_len]
-        .iter()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err(PhoneControlError::Malformed);
-    }
-    let cursor = &payload[2 + name_len..];
-    let file = u32::from_be_bytes(
-        cursor[32..36]
-            .try_into()
-            .map_err(|_| PhoneControlError::Malformed)?,
-    );
-    let offset = u32::from_be_bytes(
-        cursor[37..41]
-            .try_into()
-            .map_err(|_| PhoneControlError::Malformed)?,
-    );
-    if file > 10_000
-        || cursor[36] > 1
-        || offset > 128 * 1024 * 1024
-        || (cursor[..32] == [0; 32] && cursor[32..] != [0; 9])
-    {
-        return Err(PhoneControlError::Malformed);
-    }
-    let result_id = std::str::from_utf8(&payload[2..2 + name_len])
-        .map_err(|_| PhoneControlError::Malformed)?
-        .to_owned();
-    Ok(SavedReviewQuery {
-        run_id: uuid::Uuid::from_bytes(fixed::<16>(&request.subject_id)?).to_string(),
-        result_id,
-        revision: (cursor[..32] != [0; 32])
-            .then(|| format!("sha256:{}", crate::hex::lower_hex(&cursor[..32]))),
-        file,
-        side: cursor[36],
-        offset,
-    })
-}
-
-struct RunSessionQuery {
-    run_id: String,
-    run_revision: u64,
-    before: u64,
-    limit: u16,
-}
-
-fn run_session_query(request: &Request) -> Result<RunSessionQuery, PhoneControlError> {
-    validate_common_request_shape(request)?;
-    if request.action != 57 || request.interaction > 1 {
-        return Err(PhoneControlError::Unsupported);
-    }
-    let payload = fixed::<51>(&request.payload)?;
-    let run: [u8; 16] = payload[1..17]
-        .try_into()
-        .map_err(|_| PhoneControlError::Malformed)?;
-    let owner: [u8; 16] = payload[17..33]
-        .try_into()
-        .map_err(|_| PhoneControlError::Malformed)?;
-    let run_revision = u64::from_be_bytes(
-        payload[33..41]
-            .try_into()
-            .map_err(|_| PhoneControlError::Malformed)?,
-    );
-    let before = u64::from_be_bytes(
-        payload[41..49]
-            .try_into()
-            .map_err(|_| PhoneControlError::Malformed)?,
-    );
-    let limit = u16::from_be_bytes(
-        payload[49..51]
-            .try_into()
-            .map_err(|_| PhoneControlError::Malformed)?,
-    );
-    if payload[0] != 1
-        || run == [0; 16]
-        || owner == [0; 16]
-        || fixed::<16>(&request.controller_id)? == [0; 16]
-        || fixed::<16>(&request.subject_id)? == [0; 16]
-        || !(1..=MAX_INTEGER).contains(&run_revision)
-        || before > MAX_INTEGER
-        || !(1..=50).contains(&limit)
-    {
-        return Err(PhoneControlError::Malformed);
-    }
-    Ok(RunSessionQuery {
-        run_id: uuid::Uuid::from_bytes(run).to_string(),
-        run_revision,
-        before,
-        limit,
-    })
-}
-
 enum HistoryQuery {
     One(String),
     Page { after: Option<String>, limit: usize },
@@ -1268,7 +1038,7 @@ enum KeyRole {
 
 fn read_action(action: u64) -> bool {
     // Closed allowlist: a future acting operation must never inherit read authority.
-    matches!(action, 1 | 2 | 12 | 48..=50 | 52..=57 | 80..=88)
+    matches!(action, 1 | 2 | 12 | 48..=50 | 81..=88)
 }
 
 fn enrolled_keys(act: &str, read: &str) -> Result<([u8; 65], [u8; 65]), PhoneControlError> {

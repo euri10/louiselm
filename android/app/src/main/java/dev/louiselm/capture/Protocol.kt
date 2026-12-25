@@ -24,117 +24,26 @@ internal enum class PairingTransition {
 internal enum class AttentionKind(val reason: String) {
     TURN_READY("Agent turn is ready"),
     PERMISSION_REQUIRED("Permission is required"),
-    RUN_PARKED("Run is Parked"),
-    PROMOTION_PENDING("Saved result awaits review"),
     SESSION_FAILED("Session failed"),
-    SKILL_APPROVAL_PENDING("Skill approval is pending"),
-    SKILL_UNVERIFIED("Skill supply is unverified"),
-    ENDORSEMENT_WITHDRAWN("Endorsement was withdrawn"),
     ;
 
     companion object {
         fun parse(value: String): AttentionKind = when (value) {
             "turn_ready" -> TURN_READY
             "permission_required" -> PERMISSION_REQUIRED
-            "run_parked" -> RUN_PARKED
-            "promotion_pending" -> PROMOTION_PENDING
             "session_failed" -> SESSION_FAILED
-            "skill_approval_pending" -> SKILL_APPROVAL_PENDING
-            "skill_unverified" -> SKILL_UNVERIFIED
-            "endorsement_withdrawn" -> ENDORSEMENT_WITHDRAWN
             else -> throw IllegalArgumentException("attention kind is unsupported")
         }
     }
 }
 
-internal enum class AttentionCode {
-    ADMISSION_REQUIRED,
-    ROOT_TRUST_FAILED,
-    SIGNATURE_INVALID,
-    WITNESS_MISSING,
-    NATIVE_SUPPLY_UNCERTAIN,
-    RUNTIME_DRIFT,
-    ISOLATION_FAILED,
-    BROKER_UNAVAILABLE,
-    AUDIT_PERSISTENCE_UNAVAILABLE,
-    PROVIDER_DISCLOSURE_MISSING,
-    EVIDENCE_MISSING,
-    EVIDENCE_INVALIDATED,
-    QUARANTINED,
-    UNKNOWN_FAILURE,
-    ;
-
-    companion object {
-        fun parse(value: String): AttentionCode = when (value) {
-            "admission_required" -> ADMISSION_REQUIRED
-            "root_trust_failed" -> ROOT_TRUST_FAILED
-            "signature_invalid" -> SIGNATURE_INVALID
-            "witness_missing" -> WITNESS_MISSING
-            "native_supply_uncertain" -> NATIVE_SUPPLY_UNCERTAIN
-            "runtime_drift" -> RUNTIME_DRIFT
-            "isolation_failed" -> ISOLATION_FAILED
-            "broker_unavailable" -> BROKER_UNAVAILABLE
-            "audit_persistence_unavailable" -> AUDIT_PERSISTENCE_UNAVAILABLE
-            "provider_disclosure_missing" -> PROVIDER_DISCLOSURE_MISSING
-            "evidence_missing" -> EVIDENCE_MISSING
-            "evidence_invalidated" -> EVIDENCE_INVALIDATED
-            "quarantined" -> QUARANTINED
-            "unknown_failure" -> UNKNOWN_FAILURE
-            else -> throw IllegalArgumentException("attention code is unsupported")
-        }
-    }
-}
-
-internal enum class AttentionSubjectKind {
-    SESSION,
-    RUN,
-    SUPPLY,
-    ;
-
-    companion object {
-        fun parse(value: String): AttentionSubjectKind = when (value) {
-            "session" -> SESSION
-            "run" -> RUN
-            "supply" -> SUPPLY
-            else -> throw IllegalArgumentException("attention subject kind is unsupported")
-        }
-    }
-}
-
-internal enum class WithdrawalUrgency {
-    RELIED_ON,
-    SUBJECT_ONLY,
-    ;
-
-    companion object {
-        fun parse(value: String): WithdrawalUrgency = when (value) {
-            "relied_on" -> RELIED_ON
-            "subject_only" -> SUBJECT_ONLY
-            else -> throw IllegalArgumentException("withdrawal urgency is unsupported")
-        }
-    }
-}
-
-internal data class AttentionWithdrawal(
-    val packageDigest: String,
-    val withdrawalDigest: String,
-    val endorser: String,
-    val urgency: WithdrawalUrgency,
-)
-
 internal data class AttentionItem(
-    val subjectKind: AttentionSubjectKind,
     val subjectId: String,
     val kind: AttentionKind,
     val sourceOperationId: String,
     val createdAtMs: Long,
     val eligible: Boolean,
-    val linkedRunId: String?,
-    val stage: String?,
-    val code: AttentionCode?,
-    val withdrawal: AttentionWithdrawal? = null,
     val sessionName: String? = null,
-    val resultId: String? = null,
     val phoneControl: PhoneControlTarget? = null,
     val stopped: Boolean = false,
 )
@@ -170,56 +79,35 @@ internal data class AttentionSnapshot(
                     "created_at_ms",
                     "eligible",
                     "reason",
-                    "linked_run_id",
-                    "stage",
-                    "code",
-                    "withdrawal",
-                    "result_id",
                     "phone_control",
                     "stopped",
                 ),
                 "attention item",
             )
-            val subjectKind = AttentionSubjectKind.parse(requireString(value, "subject_kind"))
+            require(requireString(value, "subject_kind") == "session") { "attention subject kind is unsupported" }
             val subjectId = requireString(value, "subject_id")
             val phoneControl = if (value.has("phone_control") && !value.isNull("phone_control")) {
-                require(subjectKind == AttentionSubjectKind.SESSION) { "phone target requires Session" }
                 val target = value.getJSONObject("phone_control")
                 requireKeys(target, setOf("controller_id", "subject_id"), "phone target")
                 PhoneControlTarget(requireString(target, "controller_id"), requireString(target, "subject_id"))
             } else null
             val sessionName = optionalString(value, "session_name")
             if (sessionName != null) {
-                require(subjectKind == AttentionSubjectKind.SESSION && sessionName.isNotBlank() &&
+                require(sessionName.isNotBlank() &&
                     sessionName.toByteArray(Charsets.UTF_8).size <= 256 &&
                     sessionName.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }) {
                     "attention session_name is invalid"
                 }
             }
             require(validAttentionId(subjectId)) { "attention subject id is invalid" }
-            if (subjectKind == AttentionSubjectKind.RUN) {
-                require(validCanonicalUuid(subjectId)) { "attention Run id is invalid" }
-            }
             val kind = AttentionKind.parse(requireString(value, "kind"))
             val stopped = if (value.has("stopped")) {
                 val raw = value.get("stopped")
                 require(raw is Boolean) { "attention stopped status is invalid" }
                 raw
             } else false
-            require(!stopped || subjectKind == AttentionSubjectKind.SESSION && kind == AttentionKind.TURN_READY) {
+            require(!stopped || kind == AttentionKind.TURN_READY) {
                 "attention stopped status requires a Session turn"
-            }
-            if (subjectKind == AttentionSubjectKind.SUPPLY) {
-                val uid = subjectId.toLongOrNull()
-                require(uid != null && uid in 1..4294967295L && uid.toString() == subjectId) {
-                    "attention supply id is invalid"
-                }
-                require(kind == AttentionKind.SKILL_APPROVAL_PENDING || kind == AttentionKind.ENDORSEMENT_WITHDRAWN) {
-                    "attention supply kind is invalid"
-                }
-            }
-            if (kind == AttentionKind.ENDORSEMENT_WITHDRAWN) {
-                require(subjectKind == AttentionSubjectKind.SUPPLY) { "withdrawal requires a supply subject" }
             }
             val sourceOperationId = requireString(value, "source_operation_id")
             require(validCanonicalUuid(sourceOperationId)) { "attention operation id is invalid" }
@@ -227,76 +115,20 @@ internal data class AttentionSnapshot(
             require(createdAtMs > 0) { "attention creation time is invalid" }
             val reason = requireString(value, "reason")
             require(reason == kind.reason) { "attention reason is invalid" }
-            val linkedRunId = optionalString(value, "linked_run_id")
-            if (linkedRunId != null) require(validCanonicalUuid(linkedRunId)) { "attention linked Run id is invalid" }
-            val stage = optionalString(value, "stage")
-            val resultId = optionalString(value, "result_id")
-            if (kind == AttentionKind.PROMOTION_PENDING) {
-                require(subjectKind == AttentionSubjectKind.RUN && stage == null && linkedRunId == null &&
-                    resultId != null && resultId.length in 1..128 &&
-                    resultId.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }) {
-                    "saved-result Attention metadata is invalid"
-                }
-            } else require(resultId == null) { "saved-result metadata does not match kind" }
-            if (subjectKind == AttentionSubjectKind.SUPPLY) {
-                require(linkedRunId == null && stage == null) { "supply Attention cannot carry Run or stage context" }
-            }
-            if (stage != null) {
-                require(stage.isNotEmpty() && stage.toByteArray(Charsets.UTF_8).size <= MAX_ATTENTION_STAGE)
-                require(stage.all { it.isLetterOrDigit() || it in "._/-" }) { "attention stage is invalid" }
-            }
-            val code = optionalString(value, "code")?.let(AttentionCode::parse)
-            val validCode = when (kind) {
-                AttentionKind.SKILL_APPROVAL_PENDING -> code == AttentionCode.ADMISSION_REQUIRED
-                AttentionKind.SKILL_UNVERIFIED -> code != null && code != AttentionCode.ADMISSION_REQUIRED
-                else -> code == null
-            }
-            require(validCode) { "attention code does not match kind" }
-            if (kind == AttentionKind.SKILL_APPROVAL_PENDING || kind == AttentionKind.SKILL_UNVERIFIED) {
-                require(stage == null) { "skill Attention cannot carry stage text" }
-            }
-            val withdrawal = if (value.has("withdrawal") && !value.isNull("withdrawal")) {
-                parseWithdrawal(value.getJSONObject("withdrawal"))
-            } else null
-            require((kind == AttentionKind.ENDORSEMENT_WITHDRAWN) == (withdrawal != null)) {
-                "attention withdrawal does not match kind"
-            }
             val eligible = value.get("eligible")
             require(eligible is Boolean) { "attention eligibility is invalid" }
             return AttentionItem(
-                subjectKind,
                 subjectId,
                 kind,
                 sourceOperationId,
                 createdAtMs,
                 eligible,
-                linkedRunId,
-                stage,
-                code,
-                withdrawal,
                 sessionName,
-                resultId,
                 phoneControl,
                 stopped,
             )
         }
 
-        private fun parseWithdrawal(value: JSONObject): AttentionWithdrawal {
-            requireKeys(value, setOf("package_digest", "withdrawal_digest", "endorser", "urgency"), "withdrawal")
-            val packageDigest = requireString(value, "package_digest")
-            val withdrawalDigest = requireString(value, "withdrawal_digest")
-            for (digest in listOf(packageDigest, withdrawalDigest)) {
-                require(digest.matches(Regex("sha256:[0-9a-f]{64}"))) { "withdrawal digest is invalid" }
-            }
-            val endorser = requireString(value, "endorser")
-            require(endorser.isNotBlank() && endorser.toByteArray(Charsets.UTF_8).size <= 256 &&
-                endorser.none { it.isISOControl() }) { "withdrawal endorser is invalid" }
-            return AttentionWithdrawal(
-                packageDigest, withdrawalDigest, endorser, WithdrawalUrgency.parse(requireString(value, "urgency")),
-            )
-        }
-
-        // Android JSONObject getters coerce strings, booleans and numbers. The closed wire schema does not.
         private fun requireString(value: JSONObject, key: String): String {
             val field = value.get(key)
             require(field is String) { "attention $key must be a string" }
@@ -320,7 +152,6 @@ internal data class AttentionSnapshot(
         }
 
         private const val MAX_ATTENTION_RESPONSE = 64 * 1024
-        private const val MAX_ATTENTION_STAGE = 64
     }
 }
 

@@ -18,10 +18,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{
-    RunProjectBinding, hex::lower_hex, permissions::set_private_permissions,
-    prepared_runs::validate_binding,
-};
+use crate::{hex::lower_hex, permissions::set_private_permissions};
 
 const SCHEMA: &str = "louiselm.phone-projects/1";
 const MAX_STORE: u64 = 1_048_576;
@@ -87,12 +84,6 @@ pub(crate) struct Directory {
     inode: u64,
     created_seconds: u64,
     created_nanos: u32,
-}
-
-impl Directory {
-    pub(crate) fn matches_destination(&self, path: &str, device: u64, inode: u64) -> bool {
-        self.path == path && self.device == device && self.inode == inode
-    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -345,8 +336,6 @@ impl PhoneProjectStore {
     }
 
     /// Explicitly link existing roots to the same currently verified project.
-    /// This can make historical Runs visible to phones already granted those
-    /// roots; it grants no other projects, Agents or action groups.
     ///
     /// # Errors
     /// Refuses missing, replaced or foreign directories, invalid input and storage errors.
@@ -441,36 +430,6 @@ impl PhoneProjectStore {
                 }
             }
             Ok(false)
-        })
-    }
-
-    /// Compare a binding to retained root relationships and the complete Agent set.
-    ///
-    /// This is only a scope comparison. The caller must use the current grant,
-    /// verify the original source/checkout chain and serialize protected delivery.
-    /// Original directories need not still exist for a historical comparison.
-    ///
-    /// # Errors
-    /// Refuses malformed bindings, missing project records and storage errors.
-    pub fn matches_scope(
-        &self,
-        binding: &RunProjectBinding,
-        granted_roots: &[String],
-        granted_agents: &[String],
-    ) -> Result<bool, PhoneProjectError> {
-        validate_binding(binding).map_err(|_| PhoneProjectError::Invalid("invalid Run binding"))?;
-        self.locked(|| {
-            let state = self.load()?;
-            let project = state
-                .projects
-                .iter()
-                .find(|project| project.id == binding.project_id)
-                .ok_or(PhoneProjectError::Invalid("project is unavailable"))?;
-            Ok(project.roots.iter().any(|id| granted_roots.contains(id))
-                && binding
-                    .agents
-                    .iter()
-                    .all(|agent| granted_agents.contains(agent)))
         })
     }
 

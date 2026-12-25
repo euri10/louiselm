@@ -40,7 +40,7 @@ internal fun parsePhoneVoiceJobResponse(bytes: ByteArray): PhoneVoiceJobResponse
                 val id = requireNotNull(fields["id"])
                 val state = requireNotNull(fields["state"])
                 phoneControlHex(operation, 16)
-                phoneControlRunIdBytes(id)
+                phoneControlUuidBytes(id)
                 require(state in setOf("pending", "running", "retrying", "completed", "failed", "cancelled"))
                 PhoneVoiceJobResponse.Accepted(operation, id, state)
             }

@@ -6,12 +6,10 @@
     reason = "Test fixtures abort on setup failure and assert failures directly."
 )]
 
-mod support;
-
 use std::{fs, time::Duration};
 
 use louiselm_capture::{
-    AttentionCode, AttentionDraft, AttentionKey, AttentionKind, AttentionSnapshot, AttentionSocket,
+    AttentionDraft, AttentionKey, AttentionKind, AttentionSnapshot, AttentionSocket,
     AttentionSocketMessage, AttentionStore, AttentionSubjectKind,
 };
 use tokio::{
@@ -20,14 +18,13 @@ use tokio::{
 };
 
 const SESSION_ID: &str = "codex/session-1";
-const RUN_ID: &str = "11111111-2222-4333-8444-555555555555";
 const OPERATION_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 #[test]
 fn stopped_turns_require_exact_exit_records_and_leave_other_conditions_unknown() {
     use std::os::unix::fs::PermissionsExt;
     let temporary = tempfile::tempdir().unwrap();
-    let store = AttentionStore::new(temporary.path(), None).unwrap();
+    let store = AttentionStore::new(temporary.path()).unwrap();
     let stopped = draft();
     let mut live = draft();
     live.subject_id = "other-live-session".into();
@@ -127,7 +124,7 @@ fn stopped_turns_require_exact_exit_records_and_leave_other_conditions_unknown()
 #[test]
 fn session_names_survive_persistence_and_update_without_changing_identity() {
     let temporary = tempfile::tempdir().unwrap();
-    let store = AttentionStore::new(temporary.path(), None).unwrap();
+    let store = AttentionStore::new(temporary.path()).unwrap();
     let mut value = serde_json::to_value(draft()).unwrap();
     value["session_name"] = "Android inbox polish".into();
     let named: AttentionDraft = serde_json::from_value(value.clone()).unwrap();
@@ -144,7 +141,7 @@ fn session_names_survive_persistence_and_update_without_changing_identity() {
     assert!(changed.generation > first.generation);
     assert_eq!(changed.items.len(), 1);
     assert_eq!(changed.items[0].subject_id, SESSION_ID);
-    let restarted = AttentionStore::new(temporary.path(), None).unwrap();
+    let restarted = AttentionStore::new(temporary.path()).unwrap();
     assert_eq!(
         serde_json::to_value(restarted.snapshot().unwrap()).unwrap()["items"][0]["session_name"],
         "session-24"
@@ -154,7 +151,7 @@ fn session_names_survive_persistence_and_update_without_changing_identity() {
 #[test]
 fn session_name_is_optional_bounded_text_and_only_for_sessions() {
     let temporary = tempfile::tempdir().unwrap();
-    let store = AttentionStore::new(temporary.path(), None).unwrap();
+    let store = AttentionStore::new(temporary.path()).unwrap();
     assert!(store.upsert(draft()).is_ok());
     for name in [
         "",
@@ -181,145 +178,7 @@ fn session_name_is_optional_bounded_text_and_only_for_sessions() {
             .is_ok()
     );
     value["subject_kind"] = "run".into();
-    value["subject_id"] = RUN_ID.into();
-    value["kind"] = "run_parked".into();
-    let err = store
-        .upsert(serde_json::from_value(value).unwrap())
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("session_name"), "{err}");
-}
-
-#[test]
-fn broker_projection_order_survives_clear_and_receiver_restart() {
-    use louiselm_capture::{BrokerProjection, ProjectionChange};
-    let temporary = tempfile::tempdir().unwrap();
-    let store = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .unwrap();
-    let item = draft();
-    let created = BrokerProjection {
-        sequence: 1,
-        change: ProjectionChange::Upsert {
-            attention: item.clone(),
-        },
-    };
-    let first = store.project(&created).unwrap();
-    assert!(first.applied);
-    assert!(!store.project(&created).unwrap().applied);
-    let mut conflicting = created.clone();
-    if let ProjectionChange::Upsert { attention } = &mut conflicting.change {
-        attention.created_at_ms += 1;
-    }
-    assert!(store.project(&conflicting).is_err());
-    let cleared = BrokerProjection {
-        sequence: 2,
-        change: ProjectionChange::Clear {
-            key: AttentionKey {
-                subject_kind: item.subject_kind,
-                subject_id: item.subject_id,
-                kind: item.kind,
-                source_operation_id: item.source_operation_id,
-            },
-        },
-    };
-    store.project(&cleared).unwrap();
-    drop(store);
-    let restarted = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .unwrap();
-    assert!(!restarted.project(&created).unwrap().applied);
-    assert_eq!(
-        restarted.snapshot().unwrap().items,
-        [] as [louiselm_capture::AttentionItem; 0]
-    );
-    let mut gap = created;
-    gap.sequence = 4;
-    assert!(restarted.project(&gap).is_err());
-    assert_eq!(
-        restarted.snapshot().unwrap().items,
-        [] as [louiselm_capture::AttentionItem; 0]
-    );
-}
-
-#[tokio::test]
-async fn broker_projection_socket_authenticates_and_consumes_the_shared_wire_fixture() {
-    use louiselm_capture::{BrokerAttentionConfig, BrokerAttentionSocket};
-    use sha2::{Digest, Sha256};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use support::lower_hex;
-    let temporary = tempfile::tempdir().unwrap();
-    let store = AttentionStore::new(
-        temporary.path().join("attention"),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .unwrap();
-    let socket_path = temporary.path().join("attention.sock");
-    let capability_path = temporary.path().join("capability");
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o711)).unwrap();
-    fs::write(&capability_path, "projection-test-capability").unwrap();
-    let config = BrokerAttentionConfig {
-        socket: socket_path.clone(),
-        broker_uid: fs::metadata(temporary.path()).unwrap().uid(),
-        capability_sha256: lower_hex(&Sha256::digest("projection-test-capability")),
-    };
-    let socket = BrokerAttentionSocket::bind(config, store.clone())
-        .await
-        .unwrap();
-    let server = tokio::spawn(socket.serve());
-    let projection: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/broker_attention_projection.json"
-    ))
-    .unwrap();
-    for valid in [false, true] {
-        let stream = UnixStream::connect(&socket_path).await.unwrap();
-        let mut lines = BufReader::new(stream).lines();
-        let capability = if valid {
-            fs::read_to_string(&capability_path).unwrap()
-        } else {
-            "wrong".into()
-        };
-        let request = serde_json::json!({"type":"project", "request_id":"projection-1", "projection":projection, "capability":capability});
-        lines
-            .get_mut()
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .unwrap();
-        let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let reply: AttentionSocketMessage = serde_json::from_str(&line).unwrap();
-        if valid {
-            let AttentionSocketMessage::ProjectionResult { result, .. } = reply else {
-                panic!("projection ACK")
-            };
-            assert_eq!(
-                result.digest,
-                lower_hex(&Sha256::digest(projection.to_string().as_bytes()))
-            );
-            assert!(result.applied);
-            let snapshot = store.snapshot().unwrap();
-            assert_eq!(snapshot.items.len(), 1);
-            assert!(snapshot.items[0].eligible);
-        } else {
-            assert!(matches!(
-                reply,
-                AttentionSocketMessage::MutationError { .. }
-            ));
-            assert_eq!(
-                store.snapshot().unwrap().items,
-                [] as [louiselm_capture::AttentionItem; 0]
-            );
-        }
-    }
-    server.abort();
-    assert!(server.await.unwrap_err().is_cancelled());
+    assert!(serde_json::from_value::<AttentionDraft>(value).is_err());
 }
 
 fn draft() -> AttentionDraft {
@@ -331,18 +190,13 @@ fn draft() -> AttentionDraft {
         kind: AttentionKind::TurnReady,
         source_operation_id: OPERATION_ID.to_owned(),
         created_at_ms: 100,
-        linked_run_id: Some(RUN_ID.to_owned()),
-        stage: Some("review/turn-1".to_owned()),
-        code: None,
-        withdrawal: None,
-        result_id: None,
     }
 }
 
 #[test]
 fn session_navigation_is_bounded_and_preserved_with_the_attention_incarnation() {
     let temporary = tempfile::tempdir().unwrap();
-    let store = AttentionStore::new(temporary.path(), None).unwrap();
+    let store = AttentionStore::new(temporary.path()).unwrap();
     let mut value = serde_json::to_value(draft()).unwrap();
     value["phone_control"] =
         serde_json::json!({"controller_id":"01".repeat(16), "subject_id":"02".repeat(16)});
@@ -359,99 +213,9 @@ fn session_navigation_is_bounded_and_preserved_with_the_attention_incarnation() 
 }
 
 #[test]
-fn skill_conditions_have_closed_codes_and_fixed_safe_reasons() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let store = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("store");
-    let approval = AttentionDraft {
-        subject_kind: AttentionSubjectKind::Run,
-        subject_id: RUN_ID.to_owned(),
-        session_name: None,
-        phone_control: None,
-        kind: AttentionKind::SkillApprovalPending,
-        source_operation_id: OPERATION_ID.to_owned(),
-        created_at_ms: 100,
-        linked_run_id: None,
-        stage: None,
-        code: Some(AttentionCode::AdmissionRequired),
-        withdrawal: None,
-        result_id: None,
-    };
-    let approval_snapshot = store.upsert(approval.clone()).expect("approval pending");
-    assert_eq!(
-        approval_snapshot.items[0].reason,
-        "Skill approval is pending"
-    );
-    assert_eq!(
-        approval_snapshot.items[0].code,
-        Some(AttentionCode::AdmissionRequired)
-    );
-
-    let unverified = AttentionDraft {
-        subject_kind: AttentionSubjectKind::Session,
-        subject_id: SESSION_ID.to_owned(),
-        session_name: None,
-        phone_control: None,
-        kind: AttentionKind::SkillUnverified,
-        source_operation_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_owned(),
-        created_at_ms: 101,
-        linked_run_id: Some(RUN_ID.to_owned()),
-        stage: None,
-        code: Some(AttentionCode::WitnessMissing),
-        withdrawal: None,
-        result_id: None,
-    };
-    let snapshot = store.upsert(unverified.clone()).expect("unverified skill");
-    assert_eq!(snapshot.items[1].reason, "Skill supply is unverified");
-    assert_eq!(snapshot.items[1].code, Some(AttentionCode::WitnessMissing));
-    assert_eq!(
-        store.summary().expect("summary").kinds,
-        [
-            (AttentionKind::SkillApprovalPending, 1),
-            (AttentionKind::SkillUnverified, 1),
-        ]
-        .into_iter()
-        .collect()
-    );
-
-    let mut missing_code = unverified.clone();
-    missing_code.code = None;
-    assert!(store.upsert(missing_code).is_err());
-    let mut wrong_code = approval;
-    wrong_code.code = Some(AttentionCode::WitnessMissing);
-    assert!(store.upsert(wrong_code).is_err());
-    let mut unrelated_code = draft();
-    unrelated_code.code = Some(AttentionCode::WitnessMissing);
-    assert!(store.upsert(unrelated_code).is_err());
-    let mut text_field = unverified;
-    text_field.stage = Some("candidate/summary".to_owned());
-    assert!(store.upsert(text_field).is_err());
-
-    let hostile = serde_json::json!({
-        "subject_kind": "session",
-        "subject_id": SESSION_ID,
-        "kind": "skill_unverified",
-        "source_operation_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-        "created_at_ms": 102,
-        "linked_run_id": RUN_ID,
-        "stage": null,
-        "code": "/home/operator/.ssh/id_ed25519"
-    });
-    assert!(serde_json::from_value::<AttentionDraft>(hostile).is_err());
-    assert_eq!(store.snapshot().expect("unchanged").generation, 2);
-}
-
-#[test]
 fn session_kind_clear_preserves_other_unresolved_conditions() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let store = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("store");
+    let store = AttentionStore::new(temporary.path()).expect("store");
     store.upsert(draft()).expect("turn ready");
     store
         .upsert(AttentionDraft {
@@ -461,11 +225,7 @@ fn session_kind_clear_preserves_other_unresolved_conditions() {
         })
         .expect("permission");
 
-    let reopened = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("reopen");
+    let reopened = AttentionStore::new(temporary.path()).expect("reopen");
     let cleared = reopened
         .clear_session_kind(SESSION_ID, AttentionKind::TurnReady)
         .expect("clear ready kind");
@@ -481,21 +241,6 @@ fn session_kind_clear_preserves_other_unresolved_conditions() {
     );
 }
 
-#[test]
-fn quarantined_code_survives_durable_attention_round_trip() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let store = AttentionStore::new(temporary.path(), None).expect("store");
-    let mut value = serde_json::to_value(draft()).expect("draft");
-    value["kind"] = serde_json::json!("skill_unverified");
-    value["code"] = serde_json::json!("quarantined");
-    value["stage"] = serde_json::Value::Null;
-    let condition: AttentionDraft = serde_json::from_value(value).expect("quarantine code");
-    store.upsert(condition).expect("persist quarantine");
-    let reopened = AttentionStore::new(temporary.path(), None).expect("reopen");
-    let snapshot = serde_json::to_value(reopened.snapshot().expect("snapshot")).expect("json");
-    assert_eq!(snapshot["items"][0]["code"], "quarantined");
-}
-
 fn key() -> AttentionKey {
     AttentionKey {
         subject_kind: AttentionSubjectKind::Session,
@@ -508,11 +253,7 @@ fn key() -> AttentionKey {
 #[test]
 fn attention_store_is_idempotent_revisioned_and_restart_safe() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let store = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("store");
+    let store = AttentionStore::new(temporary.path()).expect("store");
     assert_eq!(store.snapshot().expect("empty").generation, 0);
 
     let added = store.upsert(draft()).expect("upsert");
@@ -537,11 +278,7 @@ fn attention_store_is_idempotent_revisioned_and_restart_safe() {
         2
     );
 
-    let reopened = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("reopen");
+    let reopened = AttentionStore::new(temporary.path()).expect("reopen");
     let persisted = reopened.snapshot().expect("persisted");
     assert_eq!(persisted.generation, 2);
     assert!(persisted.items[0].eligible);
@@ -586,34 +323,19 @@ fn attention_store_is_idempotent_revisioned_and_restart_safe() {
 #[test]
 fn attention_validation_rejects_untrusted_fields_before_state_changes() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let store = AttentionStore::new(
-        temporary.path(),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("store");
-    let mut invalid = draft();
-    invalid.stage = Some("arbitrary text".to_owned());
-    assert!(store.upsert(invalid).is_err());
-    assert_eq!(store.snapshot().expect("unchanged").generation, 0);
+    let store = AttentionStore::new(temporary.path()).expect("store");
 
     let mut invalid = draft();
-    invalid.subject_kind = AttentionSubjectKind::Run;
+    invalid.subject_id.clear();
     assert!(store.upsert(invalid).is_err());
-    assert_eq!(store.snapshot().expect("unchanged").generation, 0);
-
+    assert_eq!(store.snapshot().unwrap().generation, 0);
     let persisted = temporary.path().join("attention.json");
     fs::write(
         persisted,
         r#"{"schema_version":1,"generation":0,"items":[],"unknown":"reject"}"#,
     )
     .expect("malformed state");
-    assert!(
-        AttentionStore::new(
-            temporary.path(),
-            Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap())
-        )
-        .is_err()
-    );
+    assert!(AttentionStore::new(temporary.path(),).is_err());
 }
 
 #[tokio::test]
@@ -670,7 +392,7 @@ async fn mutation_result(
 #[tokio::test]
 async fn displayed_results_clear_only_unchanged_turn_ready_items() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let store = AttentionStore::new(temporary.path().join("attention"), None).expect("store");
+    let store = AttentionStore::new(temporary.path().join("attention")).expect("store");
     let ready = draft();
     store.upsert(ready.clone()).expect("ready item");
     let permission = AttentionDraft {
@@ -779,7 +501,7 @@ async fn stopped_dismissal_refuses_unknown_and_other_kinds_without_partial_clear
     use std::os::unix::fs::PermissionsExt;
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("attention");
-    let store = AttentionStore::new(&root, None).unwrap();
+    let store = AttentionStore::new(&root).unwrap();
     let first = draft();
     let mut second = draft();
     second.subject_id = "second-stopped".into();
@@ -901,7 +623,9 @@ async fn mutation_reply(
                     assert_eq!(request_id, expected_id);
                     return message;
                 }
-                _ => panic!("expected mutation reply, got {message:?}"),
+                AttentionSocketMessage::Snapshot { .. } => {
+                    panic!("expected mutation reply, got {message:?}")
+                }
             }
         }
     })
@@ -912,11 +636,7 @@ async fn mutation_reply(
 #[tokio::test]
 async fn attention_socket_requires_capability_and_retries_without_new_generation() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let store = AttentionStore::new(
-        temporary.path().join("attention"),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("store");
+    let store = AttentionStore::new(temporary.path().join("attention")).expect("store");
     let socket_path = temporary.path().join("attention.sock");
     let capability_path = temporary.path().join("operator-capability");
     let socket = AttentionSocket::bind(&socket_path, &capability_path, store.clone())
@@ -1024,8 +744,6 @@ async fn publish_local_turns(tmp: &tempfile::TempDir, store: &AttentionStore) ->
     let old = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let mut keys = Vec::new();
     let mut turn = draft();
-    turn.linked_run_id = None;
-    turn.stage = None;
     for index in 1..=5 {
         turn.source_operation_id = uuid::Uuid::from_u128(index).to_string();
         let request = serde_json::json!({"type":"upsert","request_id":"put","capability":capability,
@@ -1054,7 +772,7 @@ async fn publish_local_turns(tmp: &tempfile::TempDir, store: &AttentionStore) ->
 async fn crash_left_local_turns_require_exact_same_host_reboot_evidence() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("attention");
-    let store = AttentionStore::new(&root, None).unwrap();
+    let store = AttentionStore::new(&root).unwrap();
     let keys = publish_local_turns(&tmp, &store).await;
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
     let old = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -1085,7 +803,7 @@ async fn crash_left_local_turns_require_exact_same_host_reboot_evidence() {
         record["turn"]["key"] = serde_json::to_value(key).unwrap();
         fs::write(origin(index), record.to_string()).unwrap();
     }
-    let reopened = AttentionStore::new(&root, None).unwrap();
+    let reopened = AttentionStore::new(&root).unwrap();
     let snapshot = reopened.snapshot().unwrap();
     assert_eq!(snapshot.generation, before.generation + 1);
     assert_eq!(snapshot.items.iter().filter(|item| item.stopped).count(), 3);

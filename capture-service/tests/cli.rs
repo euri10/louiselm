@@ -50,11 +50,7 @@ fn argument_errors_are_redacted_and_do_not_create_storage() {
 
 #[test]
 fn nested_help_succeeds_without_creating_storage() {
-    for args in [
-        vec!["--help"],
-        vec!["run", "admit", "--help"],
-        vec!["pair", "--help"],
-    ] {
+    for args in [vec!["--help"], vec!["pair", "--help"]] {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
         let state = root.path().join("state");
@@ -124,7 +120,7 @@ fn serve_requires_explicit_capabilities_before_creating_storage() {
             root.path().join("absent.json"),
         )
         .env("LOUISELM_ATTENTION_ENABLED", "false")
-        .env("LOUISELM_RUNS_ENABLED", "false")
+        .env("LOUISELM_RUNS_ENABLED", "true")
         .env("LOUISELM_RECEIVER_ENABLED", "false")
         .env("LOUISELM_TRANSCRIPTION_ENABLED", "false")
         .env("LOUISELM_PUSH_ENABLED", "false")
@@ -182,60 +178,6 @@ fn transcription_uses_only_the_capture_key() {
     );
     assert_eq!(once.stdout, b"0\n");
     assert_eq!(once.stderr, [] as [u8; 0]);
-
-    let capture = command(&data, &state)
-        .arg("serve")
-        .env_remove("OPENAI_API_KEY")
-        .env("LOUISELM_CAPTURE_OPENAI_API_KEY", "unused-test-credential")
-        .env("LOUISELM_TRANSCRIPTION_ENABLED", "true")
-        .env("LOUISELM_RUNS_ENABLED", "true")
-        .env_remove("LOUISELM_BEADS_WORKSPACE")
-        .output()
-        .unwrap();
-    assert!(!capture.status.success());
-    assert!(String::from_utf8_lossy(&capture.stderr).contains("LOUISELM_BEADS_WORKSPACE"));
-}
-
-#[cfg(unix)]
-#[test]
-fn run_br_shim_brokers_generation_and_passes_reads_through() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let recorded = temporary.path().join("arguments");
-    let fake = temporary.path().join("fake-command");
-    fs::write(
-        &fake,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-            recorded.display()
-        ),
-    )
-    .expect("fake command");
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).expect("fake mode");
-    let shim = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/run-tools/br");
-
-    let generated = Command::new(&shim)
-        .args(["q", "captured", "idea"])
-        .env("LOUISELM_CAPTURE", &fake)
-        .env("LOUISELM_REAL_BR", &fake)
-        .output()
-        .expect("shim generation");
-    assert!(generated.status.success());
-    assert_eq!(
-        fs::read_to_string(&recorded).expect("generated arguments"),
-        "--require-interface=1\nrun\ngenerate\n--command\nq\n--\ncaptured\nidea\n"
-    );
-
-    let read = Command::new(&shim)
-        .args(["ready", "--json"])
-        .env("LOUISELM_CAPTURE", &fake)
-        .env("LOUISELM_REAL_BR", &fake)
-        .output()
-        .expect("shim read");
-    assert!(read.status.success());
-    assert_eq!(
-        fs::read_to_string(&recorded).expect("read arguments"),
-        "ready\n--json\n"
-    );
 }
 
 #[test]
@@ -289,468 +231,6 @@ fn local_ingest_and_list_expose_the_durable_inbox() {
             .expect("audio path")
             .ends_with("audio.wav")
     );
-}
-
-#[test]
-fn run_admission_exposes_the_approved_generated_work_ceiling() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let data = temporary.path().join("data");
-    let state = temporary.path().join("state");
-    let run_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    let arguments = ["run", "admit", "--id", run_id];
-
-    let admitted = command(&data, &state)
-        .args(arguments)
-        .args(["--generated-work-max", "5", "--park-ttl-ms", "3600000"])
-        .output()
-        .expect("admit Run");
-    assert!(admitted.status.success(), "{:?}", admitted.stderr);
-    let response: serde_json::Value =
-        serde_json::from_slice(&admitted.stdout).expect("admission JSON");
-    assert_eq!(response["id"], run_id);
-    assert_eq!(response["state"], "active");
-    assert_eq!(response["generated_work"]["ceiling"], 5);
-    assert_eq!(response["generated_work"]["consumed"], 0);
-    assert_eq!(response["generated_work"]["reserved"], 0);
-    assert!(
-        response["token"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty())
-    );
-
-    let lowering = command(&data, &state)
-        .args(arguments)
-        .args(["--generated-work-max", "4", "--park-ttl-ms", "3600000"])
-        .output()
-        .expect("lower ceiling");
-    assert!(!lowering.status.success());
-}
-
-#[cfg(unix)]
-#[test]
-fn ambiguous_cli_retry_reuses_the_supplied_mutation_identity() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let data = temporary.path().join("data");
-    let state = temporary.path().join("state");
-    let run_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    let mutation_id = "11111111-2222-4333-8444-555555555555";
-    let admitted = command(&data, &state)
-        .args([
-            "run",
-            "admit",
-            "--id",
-            run_id,
-            "--generated-work-max",
-            "1",
-            "--park-ttl-ms",
-            "3600000",
-        ])
-        .output()
-        .expect("admit Run");
-    assert!(admitted.status.success(), "{:?}", admitted.stderr);
-    let admission: serde_json::Value =
-        serde_json::from_slice(&admitted.stdout).expect("admission JSON");
-    let token = admission["token"].as_str().expect("generate token");
-    let attached = command(&data, &state)
-        .args([
-            "run",
-            "attach",
-            "--id",
-            run_id,
-            "--session-id",
-            "codex/session-1",
-            "--agent",
-            "codex",
-            "--acp-session-id",
-            "session-1",
-            "--cwd",
-            "/tmp/project",
-            "--load-session",
-            "true",
-        ])
-        .output()
-        .expect("attach Run");
-    assert!(attached.status.success(), "{:?}", attached.stderr);
-
-    let counter = temporary.path().join("create-count");
-    let issue = temporary.path().join("issue.json");
-    let fake_br = temporary.path().join("fake-br");
-    fs::write(
-        &fake_br,
-        format!(
-            "#!/bin/sh\nset -eu\ncase \"$1\" in\n  create)\n    external_ref=\n    shift\n    while [ \"$#\" -gt 0 ]; do\n      if [ \"$1\" = --external-ref ]; then external_ref=$2; break; fi\n      shift\n    done\n    count=0\n    if [ -f '{counter}' ]; then count=$(cat '{counter}'); fi\n    count=$((count + 1))\n    printf '%s' \"$count\" > '{counter}'\n    printf '[{{\"id\":\"qa-generated\",\"external_ref\":\"%s\"}}]\\n' \"$external_ref\" > '{issue}'\n    exit 1\n    ;;\n  list) cat '{issue}' ;;\n  *) exit 2 ;;\nesac\n",
-            counter = counter.display(),
-            issue = issue.display(),
-        ),
-    )
-    .expect("fake br");
-    fs::set_permissions(&fake_br, fs::Permissions::from_mode(0o700)).expect("fake br mode");
-    let database = temporary.path().join("beads.db");
-    let invoke = || {
-        let mut process = command(&data, &state);
-        process
-            .args([
-                "run",
-                "generate",
-                "--command",
-                "create",
-                "--",
-                "--title",
-                "Generated",
-            ])
-            .env("LOUISELM_RUN_ID", run_id)
-            .env("LOUISELM_RUN_TOKEN", token)
-            .env("LOUISELM_MUTATION_ID", mutation_id)
-            .env("LOUISELM_REAL_BR", &fake_br)
-            .env("BEADS_DB", &database);
-        process
-    };
-
-    let first = invoke().output().expect("ambiguous first attempt");
-    assert!(!first.status.success());
-    assert!(
-        String::from_utf8(first.stderr)
-            .expect("first stderr")
-            .contains(mutation_id)
-    );
-    let second = invoke().output().expect("reconciled retry");
-    assert!(second.status.success(), "{:?}", second.stderr);
-    assert_eq!(fs::read_to_string(counter).expect("create count"), "1");
-}
-
-#[cfg(unix)]
-#[test]
-fn distinct_logical_mutations_receive_distinct_identities_and_both_create() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let data = temporary.path().join("data");
-    let state = temporary.path().join("state");
-    let run_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    let first_mutation_id = "11111111-2222-4333-8444-555555555555";
-    let second_mutation_id = "22222222-3333-4444-8555-666666666666";
-    let admitted = command(&data, &state)
-        .args([
-            "run",
-            "admit",
-            "--id",
-            run_id,
-            "--generated-work-max",
-            "2",
-            "--park-ttl-ms",
-            "3600000",
-        ])
-        .output()
-        .expect("admit Run");
-    assert!(admitted.status.success(), "{:?}", admitted.stderr);
-    let admission: serde_json::Value =
-        serde_json::from_slice(&admitted.stdout).expect("admission JSON");
-    let token = admission["token"].as_str().expect("generate token");
-    let attached = command(&data, &state)
-        .args([
-            "run",
-            "attach",
-            "--id",
-            run_id,
-            "--session-id",
-            "codex/session-1",
-            "--agent",
-            "codex",
-            "--acp-session-id",
-            "session-1",
-            "--cwd",
-            "/tmp/project",
-            "--load-session",
-            "true",
-        ])
-        .output()
-        .expect("attach Run");
-    assert!(attached.status.success(), "{:?}", attached.stderr);
-
-    let counter = temporary.path().join("create-count");
-    let issue = temporary.path().join("issue.json");
-    let fake_br = temporary.path().join("fake-br");
-    fs::write(
-        &fake_br,
-        format!(
-            "#!/bin/sh\nset -eu\ncase \"$1\" in\n  create)\n    external_ref=\n    shift\n    while [ \"$#\" -gt 0 ]; do\n      if [ \"$1\" = --external-ref ]; then external_ref=$2; break; fi\n      shift\n    done\n    count=0\n    if [ -f '{counter}' ]; then count=$(cat '{counter}'); fi\n    count=$((count + 1))\n    printf '%s' \"$count\" > '{counter}'\n    printf '[{{\"id\":\"qa-generated\",\"external_ref\":\"%s\"}}]\\n' \"$external_ref\" > '{issue}'\n    exit 1\n    ;;\n  list) cat '{issue}' ;;\n  *) exit 2 ;;\nesac\n",
-            counter = counter.display(),
-            issue = issue.display(),
-        ),
-    )
-    .expect("fake br");
-    fs::set_permissions(&fake_br, fs::Permissions::from_mode(0o700)).expect("fake br mode");
-    let database = temporary.path().join("beads.db");
-    let invoke = |mutation_id: &str| {
-        let mut process = command(&data, &state);
-        process
-            .args([
-                "run",
-                "generate",
-                "--command",
-                "create",
-                "--",
-                "--title",
-                "Generated",
-            ])
-            .env("LOUISELM_RUN_ID", run_id)
-            .env("LOUISELM_RUN_TOKEN", token)
-            .env("LOUISELM_MUTATION_ID", mutation_id)
-            .env("LOUISELM_REAL_BR", &fake_br)
-            .env("BEADS_DB", &database);
-        process.output().expect("ambiguous attempt")
-    };
-
-    let first = invoke(first_mutation_id);
-    assert!(!first.status.success());
-    assert!(
-        String::from_utf8(first.stderr)
-            .expect("first stderr")
-            .contains(first_mutation_id)
-    );
-    let second = invoke(second_mutation_id);
-    assert!(!second.status.success());
-    let second_stderr = String::from_utf8(second.stderr).expect("second stderr");
-    assert!(second_stderr.contains(second_mutation_id));
-    assert!(!second_stderr.contains(first_mutation_id));
-    assert_eq!(fs::read_to_string(counter).expect("create count"), "2");
-}
-
-/// Admit and attach a Run, returning its generate token.
-fn admitted_run(
-    data: &std::path::Path,
-    state: &std::path::Path,
-    run_id: &str,
-    max: &str,
-) -> String {
-    let admitted = command(data, state)
-        .args([
-            "run",
-            "admit",
-            "--id",
-            run_id,
-            "--generated-work-max",
-            max,
-            "--park-ttl-ms",
-            "3600000",
-        ])
-        .output()
-        .expect("admit Run");
-    assert!(admitted.status.success(), "{:?}", admitted.stderr);
-    let admission: serde_json::Value =
-        serde_json::from_slice(&admitted.stdout).expect("admission JSON");
-    let token = admission["token"]
-        .as_str()
-        .expect("generate token")
-        .to_owned();
-    let attached = command(data, state)
-        .args([
-            "run",
-            "attach",
-            "--id",
-            run_id,
-            "--session-id",
-            "codex/session-1",
-            "--agent",
-            "codex",
-            "--acp-session-id",
-            "session-1",
-            "--cwd",
-            "/tmp/project",
-            "--load-session",
-            "true",
-        ])
-        .output()
-        .expect("attach Run");
-    assert!(attached.status.success(), "{:?}", attached.stderr);
-    token
-}
-
-#[test]
-fn generator_reservations_round_trip_through_the_cli_and_replay_safely() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let data = temporary.path().join("data");
-    let state = temporary.path().join("state");
-    let run_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    let mutation_id = "11111111-2222-4333-8444-555555555555";
-    let token = admitted_run(&data, &state, run_id, "5");
-    // The Run id and generate token arrive through the environment, matching
-    // `run generate`. Passing the token as an argument would expose it in the
-    // process table to every other user on the host.
-    let ledger = |arguments: &[&str]| {
-        let output = command(&data, &state)
-            .args(arguments)
-            .env("LOUISELM_RUN_ID", run_id)
-            .env("LOUISELM_RUN_TOKEN", &token)
-            .output()
-            .expect("ledger command");
-        assert!(output.status.success(), "{output:?}");
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("ledger JSON")
-    };
-
-    let reserved = ledger(&[
-        "run",
-        "reserve",
-        "--mutation-id",
-        mutation_id,
-        "--kind",
-        "skill_generator",
-        "--units",
-        "3",
-    ]);
-    assert_eq!(reserved["state"], "reserved");
-    assert_eq!(reserved["generated_work"]["reserved"], 3);
-    assert_eq!(reserved["generated_work"]["consumed"], 0);
-    assert_eq!(reserved["generated_work"]["ceiling"], 5);
-
-    // Replaying the same reservation is idempotent rather than additive.
-    let replayed = ledger(&[
-        "run",
-        "reserve",
-        "--mutation-id",
-        mutation_id,
-        "--kind",
-        "skill_generator",
-        "--units",
-        "3",
-    ]);
-    assert_eq!(replayed["state"], "pending");
-    assert_eq!(replayed["generated_work"]["reserved"], 3);
-
-    let confirmed = ledger(&[
-        "run",
-        "confirm",
-        "--mutation-id",
-        mutation_id,
-        "--issue-id",
-        "louiselm-generated-1",
-    ]);
-    assert_eq!(confirmed["state"], "confirmed");
-    assert_eq!(confirmed["generated_work"]["consumed"], 1);
-    assert_eq!(confirmed["generated_work"]["reserved"], 2);
-
-    // Replaying one output does not consume a second unit.
-    let reconfirmed = ledger(&[
-        "run",
-        "confirm",
-        "--mutation-id",
-        mutation_id,
-        "--issue-id",
-        "louiselm-generated-1",
-    ]);
-    assert_eq!(reconfirmed["generated_work"]["consumed"], 1);
-    assert_eq!(reconfirmed["generated_work"]["reserved"], 2);
-
-    let released = ledger(&["run", "release", "--mutation-id", mutation_id]);
-    assert_eq!(released["state"], "released");
-    assert_eq!(released["generated_work"]["consumed"], 1);
-    assert_eq!(released["generated_work"]["reserved"], 0);
-
-    // Releasing an unknown reservation is a no-op, not a failure.
-    let repeated = ledger(&["run", "release", "--mutation-id", mutation_id]);
-    assert_eq!(repeated["generated_work"]["reserved"], 0);
-}
-
-#[test]
-fn a_cli_reservation_beyond_the_ceiling_reports_exhausted_and_parks() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let data = temporary.path().join("data");
-    let state = temporary.path().join("state");
-    let run_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    let token = admitted_run(&data, &state, run_id, "2");
-    let reserve = |mutation_id: &str, units: &str| {
-        let output = command(&data, &state)
-            .args([
-                "run",
-                "reserve",
-                "--mutation-id",
-                mutation_id,
-                "--kind",
-                "skill_generator",
-                "--units",
-                units,
-            ])
-            .env("LOUISELM_RUN_ID", run_id)
-            .env("LOUISELM_RUN_TOKEN", &token)
-            .output()
-            .expect("reserve");
-        assert!(output.status.success(), "{output:?}");
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("reserve JSON")
-    };
-
-    // Three units against a ceiling of two never starts, and the refusal is a
-    // Park rather than an error, so an operator can decide to raise or stop.
-    let exhausted = reserve("11111111-2222-4333-8444-555555555555", "3");
-    assert_eq!(exhausted["state"], "exhausted");
-    assert_eq!(exhausted["generated_work"]["reserved"], 0);
-    assert_eq!(exhausted["generated_work"]["consumed"], 0);
-
-    // The Run is parked, so a subsequent reservation is refused too.
-    let after_park = reserve("22222222-3333-4444-8555-666666666666", "1");
-    assert_eq!(after_park["state"], "exhausted");
-}
-
-#[test]
-fn cli_reservations_refuse_a_wrong_token_and_malformed_arguments() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let data = temporary.path().join("data");
-    let state = temporary.path().join("state");
-    let run_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    let token = admitted_run(&data, &state, run_id, "5");
-    let attempt = |arguments: &[&str], run_token: &str| {
-        command(&data, &state)
-            .args(arguments)
-            .env("LOUISELM_RUN_ID", run_id)
-            .env("LOUISELM_RUN_TOKEN", run_token)
-            .output()
-            .expect("reservation attempt")
-    };
-    let reserve_arguments = [
-        "run",
-        "reserve",
-        "--mutation-id",
-        "11111111-2222-4333-8444-555555555555",
-        "--kind",
-        "skill_generator",
-        "--units",
-        "1",
-    ];
-
-    let forged = attempt(&reserve_arguments, "an-entirely-wrong-token");
-    assert!(!forged.status.success());
-    let zero_units = attempt(
-        &[
-            "run",
-            "reserve",
-            "--mutation-id",
-            "11111111-2222-4333-8444-555555555555",
-            "--kind",
-            "skill_generator",
-            "--units",
-            "0",
-        ],
-        &token,
-    );
-    assert!(!zero_units.status.success());
-    let unknown_mutation = attempt(
-        &[
-            "run",
-            "confirm",
-            "--mutation-id",
-            "not-a-uuid",
-            "--issue-id",
-            "x",
-        ],
-        &token,
-    );
-    assert!(!unknown_mutation.status.success());
-
-    // None of the refusals touched the ledger.
-    let survivor = attempt(&reserve_arguments, &token);
-    assert!(survivor.status.success(), "{survivor:?}");
-    let state_json: serde_json::Value =
-        serde_json::from_slice(&survivor.stdout).expect("reserve JSON");
-    assert_eq!(state_json["state"], "reserved");
-    assert_eq!(state_json["generated_work"]["reserved"], 1);
-    assert_eq!(state_json["generated_work"]["consumed"], 0);
 }
 
 #[test]
@@ -898,6 +378,7 @@ fn status_warns_when_paired_devices_only_have_a_loopback_receiver() {
 fn command(data: &std::path::Path, state: &std::path::Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_louiselm-capture"));
     command
+        .env_clear()
         .env("LOUISELM_CAPTURE_DATA_DIR", data)
         .env("LOUISELM_CAPTURE_STATE_DIR", state)
         .env("LOUISELM_CAPTURE_CONFIG_DIR", state);
@@ -991,7 +472,7 @@ fn metadata_and_interface_refusal_do_not_create_state() {
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(metadata["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(metadata["interfaces"]["capture"], 1);
-    assert_eq!(metadata["interfaces"]["run"], 1);
+    assert!(metadata["interfaces"].get("run").is_none());
     assert_eq!(metadata["interfaces"]["attention"], 3);
     assert_eq!(metadata["interfaces"]["receiver"], 2);
     let refused = std::process::Command::new(env!("CARGO_BIN_EXE_louiselm-capture"))
@@ -1096,4 +577,121 @@ fn list_isolates_damaged_records_and_reports_only_safe_diagnostics() {
     check("transcript is unreadable");
     fs::write(directory.join("state.json"), "{").unwrap();
     check("capture metadata or audio is unavailable");
+}
+
+// Snapshot produced by last-with-runs (28c564d0) using AttentionStore::project.
+#[test]
+fn old_attention_keeps_session_cards_and_retires_obsolete_conditions_once() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let inbox = root.path().join("louiselm/workflow/attention");
+    fs::create_dir_all(&inbox).unwrap();
+    let file = inbox.join("attention.json");
+    let original = include_str!("support/attention-v1.json");
+    fs::write(&file, original).unwrap();
+    let mut expected: serde_json::Value = serde_json::from_str(original).unwrap();
+    expected["generation"] = 6.into();
+    expected["items"].as_array_mut().unwrap().truncate(2);
+    for item in expected["items"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("linked_run_id");
+        item.as_object_mut().unwrap().remove("stage");
+    }
+    for _ in 0..2 {
+        let reply = command(&data, root.path())
+            .args(["attention", "list"])
+            .output()
+            .unwrap();
+        assert!(reply.status.success(), "{:?}", reply.stderr);
+        let snapshot: serde_json::Value = serde_json::from_slice(&reply.stdout).unwrap();
+        assert_eq!(snapshot["generation"], expected["generation"]);
+        assert_eq!(snapshot["items"], expected["items"]);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["items"], snapshot["items"]);
+    }
+}
+
+#[test]
+fn old_plugin_gets_an_actionable_command_refusal_without_state_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let state = root.path().join("state");
+    let reply = command(&data, &state)
+        .args(["--require-interface=1", "run", "list"])
+        .output()
+        .unwrap();
+    assert!(!reply.status.success());
+    assert!(String::from_utf8_lossy(&reply.stderr).contains("unsupported command"));
+    assert!(!state.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn retained_active_record_does_not_block_attention_startup_with_either_setting() {
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::net::UnixStream,
+    };
+    // An attached, non-reloadable record written by last-with-runs (28c564d0).
+    let original = include_bytes!("support/active-v4.json");
+    for configured in [false, true] {
+        let root = socket_fixture::root().unwrap();
+        let workflow = root.path().join("louiselm/workflow");
+        fs::create_dir_all(workflow.join("runs")).unwrap();
+        let record = workflow.join("runs/11111111-2222-4333-8444-555555555551.json");
+        fs::write(&record, original).unwrap();
+        fs::create_dir(workflow.join("attention")).unwrap();
+        fs::write(
+            workflow.join("attention/attention.json"),
+            include_bytes!("support/attention-v1.json"),
+        )
+        .unwrap();
+        let mut service = command(&root.path().join("data"), root.path());
+        service.env("LOUISELM_ATTENTION_ENABLED", "true");
+        if configured {
+            service.env("LOUISELM_RUNS_ENABLED", "true");
+        }
+        let mut child = service.arg("serve").spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut first_line = None;
+        while Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+            if let Ok(stream) = UnixStream::connect(workflow.join("attention.sock")) {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                first_line = BufReader::new(stream).lines().next();
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let running = child.try_wait().unwrap().is_none();
+        if running {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        assert!(running);
+        let line = first_line
+            .expect("service did not serve Attention")
+            .unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["snapshot"]["items"].as_array().unwrap().len(), 2);
+        assert!(frame["service"]["interfaces"].get("run").is_none());
+        assert!(!workflow.join("run.sock").exists());
+        assert_eq!(fs::read(record).unwrap(), original);
+    }
+}
+
+#[test]
+fn damaged_session_prevents_replacing_the_old_inbox() {
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("louiselm/workflow/attention");
+    fs::create_dir_all(&inbox).unwrap();
+    let original = include_str!("support/attention-v1.json").replace("agent/a", "");
+    let file = inbox.join("attention.json");
+    fs::write(&file, &original).unwrap();
+    let reply = command(&root.path().join("data"), root.path())
+        .args(["attention", "list"])
+        .output()
+        .unwrap();
+    assert!(!reply.status.success());
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
 }

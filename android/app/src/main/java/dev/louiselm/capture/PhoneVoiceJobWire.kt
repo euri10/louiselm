@@ -13,17 +13,17 @@ internal fun phoneVoiceAdmissionPayload(record: CaptureRecord, source: PhoneOffl
     val scope = "louiselm-voice-source\u0000".toByteArray(Charsets.US_ASCII) +
         ByteBuffer.allocate(2).putShort(project.size.toShort()).array() + project +
         ByteBuffer.allocate(2).putShort(agent.size.toShort()).array() + agent
-    return byteArrayOf(1) + phoneControlRunIdBytes(record.id) + phoneControlHex(record.sha256, 32) +
+    return byteArrayOf(1) + phoneControlUuidBytes(record.id) + phoneControlHex(record.sha256, 32) +
         ByteBuffer.allocate(24).putLong(record.recordedAtMs).putLong(record.durationMs).putLong(record.bytes).array() +
         phoneControlHex(draftId, 32) + phoneControlHex(revision, 32) + MessageDigest.getInstance("SHA-256").digest(scope)
 }
 
 /** Bind retry or cancellation to the original recording UUID. */
-internal fun phoneVoiceMutationPayload(id: String): ByteArray = phoneControlRunIdBytes(id)
+internal fun phoneVoiceMutationPayload(id: String): ByteArray = phoneControlUuidBytes(id)
 
 /** The retry identity survives a lost transport response; each signed request still has a fresh nonce. */
 internal fun phoneVoiceRetryPayload(id: String, retryId: String): ByteArray {
     val marker = phoneControlHex(retryId, 16)
     require(marker.any { it != 0.toByte() })
-    return phoneControlRunIdBytes(id) + marker
+    return phoneControlUuidBytes(id) + marker
 }

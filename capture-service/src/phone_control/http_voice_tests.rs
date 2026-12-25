@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    run_tests::signed_run,
+    tests::signed_owner_request,
     tests::{history_grant, history_period, post, scoped_grant, unhex},
 };
 use crate::{
@@ -131,7 +131,7 @@ async fn voice_history_page_fits_the_phone_response_bound() {
     .await;
     let mut cursor = [0_u8; 18];
     cursor[17] = 50;
-    let request = signed_run(
+    let request = signed_owner_request(
         &fixture,
         &grant,
         &period,
@@ -286,7 +286,7 @@ async fn voice_history_filters_before_delivery_and_survives_source_end() {
     .await;
     let mut payload = [0_u8; 18];
     payload[17] = 1;
-    let request = signed_run(
+    let request = signed_owner_request(
         &fixture,
         &grant,
         &period,
@@ -310,7 +310,7 @@ async fn voice_history_filters_before_delivery_and_survives_source_end() {
     assert_eq!(response["next_after"], id);
     payload[0] = 1;
     payload[1..17].copy_from_slice(uuid::Uuid::parse_str(id).unwrap().as_bytes());
-    let next = signed_run(
+    let next = signed_owner_request(
         &fixture,
         &grant,
         &period,
@@ -406,7 +406,7 @@ async fn voice_history_filters_before_delivery_and_survives_source_end() {
     admit(&archive, nil, &association);
     let mut first = [0_u8; 18];
     first[17] = 1;
-    let request = signed_run(
+    let request = signed_owner_request(
         &fixture,
         &grant,
         &restarted,
@@ -425,7 +425,7 @@ async fn voice_history_filters_before_delivery_and_survives_source_end() {
     .await;
     assert_eq!(page["next_after"], nil);
     first[0] = 1;
-    let request = signed_run(
+    let request = signed_owner_request(
         &fixture,
         &grant,
         &restarted,
@@ -480,7 +480,7 @@ async fn voice_history_filters_before_delivery_and_survives_source_end() {
         vec!["operate_sessions".into()],
     )
     .await;
-    let request = signed_run(
+    let request = signed_owner_request(
         &fixture,
         &no_read,
         &no_read_period,

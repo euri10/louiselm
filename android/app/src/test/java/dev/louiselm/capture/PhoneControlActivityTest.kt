@@ -82,6 +82,7 @@ private object PhoneScreenFixture {
     var selectionAgents = emptyList<String>()
     val selectionInteractions = mutableListOf<Boolean>()
     var staleRead = false
+    var historyFailure: PhoneControlOutcome? = null
     var actionHistoryReads = 0
     var moreActionHistory = false
     var replacementCancellationHistory = false
@@ -136,27 +137,6 @@ private object PhoneScreenFixture {
     val evidenceOperationIds = mutableListOf<String>()
     val evidenceRequests = mutableListOf<Pair<PendingPhoneAction, Boolean>>()
     val evidenceFailures = mutableMapOf<String, PhoneControlOutcome>()
-    val preparedSummary = PhonePreparedSummary("33".repeat(16), "11111111-1111-4111-8111-111111111111", 3)
-    val preparedDigest = "sha256:" + "01".repeat(32)
-    val preparedDraft = PhonePreparedDraft("codex", listOf(PhonePreparedBead("a", "private prepared instruction"),
-        PhonePreparedBead("b", "second"), PhonePreparedBead("c", "third")),
-        PhonePreparedExecution("duration", 1_800_000), 6, preparedDigest,
-        PhonePreparedBeadScope(preparedDigest, listOf("a", "b", "c"), 3),
-        PhonePreparedProvider(preparedDigest, "openai", "https://api.openai.com/v1/responses",
-            listOf("127.0.0.1"), listOf("gpt-5.6-luna"), "low", 3),
-        PhonePreparedSkillScope(false, emptyList(), false, false), PhonePreparedSkills("off", preparedDigest, null), "denied")
-    var preparedReads = 0
-    var preparedFailure: PhoneControlOutcome? = null
-    val preparedInteractions = mutableListOf<Boolean>()
-    val runSummary = PhoneRunSummary("11111111-1111-4111-8111-111111111111", 3, PhoneRunState.COLD_PARKED)
-    val runView = PhoneRunView(runSummary, true, PhoneRunLoad.UNSUPPORTED, PhoneRunWork(5, 2, 1, 2), 1, 1234, true, false, 0)
-    val runReads = mutableListOf<Triple<String, Long, Boolean>>()
-    var runFailure: PhoneControlOutcome? = null
-    var runController = PhoneRunController.ABSENT
-    var runLiveFailure: PhoneControlOutcome? = null
-    val runLiveReads = mutableListOf<Triple<String, Long, Boolean>>()
-    val runSessionReads = mutableListOf<PhoneRunSessionTarget>()
-    val savedReads = mutableListOf<Triple<String, String, PhoneSavedCursor?>>()
     var dismissed = 1L
     var dismissalFailure: PhoneControlOutcome? = null
     val attentionDismissals = mutableListOf<Pair<Long, String?>>()
@@ -165,9 +145,6 @@ private object PhoneScreenFixture {
     val recordedAttention = PhoneRecordedAttention("11111111-2222-4333-8444-555555555555",
         "8ffc0e0c-2d0b-41c2-acc5-3adb34f2efce", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "codex", "02".repeat(32), "The recorded answer.")
-    var savedReadOnMain = false
-    var savedFailure: PhoneControlOutcome? = null
-    var savedState: String? = null
     fun reset() {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
         status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
@@ -180,9 +157,7 @@ private object PhoneScreenFixture {
         sentText = null; sendOutcome = PhoneControlOutcome.UNSUPPORTED; sendFailure = null; evidenceState = null; evidenceReads = 0; evidenceReadOnMain = false
         evidenceOperationIds.clear(); evidenceRequests.clear(); evidenceFailures.clear()
         evidenceStates.clear(); evidenceUpdatedAt.clear(); previouslyDispatched.clear()
-        preparedReads = 0; preparedFailure = null; preparedInteractions.clear(); runReads.clear(); runFailure = null
-        runController = PhoneRunController.ABSENT; runLiveFailure = null; runLiveReads.clear(); runSessionReads.clear(); savedReads.clear()
-        savedReadOnMain = false; savedFailure = null; savedState = null; attentionDismissals.clear()
+        historyFailure = null; attentionDismissals.clear()
         dismissed = 1L
         dismissalFailure = null
         attentionRecordedReads.clear(); attentionSeen.clear()
@@ -235,86 +210,6 @@ class PhoneScreenClientFixture {
     }
     @Implementation(methodName = "status")
     internal fun status(): PhoneControlResult<PhoneControlStatus> = PhoneControlResult.Value(PhoneScreenFixture.status)
-
-    @Implementation(methodName = "listRuns")
-    internal fun listRuns(period: PhoneControlPeriod, now: Long, after: String?, interaction: Boolean,
-        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.RunPage> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        val items = if (after == null) listOf(PhoneScreenFixture.runSummary) else emptyList()
-        return PhoneControlResult.Value(PhoneControlReply.RunPage("88".repeat(16), items, items.singleOrNull()?.runId ?: ""))
-    }
-
-    @Implementation(methodName = "readRun")
-    internal fun readRun(period: PhoneControlPeriod, runId: String, expectedRevision: Long, now: Long,
-        interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.RunDetail> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.runReads += Triple(runId, expectedRevision, interaction)
-        PhoneScreenFixture.runFailure?.let { return PhoneControlResult.Failure(it) }
-        if (runId != PhoneScreenFixture.runSummary.runId) return PhoneControlResult.Failure(PhoneControlOutcome.STALE_SUBJECT)
-        return PhoneControlResult.Value(PhoneControlReply.RunDetail("88".repeat(16), PhoneScreenFixture.runView))
-    }
-
-    @Implementation(methodName = "readSavedReview")
-    internal fun readSavedReview(period: PhoneControlPeriod, runId: String, resultId: String, revision: String?,
-        cursor: PhoneSavedCursor?, now: Long, interaction: Boolean,
-        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SavedReview> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.savedReadOnMain = Looper.myLooper() == Looper.getMainLooper()
-        PhoneScreenFixture.savedReads += Triple(runId, resultId, cursor)
-        PhoneScreenFixture.savedFailure?.let { return PhoneControlResult.Failure(it) }
-        PhoneScreenFixture.savedState?.let { state ->
-            val status = org.json.JSONObject().put("v", 1).put("type", "saved_review")
-                .put("request_id", "88".repeat(16)).put("run_id", runId)
-                .put("result_id", resultId).put("state", state)
-            val reply = parsePhoneControlReply(status.toString().toByteArray(Charsets.UTF_8))
-            return if (reply is PhoneControlReply.SavedReview) PhoneControlResult.Value(reply)
-                else PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
-        }
-        val digest = "sha256:" + "44".repeat(32)
-        val page = PhoneSavedReview(runId, resultId, revision ?: "33".repeat(32), "codex", listOf("codex"),
-            "/checkout", "a".repeat(40), digest, digest, digest, digest, 1, PhoneSavedVerification.MATCHING,
-            PhoneSavedProvenance.UNKNOWN, PhoneSavedFile("src/file", PhoneSavedChange.MODIFIED,
-                if (cursor == null) PhoneSavedSide.BEFORE else PhoneSavedSide.AFTER, 0,
-                if (cursor == null) "private before" else "private after", false, false),
-            if (cursor == null) PhoneSavedCursor(0, PhoneSavedSide.AFTER, 0) else null)
-        return PhoneControlResult.Value(PhoneControlReply.SavedReview("88".repeat(16), page))
-    }
-
-    @Implementation(methodName = "readRunLive")
-    internal fun readRunLive(period: PhoneControlPeriod, runId: String, expectedRevision: Long, now: Long,
-        interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.RunLive> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.runLiveReads += Triple(runId, expectedRevision, interaction)
-        PhoneScreenFixture.runLiveFailure?.let { return PhoneControlResult.Failure(it) }
-        val connected = PhoneScreenFixture.runController == PhoneRunController.CONNECTED
-        val live = if (connected) PhoneRunLiveView("aa".repeat(16), "bb".repeat(16), PhoneRunOwnerStatus.ACTIVE,
-            PhoneRunPhase.WORKING, 1, 2, "b-1", listOf(PhoneRunLiveSession("cc".repeat(16), "codex", "ready")), false)
-            else null
-        return PhoneControlResult.Value(PhoneControlReply.RunLive("88".repeat(16), runId, expectedRevision,
-            PhoneScreenFixture.runController, live))
-    }
-
-    @Implementation(methodName = "listPrepared")
-    internal fun listPrepared(period: PhoneControlPeriod, now: Long, after: String?, interaction: Boolean,
-        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.PreparedPage> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.preparedFailure?.let { return PhoneControlResult.Failure(it) }
-        PhoneScreenFixture.preparedInteractions += interaction
-        val items = if (after == null) listOf(PhoneScreenFixture.preparedSummary) else emptyList()
-        return PhoneControlResult.Value(PhoneControlReply.PreparedPage("88".repeat(16), items,
-            items.singleOrNull()?.registrationId ?: ""))
-    }
-
-    @Implementation(methodName = "readPrepared")
-    internal fun readPrepared(period: PhoneControlPeriod, target: PhonePreparedSummary, now: Long,
-        interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.PreparedDetail> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.preparedFailure?.let { return PhoneControlResult.Failure(it) }
-        PhoneScreenFixture.preparedInteractions += interaction
-        PhoneScreenFixture.preparedReads++
-        return PhoneControlResult.Value(PhoneControlReply.PreparedDetail("88".repeat(16), target.registrationId,
-            target.runId, target.revision, PhoneScreenFixture.preparedDraft))
-    }
 
     @Implementation(methodName = "enroll")
     internal fun enroll(maySend: () -> Boolean): PhoneControlResult<PhoneControlPending> {
@@ -397,14 +292,6 @@ class PhoneScreenClientFixture {
             stopTurnId = PhoneScreenFixture.stopTurnId))
     }
 
-    @Implementation(methodName = "readRunSession")
-    internal fun readRunSession(period: PhoneControlPeriod, target: PhoneRunSessionTarget, now: Long, before: Long,
-        limit: Int, expectedRevision: Long, interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
-        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-        PhoneScreenFixture.runSessionReads += target
-        return readSession(period, target.session, now, before, limit, expectedRevision, interaction, maySend)
-    }
-
     @Implementation(methodName = "listControllers")
     internal fun listControllers(period: PhoneControlPeriod, now: Long, after: String?, limit: Int,
         interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.ControllerList> {
@@ -439,6 +326,7 @@ class PhoneScreenClientFixture {
     internal fun readActionHistoryPage(period: PhoneControlPeriod, now: Long, after: String?, limit: Int,
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.ActionHistoryPage> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        PhoneScreenFixture.historyFailure?.let { return PhoneControlResult.Failure(it) }
         PhoneScreenFixture.actionHistoryReads++
         PhoneScreenFixture.actionHistoryCursors += after
         val original = PhoneActionRecord((if (after == null) "12" else "34").repeat(16), "aa".repeat(32), "ab".repeat(16), "cd".repeat(16),
@@ -877,7 +765,7 @@ class PhoneControlActivityTest {
         assertTrue(button(R.string.phone_lock).isShown)
         assertFalse(button(R.string.phone_offline_copies).isShown)
         assertFalse(button(R.string.phone_draft_list).isShown)
-        assertFalse(button(R.string.phone_runs).isShown)
+        assertFalse(button(R.string.phone_action_history).isShown)
         assertEquals(1, PhoneScreenFixture.prompts)
 
         val more = button(R.string.phone_tools_more)
@@ -888,12 +776,10 @@ class PhoneControlActivityTest {
         assertEquals(activity.getString(R.string.phone_tools_expanded), more.stateDescription)
         assertTrue(button(R.string.phone_offline_copies).isShown)
         assertTrue(button(R.string.phone_draft_list).isShown)
-        assertTrue(button(R.string.phone_runs).isShown)
-        assertTrue(button(R.string.phone_prepared).isShown)
         assertTrue(button(R.string.phone_action_history).isShown)
-        button(R.string.phone_runs).performClick()
+        button(R.string.phone_action_history).performClick()
         repeat(3) { drainBackground() }
-        assertFalse("Opening a tool closes the menu", button(R.string.phone_runs).isShown)
+        assertFalse("Opening a tool closes the menu", button(R.string.phone_action_history).isShown)
         button(R.string.phone_sessions).performClick()
         repeat(3) { drainBackground() }
         views(activity.window.decorView).filterIsInstance<Button>()
@@ -1026,11 +912,11 @@ class PhoneControlActivityTest {
     @Test
     fun openingWorkspaceToolsDoesNotDismissAnError() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.preparedFailure = PhoneControlOutcome.UNSUPPORTED
+        PhoneScreenFixture.historyFailure = PhoneControlOutcome.UNSUPPORTED
         controller.close()
         create()
         openFixtureAccess()
-        openWorkspaceTool("Prepared Runs")
+        openWorkspaceTool(activity.getString(R.string.phone_action_history))
         repeat(3) { drainBackground() }
         assertTrue(hasText(R.string.phone_unsupported))
         button(R.string.phone_tools_more).performClick()
@@ -1211,208 +1097,6 @@ class PhoneControlActivityTest {
             .any { it.text.toString().contains("/fixture/project") })
     }
 
-    @Test
-    fun preparedDraftIsExplicitlyOpenedAndClearedOnLock() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        controller.close()
-        create()
-        openFixtureAccess()
-        openWorkspaceTool("Prepared Runs")
-        repeat(2) { drain() }
-        assertEquals(0, PhoneScreenFixture.preparedReads)
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString().contains("private prepared instruction")
-        })
-        val row = views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.text.toString().contains(PhoneScreenFixture.preparedSummary.runId)
-        }
-        row.performClick()
-        repeat(2) { drain() }
-        assertEquals(1, PhoneScreenFixture.preparedReads)
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString().contains("private prepared instruction")
-        })
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString().contains("does not start")
-        })
-        val displayed = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
-        for (value in listOf("6", PhoneScreenFixture.preparedDigest, "127.0.0.1", "gpt-5.6-luna")) assertTrue(displayed.contains(value))
-        assertTrue(displayed.replace(",", "").replace(" ", "").replace("\u00a0", "").contains("1800000"))
-        assertEquals(0, PhoneScreenFixture.sendCalls)
-        screenOff()
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString().contains("private prepared instruction")
-        })
-    }
-
-    @Test
-    fun preparedResumeRechecksWithoutRenewingAndExpiryClearsContent() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        controller.close()
-        create()
-        openFixtureAccess()
-        openWorkspaceTool("Prepared Runs")
-        repeat(2) { drain() }
-        views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.text.toString().contains(PhoneScreenFixture.preparedSummary.runId)
-        }.performClick()
-        repeat(2) { drain() }
-        controller.pause()
-        controller.resume()
-        repeat(5) { drain() }
-        assertEquals(false, PhoneScreenFixture.preparedInteractions.last())
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString().contains("private prepared instruction")
-        })
-        val prompts = PhoneScreenFixture.prompts
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(5))
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString().contains("private prepared instruction")
-        })
-        assertFalse(requireNotNull(PhoneScreenFixture.lastPeriod).isActive(SystemClock.elapsedRealtime()))
-        // Read authority can reopen silently after its own expiry; no new Act proof.
-        repeat(5) { drain() }
-        assertTrue(activity.authority.period?.isActive(SystemClock.elapsedRealtime()) == true)
-        assertEquals(prompts, PhoneScreenFixture.prompts)
-    }
-
-    @Test
-    fun unsupportedPreparedReadsAndLateDetailNeverExposeContent() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        controller.close()
-        create()
-        openFixtureAccess()
-        PhoneScreenFixture.preparedFailure = PhoneControlOutcome.UNSUPPORTED
-        openWorkspaceTool("Prepared Runs")
-        repeat(2) { drain() }
-        assertTrue(hasText(R.string.phone_unsupported))
-        PhoneScreenFixture.preparedFailure = null
-        openWorkspaceTool("Prepared Runs")
-        repeat(2) { drain() }
-        views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.text.toString().contains(PhoneScreenFixture.preparedSummary.runId)
-        }.performClick()
-        screenOff()
-        repeat(2) { drain() }
-        assertEquals(0, PhoneScreenFixture.preparedReads)
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
-            it.text.toString().contains("private prepared instruction")
-        })
-    }
-
-    @Test
-    fun durableRunBrowseDisplaysParkAndBudgetAndClearsOnLock() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        controller.close()
-        create()
-        openFixtureAccess()
-        openWorkspaceTool("Runs")
-        repeat(2) { drain() }
-        assertTrue(PhoneScreenFixture.runReads.isEmpty())
-        views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.text.toString().contains(PhoneScreenFixture.runSummary.runId)
-        }.performClick()
-        repeat(2) { drain() }
-        assertEquals(Triple(PhoneScreenFixture.runSummary.runId, 3L, true), PhoneScreenFixture.runReads.single())
-        val displayed = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
-        assertTrue(displayed.contains("Cold Parked"))
-        assertTrue(displayed.contains("expired"))
-        assertTrue(displayed.contains("No live Run controller"))
-        assertTrue(displayed.contains("remaining: 2"))
-        assertEquals(View.GONE, button(R.string.phone_send).visibility)
-        assertEquals(0, PhoneScreenFixture.sendCalls)
-        controller.pause()
-        controller.resume()
-        repeat(5) { drain() }
-        assertEquals(Triple(PhoneScreenFixture.runSummary.runId, 0L, false), PhoneScreenFixture.runReads.last())
-        screenOff()
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("remaining: 2") })
-    }
-
-    @Test
-    fun liveRunShowsItsOwnedSessionWithoutRunWritesOrOfflineCopies() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.runController = PhoneRunController.CONNECTED
-        controller.close()
-        create()
-        openFixtureAccess()
-        openWorkspaceTool("Runs")
-        repeat(2) { drain() }
-        views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.text.toString().contains(PhoneScreenFixture.runSummary.runId)
-        }.performClick()
-        repeat(3) { drain() }
-        assertEquals(Triple(PhoneScreenFixture.runSummary.runId, 3L, false), PhoneScreenFixture.runLiveReads.single())
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("b-1") })
-        buttonText("Open linked Session: codex · ready").performClick()
-        repeat(3) { drain() }
-        assertEquals(PhoneRunSessionTarget(PhoneScreenFixture.runSummary.runId, 3, "bb".repeat(16),
-            PhoneControlTarget("aa".repeat(16), "cc".repeat(16))), PhoneScreenFixture.runSessionReads.single())
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private session text") })
-        assertEquals(View.GONE, button(R.string.phone_send).visibility)
-        assertEquals(View.GONE, button(R.string.phone_offline_keep).visibility)
-        assertEquals(0, PhoneScreenFixture.sendCalls)
-        controller.pause()
-        controller.resume()
-        repeat(5) { drain() }
-        assertEquals(2, PhoneScreenFixture.runSessionReads.size)
-        assertEquals(PhoneScreenFixture.runSessionReads.first(), PhoneScreenFixture.runSessionReads.last())
-        assertEquals(false, PhoneScreenFixture.readRequests.last().third)
-        val orientation = if (activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
-            Configuration.ORIENTATION_PORTRAIT else Configuration.ORIENTATION_LANDSCAPE
-        rotateSession(orientation, disposablePendingStore())
-        repeat(8) { drainBackground() }
-        assertEquals(3, PhoneScreenFixture.runSessionReads.size)
-        assertEquals(PhoneScreenFixture.runSessionReads.first(), PhoneScreenFixture.runSessionReads.last())
-        assertEquals(false, PhoneScreenFixture.readRequests.last().third)
-        assertTrue(visibleText(activity.getString(R.string.phone_agent_message, "private session text")))
-        assertEquals(View.GONE, button(R.string.phone_send).visibility)
-        assertEquals(View.GONE, button(R.string.phone_offline_keep).visibility)
-        screenOff()
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private session text") })
-    }
-
-    @Test
-    fun unreachableLiveOwnerKeepsDurableStateButStaleOrUnsupportedDoesNot() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        PhoneScreenFixture.runLiveFailure = PhoneControlOutcome.UNAVAILABLE
-        controller.close()
-        create()
-        openFixtureAccess()
-        openWorkspaceTool("Runs")
-        repeat(2) { drain() }
-        views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.text.toString().contains(PhoneScreenFixture.runSummary.runId)
-        }.performClick()
-        repeat(3) { drain() }
-        var text = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
-        assertTrue(text.contains("remaining: 2"))
-        assertTrue(text.contains("could not be verified"))
-        PhoneScreenFixture.runLiveFailure = PhoneControlOutcome.STALE_SUBJECT
-        button(R.string.phone_refresh).performClick()
-        repeat(3) { drain() }
-        text = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text.toString() }
-        assertFalse(text.contains("remaining: 2"))
-        assertTrue(text.contains("Run is unavailable"))
-        PhoneScreenFixture.runLiveFailure = PhoneControlOutcome.UNSUPPORTED
-        button(R.string.phone_refresh).performClick()
-        repeat(3) { drain() }
-        assertTrue(hasText(R.string.phone_unsupported))
-    }
-
-    @Test
-    fun runAttentionOpensTheExactDurableIdentityAfterUnlock() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra("dev.louiselm.capture.RUN_ID", PhoneScreenFixture.runSummary.runId)
-        controller.close()
-        create(intent)
-        openFixtureAccess()
-        assertEquals(Triple(PhoneScreenFixture.runSummary.runId, 0L, true), PhoneScreenFixture.runReads.single())
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("Cold Parked") })
-    }
-
     private fun singleDismiss() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         val operation = "11111111-2222-4333-8444-555555555555"
@@ -1526,76 +1210,6 @@ class PhoneControlActivityTest {
         activity.window.decorView.viewTreeObserver.dispatchOnDraw()
         repeat(3) { drain() }
         assertEquals(listOf(42L to listOf(PhoneScreenFixture.recordedAttention)), PhoneScreenFixture.attentionSeen)
-    }
-
-    @Test
-    fun savedAttentionOpensAndPagesTheExactResultWithoutRunReads() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        val run = PhoneScreenFixture.runSummary.runId
-        val intent = Intent(activity, PhoneControlActivity::class.java)
-            .putExtra(PhoneControlActivity.ATTENTION, true)
-            .putExtra("dev.louiselm.capture.RUN_ID", run)
-            .putExtra("dev.louiselm.capture.RESULT_ID", "result")
-        controller.close()
-        create(intent)
-        openFixtureAccess()
-        assertEquals(listOf(Triple(run, "result", null)), PhoneScreenFixture.savedReads)
-        assertTrue(PhoneScreenFixture.runReads.isEmpty())
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private before") })
-        buttonText("Next page").performClick()
-        drainBackground()
-        assertEquals(PhoneSavedCursor(0, PhoneSavedSide.AFTER, 0), PhoneScreenFixture.savedReads.last().third)
-        assertFalse(PhoneScreenFixture.savedReadOnMain)
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private after") })
-        assertEquals(View.GONE, button(R.string.phone_send).visibility)
-        val states = listOf(
-            "accepted" to R.string.phone_saved_status_accepted,
-            "discarded" to R.string.phone_saved_status_discarded,
-            "application_unknown" to R.string.phone_saved_status_unknown,
-            "application_completed" to R.string.phone_saved_status_completed,
-        )
-        for ((state, label) in states) {
-            PhoneScreenFixture.savedState = state
-            button(R.string.phone_refresh).performClick()
-            drainBackground()
-            assertTrue(hasText(label))
-            assertFalse(views(activity.window.decorView).filterIsInstance<TextView>()
-                .any { it.text.toString().contains("private after") })
-            assertFalse(views(activity.window.decorView).filterIsInstance<Button>()
-                .any { it.text.toString() == activity.getString(R.string.phone_saved_next) })
-            assertEquals(0, PhoneScreenFixture.sendCalls)
-        }
-        PhoneScreenFixture.savedState = null
-        PhoneScreenFixture.savedFailure = PhoneControlOutcome.UNAVAILABLE
-        button(R.string.phone_refresh).performClick()
-        drainBackground()
-        assertTrue(hasText(R.string.phone_saved_unavailable))
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private after") })
-        screenOff()
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("private after") })
-    }
-
-    @Test
-    fun staleRunDoesNotShowThePreviousProjectionAndCanRefresh() {
-        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
-        controller.close()
-        create()
-        openFixtureAccess()
-        openWorkspaceTool("Runs")
-        repeat(2) { drain() }
-        views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.text.toString().contains(PhoneScreenFixture.runSummary.runId)
-        }.performClick()
-        repeat(2) { drain() }
-        PhoneScreenFixture.runFailure = PhoneControlOutcome.STALE_SUBJECT
-        button(R.string.phone_refresh).performClick()
-        repeat(2) { drain() }
-        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("remaining: 2") })
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("Run is unavailable") })
-        PhoneScreenFixture.runFailure = null
-        button(R.string.phone_refresh).performClick()
-        repeat(2) { drain() }
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("remaining: 2") })
     }
 
     @Test
@@ -7180,8 +6794,8 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.sendCalls)
 
         // An independent operation status can coexist with the saved-copy warning.
-        PhoneScreenFixture.preparedFailure = PhoneControlOutcome.UNSUPPORTED
-        openWorkspaceTool(activity.getString(R.string.phone_prepared))
+        PhoneScreenFixture.historyFailure = PhoneControlOutcome.UNSUPPORTED
+        openWorkspaceTool(activity.getString(R.string.phone_action_history))
         repeat(5) { drainBackground() }
         assertTrue(visibleText(activity.getString(R.string.phone_unsupported)))
         assertSame(notice, shownText(warning))

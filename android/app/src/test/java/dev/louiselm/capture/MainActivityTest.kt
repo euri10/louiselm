@@ -113,45 +113,8 @@ class MainActivityTest {
         shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
-    fun savedPromotionRemainsReadOnlyAndCachedAfterAcknowledgementAndOfflineRestart() {
-        val options = activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE)
-        val payload = """{"generation":15,"items":[{
-          "subject_kind":"run","subject_id":"11111111-2222-4333-8444-555555555555",
-          "kind":"promotion_pending","source_operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "created_at_ms":1,"eligible":false,"reason":"Saved result awaits review",
-          "linked_run_id":null,"stage":null,"result_id":"saved-result-1"
-        }]}"""
-        options.edit().putString("payload", payload).commit()
-        shadowOf(activity).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        fun checkCard() {
-            val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-            assertTrue(labels.contains("Saved result awaits review"))
-            assertTrue(labels.contains("Saved result: saved-result-1"))
-            assertTrue(labels.contains(activity.getString(R.string.phone_saved_pending_note)))
-            assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.text.toString() in listOf("Accept", "Discard", "Resume") })
-        }
-        checkCard()
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == "Review saved work" }.performClick()
-        val launched = shadowOf(activity).nextStartedActivity
-        assertEquals("11111111-2222-4333-8444-555555555555", launched.getStringExtra(PhoneControlActivity.RUN_ID))
-        assertEquals("saved-result-1", launched.getStringExtra("dev.louiselm.capture.RESULT_ID"))
-        assertEquals("saved-result-1", AttentionState(activity).cached("fixture-pair")?.items?.single()?.resultId)
-        options.edit().putBoolean("offline", true).commit()
-        controller.close()
-        drainStatus()
-        createActivity()
-        checkCard()
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
     fun sessionNamesAppearAlongsideIdsAndSurviveOfflineRestart() {
-        val item = JSONObject(invalidatedAttentionPayload).getJSONArray("items").getJSONObject(0)
+        val item = JSONObject(sessionAttentionPayload).getJSONArray("items").getJSONObject(0)
         val items = JSONArray()
         for ((id, name) in listOf("named" to "Android inbox polish", "unnamed" to "session-24", "older" to null)) {
             items.put(JSONObject(item.toString()).put("subject_id", id).put("session_name", name))
@@ -202,7 +165,7 @@ class MainActivityTest {
         assertEquals(activity.getString(R.string.attention_retry), refresh.text.toString())
         val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
         assertTrue(labels.any { it.contains("Cached inbox") && it.contains("may have changed") })
-        assertTrue(labels.contains("Skill supply is unverified"))
+        assertTrue(labels.contains("Session failed"))
     }
 
     @Test
@@ -284,7 +247,7 @@ class MainActivityTest {
         assertEquals(AttentionSnapshot(1, emptyList()), AttentionState(activity).cached("replacement-pair"))
         val labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
         assertTrue(labels.contains(activity.getString(R.string.attention_empty)))
-        assertFalse(labels.contains("Skill supply is unverified"))
+        assertFalse(labels.contains("Session failed"))
     }
 
     @Test
@@ -310,14 +273,23 @@ class MainActivityTest {
         shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
         instrumentedPackages = ["dev.louiselm.capture"],
     )
-    fun invalidatedEvidenceRendersFromPrivateInbox() {
+    fun sessionFailureReplacesAnOlderCachedRunAfterRefresh() {
+        val old = JSONObject(sessionAttentionPayload).put("generation", 6)
+        old.getJSONArray("items").getJSONObject(0)
+            .put("subject_kind", "run").put("subject_id", "11111111-2222-4333-8444-555555555555")
+            .put("kind", "run_parked").put("reason", "Run is Parked")
+        activity.getSharedPreferences("attention-push", Context.MODE_PRIVATE).edit()
+            .putString("owner", "fixture-pair").putLong("cached_generation", 6)
+            .putString("snapshot", old.toString()).commit()
         button(R.string.attention_retry).performClick()
         drainStatus()
         val text = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
-        assertTrue(text.contains("Skill supply is unverified"))
-        assertTrue(text.contains(activity.getString(R.string.attention_session, "invalidated-session")))
+        assertTrue(text.contains("Session failed"))
+        assertTrue(text.contains(activity.getString(R.string.attention_session, "fixture-session")))
         assertFalse(text.any { it.contains("invalid Attention inbox") })
-        assertEquals(7L, AttentionState(activity).cached("fixture-pair")?.generation)
+        val cached = requireNotNull(AttentionState(activity).cached("fixture-pair"))
+        assertEquals(7L, cached.generation)
+        assertEquals("fixture-session", cached.items.single().subjectId)
     }
 
     @Test
@@ -326,7 +298,7 @@ class MainActivityTest {
         instrumentedPackages = ["dev.louiselm.capture"],
     )
     fun tappingSessionAttentionCarriesItsExactIncarnation() {
-        val value = JSONObject(invalidatedAttentionPayload)
+        val value = JSONObject(sessionAttentionPayload)
         value.getJSONArray("items").getJSONObject(0).put("phone_control", JSONObject()
             .put("controller_id", "aa".repeat(16)).put("subject_id", "bb".repeat(16)))
         activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
@@ -410,138 +382,6 @@ class MainActivityTest {
         val recorded = shadowOf(activity).nextStartedActivity
         assertTrue(recorded.getBooleanExtra("dev.louiselm.capture.ATTENTION_RECORDED", false))
         assertEquals(42L, recorded.getLongExtra("dev.louiselm.capture.ATTENTION_GENERATION", -1))
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun tappingRunAttentionCarriesOnlyTheExactDurableRunIdentity() {
-        val runId = "11111111-1111-4111-8111-111111111111"
-        val item = JSONObject().put("subject_kind", "run").put("subject_id", runId)
-            .put("kind", "run_parked").put("reason", "Run is Parked").put("source_operation_id", SUPPLY_REQUEST)
-            .put("created_at_ms", 123).put("eligible", true)
-        val payload = JSONObject().put("generation", 13).put("items", JSONArray().put(item))
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putString("payload", payload.toString()).commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        button(R.string.phone_open_run).performClick()
-        val launched = shadowOf(activity).nextStartedActivity
-        assertEquals(PhoneControlActivity::class.java.name, launched.component?.className)
-        assertEquals(runId, launched.getStringExtra(PhoneControlActivity.RUN_ID))
-        assertEquals(null, launched.getStringExtra(PhoneControlActivity.CONTROLLER_ID))
-        assertEquals(null, launched.getStringExtra(PhoneControlActivity.SUBJECT_ID))
-        assertEquals(runId, AttentionState(activity).cached("fixture-pair")?.items?.single()?.subjectId)
-    }
-
-    @Test
-    @Config(
-        sdk = [30, 34, 37],
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun supplyCardsAreAccessibleReadOnlyAndKeepLabelsInert() {
-        showSupplyInbox()
-        val labels = views(activity.window.decorView).filterIsInstance<TextView>().toList()
-        assertEquals(2, labels.count { it.text.toString() == "Endorsement was withdrawn" })
-        assertTrue(labels.any { it.text.toString() == "Package: $supplyPackageDigest" })
-        assertTrue(labels.any { it.text.toString() == "Endorser: $SUPPLY_ENDORSER" })
-        assertTrue(labels.any { it.text.toString() == "Admission relied on this Endorsement (relied_on)" })
-        assertTrue(labels.any { it.text.toString() == "Endorsement names this package (subject_only)" })
-        val approval = labels.single { it.text.toString() == "Skill approval is pending" }
-        val approvalCard = approval.parent as ViewGroup
-        assertEquals(
-            listOf("Skill approval is pending", "Local supply", "Request: $SUPPLY_REQUEST"),
-            views(approvalCard).filterIsInstance<TextView>().map { it.text.toString() }.toList(),
-        )
-        val headings = labels.filter { it.text.toString() in listOf("Endorsement was withdrawn", "Skill approval is pending") }
-        for (heading in headings) {
-            val card = heading.parent as ViewGroup
-            assertTrue(heading.isAccessibilityHeading)
-            assertTrue(card.isScreenReaderFocusable)
-            assertFalse(views(card).any { it is Button || it.isClickable || it.isLongClickable })
-            for (label in views(card).filterIsInstance<TextView>()) {
-                assertEquals(label.text.toString(), label.createAccessibilityNodeInfo().text.toString())
-                assertEquals(0, label.autoLinkMask)
-                val text = label.text
-                if (text is Spanned) assertTrue(text.getSpans(0, text.length, ClickableSpan::class.java).isEmpty())
-            }
-        }
-        assertEquals(3, AttentionState(activity).cached("fixture-pair")?.items?.size)
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun supplyCardsSurviveOfflineRestartAndIgnoreQueuedRenderAfterDestruction() {
-        showSupplyInbox()
-        val before = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(before.contains("Endorser: $SUPPLY_ENDORSER"))
-        val options = activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE)
-        options.edit().putBoolean("offline", true).commit()
-        controller.close()
-        drainStatus()
-        createActivity()
-        var labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(labels.contains("Endorser: $SUPPLY_ENDORSER"))
-        assertTrue(labels.any { it.contains("receiver is offline") })
-        options.edit().putBoolean("offline", false).putString("payload", "{\"generation\":10,\"items\":[]}").commit()
-        val refresh = button(R.string.attention_retry)
-        controller.newIntent(Intent(activity, MainActivity::class.java).setAction(ATTENTION_INBOX_ACTION))
-        executor.runAll() // Fetch completes off-thread; its UI render is still queued.
-        controller.close()
-        shadowOf(Looper.getMainLooper()).idle()
-        labels = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(labels.contains("Endorser: $SUPPLY_ENDORSER"))
-        assertEquals(9L, AttentionState(activity).cached("fixture-pair")?.generation)
-        assertEquals("Refreshing inbox…", refresh.text.toString())
-        assertFalse(refresh.isEnabled) // Destroyed Views are not updated by the late completion.
-    }
-
-    @Test
-    @Config(
-        shadows = [AttentionFixturePairing::class, AttentionFixtureReceiver::class],
-        instrumentedPackages = ["dev.louiselm.capture"],
-    )
-    fun supplyRefreshKeepsIneligibleCardsUpdatesMetadataAndAcceptsAuthoritativeClear() {
-        showSupplyInbox()
-        val options = activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE)
-        val withdrawal = supplyWithdrawal().put("eligible", false).apply {
-            getJSONObject("withdrawal").put("endorser", "Renamed reviewer").put("urgency", "subject_only")
-        }
-        val session = JSONObject(invalidatedAttentionPayload).getJSONArray("items").getJSONObject(0)
-        val run = JSONObject().put("subject_kind", "run").put("subject_id", SUPPLY_REQUEST)
-            .put("kind", "run_parked").put("reason", "Run is Parked").put("source_operation_id", SUPPLY_REQUEST)
-            .put("created_at_ms", 123).put("eligible", true).put("stage", "review/execute")
-        val payload = JSONObject().put("generation", 10).put("items", JSONArray().put(withdrawal).put(session).put(run))
-        options.edit().putString("payload", payload.toString()).commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        fun text(): List<String> = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(text().contains("Endorser: Renamed reviewer"))
-        assertFalse(text().contains("Endorser: $SUPPLY_ENDORSER"))
-        assertFalse(text().contains("Admission relied on this Endorsement (relied_on)"))
-        assertTrue(text().contains("Endorsement names this package (subject_only)"))
-        assertTrue(text().contains("Session: invalidated-session"))
-        assertTrue(text().contains("Run: $SUPPLY_REQUEST"))
-        assertTrue(text().contains("Stage: review/execute"))
-        assertFalse(checkNotNull(AttentionState(activity).cached("fixture-pair")).items.first().eligible)
-        options.edit().putString("payload", supplyAttentionPayload()).commit() // Older response cannot undo the update.
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        assertTrue(text().contains("Endorser: Renamed reviewer"))
-        assertEquals(10L, AttentionState(activity).cached("fixture-pair")?.generation)
-        options.edit().putString("payload", "{\"generation\":11,\"items\":[]}").commit()
-        button(R.string.attention_retry).performClick()
-        drainStatus()
-        assertTrue(text().contains(activity.getString(R.string.attention_empty)))
-        assertFalse(text().contains("Endorsement was withdrawn"))
-        assertFalse(text().contains("Run is Parked"))
-        assertEquals(AttentionSnapshot(11, emptyList()), AttentionState(activity).cached("fixture-pair"))
     }
 
     @Test
@@ -854,14 +694,6 @@ class MainActivityTest {
         controller.close()
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(before, status.text.toString())
-    }
-
-    private fun showSupplyInbox() {
-        activity.getSharedPreferences("attention-fixture", Context.MODE_PRIVATE).edit()
-            .putString("payload", supplyAttentionPayload()).commit()
-        shadowOf(activity).grantPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        button(R.string.attention_retry).performClick()
-        drainStatus()
     }
 
     private fun recordFixture(): String {

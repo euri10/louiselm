@@ -8,7 +8,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use louiselm_capture::{
     AttentionDraft, AttentionError, AttentionItem, AttentionKey, AttentionKind, AttentionStore,
-    BrokerProjection, NotificationHealth, PairingRegistry, ProjectionChange,
+    NotificationHealth, PairingRegistry,
 };
 use serde_json::json;
 
@@ -49,7 +49,7 @@ fn insert_stopped(root: &Path, store: &AttentionStore, index: u128) -> Attention
 }
 
 fn stopped_turns(root: &Path, count: u128) -> (AttentionStore, Vec<AttentionKey>) {
-    let store = AttentionStore::new(root, None).unwrap();
+    let store = AttentionStore::new(root).unwrap();
     let records = root.join("stopped");
     fs::create_dir(&records).unwrap();
     fs::set_permissions(&records, fs::Permissions::from_mode(0o700)).unwrap();
@@ -86,7 +86,7 @@ fn dismissed_turns_survive_restart_with_or_without_proof() {
                 fs::set_permissions(&stopped, fs::Permissions::from_mode(0o700)).unwrap();
             }
             for key in &keys {
-                let store = AttentionStore::new(root.path(), None).unwrap();
+                let store = AttentionStore::new(root.path()).unwrap();
                 assert_eq!(proof_path(root.path(), key).exists(), !remove_proof);
                 let replay = draft(&key.source_operation_id);
                 assert_eq!(store.upsert(replay).unwrap(), cleared);
@@ -94,7 +94,7 @@ fn dismissed_turns_survive_restart_with_or_without_proof() {
                 assert_eq!(store.snapshot().unwrap(), cleared);
             }
         }
-        let store = AttentionStore::new(root.path(), None).unwrap();
+        let store = AttentionStore::new(root.path()).unwrap();
         let reused = &keys[0].source_operation_id;
         for (index, item) in [
             draft(FRESH),
@@ -116,7 +116,7 @@ fn dismissed_turns_survive_restart_with_or_without_proof() {
 }
 
 #[test]
-fn dismissed_projection_advances_only_the_cursor_and_never_resubmits_an_alert() {
+fn dismissed_replays_never_resubmit_an_alert() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("attention");
     let (store, keys) = stopped_turns(&path, 1);
@@ -162,34 +162,30 @@ fn dismissed_projection_advances_only_the_cursor_and_never_resubmits_an_alert() 
     fs::write(&pending, bytes).unwrap();
     fs::set_permissions(&pending, fs::Permissions::from_mode(0o600)).unwrap();
     drop(store);
-    let store = AttentionStore::new(&path, None).unwrap();
+    let store = AttentionStore::new(&path).unwrap();
     assert!(!pending.exists() && !proof.exists());
     let replay = draft(&keys[0].source_operation_id);
     assert_eq!(store.upsert(replay.clone()).unwrap(), cleared);
     assert_eq!(store.set_eligible(&keys[0], true).unwrap(), cleared);
     assert_eq!(deliver(&store, 3500), [] as [u64; 0]);
-    let delayed = BrokerProjection {
-        sequence: 1,
-        change: ProjectionChange::Upsert {
-            attention: AttentionDraft {
+    assert_eq!(
+        store
+            .upsert(AttentionDraft {
                 created_at_ms: 999,
                 ..replay
-            },
-        },
-    };
-    assert!(store.project(&delayed).unwrap().applied);
+            })
+            .unwrap(),
+        cleared
+    );
     assert_eq!(deliver(&store, 4000), [] as [u64; 0]);
-    assert_eq!(store.snapshot().unwrap(), cleared);
-    let store = AttentionStore::new(&path, None).unwrap();
-    assert!(!store.project(&delayed).unwrap().applied);
-    let fresh = BrokerProjection {
-        sequence: 2,
-        change: ProjectionChange::Upsert {
-            attention: draft(FRESH),
-        },
+    let store = AttentionStore::new(&path).unwrap();
+    store.upsert(draft(FRESH)).unwrap();
+    let fresh = AttentionKey {
+        source_operation_id: FRESH.into(),
+        ..keys[0].clone()
     };
-    assert!(store.project(&fresh).unwrap().applied);
-    assert_eq!(deliver(&store, 5000), [cleared.generation + 1]);
+    let ready = store.set_eligible(&fresh, true).unwrap();
+    assert_eq!(deliver(&store, 5000), [ready.generation]);
     assert_eq!(
         store.snapshot().unwrap().items[0].source_operation_id,
         FRESH
@@ -272,7 +268,7 @@ fn seen_turns_are_not_dismissals() {
         store.clear_seen(generation, &keys).unwrap().items,
         [] as [AttentionItem; 0]
     );
-    let reopened = AttentionStore::new(root.path(), None).unwrap();
+    let reopened = AttentionStore::new(root.path()).unwrap();
     let replay = reopened
         .upsert(draft(&keys[0].source_operation_id))
         .unwrap();
@@ -312,7 +308,7 @@ fn invalid_or_contradictory_dismissals_fail_closed() {
 fn consumed_stopped_proofs_do_not_accumulate_across_restarts() {
     let root = tempfile::tempdir().unwrap();
     stopped_turns(root.path(), 0);
-    let open = || AttentionStore::new(root.path(), None).unwrap();
+    let open = || AttentionStore::new(root.path()).unwrap();
     for index in 1..=4 {
         let store = open();
         let key = insert_stopped(root.path(), &store, index);

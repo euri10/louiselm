@@ -22,7 +22,6 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     private val offline get() = activity.offline
     private val queueControls get() = activity.queueControls
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val voice get() = activity.voice
     private val voiceArchive get() = activity.voiceArchive
@@ -270,7 +269,6 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 if (!attention.openRecordedOrDismiss()) {
                     reconciliation.scheduleReconciliation(0)
                     if (activity.actionHistory.showingActionHistory) activity.actionHistory.readActionHistory()
-                    else if (runReview.showingRuns && runReview.selectedRunId != null) activity.withNetwork { runReview.readSelectedRun() }
                     else if (sessionScreen.target != null && sessionScreen.restoringHistory) {
                         if (hasReceiverNetworkAccess(activity)) sessionScreen.readTarget(interaction = false)
                         else activity.render(R.string.phone_unavailable)
@@ -526,8 +524,6 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
             sessionScreen.cancelRefresh()
             reconciliation.cancelPoll()
             if (!offline.showingOffline) {
-                runReview.clearRunsForLock()
-                runReview.clearPrepared()
                 sessionScreen.clearPageHistory()
                 activity.conversation.removeAllViews()
                 activity.render(R.string.phone_expired)

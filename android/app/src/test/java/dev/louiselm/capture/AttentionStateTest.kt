@@ -27,7 +27,7 @@ class AttentionStateTest {
 
     @Test
     fun sessionNavigationSurvivesTheCacheAsAnExactIncarnation() {
-        val value = org.json.JSONObject(invalidatedAttentionPayload)
+        val value = org.json.JSONObject(sessionAttentionPayload)
         val item = value.getJSONArray("items").getJSONObject(0)
         item.put("phone_control", org.json.JSONObject().put("controller_id", "aa".repeat(16)).put("subject_id", "bb".repeat(16)))
         val snapshot = AttentionSnapshot.parse(value.toString())
@@ -38,10 +38,10 @@ class AttentionStateTest {
     }
 
     @Test
-    fun invalidatedEvidenceSurvivesCacheRestart() {
+    fun sessionFailureSurvivesCacheRestart() {
         val context = RuntimeEnvironment.getApplication()
         val state = AttentionState(context) { "pair" }
-        val snapshot = AttentionSnapshot.parse(invalidatedAttentionPayload)
+        val snapshot = AttentionSnapshot.parse(sessionAttentionPayload)
         assertTrue(state.cache("pair", snapshot))
         assertEquals(snapshot, AttentionState(context) { "pair" }.cached("pair"))
     }

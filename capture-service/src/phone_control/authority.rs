@@ -2,10 +2,6 @@
 
 #[path = "authority_attention.rs"]
 mod attention;
-#[path = "authority_prepared.rs"]
-mod prepared;
-#[path = "authority_run.rs"]
-mod run;
 #[path = "authority_selection.rs"]
 mod selection;
 #[path = "authority_send.rs"]
@@ -35,8 +31,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::source::{PhoneSourceError, PhoneSourceStore, SourceProof};
-use super::source_checkout::CheckoutProof;
 use super::{
     ActionEvidence, ActionEvidenceStore, Frame, GrantRecord, HistoryQuery, KeyRole, MAX_FRAME,
     MAX_INTEGER, PeriodRecord, PhoneControlError, Proof, Request, enrolled_keys, fixed, key,
@@ -52,13 +46,6 @@ const OFFER_LIFETIME: Duration = Duration::from_secs(120);
 const IDLE_LIFETIME: Duration = Duration::from_secs(300);
 const ABSOLUTE_LIFETIME: Duration = Duration::from_secs(3_600);
 const MAX_STORED_BYTES: u64 = 1_048_576;
-
-#[derive(Clone, Copy)]
-struct OwnerReadTiming {
-    now: Instant,
-    wall_ms: u64,
-    started: Instant,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Refusal {
@@ -93,6 +80,18 @@ pub(super) struct Scope {
     pub(super) projects: Vec<String>,
     pub(super) agents: Vec<String>,
     pub(super) groups: Vec<String>,
+}
+
+impl Scope {
+    // Older seals cover the complete original scope. Only forward groups
+    // supported by today's controller, without rewriting the signed record.
+    fn controller_groups(&self) -> Vec<String> {
+        self.groups
+            .iter()
+            .filter(|group| matches!(group.as_str(), "read" | "operate_sessions"))
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -231,7 +230,7 @@ fn read_stored_state(path: &Path) -> Result<StoredState, Refusal> {
             || grant.grant_revision == 0
             || grant.grant_revision > MAX_INTEGER
             || stored.revisions.get(device) != Some(&grant.grant_revision)
-            || validate_scope(&grant.scope).is_err()
+            || validate_stored_scope(&grant.scope).is_err()
         {
             return Err(Refusal::Unavailable);
         }
@@ -275,7 +274,7 @@ fn verify_enrolled_send(path: &Path, frame: &Frame, receiver: &str) -> Result<()
         || grant.read_key != frame.grant.read_key
         || grant.scope.projects != frame.grant.projects
         || grant.scope.agents != frame.grant.agents
-        || grant.scope.groups != frame.grant.groups
+        || grant.scope.controller_groups() != frame.grant.groups
         || !grant
             .scope
             .groups
@@ -447,45 +446,6 @@ impl Authority {
                 Refusal::Unavailable
             }
         })
-    }
-
-    fn source_store(&self) -> Result<PhoneSourceStore, Refusal> {
-        let parent = self.path.parent().ok_or(Refusal::Unavailable)?;
-        PhoneSourceStore::open(parent.join("run-sources")).map_err(source_refusal)
-    }
-
-    pub(super) fn freeze_run_source(
-        &self,
-        project_id: &str,
-        run_id: &str,
-        snapshot: &str,
-        includes: &[String],
-    ) -> Result<SourceProof, Refusal> {
-        let projects = self.projects.as_ref().map_err(|_| Refusal::Unavailable)?;
-        self.source_store()?
-            .freeze(projects, project_id, run_id, Path::new(snapshot), includes)
-            .map_err(source_refusal)
-    }
-
-    pub(super) fn inspect_run_source(&self, run_id: &str) -> Result<SourceProof, Refusal> {
-        self.source_store()?.read(run_id).map_err(source_refusal)
-    }
-
-    pub(super) fn prepare_run_checkout(
-        &self,
-        run_id: &str,
-        source_id: &str,
-        output: &str,
-    ) -> Result<CheckoutProof, Refusal> {
-        self.source_store()?
-            .prepare_checkout(run_id, source_id, Path::new(output))
-            .map_err(source_refusal)
-    }
-
-    pub(super) fn inspect_run_checkout(&self, run_id: &str) -> Result<CheckoutProof, Refusal> {
-        self.source_store()?
-            .read_checkout(run_id)
-            .map_err(source_refusal)
     }
 
     pub(super) fn project_roots(&self, after: &str) -> Result<PhoneProjectRootPage, Refusal> {
@@ -1076,16 +1036,6 @@ impl Authority {
             10 | 11 => super::validate_replacement_request_shape(request).map_err(refusal)?,
             12 | 13 => super::validate_setting_request_shape(request).map_err(refusal)?,
             51 => super::validate_create_session_request_shape(request).map_err(refusal)?,
-            52 => super::validate_prepared_list_request_shape(request).map_err(refusal)?,
-            53 => super::validate_prepared_request_shape(request).map_err(refusal)?,
-            54 => super::validate_run_list_request_shape(request).map_err(refusal)?,
-            55 | 56 => super::validate_run_request_shape(request).map_err(refusal)?,
-            57 => {
-                super::run_session_query(request).map_err(refusal)?;
-            }
-            80 => {
-                super::saved_review_query(request).map_err(refusal)?;
-            }
             81 | 82 => {
                 super::voice_query(request).map_err(refusal)?;
             }
@@ -1137,13 +1087,6 @@ impl Authority {
                 49 => "list_sessions",
                 50 => "list_selection",
                 51 => "create_session",
-                52 => "list_prepared",
-                53 => "read_prepared",
-                54 => "list_runs",
-                55 => "read_run",
-                56 => "read_run_live",
-                57 => "read_run_session",
-                80 => "read_saved_review",
                 81 => "voice_history",
                 82 => "voice_result",
                 83 => "voice_admit",
@@ -1163,7 +1106,7 @@ impl Authority {
                 read_key: grant.read_key.clone(),
                 projects: grant.scope.projects.clone(),
                 agents: grant.scope.agents.clone(),
-                groups: grant.scope.groups.clone(),
+                groups: grant.scope.controller_groups(),
             },
             period: PeriodRecord {
                 period_id: lease.public.period_id.clone(),
@@ -1364,7 +1307,7 @@ impl Authority {
                 read_key: grant.read_key.clone(),
                 projects: grant.scope.projects.clone(),
                 agents: grant.scope.agents.clone(),
-                groups: grant.scope.groups.clone(),
+                groups: grant.scope.controller_groups(),
             },
             period: PeriodRecord {
                 period_id: lease.public.period_id.clone(),
@@ -1596,23 +1539,6 @@ fn project_refusal(error: &PhoneProjectError) -> Refusal {
     }
 }
 
-fn source_refusal(error: PhoneSourceError) -> Refusal {
-    match error {
-        PhoneSourceError::Unsupported => Refusal::Unsupported,
-        PhoneSourceError::Conflict | PhoneSourceError::Invalid("source identity is stale") => {
-            Refusal::StaleSubject
-        }
-        PhoneSourceError::Invalid(
-            "Run UUID is not canonical"
-            | "invalid selected source inputs"
-            | "invalid source identity"
-            | "snapshot path must be absolute",
-        ) => Refusal::Malformed,
-        PhoneSourceError::Project(error) => project_refusal(&error),
-        _ => Refusal::Unavailable,
-    }
-}
-
 fn grant_scope_hash(grant: &StoredGrant) -> Result<String, serde_json::Error> {
     let bytes = serde_json::to_vec(&(
         &grant.device_id,
@@ -1675,6 +1601,14 @@ fn project_scope_valid(grant: &StoredGrant) -> bool {
 }
 
 fn validate_scope(scope: &Scope) -> Result<(), Refusal> {
+    validate_stored_scope(scope)?;
+    if scope.controller_groups().len() != scope.groups.len() {
+        return Err(Refusal::Unsupported);
+    }
+    Ok(())
+}
+
+fn validate_stored_scope(scope: &Scope) -> Result<(), Refusal> {
     for values in [&scope.projects, &scope.agents, &scope.groups] {
         validate_list(values).map_err(|_| Refusal::Malformed)?;
         if values.iter().any(String::is_empty) {
@@ -1801,7 +1735,7 @@ mod tests {
     use super::super::{ActionEvidenceStore, ActionIdentity, Proof, Request, fixed, prefix};
     use super::{
         Authority, GrantInspection, History, IssuedChallenge, Lease, LegacyScopeApproval, Refusal,
-        Scope, StoredGrant,
+        Scope, StoredGrant, grant_scope_hash, read_stored_state, validate_scope,
     };
     use crate::hex::lower_hex;
 
@@ -2141,7 +2075,7 @@ mod tests {
                 read_key: grant.read_key.clone(),
                 projects: grant.scope.projects.clone(),
                 agents: grant.scope.agents.clone(),
-                groups: grant.scope.groups.clone(),
+                groups: grant.scope.controller_groups(),
             },
             period: PeriodRecord {
                 period_id: lease.period_id,
@@ -2539,6 +2473,31 @@ mod tests {
     }
 
     #[test]
+    fn old_grant_keeps_its_seal_and_only_forwards_current_groups() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("grants");
+        let receiver = "01".repeat(32);
+        let authority = Authority::open(&path, &receiver).unwrap();
+        let mut grant = approved(&authority, temporary.path(), Instant::now());
+        drop(authority);
+        grant
+            .scope
+            .groups
+            .extend(["control_runs".into(), "saved_results".into()]);
+        assert_eq!(validate_scope(&grant.scope), Err(Refusal::Unsupported));
+        grant.grant_scope_sha256 = Some(grant_scope_hash(&grant).unwrap());
+        let mut stored = read_stored_state(&path).unwrap();
+        stored.grants.insert("phone".into(), grant.clone());
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let restored = read_stored_state(&path).unwrap();
+        let phone = &restored.grants["phone"];
+        assert_eq!(phone.grant_scope_sha256, grant.grant_scope_sha256);
+        assert_eq!(phone.scope.controller_groups(), ["read"]);
+        let authority = Authority::open(&path, &receiver).unwrap();
+        unlocked(&authority, phone, Instant::now());
+    }
+
+    #[test]
     fn corrupted_base_grant_scope_is_not_used_for_session_access() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("grants");
@@ -2923,12 +2882,7 @@ mod tests {
             &authority,
             root.path(),
             now,
-            vec![
-                "read".into(),
-                "operate_sessions".into(),
-                "control_runs".into(),
-                "saved_results".into(),
-            ],
+            vec!["read".into(), "operate_sessions".into()],
         );
         let act = unlocked(&authority, &grant, now);
         let later = now + Duration::from_secs(10);
@@ -3692,11 +3646,7 @@ mod tests {
                 Scope {
                     projects: vec![temporary.path().to_str().unwrap().into()],
                     agents: vec!["codex".into()],
-                    groups: vec![
-                        "operate_sessions".into(),
-                        "control_runs".into(),
-                        "saved_results".into(),
-                    ],
+                    groups: vec!["operate_sessions".into()],
                 },
                 &[],
                 now,

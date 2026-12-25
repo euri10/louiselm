@@ -606,7 +606,7 @@ class MainActivity : Activity() {
                     setOnClickListener { openAttentionDismiss(snapshot.generation, null, stopped) }
                 }, matchWidth())
             }
-            if (snapshot.items.any { it.subjectKind == AttentionSubjectKind.SESSION && it.kind == AttentionKind.TURN_READY && !it.stopped }) {
+            if (snapshot.items.any { it.kind == AttentionKind.TURN_READY && !it.stopped }) {
                 attentionCards.addView(Button(this).apply {
                     text = getString(R.string.attention_view_recorded)
                     setOnClickListener { openAttentionRecorded(snapshot.generation) }
@@ -619,45 +619,25 @@ class MainActivity : Activity() {
                     setPadding(0, padding, 0, padding)
                     isScreenReaderFocusable = true
                 }
-                if (item.subjectKind == AttentionSubjectKind.SESSION) {
-                    val open = {
-                        val intent = Intent(this@MainActivity, PhoneControlActivity::class.java)
-                            .putExtra(PhoneControlActivity.ATTENTION, true)
-                        item.phoneControl?.let { target ->
-                            intent.putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
-                            intent.putExtra(PhoneControlActivity.SUBJECT_ID, target.subjectId)
-                        }
-                        startActivity(intent)
+                val open = {
+                    val intent = Intent(this@MainActivity, PhoneControlActivity::class.java)
+                        .putExtra(PhoneControlActivity.ATTENTION, true)
+                    item.phoneControl?.let { target ->
+                        intent.putExtra(PhoneControlActivity.CONTROLLER_ID, target.controllerId)
+                        intent.putExtra(PhoneControlActivity.SUBJECT_ID, target.subjectId)
                     }
-                    card.setOnClickListener { open() }
-                    card.addView(Button(this).apply {
-                        text = getString(R.string.phone_open_session)
-                        setOnClickListener { open() }
-                    }, matchWidth())
-                } else if (item.subjectKind == AttentionSubjectKind.RUN) {
-                    val open = {
-                        val intent = Intent(this@MainActivity, PhoneControlActivity::class.java)
-                            .putExtra(PhoneControlActivity.ATTENTION, true)
-                            .putExtra(PhoneControlActivity.RUN_ID, item.subjectId)
-                        item.resultId?.let { intent.putExtra(PhoneControlActivity.RESULT_ID, it) }
-                        startActivity(intent)
-                    }
-                    card.setOnClickListener { open() }
-                    card.addView(Button(this).apply {
-                        text = getString(if (item.resultId == null) R.string.phone_open_run else R.string.phone_saved_open)
-                        setOnClickListener { open() }
-                    }, matchWidth())
+                    startActivity(intent)
                 }
+                card.setOnClickListener { open() }
+                card.addView(Button(this).apply {
+                    text = getString(R.string.phone_open_session)
+                    setOnClickListener { open() }
+                }, matchWidth())
                 card.addView(TextView(this).apply {
                     text = getString(when (item.kind) {
                         AttentionKind.TURN_READY -> R.string.attention_turn_ready
                         AttentionKind.PERMISSION_REQUIRED -> R.string.attention_permission_required
-                        AttentionKind.RUN_PARKED -> R.string.attention_run_parked
-                        AttentionKind.PROMOTION_PENDING -> R.string.attention_promotion_pending
                         AttentionKind.SESSION_FAILED -> R.string.attention_session_failed
-                        AttentionKind.SKILL_APPROVAL_PENDING -> R.string.attention_skill_approval_pending
-                        AttentionKind.SKILL_UNVERIFIED -> R.string.attention_skill_unverified
-                        AttentionKind.ENDORSEMENT_WITHDRAWN -> R.string.attention_endorsement_withdrawn
                     })
                     textSize = 18f
                     isAccessibilityHeading = true
@@ -676,57 +656,11 @@ class MainActivity : Activity() {
                     }, matchWidth())
                 }
                 card.addView(TextView(this).apply {
-                    text = when (item.subjectKind) {
-                        AttentionSubjectKind.SESSION -> getString(R.string.attention_session, item.subjectId)
-                        AttentionSubjectKind.RUN -> getString(R.string.attention_run, item.subjectId)
-                        AttentionSubjectKind.SUPPLY -> getString(R.string.attention_supply)
-                    }
+                    text = getString(R.string.attention_session, item.subjectId)
                 }, matchWidth())
-                if (item.subjectKind == AttentionSubjectKind.SUPPLY && item.kind == AttentionKind.SKILL_APPROVAL_PENDING) {
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_request, item.sourceOperationId)
-                    }, matchWidth())
-                }
-                item.resultId?.let { result ->
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_saved_result, result)
-                    }, matchWidth())
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.phone_saved_pending_note)
-                    }, matchWidth())
-                }
-                item.withdrawal?.let { withdrawal ->
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_withdrawal_package, withdrawal.packageDigest)
-                    }, matchWidth())
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_withdrawal_endorser, withdrawal.endorser)
-                    }, matchWidth())
-                    card.addView(TextView(this).apply {
-                        text = getString(when (withdrawal.urgency) {
-                            WithdrawalUrgency.RELIED_ON -> R.string.attention_withdrawal_relied_on
-                            WithdrawalUrgency.SUBJECT_ONLY -> R.string.attention_withdrawal_subject_only
-                        })
-                    }, matchWidth())
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_withdrawal_review)
-                    }, matchWidth())
-                }
-                item.linkedRunId?.let { linkedRunId ->
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_linked_run, linkedRunId)
-                    }, matchWidth())
-                }
-                item.stage?.let { stage ->
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_stage, stage)
-                    }, matchWidth())
-                }
-                if (item.subjectKind != AttentionSubjectKind.SUPPLY || item.kind != AttentionKind.SKILL_APPROVAL_PENDING) {
-                    card.addView(TextView(this).apply {
-                        text = getString(R.string.attention_age, formatAttentionAge(item.createdAtMs))
-                    }, matchWidth())
-                }
+                card.addView(TextView(this).apply {
+                    text = getString(R.string.attention_age, formatAttentionAge(item.createdAtMs))
+                }, matchWidth())
                 attentionCards.addView(card, matchWidth())
             }
         }

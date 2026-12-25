@@ -54,7 +54,7 @@ fn concurrent_creators_make_the_handoff_tree_private() {
         for _ in 0..2 {
             scope.spawn(|| {
                 start.wait();
-                AttentionStore::new(&root, None).unwrap();
+                AttentionStore::new(&root).unwrap();
             });
         }
     });
@@ -77,12 +77,12 @@ fn opening_repairs_a_wide_directory_without_following_a_symlink() {
     fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     assert!(matches!(
-        AttentionStore::new(&alias, None),
+        AttentionStore::new(&alias),
         Err(AttentionError::Io(error)) if error.kind() == std::io::ErrorKind::NotADirectory
     ));
     assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o775);
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
-    AttentionStore::new(&root, None).unwrap();
+    AttentionStore::new(&root).unwrap();
     assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o700);
 }
 
@@ -92,7 +92,7 @@ fn receipt_before_card_survives_lost_ack_and_restart() {
     let pending = root.path().join(format!("{OP}.pending"));
     let permanent = root.path().join(format!("stopped/{OP}.json"));
     deliver(&pending, &proof());
-    let open = || AttentionStore::new(root.path(), None).unwrap();
+    let open = || AttentionStore::new(root.path()).unwrap();
     assert_eq!(open().snapshot().unwrap().items, []);
     assert!(
         permanent.is_file(),
@@ -123,7 +123,7 @@ fn failed_receipt_and_conflicting_replacement_remain_retryable_and_unknown() {
     let pending = root.path().join(format!("{OP}.pending"));
     let stopped = root.path().join("stopped");
     let permanent = stopped.join(format!("{OP}.json"));
-    let store = AttentionStore::new(root.path(), None).unwrap();
+    let store = AttentionStore::new(root.path()).unwrap();
     store.upsert(card()).unwrap();
     deliver(&pending, &proof());
     fs::create_dir(&stopped).unwrap();
@@ -152,7 +152,7 @@ fn failed_ack_retries_without_overwriting_a_later_handoff() {
     let pending = root.path().join(format!("{OP}.pending"));
     let received = root.path().join(format!("{OP}.received"));
     let permanent = root.path().join(format!("stopped/{OP}.json"));
-    let store = AttentionStore::new(root.path(), None).unwrap();
+    let store = AttentionStore::new(root.path()).unwrap();
     store.upsert(card()).unwrap();
     fs::create_dir(root.path().join("stopped")).unwrap();
     fs::set_permissions(
@@ -173,7 +173,7 @@ fn failed_ack_retries_without_overwriting_a_later_handoff() {
     let mut later = proof();
     later["agent"] = "other".into();
     deliver(&pending, &later);
-    let reopened = AttentionStore::new(root.path(), None).unwrap();
+    let reopened = AttentionStore::new(root.path()).unwrap();
     assert!(!reopened.snapshot().unwrap().items[0].stopped);
     assert!(!received.exists());
     assert_eq!(fs::read_to_string(&pending).unwrap(), later.to_string());
@@ -183,7 +183,7 @@ fn failed_ack_retries_without_overwriting_a_later_handoff() {
 #[test]
 fn untrusted_or_misaddressed_handoffs_cannot_establish_a_stop() {
     let root = tempfile::tempdir().unwrap();
-    let store = AttentionStore::new(root.path(), None).unwrap();
+    let store = AttentionStore::new(root.path()).unwrap();
     store.upsert(card()).unwrap();
     let pending = root.path().join(format!("{OP}.pending"));
     let permanent = root.path().join(format!("stopped/{OP}.json"));
@@ -232,7 +232,7 @@ fn untrusted_or_misaddressed_handoffs_cannot_establish_a_stop() {
 }
 
 fn dismiss(root: &Path) -> louiselm_capture::AttentionSnapshot {
-    let store = AttentionStore::new(root, None).unwrap();
+    let store = AttentionStore::new(root).unwrap();
     store.upsert(card()).unwrap();
     deliver(&root.join(format!("{OP}.pending")), &proof());
     let before = store.snapshot().unwrap();
@@ -248,7 +248,7 @@ fn same_key_conflict_after_last_check_survives_restart() {
         let mut changed = proof();
         changed["working_dir"] = "/changed".into();
         deliver(&delayed, &changed);
-        let store = AttentionStore::new(root.path(), None).unwrap();
+        let store = AttentionStore::new(root.path()).unwrap();
         assert_eq!(store.upsert(card()).unwrap(), cleared);
         assert_eq!(fs::read_to_string(&delayed).unwrap(), changed.to_string());
         assert!(!root.path().join(format!("stopped/{OP}.json")).exists());
@@ -259,7 +259,7 @@ fn same_key_conflict_after_last_check_survives_restart() {
 fn delayed_handoff_after_dismissal_never_republishes_proof() {
     for suffix in ["pending", "received"] {
         let root = tempfile::tempdir().unwrap();
-        let open = || AttentionStore::new(root.path(), None).unwrap();
+        let open = || AttentionStore::new(root.path()).unwrap();
         let permanent = root.path().join(format!("stopped/{OP}.json"));
         let cleared = dismiss(root.path());
         assert!(!permanent.exists());
@@ -273,7 +273,7 @@ fn delayed_handoff_after_dismissal_never_republishes_proof() {
 }
 
 fn interrupted_cleanup(root: &Path) -> louiselm_capture::AttentionSnapshot {
-    let store = AttentionStore::new(root, None).unwrap();
+    let store = AttentionStore::new(root).unwrap();
     store.upsert(card()).unwrap();
     deliver(&root.join(format!("{OP}.pending")), &proof());
     let before = store.snapshot().unwrap();
@@ -299,7 +299,7 @@ fn recovery_preserves_replacements_and_finishes_only_the_original() {
     fs::rename(&permanent, &original).unwrap();
     let reopen = || {
         assert_eq!(
-            AttentionStore::new(root.path(), None)
+            AttentionStore::new(root.path())
                 .unwrap()
                 .snapshot()
                 .unwrap(),
@@ -344,7 +344,7 @@ fn conflicting_handoffs_block_cleanup_until_resolved() {
     let mut conflict = proof();
     conflict["agent"] = "other".into();
     deliver(&pending, &conflict);
-    let open = || AttentionStore::new(root.path(), None).unwrap();
+    let open = || AttentionStore::new(root.path()).unwrap();
     assert_eq!(open().snapshot().unwrap(), cleared);
     for path in [&permanent, &received] {
         assert_eq!(fs::read_to_string(path).unwrap(), proof().to_string());
@@ -360,7 +360,7 @@ fn conflicting_handoffs_block_cleanup_until_resolved() {
 #[test]
 fn same_operation_elsewhere_does_not_confirm_a_dismissal() {
     let root = tempfile::tempdir().unwrap();
-    let open = || AttentionStore::new(root.path(), None).unwrap();
+    let open = || AttentionStore::new(root.path()).unwrap();
     let pending = root.path().join(format!("{OP}.pending"));
     let permanent = root.path().join(format!("stopped/{OP}.json"));
     let cleared = dismiss(root.path());
@@ -393,7 +393,7 @@ fn a_prior_decision_without_file_identity_never_authorizes_removal() {
     let permanent = root.path().join(format!("stopped/{OP}.json"));
     let pending = root.path().join(format!("{OP}.pending"));
     deliver(&pending, &proof());
-    let store = AttentionStore::new(root.path(), None).unwrap();
+    let store = AttentionStore::new(root.path()).unwrap();
     assert_eq!(store.upsert(card()).unwrap(), cleared);
     assert!(!pending.exists());
     assert_eq!(fs::read_to_string(&permanent).unwrap(), proof().to_string());
@@ -414,7 +414,7 @@ fn a_prior_decision_without_file_identity_never_authorizes_removal() {
 #[test]
 fn conflicting_pending_cannot_bypass_an_unfinished_dismissed_receipt() {
     let root = tempfile::tempdir().unwrap();
-    let open = || AttentionStore::new(root.path(), None).unwrap();
+    let open = || AttentionStore::new(root.path()).unwrap();
     let pending = root.path().join(format!("{OP}.pending"));
     let received = root.path().join(format!("{OP}.received"));
     let permanent = root.path().join(format!("stopped/{OP}.json"));

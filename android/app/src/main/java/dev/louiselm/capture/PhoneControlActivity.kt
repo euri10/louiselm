@@ -51,7 +51,6 @@ class PhoneControlActivity : Activity() {
     internal val queueControls = PhoneQueueControls(this)
     internal val settingControls = PhoneSettingControls(this)
     internal val stopControls = PhoneStopControls(this)
-    internal val runReview = PhoneRunReview(this)
     internal val attention = PhoneAttentionNavigation(this)
     internal val sessionSelection = PhoneSessionSelection(this)
     internal val sessionScreen = PhoneSessionScreen(this)
@@ -290,14 +289,6 @@ class PhoneControlActivity : Activity() {
                 conversation.removeAllViews()
                 render(R.string.phone_unavailable)
             }
-            else if (runReview.showingRuns && hasReceiverNetworkAccess(this)) {
-                runReview.readSelectedRun(interaction = false)
-            }
-            else if (runReview.showingRuns) render(R.string.phone_unavailable)
-            else if (runReview.showingPrepared && hasReceiverNetworkAccess(this)) {
-                runReview.refreshPrepared(interaction = false)
-            }
-            else if (runReview.showingPrepared) render(R.string.phone_unavailable)
             else if (actionHistory.showingActionHistory && hasReceiverNetworkAccess(this)) actionHistory.readActionHistory()
             else if (sessionScreen.target == null && hasReceiverNetworkAccess(this)) sessionScreen.readSessions(interaction = false)
             else if (sessionScreen.target == null) render(R.string.phone_unavailable)
@@ -357,7 +348,6 @@ class PhoneControlActivity : Activity() {
         authority.clearAuthority()
         offline.closeOfflineKey()
         offline.clearOfflinePage()
-        runReview.disposeRunReview()
         if (retainingWorkspace) composer.sealPendingDrafts()
         composer.clearDrafts()
         composer.clearInput()
@@ -413,8 +403,6 @@ class PhoneControlActivity : Activity() {
                 withNetwork {
                     if (authority.period == null) authority.openReadIfNeeded()
                     else if (sessionSelection.showingSelection) sessionSelection.refreshSelection()
-                    else if (runReview.showingRuns) runReview.readSelectedRun()
-                    else if (runReview.showingPrepared) runReview.refreshPrepared()
                     else if (actionHistory.showingActionHistory) actionHistory.readActionHistory()
                     else if (sessionScreen.target == null) sessionScreen.readSessions() else sessionScreen.readTarget()
                 }
@@ -443,7 +431,6 @@ class PhoneControlActivity : Activity() {
         composer.addDraftTool(::addTool)
         voice.addVoiceTools(::addTool)
         offline.addOfflineTool(::addTool)
-        runReview.addRunTools(::addTool)
         actionHistory.addHistoryTool(::addTool)
         add(workspaceTools)
         voice.addPlaybackControl(::add)
@@ -454,7 +441,6 @@ class PhoneControlActivity : Activity() {
             text = getString(R.string.phone_more_sessions)
             setOnClickListener { withNetwork { sessionScreen.readSessions(sessionScreen.browsePage?.next) } }
         }
-        runReview.addRunPaging(::add)
         olderButton = Button(this).apply { text = getString(R.string.phone_load_older); setOnClickListener { withNetwork { sessionScreen.readTarget(older = true) } } }
         add(olderButton)
         actionHistory.addHistoryPaging(::add)
@@ -509,18 +495,15 @@ class PhoneControlActivity : Activity() {
         authority.renderLockControl()
         val returnFromLocal = canOpenSessions() && (offline.showingOffline || composer.showingDrafts)
         sessionsButton.visibility = if (returnFromLocal || unlocked && (sessionScreen.target != null || sessionSelection.showingSelection ||
-                actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts ||
-                runReview.showingPrepared || runReview.showingRuns)) View.VISIBLE else View.GONE
+                actionHistory.showingActionHistory || offline.showingOffline || composer.showingDrafts)) View.VISIBLE else View.GONE
         sessionsButton.isEnabled = !busy
-        runReview.renderRunTools(unlocked)
         actionHistory.renderHistoryTool(unlocked)
         refreshButton.visibility = if (authority.currentStatus is PhoneControlStatus.Granted && !offline.showingOffline) View.VISIBLE else View.GONE
         refreshButton.isEnabled = !busy
         moreSessionsButton.visibility = if (unlocked && !sessionSelection.showingSelection && !offline.showingOffline &&
-            !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns &&
+            !actionHistory.showingActionHistory &&
             sessionScreen.target == null && sessionScreen.browsePage?.next != null) View.VISIBLE else View.GONE
         moreSessionsButton.isEnabled = !busy
-        runReview.renderRunPaging(unlocked)
         olderButton.visibility = if (unlocked && !offline.showingOffline && !actionHistory.showingActionHistory && (sessionScreen.sessionPage?.nextBefore ?: 0) != 0L) View.VISIBLE else View.GONE
         olderButton.isEnabled = !busy
         actionHistory.renderHistoryPaging(unlocked)
@@ -584,7 +567,6 @@ class PhoneControlActivity : Activity() {
             if (voice.recording) voice.stopVoice(false)
             voice.cancelVoicePreparation()
         }
-        runReview.clearPagesOnFailure()
         sessionScreen.browsePage = null
         actionHistory.clearPage()
         sessionScreen.sessionPage = null
@@ -595,15 +577,11 @@ class PhoneControlActivity : Activity() {
         sessionScreen.cancelRefresh()
         conversation.removeAllViews()
         if (outcome == PhoneControlOutcome.EXPIRED) {
-            runReview.clearRunsForLock()
-            runReview.clearPrepared()
             authority.lockPeriod()
             reconciliation.resetReconciliation()
         }
         if (outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED) {
             composer.clearDrafts()
-            runReview.clearRunsForLock()
-            runReview.clearPrepared()
             authority.lockPeriod()
             reconciliation.resetReconciliation()
             authority.markDisabled()
@@ -615,9 +593,8 @@ class PhoneControlActivity : Activity() {
             PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_out_of_scope
             PhoneControlOutcome.UNSUPPORTED -> R.string.phone_unsupported
             PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.MALFORMED -> R.string.phone_invalid
-            PhoneControlOutcome.STALE_SUBJECT -> if (runReview.selectedSavedResult != null) R.string.phone_saved_unavailable
-                else if (runReview.showingRuns) R.string.phone_run_stale else R.string.phone_stale
-            PhoneControlOutcome.UNAVAILABLE -> if (runReview.selectedSavedResult != null) R.string.phone_saved_unavailable else R.string.phone_unavailable
+            PhoneControlOutcome.STALE_SUBJECT -> R.string.phone_stale
+            PhoneControlOutcome.UNAVAILABLE -> R.string.phone_unavailable
         })
     }
 
@@ -654,7 +631,6 @@ class PhoneControlActivity : Activity() {
     /** A restored identity belongs to its original grant, not a new pairing/scope. */
     internal fun acceptRestoredHistory(grant: PhoneControlGrant): Boolean {
         if (sessionScreen.restoredGrantMatches(grant)) return true
-        runReview.clearRunSession()
         sessionScreen.clearBrowseForReview()
         render(R.string.phone_stale)
         return false
@@ -694,15 +670,11 @@ class PhoneControlActivity : Activity() {
             sessionScreen.forgetHistoryPosition()
             composer.forgetUnlockPosition()
             offline.forgetUnlockPosition()
-            runReview.clearRunSession()
         }
         offline.showingOffline = false
         offline.clearOfflinePage()
         sessionScreen.clearOpenedSource()
         actionHistory.closeHistory()
-        if (screenOff && runReview.linkedRunSession != null) runReview.clearRuns()
-        else runReview.clearRunsForLock()
-        runReview.clearPrepared()
         reconciliation.resetReconciliation()
         sessionScreen.sessionPage = null
         answers.clearCards()
@@ -725,8 +697,6 @@ class PhoneControlActivity : Activity() {
         internal const val ATTENTION = "dev.louiselm.capture.ATTENTION_TARGET"
         internal const val CONTROLLER_ID = "dev.louiselm.capture.CONTROLLER_ID"
         internal const val SUBJECT_ID = "dev.louiselm.capture.SUBJECT_ID"
-        internal const val RUN_ID = "dev.louiselm.capture.RUN_ID"
-        internal const val RESULT_ID = "dev.louiselm.capture.RESULT_ID"
         internal const val ATTENTION_COUNT = "dev.louiselm.capture.ATTENTION_COUNT"
         internal const val ATTENTION_DISMISS = "dev.louiselm.capture.ATTENTION_DISMISS"
         internal const val ATTENTION_GENERATION = "dev.louiselm.capture.ATTENTION_GENERATION"

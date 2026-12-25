@@ -20,8 +20,6 @@ pub struct ServiceMetadata {
 pub struct Interfaces {
     /// Local capture command contract.
     pub capture: u32,
-    /// Owner-only Run socket contract.
-    pub run: u32,
     /// Owner-only Attention socket contract.
     pub attention: u32,
     /// Paired Android HTTPS contract.
@@ -36,7 +34,6 @@ pub fn metadata() -> ServiceMetadata {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         interfaces: Interfaces {
             capture: 1,
-            run: 1,
             attention: 3,
             receiver: 2,
         },

@@ -11,8 +11,6 @@
   "Android tests, lint, and build": ["android"],
   "Android, Capture and Neovim phone control": ["plugin", "capture", "android"],
   "Capture and Neovim phone control": ["plugin", "capture"],
-  "Broker, Capture and Neovim skill requests": ["plugin", "capture", "trusted"],
-  "Broker and Capture provisioning": ["capture", "trusted"],
   "cargo (skills-core)": ["trusted"],
   "Sender guard object and loader (disposable KVM)": ["trusted"],
   "Launcher VM safety contract (no VM)": ["trusted"],

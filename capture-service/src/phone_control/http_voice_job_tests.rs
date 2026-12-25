@@ -650,7 +650,7 @@ async fn retry_requires_enabled_transcription_and_read_authority() {
         assert_eq!(archive.job(&id).unwrap().status, VoiceStatus::Failed);
         let mut cursor = [0_u8; 18];
         cursor[17] = 20;
-        let history = super::run_tests::signed_run(
+        let history = super::tests::signed_owner_request(
             &fixture,
             &grant,
             &period,

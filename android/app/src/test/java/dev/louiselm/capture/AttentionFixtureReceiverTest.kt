@@ -30,7 +30,7 @@ class AttentionFixtureReceiverTest {
             // Invalid URL: even if shadow dispatch breaks, no network is used.
             val config = PairingConfig("invalid", "aa".repeat(32), "fixture", "dummy")
             val result = executor.submit<AttentionFetch> { PinnedHttps.fetchAttention(config) }.get()
-            assertEquals(parseAttentionResponse(invalidatedAttentionPayload), result)
+            assertEquals(parseAttentionResponse(sessionAttentionPayload), result)
         } finally {
             executor.shutdownNow()
         }

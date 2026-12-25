@@ -39,15 +39,15 @@ internal fun phoneControlCreatePayload(project: String, agent: String): ByteArra
     return byteArrayOf(1) + id + text.copyOfRange(1, text.size)
 }
 
-internal fun phoneControlRunIdBytes(value: String): ByteArray {
+internal fun phoneControlUuidBytes(value: String): ByteArray {
     val id = UUID.fromString(value)
-    require(id.toString() == value) { "invalid Run UUID" }
+    require(id.toString() == value) { "invalid UUID" }
     return ByteBuffer.allocate(16).putLong(id.mostSignificantBits).putLong(id.leastSignificantBits).array()
 }
 
 internal fun phoneAttentionDismissPayload(operationId: String?): ByteArray {
     if (operationId == null) return byteArrayOf(2)
-    val id = phoneControlRunIdBytes(operationId)
+    val id = phoneControlUuidBytes(operationId)
     require(id.any { it != 0.toByte() }) { "invalid Attention operation" }
     return byteArrayOf(1) + id
 }
@@ -58,7 +58,7 @@ internal fun phoneAttentionSeenPayload(items: List<PhoneRecordedAttention>): Byt
         write(1); write(items.size)
         for (item in items) {
             for (id in listOf(item.subjectId, item.sourceOperationId, item.connectionId)) {
-                val bytes = phoneControlRunIdBytes(id)
+                val bytes = phoneControlUuidBytes(id)
                 require(bytes.any { it != 0.toByte() })
                 write(bytes)
             }
@@ -69,24 +69,12 @@ internal fun phoneAttentionSeenPayload(items: List<PhoneRecordedAttention>): Byt
 
 internal fun phoneVoiceHistoryPayload(after: String?, limit: Int): ByteArray {
     require(limit in 1..50)
-    return (if (after == null) byteArrayOf(0) + ByteArray(16) else byteArrayOf(1) + phoneControlRunIdBytes(after)) + byteArrayOf(limit.toByte())
+    return (if (after == null) byteArrayOf(0) + ByteArray(16) else byteArrayOf(1) + phoneControlUuidBytes(after)) + byteArrayOf(limit.toByte())
 }
 
 internal fun phoneVoiceResultPayload(id: String, offset: Int): ByteArray {
     require(offset in 0..64 * 1024 * 1024)
-    return phoneControlRunIdBytes(id) + ByteBuffer.allocate(4).putInt(offset).array()
-}
-
-internal fun phoneControlRunCursor(after: String?): ByteArray =
-    if (after == null) ByteArray(17) else byteArrayOf(1) + phoneControlRunIdBytes(after)
-
-internal fun phoneControlRunSessionPayload(runId: String, ownerId: String, revision: Long, before: Long, limit: Int): ByteArray {
-    val run = phoneControlRunIdBytes(runId)
-    val owner = phoneControlHex(ownerId, 16)
-    require(run.any { it != 0.toByte() } && owner.any { it != 0.toByte() } && revision in 1L..MAX_WIRE_INTEGER) {
-        "invalid Run owner"
-    }
-    return byteArrayOf(1) + run + owner + ByteBuffer.allocate(8).putLong(revision).array() + phoneControlReadPayload(before, limit)
+    return phoneControlUuidBytes(id) + ByteBuffer.allocate(4).putInt(offset).array()
 }
 
 internal fun phoneControlHistoryPagePayload(after: String?, limit: Int): ByteArray {
@@ -339,38 +327,6 @@ internal class PhoneControlRequest(
                 }
                 require(phoneControlCreatePayload(phoneControlHex(this.payload.copyOfRange(1, 17)), name)
                     .contentEquals(this.payload)) { "invalid create selection" }
-            }
-            52 -> require(this.payload.size == 16 && expectedRevision == 0L &&
-                controllerId == "00".repeat(16) && subjectId == "00".repeat(16)) { "invalid prepared discovery" }
-            53 -> require(this.payload.isEmpty() && expectedRevision > 0 &&
-                controllerId == "00".repeat(16) && subjectId != "00".repeat(16)) { "invalid prepared detail" }
-            54 -> require(this.payload.size == 17 && this.payload[0].toInt() in 0..1 &&
-                (this.payload[0].toInt() == 1 || this.payload.drop(1).all { it == 0.toByte() }) &&
-                expectedRevision == 0L && controllerId == "00".repeat(16) && subjectId == "00".repeat(16)) {
-                "invalid Run discovery"
-            }
-            55, 56 -> require(this.payload.isEmpty() && controllerId == "00".repeat(16)) { "invalid Run detail" }
-            57 -> {
-                require(this.payload.size == 51 && controllerId != "00".repeat(16) && subjectId != "00".repeat(16)) {
-                    "invalid Run Session target"
-                }
-                val decoded = ByteBuffer.wrap(this.payload)
-                require(decoded.get().toInt() == 1) { "invalid Run Session version" }
-                val run = ByteArray(16).also { decoded.get(it) }
-                val owner = ByteArray(16).also { decoded.get(it) }
-                val runRevision = decoded.long
-                val before = decoded.long
-                val limit = decoded.short.toInt() and 0xffff
-                require(run.any { it != 0.toByte() } && owner.any { it != 0.toByte() } && runRevision in 1L..MAX_WIRE_INTEGER) {
-                    "invalid Run owner"
-                }
-                phoneControlReadPayload(before, limit)
-            }
-            80 -> {
-                require(expectedRevision == 0L && controllerId == "00".repeat(16) && subjectId != "00".repeat(16)) {
-                    "invalid saved review target"
-                }
-                validateSavedReviewPayload(this.payload)
             }
             81 -> require(this.payload.size == 18 && this.payload[0].toInt() in 0..1 &&
                 (this.payload[0].toInt() == 1 || this.payload.slice(1..16).all { it == 0.toByte() }) && this.payload.last().toInt() in 1..50 &&

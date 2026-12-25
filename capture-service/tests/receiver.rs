@@ -18,8 +18,8 @@ use axum::{
     http::{Request, StatusCode},
 };
 use louiselm_capture::{
-    AttentionCode, AttentionDraft, AttentionKind, AttentionStore, AttentionSubjectKind,
-    CaptureDraft, CaptureSource, PairingRegistry, Receiver, Store,
+    AttentionDraft, AttentionKind, AttentionStore, AttentionSubjectKind, CaptureDraft,
+    CaptureSource, PairingRegistry, Receiver, Store,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -298,25 +298,16 @@ async fn pairing_json_is_bounded_before_deserialization() {
 async fn authenticated_attention_snapshot_is_read_only_and_revocable() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let store = Store::new(temporary.path().join("captures")).expect("store");
-    let attention = AttentionStore::new(
-        temporary.path().join("attention"),
-        Some(louiselm_capture::RunStore::new(temporary.path().join("runs")).unwrap()),
-    )
-    .expect("attention");
+    let attention = AttentionStore::new(temporary.path().join("attention")).expect("attention");
     attention
         .upsert(AttentionDraft {
-            subject_kind: AttentionSubjectKind::Run,
+            subject_kind: AttentionSubjectKind::Session,
             subject_id: "11111111-2222-4333-8444-555555555555".to_owned(),
             session_name: None,
             phone_control: None,
-            kind: AttentionKind::SkillUnverified,
+            kind: AttentionKind::SessionFailed,
             source_operation_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_owned(),
             created_at_ms: 1_765_000_000_000,
-            linked_run_id: None,
-            stage: None,
-            code: Some(AttentionCode::WitnessMissing),
-            withdrawal: None,
-            result_id: None,
         })
         .expect("attention");
     attention
@@ -328,11 +319,6 @@ async fn authenticated_attention_snapshot_is_read_only_and_revocable() {
             kind: AttentionKind::TurnReady,
             source_operation_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_owned(),
             created_at_ms: 1_765_000_000_001,
-            linked_run_id: None,
-            stage: None,
-            code: None,
-            withdrawal: None,
-            result_id: None,
         })
         .expect("named Session attention");
     let pairing = Arc::new(PairingRegistry::open(temporary.path().join("state")).expect("pairing"));
@@ -378,14 +364,13 @@ async fn authenticated_attention_snapshot_is_read_only_and_revocable() {
     assert_eq!(snapshot["generation"], 2);
     let items = snapshot["items"].as_array().expect("items");
     assert_eq!(items.len(), 2);
-    let skill = items
+    let failed = items
         .iter()
-        .find(|item| item["kind"] == "skill_unverified")
-        .expect("skill");
-    assert_eq!(skill["code"], "witness_missing");
-    assert_eq!(skill["reason"], "Skill supply is unverified");
-    assert!(skill.get("arbitrary_text").is_none());
-    assert!(skill.get("session_name").is_none());
+        .find(|item| item["kind"] == "session_failed")
+        .expect("failed");
+    assert_eq!(failed["reason"], "Session failed");
+    assert!(failed.get("arbitrary_text").is_none());
+    assert!(failed.get("session_name").is_none());
     let session = items
         .iter()
         .find(|item| item["kind"] == "turn_ready")

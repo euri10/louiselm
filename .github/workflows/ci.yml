@@ -841,47 +841,6 @@ jobs:
             cargo test --manifest-path capture-service/Cargo.toml --locked --lib \
               phone_control::http::tests::https_read_reaches_a_real_headless_session -- --exact --ignored
 
-  skill-requests:
-    name: Broker, Capture and Neovim skill requests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: stable
-      - name: Test cross-service durable skill requests and Neovim observation
-        run: |
-          # This gate also builds skills-core and its embedded Sender guard.
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang linux-libc-dev libbpf-dev libelf-dev sqlite3
-          python3 scripts/test-skill-requests
-
-  broker-attention:
-    name: Broker and Capture provisioning
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: capture-service
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - name: Test installed broker Attention provisioning across identities
-        run: |
-          python3 ../scripts/test-broker-attention-diagnostics.py
-          cargo build --all-features --locked
-          sudo env LOUISELM_REQUIRE_BROKER_ATTENTION=1 \
-            "LOUISELM_TEST_CAPTURE=$PWD/target/debug/louiselm-capture" \
-            timeout 120 unshare --mount --propagation private -- \
-            python3 ../scripts/test-broker-attention.py
-
-      - name: Test hardened capture system service across identities
-        run: |
-          sudo env LOUISELM_REQUIRE_CAPTURE_SYSTEMD=1 \
-            "LOUISELM_TEST_CAPTURE=$PWD/target/debug/louiselm-capture" \
-            timeout 120 python3 ../scripts/test-capture-systemd.py
-
   skills-core:
     name: cargo (skills-core)
     runs-on: ubuntu-24.04

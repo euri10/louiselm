@@ -11,7 +11,6 @@ Configure the installed user service through `~/.config/louiselm/capture.env`:
 
 ```sh
 LOUISELM_ATTENTION_ENABLED=true
-LOUISELM_RUNS_ENABLED=false
 LOUISELM_RECEIVER_ENABLED=false
 LOUISELM_PHONE_CONTROL_ENABLED=false
 LOUISELM_TRANSCRIPTION_ENABLED=false
@@ -19,15 +18,21 @@ LOUISELM_PUSH_ENABLED=false
 ```
 
 This Attention-only example creates its local store and authenticated socket,
-without recording storage, Run storage, TLS, pairing, transcription or push.
+without recording storage, TLS, pairing, transcription or push.
 All choices default to false. With none enabled, `serve` refuses startup
 before creating state. An installed tool, network profile or credential never
 enables a capability. Invalid switch values are errors.
 
-Enable Runs separately and set `LOUISELM_BEADS_WORKSPACE` and the absolute
-`LOUISELM_REAL_BR` executable for retained-claim cleanup. Disabling Run support
-while undisposed Runs remain is refused; settle those Runs first. Toggles never
-delete durable records or pairing state.
+When upgrading from `last-with-runs`, leave `LOUISELM_RUNS_ENABLED=true`
+in place until the previous service has retired. The new binary ignores it.
+Remove the line once the new service is running. Old Run files remain untouched,
+even when marked active. Capture no longer settles them or releases claims.
+
+Keep a pre-upgrade backup if rollback is needed. The first open of Attention
+upgrades its private snapshot to schema 2 under the inbox lock. It preserves
+Session conditions and dismissal evidence, drops retired Run and supply cards,
+and advances the generation once if cards were removed. Refresh the phone to
+replace any cached inbox. The previous binary cannot read the upgraded snapshot.
 
 Enable the receiver separately before the phone setup below. Transcription
 requires its own opt-in and `LOUISELM_CAPTURE_OPENAI_API_KEY`; it sends pending
@@ -39,22 +44,21 @@ remain deliberate operator actions.
 Install or update the binary manually using `scripts/install-capture-service`
 from the checkout, inspect the example environment file, then start or restart
 the service at a safe boundary. Plugin setup and health never run the installer
-or restart the service. Editor choices (`attention.enabled`, `capture.enabled`,
-`workflows.enabled`) enable client integrations and cannot control a shared daemon.
+or restart the service. Editor choices (`attention.enabled` and `capture.enabled`)
+enable client integrations and cannot control a shared daemon.
 
 ## Commands
 
 Commands use clap-generated help. Run `louiselm-capture --help` or append
-`--help` to a subcommand, such as `louiselm-capture run reserve --help`.
+`--help` to a subcommand, such as `louiselm-capture attention list --help`.
 Help needs no configured storage. Unknown flags, duplicate single-value options,
 invalid values and extra positionals fail with exit 1 before operational effects;
-diagnostics do not repeat supplied arguments. Arguments after `run generate --`
-are forwarded to Beads unchanged.
+diagnostics do not repeat supplied arguments.
 
 `louiselm-capture --version` reports the compiled Cargo version. `metadata`
 returns bounded package and interface identity without opening any state.
 Plugin clients prefix commands with `--require-interface=1`; incompatible
-interfaces fail before mutations. Run and Attention socket snapshots advertise
+interfaces fail before mutations. Attention socket snapshots advertise
 the same identity. See `../docs/releases.md` for exact capture download pins and
 safe service updates; release numbers need not match the plugin version.
 
@@ -72,8 +76,6 @@ list
 status
 retry CAPTURE_UUID
 transcribe-once
-run list
-run park --id UUID --session-id ID --agent NAME --acp-session-id ID --cwd PATH --load-session true --claims ISSUE_IDS [--claim-guards JSON]
 attention list
 attention status
 phone-control start --device-id DEVICE_UUID
@@ -85,16 +87,6 @@ phone-control projects [--after HEX16]
 phone-control register-root --path /absolute/root
 phone-control register-project --path /absolute/project --root-id HEX16
 phone-control link-project-roots --project-id HEX16 --root-id HEX16
-phone-control freeze-run-source --project-id HEX16 --run-id UUID --snapshot /private/new-snapshot [--include relative-file]
-phone-control inspect-run-source --run-id UUID
-phone-control prepare-run-checkout --run-id UUID --source-id HEX16 --checkout /private/new-checkout
-phone-control inspect-run-checkout --run-id UUID
-phone-control publish-prepared --run-id UUID --source-id HEX16 --checkout-id HEX16 --selection /private/selection.json [--registration-id HEX16 --expected-revision N]
-phone-control list-prepared
-phone-control inspect-prepared --registration-id HEX16 --revision N
-phone-control open-prepared --registration-id HEX16 --revision N
-phone-control admit-prepared --registration-id HEX16 --revision N --selection-sha256 HEX64 --generated-work-max N --park-ttl-ms N
-phone-control unpublish-prepared --registration-id HEX16 --expected-revision N
 phone-control inspect-grant --device-id DEVICE_UUID
 phone-control remove-action-details --operation-id HEX16
 phone-control approve-legacy-scope --device-id DEVICE_UUID --grant-id HEX16 --grant-revision N --scope-digest HEX32 --enrolled-key HEX65 [--project /absolute/project ...] [--agent AGENT ...] [--group read ...] --confirm-complete-scope
@@ -114,16 +106,16 @@ reading), then approve both exact, distinct keys and the intended project roots,
 Agent names and permission groups. Old one-key grants no longer authorize
 anything; start a new enrollment for the already paired phone. Re-enrollment
 does not re-pair or remove capture/action evidence. Repeat `--project`, `--agent` and `--group` as
-needed; groups are `read`, `operate_sessions`, `control_runs` and
-`saved_results`. Approval returns private root IDs. To give another phone an
-existing root identity, repeat `--project-root-id` in the same order as
+needed. The groups are `read` and `operate_sessions`. Approval returns private
+root IDs. To give another phone an existing root identity, repeat
+`--project-root-id` in the same order as
 `--project`; the recorded directories must still match. `project-roots` and
 `projects` page local identities, `register-root` records an identity without
 granting access, and `register-project` explicitly records a project under
 selected roots. To relate a later-approved root to the same project, explicitly
 use `link-project-roots` while both directories still match their recorded
-identities. This can make that project's historical Runs visible to phones
-already granted the root; it grants no new Agents or action groups.
+identities. This does not grant access to new Agents or action groups.
+Older sealed grants retain their original scope on disk. Retired groups confer no authority.
 A two-key grant with legacy path-only project metadata needs computer-side scope
 re-approval before it can authorize access. This is not a way to restore a
 retired one-key grant. Capture pairing stays active. Run `inspect-grant` and
@@ -156,7 +148,7 @@ workspace approvals, not capture pairings or recordings. Each phone needs a
 fresh enrollment, key comparison and complete scope approval before control
 resumes. A phone whose pairing was revoked must also be paired again.
 
-For protected Run reads, confirm each exact legacy project separately with
+For legacy projects, confirm each exact project separately with
 `confirm-legacy-project` after scope re-approval. Existing intact project
 confirmations are retained. Scope re-approval does not repair damaged project
 confirmations. If `inspect-grant` reports `project_confirmations_valid=false`,
@@ -175,50 +167,6 @@ can contain sensitive local paths and are never used as authority. Keep or
 remove them deliberately after review; never restore an unverified snapshot.
 If `forget` reports `unavailable` because the grant write failed, pairing
 revocation is still attempted; inspect device status before retrying.
-Project confirmation alone does not make Runs phone-readable; source/checkout
-binding remains required.
-For contained Run preparation, `freeze-run-source` explicitly freezes a selected
-original project using the optional root-owned installed `louiselm-skills` and
-records that event for the exact new Run UUID. The snapshot must be a new path
-under an owner-controlled parent; its contents can be sensitive. Repeat
-`--include` only for reviewed relative files. Missing skills integration is
-`unsupported` and does not disable ordinary Sessions. After an uncertain result,
-inspect the original Run source and output before retrying; never reuse an
-existing Run or infer a binding from the snapshot path. This source proof alone
-does not establish a reviewed checkout, publish a draft, admit a Run, or grant
-phone access.
-`prepare-run-checkout` materializes that exact frozen snapshot into a new
-independent checkout on `run/UUID`, retaining its identity and initial HEAD.
-It remains explicitly unreviewed: the operator must review the exact checkout
-and selection before any later publication. Inspection after restart reports
-the retained creation record, not whether the checkout is still present or
-unchanged. An uncertain result must be inspected before trying again.
-After reviewing the selection and checkout, the operator can explicitly
-`publish-prepared` a private mode-0600 selection. It snapshots the file and
-retains its exact revision even if that file is later changed or deleted.
-Republication requires the current registration ID and revision; unpublication
-hides it while retaining the private snapshot. Inspection can print sensitive
-instructions and paths to the local terminal. The protected receiver can read
-an exact registered revision and discover eligible registrations with current
-phone scope. Android can browse these inactive drafts and inspect their exact
-protected instructions and limits while unlocked. Neither operation starts a
-Run or opens a waiting controller.
-The local `open-prepared` command loads only the current published revision for
-an explicit waiting controller; its private output can contain instructions and
-paths. Loading it creates no controller and grants no authority.
-The local owner-only `admit-prepared` seam binds the exact published selection
-and its SHA-256 to a new durable Run before Session attachment. Its response
-contains a sensitive generated-work token. This is accounting and provenance,
-not Start or broker authority. A controller opened from a registered selection
-uses it after broker authorization and before attaching its first Session.
-Protected durable Run reads now expose bounded accounting and lifecycle for an
-owner-bound Run under current project and complete Agent scope, even without a
-live controller. Android can browse these Runs or open an exact Run Attention
-item to inspect its durable accounting and Park state. With Read access,
-[Android](../android/README.md#runs-and-prepared-selections) can also check
-the live controller's status and open a linked Session for reading only.
-If the owner or Run revision changes, refresh the Run. If the controller
-is offline, the saved Run record remains available.
 `disable` revokes workspace access while retaining capture;
 `forget` revokes both. Re-enabling needs a new enrollment and approval. The
 Neovim controller must use the same capture state directory as the receiver
@@ -533,52 +481,7 @@ to the capture process too.
 
 No API key is required for recording, pairing, upload, listing, or retention.
 
-## Durable workflow Parks
-
-When Run support is enabled, the service owns cold-Parked workflow records.
-Configure its cleanup prerequisites in `~/.config/louiselm/capture.env` so the
-background reaper can release expired claims:
-
-```text
-LOUISELM_RUNS_ENABLED=true
-LOUISELM_BEADS_WORKSPACE=/absolute/path/to/louiselm
-LOUISELM_REAL_BR=/absolute/path/to/br
-```
-
-The systemd unit grants write access to that workspace's `.beads` directory;
-rerun `scripts/install-capture-service` after changing the unit or environment,
-then restart the user service. `run list` reports only unexpired cold Parks;
-expired records remain retained for cleanup retry and forensics.
-
-The editor resolves the database with `br where --json` in the Session directory
-and lists that Session's in-progress claims against the explicit database.
-`run park` retains comma-separated IDs for resume. For automatic cleanup, pass
-`--claim-guards` with the exact database path and unmodified `updated_at`
-returned for each ID. For example, the guard for `--claims test-one` is
-
-```json
-{"test-one":{"database_path":"/project/.beads/beads.db","updated_at":"2026-12-17T17:00:00.123456789Z"}}
-```
-
-On expiry, the reaper checks the original issue, assignee and status in the
-configured workspace. It clears an unchanged claim with `br update --db` and
-`--if-unchanged` using the **Park revision**. Use a `br` build supporting that
-transactional guard. A transfer or prior release ends cleanup for that ID.
-A changed revision still assigned to the same Session requires review, even
-if the only change was a comment. Other claims continue independently.
-
-For a “cleanup unresolved” service message, use the Run UUID to inspect the
-private `louiselm/workflow/runs/<UUID>.json` under the capture state root.
-Check incomplete entries against the original tracker and verify current
-ownership before any manual action. Check the service workspace and executable
-if unavailable. Routed trackers and ID-only entries lack a safe automatic
-release. Never substitute a newer revision into the journal. Restarting
-`serve` retries incomplete entries and skips confirmed ones. Expired Runs stay
-out of `run list` throughout cleanup and after Disposal.
-
-Local Run observer snapshots include `load_session`: null until known, then the
-attached Agent's advertised capability. A true value does not guarantee that
-history is available or that cold recovery is lossless.
+## Attention
 
 The Attention inbox shows current unresolved typed conditions. `attention list`
 prints its bounded snapshot; `attention status` prints generation, unresolved count,
@@ -607,7 +510,7 @@ saves the exact key, Agent, resolved directory, boot and a machine-specific
 digest in a private `<operation>.origin` file. Capture rechecks the evidence
 on load and at dismissal. A different boot on that machine proves the turn
 stopped even if Neovim crashed. Suspend, clock changes, another host,
-missing evidence and broker-owned Sessions do not qualify. Keep the state
+or missing evidence do not qualify. Keep the state
 local to a machine with a unique, stable Linux machine ID. Capture collects
 unused origin files on a subsequent load.
 
@@ -636,59 +539,6 @@ The Attention filesystem must support hard links, directory sync, no-replace
 rename and atomic rename exchange. If the dismissal directory sync fails,
 Capture restores the previous state under the store lock before returning the
 error.
-
-All snapshot consumers reconcile local Run Park conditions against the durable
-Run store, including after editor or receiver restart. Successful resume, disposal, or
-expiry removes the stale condition and advances the Attention generation; late
-local upserts cannot recreate it. Valid Parks retain their existing inactivity
-eligibility. Pending or failed resume preserves the condition and generation
-until successful finalization, disposal or expiry. Another editor rediscovering
-the same unresolved Park retains its original creation time, so discovery alone
-cannot trigger a fresh notification. A new Park after resolution still creates
-a new condition. This applies only to the
-deterministic `run_parked:<Run UUID>`
-condition identity emitted by the Neovim controller (SHA-256 truncated to UUID
-bytes with v4/variant bits). Broker operation identities and unrelated Session
-conditions are untouched; a missing local Run alone is not proof of resolution.
-Malformed Run state fails explicitly without erasing Attention. Reconciliation
-does not dispose Runs, release claims, or delete their retained records.
-
-Broker projections use the separate `/run/louiselm-attention/project.sock`
-endpoint, authenticated by kernel UID and a dedicated producer credential.
-It exposes only `project`; the operator socket rejects that verb. From the
-repository root, after installing the launcher identities and capture binary:
-
-```sh
-sudo python3 scripts/install-broker-attention.py
-# Switch only after retained Runs and active recordings are safe.
-systemctl --user disable --now louiselm-capture.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now louiselm-capture.service
-```
-
-The command derives the capture identity from the installed operator, creates
-the private broker credential and root-owned policies, and provisions a boot
-runtime directory through systemd-tmpfiles. It also installs a system unit using
-the shipped hardening and the installed operator's numeric UID/GID, home, binary
-and `capture.env`. The process stays unprivileged. System-manager filesystem
-hardening preserves actual root and broker UIDs; a hardened user unit can map
-them to overflow UID 65534 and cannot authenticate this deployment. No UID is
-reinterpreted as root or as the broker.
-
-Provisioning never starts, stops or restarts a service. Do not run both units
-against the same state. After switching, manage the service with
-`sudo systemctl … louiselm-capture.service`, without `--user`, including binary
-updates from `scripts/install-capture-service`. Verify the enabled endpoint is
-ready after starting; `Type=simple` startup alone is not readiness. The operator's
-home must be an absolute path containing only letters, digits, `/`, `-`, `_` and
-`.`; custom service paths or write allowances need explicit administrator review.
-
-The provisioner preserves existing credentials
-and refuses unexpected ownership or configuration, including an existing system
-unit whose bytes differ. Without
-`/etc/louiselm-capture-broker.json`, the projection endpoint stays disabled and
-ordinary Attention/Run/observer behavior remains available. Full provisioning
-and authentication details are in `docs/broker-lifecycle.md`.
 
 ## Optional Android push
 
@@ -747,7 +597,7 @@ The data-only FCM message contains only the HTTP v1 `message.fid` routing field,
 decimal-string `generation`, high Android priority, and collapse key
 `louiselm-attention`. It deliberately has no `notification` block: Android's
 background SDK display would bypass local generation validation and deduplication.
-The app owns the fixed generic text and local notification tag. No Attention kind, Session/Run/issue identity, path,
+The app owns the fixed generic text and local notification tag. No Attention kind, Session identity, path,
 prompt, transcript, or caller-authored display text is serialized to Google.
 The authenticated private inbox remains the source of work details.
 

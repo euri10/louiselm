@@ -53,7 +53,6 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     private val localData get() = activity.localData
     private val offline get() = activity.offline
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val settingControls get() = activity.settingControls
@@ -549,10 +548,10 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             (draftTarget != sessionScreen.target || (onlineReceiver != null && draftReceiver != onlineReceiver))
         val working = page?.status in WORKING_SESSION_STATES
         val busy = page != null && (working || stopControls.replacementPending)
-        val liveTarget = runReview.linkedRunSession == null && sessionScreen.target != null &&
+        val liveTarget = sessionScreen.target != null &&
             (page?.status == "ready" || working) &&
             !offline.showingOffline && !actionHistory.showingActionHistory && !showingDrafts &&
-            !sessionSelection.showingSelection && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice
+            !sessionSelection.showingSelection && !voice.showingVoice
         val duplicate = acceptedDraft || draftMatchesReplacement == true
         val sourceId = source?.let { activity.draftStore.id(it) }
         val common = when {
@@ -1163,7 +1162,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             voice.showingVoice -> null
             showingDrafts -> selectedDraft
             offline.showingOffline -> offline.selectedOffline?.source
-            sessionScreen.target != null && runReview.linkedRunSession == null && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns ->
+            sessionScreen.target != null && !actionHistory.showingActionHistory ->
                 destinationDraft ?: (sessionScreen.selectedSource ?: draftSource)?.takeIf {
                     it.target == sessionScreen.target && (current == null || it.receiver == current.grant.receiverIdentity)
                 } ?: current?.let {
@@ -1261,7 +1260,6 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
     }, submit = submit)
 
     private fun sendPrompt() {
-        if (runReview.linkedRunSession != null) return
         if (!sendButton.isEnabled) return
         val current = authority.period ?: return
         if (!current.isActive(SystemClock.elapsedRealtime())) {

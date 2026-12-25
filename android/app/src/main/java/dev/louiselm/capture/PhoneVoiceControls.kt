@@ -30,7 +30,6 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     private val authority get() = activity.authority
     private val composer get() = activity.composer
     private val offline get() = activity.offline
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voiceArchive get() = activity.voiceArchive
@@ -129,7 +128,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
 
     private fun voiceEligible(): Boolean = activity.foreground && authority.period?.isActive(SystemClock.elapsedRealtime()) == true &&
         composer.draftKey?.isAvailable() == true && composer.draftsReady && !showingVoice && !composer.showingDrafts &&
-        !offline.showingOffline && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && runReview.linkedRunSession == null &&
+        !offline.showingOffline && !actionHistory.showingActionHistory &&
         sessionScreen.target != null && sessionScreen.sessionPage != null && composer.draftSource?.target == sessionScreen.target &&
         composer.draftSource?.receiver == authority.period?.grant?.receiverIdentity
 

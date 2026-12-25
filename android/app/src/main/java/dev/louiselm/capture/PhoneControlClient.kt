@@ -24,15 +24,6 @@ internal data class PhoneControlTarget(val controllerId: String, val subjectId: 
     }
 }
 
-internal data class PhoneRunSessionTarget(
-    val runId: String, val runRevision: Long, val ownerId: String, val session: PhoneControlTarget,
-) {
-    init {
-        require(session.controllerId != "00".repeat(16) && session.subjectId != "00".repeat(16))
-        phoneControlRunSessionPayload(runId, ownerId, runRevision, 0, 1)
-    }
-}
-
 internal data class PhoneActionAttempt(val pending: PendingPhoneAction, val outcome: PhoneControlOutcome?,
     val record: PhoneActionRecord? = null)
 
@@ -247,67 +238,38 @@ internal class PhoneControlClient(
         interaction: Boolean = true,
         maySend: () -> Boolean,
     ): PhoneControlResult<PhoneControlReply.SessionPage> = guarded {
-        readSessionRequest(period, target, nowMs, before, limit, expectedRevision, interaction, null, maySend)
-    }
-
-    /** Read only the exact live Session and the Run owner that exposed it. */
-    fun readRunSession(
-        period: PhoneControlPeriod,
-        target: PhoneRunSessionTarget,
-        nowMs: Long,
-        before: Long = 0,
-        limit: Int = 50,
-        expectedRevision: Long = 0,
-        interaction: Boolean = true,
-        maySend: () -> Boolean,
-    ): PhoneControlResult<PhoneControlReply.SessionPage> = guarded {
-        readSessionRequest(period, target.session, nowMs, before, limit, expectedRevision, interaction, target, maySend)
-    }
-
-    private fun readSessionRequest(
-        period: PhoneControlPeriod,
-        target: PhoneControlTarget,
-        nowMs: Long,
-        before: Long,
-        limit: Int,
-        expectedRevision: Long,
-        interaction: Boolean,
-        linked: PhoneRunSessionTarget?,
-        maySend: () -> Boolean,
-    ): PhoneControlResult<PhoneControlReply.SessionPage> {
-        if (!period.isActive(nowMs)) return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
-        if (!maySend()) return unavailable()
-        val config = pairingStore.load() ?: return unavailable()
-        if (currentGrant(config) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+        if (!period.isActive(nowMs)) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+        if (!maySend()) return@guarded unavailable()
+        val config = pairingStore.load() ?: return@guarded unavailable()
+        if (currentGrant(config) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
         val operationId = phoneControlHex(ByteArray(16).also { SecureRandom().nextBytes(it) })
-        val payload = if (linked == null) phoneControlReadPayload(before, limit)
-            else phoneControlRunSessionPayload(linked.runId, linked.ownerId, linked.runRevision, before, limit)
+        val payload = phoneControlReadPayload(before, limit)
         val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
             period.grant.receiverIdentity, target.controllerId, target.subjectId, payload,
-            operationId, expectedRevision, interaction, action = if (linked == null) 1 else 57)
-        val signature = period.sign(request, nowMs) ?: return PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
+            operationId, expectedRevision, interaction, action = 1)
+        val signature = period.sign(request, nowMs) ?: return@guarded PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
         val reply = transport(config, "request", message("request").put("request", request.json(signature)), maySend)
-        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return unavailable()
-        val currentConfig = pairingStore.load() ?: return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (currentGrant(currentConfig) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+        if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
+        val currentConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
+        if (currentGrant(currentConfig) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
         val source = PhoneOfflineSource(period.grant.receiverIdentity, target, "", "", "")
         if (reply !is PhoneControlReply.SessionPage) {
-            if (linked == null && reply is PhoneControlReply.Failure && reply.outcome == PhoneControlOutcome.OUT_OF_SCOPE) {
+            if (reply is PhoneControlReply.Failure && reply.outcome == PhoneControlOutcome.OUT_OF_SCOPE) {
                 denyPhoneOffline(app, source)
             }
-            return refusal(reply)
+            return@guarded refusal(reply)
         }
         if (reply.controllerId != target.controllerId || reply.subjectId != target.subjectId || reply.operationId != operationId) {
-            return malformed()
+            return@guarded malformed()
         }
         val first = reply.entries.firstOrNull()?.seq
         if ((expectedRevision != 0L && reply.revision != expectedRevision) || reply.entries.size > limit ||
             (before != 0L && reply.entries.any { it.seq >= before }) ||
             (reply.nextBefore != 0L && ((before != 0L && reply.nextBefore >= before) ||
                 (first != null && reply.nextBefore > first) || (!reply.source.missing && reply.nextBefore != first)))) {
-            return malformed()
+            return@guarded malformed()
         }
-        return PhoneControlResult.Value(reply)
+        PhoneControlResult.Value(reply)
     }
 
     /** List attached controller identities; no Session details are returned by this request. */
@@ -358,77 +320,6 @@ internal class PhoneControlClient(
             { phoneControlCreatePayload(projectId, agent) }, 51, pendingStore, nowMs, null, maySend)
     }
 
-    /** Read one bounded page of explicitly published drafts under current phone authority. */
-    fun listPrepared(period: PhoneControlPeriod, nowMs: Long, after: String? = null,
-        interaction: Boolean = true, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.PreparedPage> = guarded {
-        val payload = after?.let { phoneControlHex(it, 16) } ?: ByteArray(16)
-        val result = ownerRead(period, nowMs, "00".repeat(16), payload, 0, 52, interaction, maySend)
-        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
-        val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.PreparedPage) return@guarded refusal(reply)
-        val item = reply.items.singleOrNull()
-        if (reply.requestId != operationId || reply.items.size > 1 ||
-            (item == null && reply.nextAfter.isNotEmpty()) ||
-            (item != null && (reply.nextAfter != item.registrationId || after != null && item.registrationId <= after))) {
-            return@guarded malformed()
-        }
-        PhoneControlResult.Value(reply)
-    }
-
-    /** Read the exact registered revision and Run identity selected from a protected page. */
-    fun readPrepared(period: PhoneControlPeriod, target: PhonePreparedSummary, nowMs: Long,
-        interaction: Boolean = true, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.PreparedDetail> = guarded {
-        val result = ownerRead(period, nowMs, target.registrationId, ByteArray(0), target.revision, 53, interaction, maySend)
-        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
-        val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.PreparedDetail) return@guarded refusal(reply)
-        if (reply.requestId != operationId || reply.registrationId != target.registrationId ||
-            reply.runId != target.runId || reply.revision != target.revision) return@guarded malformed()
-        PhoneControlResult.Value(reply)
-    }
-
-    /** Discover one bounded page of currently authorized durable Runs. */
-    fun listRuns(period: PhoneControlPeriod, nowMs: Long, after: String? = null,
-        interaction: Boolean = true, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.RunPage> = guarded {
-        val result = ownerRead(period, nowMs, "00".repeat(16), phoneControlRunCursor(after), 0, 54, interaction, maySend)
-        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
-        val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.RunPage) return@guarded refusal(reply)
-        val item = reply.items.singleOrNull()
-        if (reply.requestId != operationId || reply.items.size > 1 ||
-            (item == null && reply.nextAfter.isNotEmpty()) ||
-            (item != null && (reply.nextAfter != item.runId || after != null && item.runId <= after))) {
-            return@guarded malformed()
-        }
-        PhoneControlResult.Value(reply)
-    }
-
-    /** Read one exact durable Run; revision zero requests its current revision. */
-    fun readRun(period: PhoneControlPeriod, runId: String, expectedRevision: Long, nowMs: Long,
-        interaction: Boolean = true, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.RunDetail> = guarded {
-        val subject = phoneControlHex(phoneControlRunIdBytes(runId))
-        val result = ownerRead(period, nowMs, subject, ByteArray(0), expectedRevision, 55, interaction, maySend)
-        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
-        val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.RunDetail) return@guarded refusal(reply)
-        if (reply.requestId != operationId || reply.run.summary.runId != runId ||
-            expectedRevision != 0L && reply.run.summary.revision != expectedRevision) return@guarded malformed()
-        PhoneControlResult.Value(reply)
-    }
-
-    /** Observe a live Run owner while fencing it to one durable revision. */
-    fun readRunLive(period: PhoneControlPeriod, runId: String, expectedRevision: Long, nowMs: Long,
-        interaction: Boolean = false, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.RunLive> = guarded {
-        val subject = phoneControlHex(phoneControlRunIdBytes(runId))
-        val result = ownerRead(period, nowMs, subject, ByteArray(0), expectedRevision, 56, interaction, maySend)
-        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
-        val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.RunLive) return@guarded refusal(reply)
-        if (reply.requestId != operationId || reply.runId != runId ||
-            expectedRevision != 0L && reply.durableRevision != expectedRevision) return@guarded malformed()
-        PhoneControlResult.Value(reply)
-    }
-
     /** Dismiss verified-stopped Attention in the current approved project and Agent scope. */
     fun dismissStoppedAttention(period: PhoneControlPeriod, generation: Long, operationId: String?, nowMs: Long,
         maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.AttentionDismissed> = guarded {
@@ -463,26 +354,6 @@ internal class PhoneControlClient(
         val (reply, requestId) = result.value
         if (reply !is PhoneControlReply.AttentionSeen) return@guarded refusal(reply)
         if (reply.requestId != requestId || reply.generation != generation + 1 || reply.cleared != items.size.toLong()) {
-            return@guarded malformed()
-        }
-        PhoneControlResult.Value(reply)
-    }
-
-    /** Read one exact saved-result page without granting a decision or Run authority. */
-    fun readSavedReview(period: PhoneControlPeriod, runId: String, resultId: String, revision: String?,
-        cursor: PhoneSavedCursor?, nowMs: Long, interaction: Boolean = true,
-        maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SavedReview> = guarded {
-        val subject = phoneControlHex(phoneControlRunIdBytes(runId))
-        val payload = phoneSavedReviewPayload(resultId, revision, cursor)
-        val result = ownerRead(period, nowMs, subject, payload, 0, 80, interaction, maySend)
-        if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
-        val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.SavedReview) return@guarded refusal(reply)
-        val page = reply.review
-        val previous = cursor ?: PhoneSavedCursor(0, PhoneSavedSide.BEFORE, 0)
-        val next = page.next
-        if (reply.requestId != operationId || page.runId != runId || page.resultId != resultId ||
-            revision != null && page.revision != revision || next != null && !savedCursorAdvances(previous, next)) {
             return@guarded malformed()
         }
         PhoneControlResult.Value(reply)

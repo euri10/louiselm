@@ -2,11 +2,9 @@
 
 mod attention;
 mod attention_socket;
-mod broker_attention;
 pub mod cli;
 pub mod compatibility;
 mod fcm;
-mod generation;
 mod hex;
 mod identity;
 mod model;
@@ -18,10 +16,7 @@ mod permissions;
 mod phone_control;
 mod phone_lock;
 mod phone_projects;
-mod prepared_runs;
 mod receiver;
-mod run_socket;
-mod runs;
 #[cfg(test)]
 #[path = "../tests/support/socket_fixture.rs"]
 mod socket_fixture;
@@ -31,17 +26,11 @@ mod transcription;
 mod voice;
 
 pub use attention::{
-    AttentionCode, AttentionDraft, AttentionError, AttentionItem, AttentionKey, AttentionKind,
+    AttentionDraft, AttentionError, AttentionItem, AttentionKey, AttentionKind,
     AttentionPhoneControl, AttentionSnapshot, AttentionStore, AttentionSubjectKind,
-    AttentionSummary, AttentionWithdrawal, BrokerProjection, ProjectionChange, ProjectionResult,
-    WithdrawalUrgency,
+    AttentionSummary,
 };
 pub use attention_socket::{AttentionSocket, AttentionSocketError, AttentionSocketMessage};
-pub use broker_attention::{BrokerAttentionConfig, BrokerAttentionSocket};
-pub use generation::{
-    BeadsGenerator, CommandOutput, GenerateRequest, GeneratedIssue, GenerationError,
-    mutation_external_ref,
-};
 pub use identity::{IdentityError, TlsIdentity};
 pub use model::{
     CaptureDraft, CaptureRecord, CaptureSource, CaptureState, Transcript, TranscriptionState,
@@ -61,17 +50,7 @@ pub use phone_projects::{
     PhoneProjectError, PhoneProjectIdentity, PhoneProjectPage, PhoneProjectRoot,
     PhoneProjectRootPage, PhoneProjectStore,
 };
-pub use prepared_runs::{
-    PreparedRunError, PreparedRunRegistration, PreparedRunRevision, PreparedRunStore,
-    PreparedRunSummary, RunProjectBinding,
-};
 pub use receiver::Receiver;
-pub use run_socket::{RunSocket, RunSocketError, RunSocketMessage};
-pub use runs::{
-    BeadsCleanup, ClaimGuard, GeneratedWorkBudget, GeneratedWorkReservation, ReapAction,
-    ReapSummary, ReserveResult, ResumeResult, Run, RunAdmission, RunDraft, RunSession, RunStore,
-    RunStoreError, RunSummary, RunView,
-};
 pub use store::{Capture, IngestOutcome, MAX_CAPTURE_BYTES, Store, StoreError};
 pub use transcription::{
     Transcriber, TranscriptRequest, TranscriptionError, TranscriptionErrorKind, TranscriptionWorker,

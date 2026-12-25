@@ -15,8 +15,7 @@ use tokio::task::JoinSet;
 
 use super::{CliError, Paths, notification_worker, openai_provider, required_environment};
 use crate::{
-    AttentionSocket, AttentionStore, BeadsCleanup, BrokerAttentionConfig, BrokerAttentionSocket,
-    NetworkProfile, PairingRegistry, Receiver, RunSocket, RunStore, Store, TlsIdentity,
+    AttentionSocket, AttentionStore, NetworkProfile, PairingRegistry, Receiver, Store, TlsIdentity,
     Transcriber, TranscriptionWorker, VoiceArchive, VoiceTranscriptionWorker, time::now_ms,
 };
 
@@ -27,7 +26,6 @@ use crate::{
 )]
 struct Features {
     attention: bool,
-    runs: bool,
     receiver: bool,
     transcription: bool,
     push: bool,
@@ -47,18 +45,12 @@ impl Features {
     fn read() -> Result<Self, CliError> {
         let mut features = Self {
             attention: enabled("LOUISELM_ATTENTION_ENABLED")?,
-            runs: enabled("LOUISELM_RUNS_ENABLED")?,
             receiver: enabled("LOUISELM_RECEIVER_ENABLED")?,
             transcription: enabled("LOUISELM_TRANSCRIPTION_ENABLED")?,
             push: enabled("LOUISELM_PUSH_ENABLED")?,
             phone_control: enabled("LOUISELM_PHONE_CONTROL_ENABLED")?,
         };
-        if !(features.attention
-            || features.runs
-            || features.receiver
-            || features.transcription
-            || features.push)
-        {
+        if !(features.attention || features.receiver || features.transcription || features.push) {
             return Err(CliError::Invalid("serve has no capabilities enabled; set the required LOUISELM_*_ENABLED=true choices in capture.env".into()));
         }
         if features.push && !features.attention {
@@ -106,7 +98,7 @@ impl Features {
         let Some(reason) = reason else {
             return Ok(None);
         };
-        if !(self.attention || self.runs || self.receiver || self.push) {
+        if !(self.attention || self.receiver || self.push) {
             return Err(CliError::Invalid(reason.into()));
         }
         self.transcription = false;
@@ -116,11 +108,9 @@ impl Features {
 
 struct Prepared {
     paths: Paths,
-    runs: Option<RunStore>,
     attention: Option<AttentionStore>,
     captures: Option<Store>,
     voice: Option<VoiceArchive>,
-    cleanup: Option<BeadsCleanup>,
     receiver: Option<(Receiver, NetworkProfile, TlsIdentity)>,
     pairing: Option<Arc<PairingRegistry>>,
     phone_control: Option<(
@@ -134,24 +124,9 @@ struct Prepared {
     reason = "Explicit capability preparation keeps shared receiver and worker ownership visible."
 )]
 fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
-    if !features.runs && RunStore::has_pending(&paths.runs())? {
-        return Err(CliError::Invalid("retained Runs still require cleanup; keep LOUISELM_RUNS_ENABLED=true until they are disposed".into()));
-    }
-    let cleanup = if features.runs {
-        Some(BeadsCleanup::new(
-            PathBuf::from(required_environment("LOUISELM_BEADS_WORKSPACE")?),
-            required_environment("LOUISELM_REAL_BR")?,
-        )?)
-    } else {
-        None
-    };
-    let runs = features
-        .runs
-        .then(|| RunStore::new(paths.runs()))
-        .transpose()?;
     let attention = features
         .attention
-        .then(|| AttentionStore::new(paths.attention(), runs.clone()))
+        .then(|| AttentionStore::new(paths.attention()))
         .transpose()?;
     let captures = (features.receiver || features.transcription)
         .then(|| Store::new(paths.captures()))
@@ -243,7 +218,6 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
                     pairing.clone(),
                 )?
             }
-            .with_runs(runs.clone())
             .with_attention(attention.clone())
             .with_attention_history_root(Some(
                 super::configured_root("XDG_STATE_HOME", "XDG_STATE_HOME", ".local/state")?
@@ -268,11 +242,9 @@ fn prepare(paths: Paths, features: Features) -> Result<Prepared, CliError> {
     };
     Ok(Prepared {
         paths,
-        runs,
         attention,
         captures,
         voice,
-        cleanup,
         receiver,
         pairing,
         phone_control,
@@ -323,62 +295,26 @@ async fn transcribe_voice(archive: VoiceArchive, stop: Arc<AtomicBool>) -> Resul
     .map_err(std::io::Error::other)?
 }
 
-async fn reap(
-    runs: RunStore,
-    cleanup: BeadsCleanup,
-    stop: Arc<AtomicBool>,
-) -> Result<(), CliError> {
-    tokio::task::spawn_blocking(move || {
-        while !stop.load(Ordering::Acquire) {
-            let summary = runs.reap_expired(now_ms(), |action| cleanup.release(action))?;
-            for (id, reason) in summary.failed {
-                eprintln!("louiselm-capture: Run {id} cleanup unresolved, will retry: {reason}");
-            }
-            worker_pause(&stop);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(std::io::Error::other)?
-}
-
 pub(super) async fn serve(paths: Paths) -> Result<(), CliError> {
     let features = Features::read()?;
     let credentials = features
         .push
         .then(|| required_environment("GOOGLE_APPLICATION_CREDENTIALS").map(PathBuf::from))
         .transpose()?;
-    let (prepared, broker) = tokio::task::spawn_blocking(move || {
-        let broker = if features.attention {
-            BrokerAttentionConfig::load_installed()?
-        } else {
-            None
-        };
-        Ok::<_, CliError>((prepare(paths, features)?, broker))
-    })
-    .await
-    .map_err(std::io::Error::other)??;
-    serve_prepared(prepared, features, credentials, broker).await
+    let prepared = tokio::task::spawn_blocking(move || prepare(paths, features))
+        .await
+        .map_err(std::io::Error::other)??;
+    serve_prepared(prepared, features, credentials).await
 }
 
 async fn serve_prepared(
     prepared: Prepared,
     features: Features,
     credentials: Option<PathBuf>,
-    broker: Option<BrokerAttentionConfig>,
 ) -> Result<(), CliError> {
     let mut servers = JoinSet::new();
     // Bind every listener before starting workers; startup failures cannot leave
-    // transcription or cleanup detached from their service owner.
-    if let Some(runs) = &prepared.runs {
-        let socket = RunSocket::bind(
-            prepared.paths.run_socket(),
-            prepared.paths.operator_capability(),
-            runs.clone(),
-        )
-        .await?;
-        servers.spawn(async move { socket.serve().await.map_err(CliError::from) });
-    }
+    // transcription detached from their service owner.
     if let Some(attention) = &prepared.attention {
         let socket = AttentionSocket::bind(
             prepared.paths.attention_socket(),
@@ -387,10 +323,6 @@ async fn serve_prepared(
         )
         .await?;
         servers.spawn(async move { socket.serve().await.map_err(CliError::from) });
-        if let Some(config) = broker {
-            let socket = BrokerAttentionSocket::bind(config, attention.clone()).await?;
-            servers.spawn(async move { socket.serve().await.map_err(CliError::from) });
-        }
     }
     if let Some((control, admin)) = prepared.phone_control {
         let sockets = control
@@ -417,9 +349,6 @@ async fn serve_prepared(
     }
     let stop = Arc::new(AtomicBool::new(false));
     let mut workers = JoinSet::new();
-    if let (Some(runs), Some(cleanup)) = (prepared.runs, prepared.cleanup) {
-        workers.spawn(reap(runs, cleanup, stop.clone()));
-    }
     if features.transcription
         && let Some(store) = prepared.captures
     {

@@ -28,11 +28,9 @@ private data class PreviousSend(
 
 /** Owns paginated receiver action-history presentation for one Activity. */
 internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivity) {
-    private val attention get() = activity.attention
     private val authority get() = activity.authority
     private val composer get() = activity.composer
     private val offline get() = activity.offline
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
@@ -130,10 +128,6 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
             activity.render(R.string.phone_unavailable)
             return
         }
-        attention.clearRunTarget()
-        runReview.clearRunSession()
-        runReview.clearRuns()
-        runReview.clearPrepared()
         composer.closeDraftList()
         showingActionHistory = true
         sessionScreen.cancelRefresh()

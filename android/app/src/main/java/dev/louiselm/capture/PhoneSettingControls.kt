@@ -16,7 +16,6 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
@@ -36,7 +35,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         val effort = line(activity.getString(R.string.phone_setting_effort, value(page.settings.effort)))
         val mode = line(activity.getString(R.string.phone_setting_access, value(page.settings.mode)))
         settingValues = listOf(model, effort, mode)
-        if (selected != null && runReview.linkedRunSession == null) {
+        if (selected != null) {
             val turnSettings = Button(activity).apply { setText(R.string.phone_setting_turn) }
             turnSettings.setOnClickListener { activity.withNetwork { readTurnSettings(selected, page.revision, page.stopTurnId) } }
             activity.conversation.addView(turnSettings)
@@ -66,8 +65,8 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
     }
 
     private fun settingAvailable(card: PhoneSettingCard): Boolean = activity.foreground && !activity.busy && !offline.showingOffline &&
-        !composer.showingDrafts && !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice &&
-        runReview.linkedRunSession == null && sessionScreen.target == card.target && sessionScreen.sessionPage?.revision == card.revision &&
+        !composer.showingDrafts && !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !voice.showingVoice &&
+        sessionScreen.target == card.target && sessionScreen.sessionPage?.revision == card.revision &&
         sessionScreen.sessionPage?.status == "ready" && authority.period?.isActive(SystemClock.elapsedRealtime()) == true &&
         authority.canRequestSessionActions && reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && !settingBlocked()
 
@@ -87,7 +86,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
 
     fun viewingSetting(selected: PhoneControlTarget): Boolean = activity.foreground && sessionScreen.target == selected &&
         sessionScreen.sessionPage != null && !offline.showingOffline && !composer.showingDrafts &&
-        !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice
+        !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !voice.showingVoice
 
     fun refreshConfirmedSetting(selected: PhoneControlTarget) {
         if (!activity.busy && viewingSetting(selected) && hasReceiverNetworkAccess(activity)) sessionScreen.readTarget(interaction = false)
@@ -133,7 +132,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
 
     private fun readTurnSettings(selected: PhoneControlTarget, revision: Long, activeTurn: String?) {
         val current = authority.period ?: return
-        if (!activity.foreground || activity.busy || offline.showingOffline || runReview.linkedRunSession != null || sessionScreen.target != selected ||
+        if (!activity.foreground || activity.busy || offline.showingOffline || sessionScreen.target != selected ||
             sessionScreen.sessionPage?.revision != revision || sessionScreen.sessionPage?.stopTurnId != activeTurn ||
             !current.isActive(SystemClock.elapsedRealtime())) return
         val pairing = PairingStore(activity.applicationContext)
@@ -145,7 +144,7 @@ internal class PhoneSettingControls(private val activity: PhoneControlActivity) 
         }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { reply, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding || sessionScreen.target != selected ||
-                sessionScreen.sessionPage?.revision != revision || sessionScreen.sessionPage?.stopTurnId != activeTurn || runReview.linkedRunSession != null) return@task
+                sessionScreen.sessionPage?.revision != revision || sessionScreen.sessionPage?.stopTurnId != activeTurn) return@task
             if (!current.confirmInteraction(SystemClock.elapsedRealtime())) { activity.renewReadWorkspace(); return@task }
             val turn = reply.turn
             if (turn == null || (activeTurn != null && turn.id != activeTurn)) {

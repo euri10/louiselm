@@ -20,7 +20,6 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
@@ -106,7 +105,7 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
             instruction(row, active.entry)
         }
         val queueTarget = sessionScreen.target
-        if (queue.paused && runReview.linkedRunSession == null) {
+        if (queue.paused) {
             heading(section, activity.getString(R.string.phone_queue_paused), 16f).setPadding(0, spacing, 0, 0)
             if (queueTarget != null) section.addView(Button(activity).apply {
                 isAllCaps = false
@@ -208,8 +207,8 @@ internal class PhoneQueueControls(private val activity: PhoneControlActivity) {
     }
 
     private fun queueAvailable(): Boolean = activity.foreground && !activity.busy && !offline.showingOffline && !composer.showingDrafts &&
-        !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice &&
-        runReview.linkedRunSession == null && sessionScreen.target != null && sessionScreen.sessionPage?.queue?.uncertain == false &&
+        !sessionSelection.showingSelection && !actionHistory.showingActionHistory && !voice.showingVoice &&
+        sessionScreen.target != null && sessionScreen.sessionPage?.queue?.uncertain == false &&
         authority.period?.isActive(SystemClock.elapsedRealtime()) == true && authority.canRequestSessionActions &&
         reconciliation.reconciliationLoaded && reconciliation.answerStorageAvailable && queueBlockReason() == null
 

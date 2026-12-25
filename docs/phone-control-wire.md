@@ -105,8 +105,9 @@ silently rebound to a new controller/subject.
 The approved grant is persisted with a nonzero revision and the exact enrolled
 act (`enrolled_key`) and read (`read_key`) keys and scope. A valid one-key
 record has no authority after upgrade; its revision counter is retained and a new
-enrollment is required, not scope migration. Scope has four independent groups: `read`, `operate_sessions`,
-`control_runs`, `saved_results`. Approved project roots and configured Agent
+enrollment is required. The two independent groups are `read` and `operate_sessions`.
+Capture validates older seals over the original grant and forwards only current
+groups to the controller. Approved project roots and configured Agent
 names are chosen locally; no phone-supplied cwd, executable, environment or
 role is a scope grant. A revision change invalidates old proofs and periods.
 Re-enabling requires fresh local approval. Disable workspace keeps capture;
@@ -122,8 +123,8 @@ records.
 ### Local project administration
 
 These messages use the authenticated desktop-only administration socket and
-the existing operator capability. They are not phone endpoints and grant no
-Run execution authority. Root and project IDs are private `hex16` identities.
+the existing operator capability. Only the desktop can use them.
+Root and project IDs are private `hex16` identities.
 
 - `{v:1,type:"project_roots",capability:string,after:hex16-or-empty-string}`
   returns `{v:1,type:"project_roots",roots:[{id:hex16,path:string}],next_after:hex16-or-empty-string}`.
@@ -138,77 +139,11 @@ Run execution authority. Root and project IDs are private `hex16` identities.
   returns `{v:1,type:"project_registered",project_id:hex16}`. The operator
   explicitly selects the project and one or more current roots; each root must
   still be the recorded directory and contain the selected project. This
-  records identity relationships only; source/checkout binding and current
-  phone authorization remain independent requirements.
+  records identity relationships only. Phone authorization remains independent.
 - `{v:1,type:"link_project_roots",capability:string,project_id:hex16,root_ids:[hex16]}`
   returns `{v:1,type:"project_roots_linked",project_id:hex16}`. Each selected
   root and the project must still be the recorded current directories, and the
-  root must contain the project. This explicit action can make the project's
-  historical Runs available under already-approved root scope; it does not add
-  an Agent, action permission or source/checkout proof.
-- `{v:1,type:"freeze_run_source",capability:string,project_id:hex16,run_id:uuid,snapshot:string,includes:[string]}`
-  runs the installed optional source integration against that currently verified
-  original project and returns `{v:1,type:"run_source",run_id:uuid,project_id:hex16,source_id:hex16,snapshot_digest:string,base_digest:string,base_commit:string}`.
-  The output must be new beneath an owner-controlled parent; selected file paths
-  are explicit local inputs and never appear in the reply. The retained record
-  attests the owner-observed freeze only, not a reviewed checkout, Run admission,
-  registration, or phone authority. A missing integration returns `unsupported`.
-  On an uncertain outcome inspect the original operation and output before retrying.
-- `{v:1,type:"inspect_run_source",capability:string,run_id:uuid}` returns the
-  same `run_source` record, including after the original project disappears. A
-  damaged or absent record is unavailable; a retained record is not proof that
-  the snapshot files remain present or unchanged.
-- `{v:1,type:"prepare_run_checkout",capability:string,run_id:uuid,source_id:hex16,checkout:string}`
-  materializes the exact retained source into a new separate checkout and returns
-  `{v:1,type:"run_checkout",run_id:uuid,project_id:hex16,source_id:hex16,checkout_id:hex16,snapshot_digest:string,head:string,reviewed:false}`.
-  The output is a new owner-controlled directory on branch `run/UUID`; the
-  integration rechecks the complete source inventory. Creation is not review,
-  publication, admission, or permission. Stale source IDs and duplicate outcomes
-  refuse; inspect the original outcome before retrying an uncertain request.
-- `{v:1,type:"inspect_run_checkout",capability:string,run_id:uuid}` returns the
-  retained `run_checkout` record, not a claim that its checkout remains current
-  or reviewed. Neither request is a phone endpoint.
-- `{v:1,type:"publish_prepared",capability:string,run_id:uuid,source_id:hex16,checkout_id:hex16,selection:string,registration_id:hex16-or-empty-string,expected_revision:integer}`
-  explicitly publishes one reviewed, owner-private selection. A new item uses an
-  empty registration ID and revision zero; republication names the exact ID and
-  current nonzero revision. Success is
-  `{v:1,type:"prepared_registered",registration_id:hex16,run_id:uuid,revision:integer}`.
-  The owner rechecks the retained source and clean checkout, snapshots the exact
-  private file, and checks that the Run UUID has not already been admitted.
-  Publication does not reserve that UUID, Start a Run, approve a capability or
-  make the snapshot phone-readable by itself.
-- `{v:1,type:"list_prepared",capability:string}` returns
-  `{v:1,type:"prepared_list",items:[{id:hex16,run_id:uuid,revision:integer}]}`.
-  This local-only listing is bounded to 50 items and contains no instructions or
-  paths. It is not a phone authorization decision.
-- `{v:1,type:"inspect_prepared",capability:string,registration_id:hex16,revision:integer}`
-  returns `{v:1,type:"prepared_inspection",registration_id:hex16,published:boolean,revision:integer,binding:RunBinding,selection:string}`
-  for the exact retained revision, including after unpublication. `RunBinding`
-  is `{run_id:uuid,project_id:hex16,source_id:hex16,checkout_id:hex16,agents:[string]}`.
-  The selection is the private exact UTF-8 snapshot and may contain instructions
-  and local paths. This endpoint is desktop-only, not a protected phone detail.
-- `{v:1,type:"open_prepared",capability:string,registration_id:hex16,revision:integer}`
-  returns `{v:1,type:"prepared_waiting",registration_id:hex16,revision:integer,binding:RunBinding,selection:string}`
-  only for the current published revision with an unused Run identity and its
-  retained source/checkout chain. This private desktop response permits the
-  operator to construct a waiting controller; it does not start a Run, register
-  a live controller, approve access, or guarantee the checkout is still clean.
-  Any later Start must independently recheck the selection and native authority.
-- `{v:1,type:"admit_prepared",capability:string,registration_id:hex16,revision:integer,selection_sha256:hex32,generated_work_max:integer,park_ttl_ms:integer}`
-  returns `{v:1,type:"prepared_admitted",registration_id:hex16,revision:integer,run_id:uuid,token:string}`
-  only for the exact current publication and selection bytes after rechecking
-  the source and clean checkout and matching accounting limits. It durably binds that unused Run UUID to the
-  original project, source, checkout and configured Agent before attachment,
-  while serialized with unpublication. The local-only token is sensitive. This
-  records generated-work accounting, not broker approval, execution, a Session,
-  a phone grant, or a replacement for the native rehearsal and Start checks.
-  An uncertain reply requires inspecting the original Run, never a fresh retry.
-- `{v:1,type:"unpublish_prepared",capability:string,registration_id:hex16,expected_revision:integer}`
-  returns `{v:1,type:"prepared_unpublished",registration_id:hex16,revision:integer}`
-  only for the current published revision. It retains all private revisions and
-  does not cancel an admitted Run. These owner operations require Run support;
-  publishing, listing, inspection, opening and admission also return `unsupported` if the optional
-  skills integration is absent. None opens a controller or changes an Attention.
+  root must contain the project. This grants no additional action permissions.
 - `{v:1,type:"register_root",capability:string,path:string}` returns
   `{v:1,type:"root_registered",root_id:hex16}`. This explicitly records a
   fresh local root identity without granting any phone access.
@@ -258,8 +193,7 @@ Run execution authority. Root and project IDs are private `hex16` identities.
   root. Otherwise it has one existing root ID per project in the same order;
   each recorded root must still match the selected directory. Success is
   `{v:2,type:"enrollment_approved",device_id:string,grant_id:hex16,grant_revision:integer,project_root_ids:[hex16]}`.
-  Local errors use the version-1 closed error object below. Legacy path-only
-  grants do not gain Run scope by being loaded or matched by path.
+  Local errors use the version-1 closed error object below.
 
 A challenge is 32 fresh random bytes plus a fresh challenge ID, bound to the
 paired device, grant revision and receiver identity; it expires after 120
@@ -281,7 +215,7 @@ receiver_identity[32] | challenge_id[16] | challenge[32] | working_key[65]
 
 The receiver verifies the proof against the corresponding enrolled key, never
 against a phone-supplied role. The read key can open only read authority, requiring
-the `read` group and permitting actions 1, 2, 12, 48–50, 52–57 and 80–88. All
+the `read` group and permitting actions 1, 2, 12, 48–50 and 81–88. All
 other operations require their acting authority; a read proof for a known acting
 operation is `out_of_scope` even if the grant has all groups. Read and Act periods
 have distinct identifiers and independent leases. Opening/replacing the read
@@ -488,7 +422,7 @@ the matching acknowledgement and a durable option observation linking its
 request and effective tuple. Unknown or still-pending changes block dependent
 actions until reconciled; a new attempt requires owner proof of no effect and a
 fence followed by a fresh review. Access mode remains an Agent option, never a
-LouiseLM permission or Run authorization.
+LouiseLM permission.
 
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
@@ -613,144 +547,9 @@ Background retransmission has `interaction=0` and cannot renew authority.
 Cancellation fences queued work and retries but cannot roll back an already
 in-flight Provider call or remove the retained original and any late result.
 
-Action `52`, `list_prepared`, requires `read`. The controller and subject IDs
-are all zeroes; `expected_revision` is zero. Its payload is exactly the
-16-byte exclusive registration-ID cursor; zero starts from the beginning.
-Success is `{v:1,type:"prepared_page",request_id:hex16,items:[PreparedSummary],next_after:hex16-or-empty-string}`,
-where each `PreparedSummary` is `{registration_id:hex16,run_id:uuid,revision:integer,state:"prepared"}`.
-Each page contains at most one eligible item and no instructions or paths. A
-nonempty page always returns that item's ID as `next_after`; request another
-page until an empty page returns an empty cursor. This avoids disclosing whether
-other phones' registrations exist. Results are live, ordered by registration ID;
-refresh from zero to discover later publications. The owner checks the current
-Read grant and complete project/Agent scope for each returned row and holds its
-Run and publication locks through final authorization. There is no per-phone
-registration list, no live-controller requirement, and no Start or approval.
-
-Action `53`, `read_prepared`, requires `read`. The controller ID is all zeroes,
-the subject ID is the exact `hex16` registration ID, the payload is empty, and
-`expected_revision` is its nonzero published revision. This owner-backed read
-does not require a live controller. Success is
-`{v:1,type:"prepared_detail",request_id:hex16,registration_id:hex16,run_id:uuid,revision:integer,detail:PreparedDetail}`.
-The closed detail is `{state:"prepared",agent:string,beads:[{id:string,prompt:string}],execution:Execution,max_sessions:integer,verification_plan_digest:string,bead_scope:BeadScope,provider_requests:ProviderScope,skill_requests:SkillScope,skills:Skills,network:string}`.
-`Execution` is `{kind:"duration",duration_ms:integer}` or
-`{kind:"stop_by",expires_at_ms:integer}`. `BeadScope` is exactly
-`{project_digest:string,role:"coordinator",issue_ids:[string],effects:[{kind:"comment_add"}],max_mutations:integer,expires_at_ms:0}`.
-`ProviderScope` is `{disclosure_profile:string,provider:string,upstream:string,addresses:[string],models:[string],max_effort:string,max_run_requests:integer,expires_at_ms:0}`.
-`SkillScope` is `{enabled:boolean,agents:[string],allow_run:boolean,allow_supply:boolean}`;
-disabled scope has an empty Agent list and both flags false. `Skills` is
-`{mode:"off",view_digest:string}` or
-`{mode:"enabled",generation_digest:string,view_digest:string}`; network is
-`denied` or `brokered`. There are three to five reviewed Beads and the complete
-private selection is bounded to 65,536 bytes. Prompts are exact and can contain
-sensitive text or paths; local cache, journal, checkout and selection-file paths
-are not included. The owner rechecks pairing, the current read or Act period and
-Read grant, original-project and every contributing Agent scope, exact retained
-source/checkout identities, unused Run UUID, and published revision while
-serializing against unpublication and admission. Missing integration is
-`unsupported`; a stale, unpublished or already-admitted item is refused. A read
-does not open a controller, admit a Run, activate its deadline or grant a capability.
-
-Action `54`, `list_runs`, requires `read`. Controller and subject IDs and
-`expected_revision` are zero. The 17-byte payload is `00 | zero[16]` for the
-first page or `01 | uuid[16]` for an exclusive cursor. Success is
-`{v:1,type:"run_page",request_id:hex16,items:[{run_id:uuid,revision:integer,state:string}],next_after:uuid-or-empty-string}`.
-At most one authorized row is returned; a nonempty page uses its Run UUID as
-the cursor and an empty page ends the scan. Old unbound Runs and foreign scope
-are not listed. Discovery refuses rather than truncate when more than 4,096
-canonical Run files exist. This is a current durable projection, not proof of
-a connected controller, and contains no instructions, Session IDs or paths.
-
-Action `55`, `read_run`, requires `read`. The controller ID is zero, the subject
-is the Run UUID's exact 16 bytes, payload is empty, and `expected_revision` is
-zero for current state or an exact nonzero revision. Success is
-`{v:1,type:"run_detail",request_id:hex16,run:RunDetail}` where `RunDetail` is
-`{run_id:uuid,revision:integer,state:string,freshness:"durable_current",controller:"not_checked",has_session:boolean,load_session:string,work:{ceiling:integer,consumed:integer,reserved:integer,remaining:integer},pending_mutations:integer,park_expires_at_ms:integer,park_expired:boolean,resume_pending:boolean,resume_deadline_ms:integer}`.
-State is `admitted`, `active`, `parked`, `cold_parked`, `resuming`, or
-`disposed`. Park expiry is evaluated against the receiver's clock; it does not
-claim cleanup occurred. `load_session` is the Agent-advertised capability, not
-a promise of lossless recovery; its values are `unknown`, `supported` and
-`unsupported`. The resume deadline is zero unless resumption is pending. The
-owner checks the retained source/checkout
-chain, current pairing, Read grant, original-project scope, every contributing
-Agent and the exact locked Run revision through delivery. Missing integration
-is `unsupported`; an unbound, damaged or stale Run is refused. These reads
-neither verify a controller nor change Run state, deadline, spending or Attention.
-
-Action `56`, `read_run_live`, requires `read` and uses the same zero controller,
-Run UUID subject, empty payload, and durable `expected_revision` as action 55.
-Its closed response is
-`{v:1,type:"run_live",request_id:hex16,run_id:uuid,durable_revision:integer,controller:string,live:LiveRunView-or-null}`.
-`controller` is `connected`, `absent`, or `unreachable`. The receiver probes at
-most 50 current controller connections; `absent` means all answered and none
-owned this Run, while an incomplete, invalid or ambiguous result is
-`unreachable`. A connected `LiveRunView` is
-`{controller_id:hex16,owner_id:hex16,status:string,phase:string,bead_index:integer,bead_total:integer,bead_id:string,sessions:[{subject_id:hex16,agent:string,status:string}],sessions_truncated:boolean}`.
-It contains at most 50 current Session incarnations, no prompt or ACP ID, and
-is an observation made during this request, not cached durable state or a
-promise that the controller remains connected. The receiver checks the exact
-retained registration and source/checkout binding, all contributing Agents,
-current pairing, grant, lease, durable revision and unchanged controller set
-before delivery. It confirms the same live owner incarnation on a second probe;
-the owner ID changes on replacement or reconnect. A reconnected controller or changed Run requires a fresh read;
-an old Session subject must never be resolved to a replacement. This action does
-not itself authorize reading the linked Session or change the Run.
-
-Action `57`, `read_run_session`, reads a linked Session under the `read` group.
-The signed controller and subject are the exact `controller_id` and Session
-`subject_id` from action 56. Its 51-byte payload is version byte `01`, Run UUID
-(16 bytes), `owner_id` (16 bytes), exact durable Run revision (unsigned 64-bit
-big-endian), exclusive Session-history cursor (unsigned 64-bit big-endian),
-and page limit (unsigned 16-bit big-endian, 1–50). The signed
-`expected_revision` is the Session projection revision, zero for its current
-revision. The response is the same version-2 `session_page` as action 1. The
-controller verifies the signed request and checks that this exact current
-Session object belongs to the exact admitted Run-owner incarnation, including
-after asynchronous history reads. The receiver independently checks current
-pairing, Read grant, lease, original-project/source/checkout binding, complete
-contributing-Agent set, durable revision and controller before dispatch and
-again before delivery; the preflight does not renew the lease. The
-worker checkout need not itself be a separately approved project. A stale owner,
-Session, Run revision or controller is refused; an old target is never resolved
-through an ACP ID. Reading grants no control authority.
-
-Action `80`, `read_saved_review`, requires `read`. The controller is zero and
-the subject is the exact Run UUID bytes; `expected_revision` is zero. The
-payload is `01 | result_length:u8 | result_id:ascii | revision[32] | file:u32 |
-side:u8 | offset:u32`, with big-endian integers. The result ID has 1–128 ASCII
-letters, digits, `_` or `-`. Side is 0 for before and 1 for after. File is at
-most 10,000 and offset at most 128 MiB. The first request has an all-zero
-revision and cursor; continuation uses the preceding page's nonzero revision
-and exact next cursor. A page contains at most 4,096 UTF-8 content bytes.
-
-Success is `{v:1,type:"saved_review",request_id:hex16,run_id:uuid,result_id:string,revision:hex32,producer_agent:string,agents:[string],destination:string,base_commit:string,verification_digest:string,plan_digest:string,verifier_inputs_digest:string,result_digest:string,commands_passed:integer,current_verification:string,current_provenance:string,file:ReviewFile-or-null,next:ReviewCursor-or-null}`.
-`ReviewFile` is `{path:string,change:string,side:string,offset:integer,text:string,binary:boolean,executable:boolean}`;
-change is `added`, `modified` or `deleted`, and side is `before` or `after`.
-`ReviewCursor` is `{file:integer,side:string,offset:integer}`. Current
-verification is `matching`, `changed`, `quarantined` or `unavailable`; current
-provenance is `untainted`, `session_output_tainted` or `unknown`. These are
-broker observations, not proof that current tools, rules, destination/base,
-or action authority are valid. The nullable file and next fields are the only
-nulls in this response.
-
-For a first-page request whose result has since been decided or whose
-application has started, success is instead exactly
-`{v:1,type:"saved_review",request_id:hex16,run_id:uuid,result_id:string,state:string}`.
-The owner-observed state is `accepted`, `discarded`, `application_unknown`, or
-`application_completed` (completed application without durable acceptance).
-This response contains no file, cursor, verification or other review evidence.
-It is an observation at the last refresh, not permission to act or retry.
-A continuation using an old revision remains unavailable after a decision or
-started application; it cannot return a status for a different revision.
-
-The exact native result owner verifies the Run/result and current revision and
-checks its pinned destination's canonical path and device/inode. Delivery also
-requires the retained original-project/source/checkout chain, the same retained
-checkout identity, the complete current contributing-Agent scope, and current
-pairing, Read grant and read or Act period. No live controller or unexpired Run is
-required. Missing integration is `unsupported`; missing, changed or corrupt
-evidence is explicit. Reads never change Attention or grant saved-result action
-authority. Content is protected, bounded and inert, never push or log content.
+Actions `52`–`57` and `80` are retired. Requests from an older phone for
+prepared Runs, Run details, linked conversations or saved reviews receive
+HTTP 400 with the closed `unsupported` error. No controller is contacted.
 
 Actions `86`–`88` operate on a current Attention generation. All require a
 fresh signed operation, `interaction=1`, zero controller and subject IDs,
@@ -911,21 +710,6 @@ generation barrier; reconnecting creates a new controller and subjects. The
 ordinary `attach` remains read-only. A receiver without an available write
 registration returns the ordinary `attached` response; an older receiver can
 still be used for reads after an unsupported write-attachment attempt.
-
-The owner may explicitly associate a registered Bead Run controller with that
-connection. The private receiver-to-controller probe is
-`{v:1,type:"run_probe",controller_id:hex16,run_id:uuid}`. Its closed reply is
-`{v:1,type:"run_probe",controller_id:hex16,run_id:uuid,state:"absent"}` or
-`{v:1,type:"run_probe",controller_id:hex16,run_id:uuid,state:"found",run:LiveRun}`.
-`LiveRun` is `{run_id:uuid,owner_id:hex16,registration_id:hex16,registration_revision:integer,admitted:boolean,status:string,phase:string,bead_index:integer,bead_total:integer,bead_id:string,sessions:[LiveRunSession],sessions_truncated:boolean}`;
-`LiveRunSession` is `{subject_id:hex16,agent:string,status:string}`. At most 50
-current registry-owned Sessions belonging to that exact Run object are returned;
-the connection's subject identities change on reconnect. No ACP Session ID,
-prompt or output is included. This probe is not a phone authorization: the
-receiver must independently validate its response and fence current pairing,
-grant, lease, source/checkout, full contributor scope and exact owner binding
-before using it. Ambiguous or changed owners fail closed. Registration and
-probing do not Start or authorize a Run.
 
 For a read, receiver sends the controller exactly
 `{v,type:"read_session",controller_id:hex16,grant:Grant,period:Period,proof:Proof,request:Request}`.

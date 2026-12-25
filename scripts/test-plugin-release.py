@@ -44,7 +44,6 @@ class ComponentChecks(unittest.TestCase):
             ("Android tests, lint, and build", ["android"]),
             ("mini.test (nvim stable)", ["plugin"]),
             ("mini.test (nvim nightly)", []),
-            ("Broker, Capture and Neovim skill requests", ["plugin", "capture", "trusted"]),
             ("Android, Capture and Neovim phone control", ["plugin", "capture", "android"]),
             ("Plugin release contract", ["plugin", "capture", "android", "trusted"]),
         ]:
@@ -570,7 +569,7 @@ class CapturePublication(unittest.TestCase):
 
     def test_capture_is_independent_of_lua_lint_but_requires_shared_results(self):
         for run_id in (10, 11):
-            for name in ("lua-language-server", "cargo (capture-service)", "Broker, Capture and Neovim skill requests"):
+            for name in ("lua-language-server", "cargo (capture-service)", "Capture and Neovim phone control"):
                 with self.subTest(run=run_id, name=name):
                     self.setUp()
                     self.fixture.fail_job(self.fixture.run if run_id == 10 else self.fixture.pr_run, name)

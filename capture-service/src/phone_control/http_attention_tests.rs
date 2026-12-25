@@ -170,7 +170,7 @@ async fn recorded_answers_require_scope_and_are_cleared_only_after_an_unchanged_
         .issue("https://192.168.1.2:7391", &receiver, 1_000, 10_000)
         .unwrap();
     let phone = pairing.consume(&offer.token, "phone", 1_001).unwrap();
-    let store = AttentionStore::new(root.path().join("attention"), None).unwrap();
+    let store = AttentionStore::new(root.path().join("attention")).unwrap();
     let snapshot = store
         .upsert(AttentionDraft {
             subject_kind: AttentionSubjectKind::Session,
@@ -180,11 +180,6 @@ async fn recorded_answers_require_scope_and_are_cleared_only_after_an_unchanged_
             kind: AttentionKind::TurnReady,
             source_operation_id: OP.into(),
             created_at_ms: 1_796_453_601_000,
-            linked_run_id: None,
-            stage: None,
-            code: None,
-            withdrawal: None,
-            result_id: None,
         })
         .unwrap();
     let service = Service::open(&root.path().join("phone/grants"), &receiver, pairing)
@@ -326,7 +321,7 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         .unwrap();
     let phone = pairing.consume(&offer.token, "phone", 1_001).unwrap();
     let attention_root = root.path().join("attention");
-    let store = AttentionStore::new(&attention_root, None).unwrap();
+    let store = AttentionStore::new(&attention_root).unwrap();
     let service = Service::open(&root.path().join("phone/grants"), &receiver, pairing)
         .unwrap()
         .with_attention(Some(store.clone()));
@@ -350,11 +345,6 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
         kind,
         source_operation_id: op.into(),
         created_at_ms: 100,
-        linked_run_id: None,
-        stage: None,
-        code: None,
-        withdrawal: None,
-        result_id: None,
     };
     let allowed = draft(
         "allowed",
@@ -446,7 +436,7 @@ async fn dismissal_requires_signed_current_project_and_agent_scope() {
     )
     .await;
     assert_eq!(result["dismissed"], 4);
-    let reopened = AttentionStore::new(&attention_root, None).unwrap();
+    let reopened = AttentionStore::new(&attention_root).unwrap();
     let empty = reopened.snapshot().unwrap();
     assert_eq!(empty.items, [] as [crate::AttentionItem; 0]);
     for (turn, _, _) in four {

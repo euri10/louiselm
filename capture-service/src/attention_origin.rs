@@ -63,7 +63,7 @@ pub(super) fn read_origin(root: &File, operation: &str) -> Option<Origin> {
 
 impl AttentionStore {
     // Called only for a new key, under attention.lock. Never attach a later
-    // boot to a replay, a broker projection, or an already stored legacy item.
+    // boot to a replay or an already stored legacy item.
     pub(super) fn record_origin(
         &self,
         key: &AttentionKey,

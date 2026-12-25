@@ -104,16 +104,12 @@ fn frame(action: u8) -> (Value, String) {
 }
 
 #[test]
-fn saved_review_verifies_exact_signed_run_and_result() {
-    let (mut value, receiver) = frame(80);
-    let verify =
-        |value: &Value| verify_phone_control_frame(&serde_json::to_vec(value).unwrap(), &receiver);
-    assert_eq!(verify(&value), Ok(()));
-    value["request"]["subject_id"] = json!("22".repeat(16));
-    assert_eq!(verify(&value), Err(PhoneControlError::Unauthenticated));
-    let (mut value, _) = frame(80);
-    value["request"]["payload"] = json!("01062e2e2f626164");
-    assert_eq!(verify(&value), Err(PhoneControlError::Malformed));
+fn retired_saved_review_is_unsupported_even_with_a_signed_frame() {
+    let (value, receiver) = frame(80);
+    assert_eq!(
+        verify_phone_control_frame(&serde_json::to_vec(&value).unwrap(), &receiver),
+        Err(PhoneControlError::Unsupported)
+    );
 }
 
 #[test]

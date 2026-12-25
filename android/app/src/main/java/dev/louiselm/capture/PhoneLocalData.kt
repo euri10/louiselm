@@ -48,7 +48,6 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
@@ -133,8 +132,8 @@ internal class PhoneLocalData(private val activity: PhoneControlActivity) {
                     if (offline.showingOffline && offline.selectedOffline != null && offline.visibleOfflinePage != null) {
                         offline.displayOfflinePage(requireNotNull(offline.selectedOffline), requireNotNull(offline.visibleOfflinePage))
                     }
-                    else if (!composer.showingDrafts && !voice.showingVoice && !sessionSelection.showingSelection && !runReview.showingRuns &&
-                        !actionHistory.showingActionHistory && !runReview.showingPrepared && sessionScreen.sessionPage != null) {
+                    else if (!composer.showingDrafts && !voice.showingVoice && !sessionSelection.showingSelection &&
+                        !actionHistory.showingActionHistory && sessionScreen.sessionPage != null) {
                         sessionScreen.displayPage(requireNotNull(sessionScreen.sessionPage))
                     }
                     if (authority.period?.isActive(SystemClock.elapsedRealtime()) == true) reconciliation.scheduleReconciliation(0)

@@ -692,7 +692,7 @@ mod tests {
 
     fn ready() -> AttentionItem {
         let directory = tempfile::tempdir().unwrap();
-        let store = AttentionStore::new(directory.path(), None).unwrap();
+        let store = AttentionStore::new(directory.path()).unwrap();
         store
             .upsert(AttentionDraft {
                 subject_kind: AttentionSubjectKind::Session,
@@ -702,11 +702,6 @@ mod tests {
                 kind: AttentionKind::TurnReady,
                 source_operation_id: OP.into(),
                 created_at_ms: 1_796_453_601_000,
-                linked_run_id: None,
-                stage: None,
-                code: None,
-                withdrawal: None,
-                result_id: None,
             })
             .unwrap()
             .items

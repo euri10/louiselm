@@ -391,12 +391,10 @@ test('CI classifies every displayed check and separates shared interfaces from c
     assert.equal(jobs[id].steps[0].with?.ref, '${{ github.event.pull_request.head.sha || github.sha }}', id);
   }
   const commands = id => jobs[id].steps.map(step => step.run).join('\n');
-  assert.doesNotMatch(commands('capture-service'), /skills-core|test-skill-requests/);
-  assert.match(commands('skill-requests'), /python3 scripts\/test-skill-requests/);
+  assert.doesNotMatch(commands('capture-service'), /skills-core/);
   assert.match(commands('phone-integration'), /LOUISELM_TEST_ANDROID=1/);
   assert.match(commands('capture-neovim'), /real_verifier_spec.lua/);
   assert.match(commands('capture-neovim'), /test-phone-gate-order.py/);
-  assert.match(commands('broker-attention'), /test-broker-attention.py/);
   assert.match(commands('public-site'), /npm run site:test/);
   assert.match(commands('capture-release'), /test-capture-release.py/);
   assert.match(commands('plugin-version'), /generate-plugin-version --check/);
@@ -409,7 +407,6 @@ test('CI classifies every displayed check and separates shared interfaces from c
   for (const [id, components] of Object.entries({
     'capture-service': ['capture'], 'skills-core': ['trusted'], android: ['android'],
     'sender-guard-vm': ['trusted'],
-    'skill-requests': ['plugin', 'capture', 'trusted'], 'broker-attention': ['capture', 'trusted'],
     'phone-integration': ['plugin', 'capture', 'android'], 'capture-neovim': ['plugin', 'capture'],
     'plugin-release-contract': ['plugin', 'capture', 'android', 'trusted'],
   })) assert.deepEqual(owners[jobs[id].name], components, id);
@@ -499,7 +496,7 @@ PY
       ['cargo (skills-core)', ['plugin', 'capture']],
       ['cargo (capture-service)', ['plugin']],
       ['mini.test (nvim stable)', ['capture']],
-      ['Broker, Capture and Neovim skill requests', []],
+      ['Capture and Neovim phone control', []],
     ]) for (const component of ['plugin', 'capture']) {
       const job = jobs[component];
       const check = job.steps.find(step => step.id === 'eligible');

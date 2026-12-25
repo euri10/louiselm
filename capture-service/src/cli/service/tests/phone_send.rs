@@ -203,7 +203,6 @@ fn serve_disposable_receiver() {
         receiver: true,
         phone_control: true,
         attention: false,
-        runs: false,
         transcription: false,
         push: false,
     };

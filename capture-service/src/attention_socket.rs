@@ -3,10 +3,7 @@
 use crate::operator_socket::{
     load_or_create_capability, remove_stale_socket, set_owner_only, token_sha256, verify_capability,
 };
-use crate::{
-    AttentionDraft, AttentionError, AttentionKey, AttentionSnapshot, AttentionStore,
-    ProjectionResult,
-};
+use crate::{AttentionDraft, AttentionError, AttentionKey, AttentionSnapshot, AttentionStore};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -39,13 +36,6 @@ pub enum AttentionSocketError {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AttentionSocketMessage {
-    /// Exact durable acknowledgement for the broker's ordered outbox.
-    ProjectionResult {
-        /// Correlation identifier selected by the sender.
-        request_id: String,
-        /// Projection-only result, without authorization authority.
-        result: ProjectionResult,
-    },
     /// Complete current state, without the operator capability.
     Snapshot {
         /// Identity and interface contract of the connected daemon.

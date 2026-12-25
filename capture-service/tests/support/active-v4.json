@@ -1,0 +1,25 @@
+{
+  "schema_version": 4,
+  "revision": 2,
+  "id": "11111111-2222-4333-8444-555555555551",
+  "session_id": "agent/fixture1",
+  "agent": "agent",
+  "acp_session_id": "fixture1",
+  "working_dir": "/fixture",
+  "load_session": false,
+  "state": "active",
+  "park_ttl_ms": 100,
+  "parked_at_ms": null,
+  "park_expires_at_ms": 0,
+  "triggering_mutation_id": null,
+  "resume_attempt": null,
+  "generated_work": {
+    "ceiling": 1,
+    "consumed": 0,
+    "reserved": 0,
+    "pending": [],
+    "outputs": []
+  },
+  "generate_token_sha256": "381e3836c9143d4632e7ab5341a29dcf70187f2b3d16731040e3494b4fdd98d0",
+  "cleanup": []
+}

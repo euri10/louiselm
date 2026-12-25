@@ -13,13 +13,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-#[path = "attention_projection.rs"]
-mod projection;
-pub use projection::{BrokerProjection, ProjectionChange, ProjectionResult};
-
-#[path = "attention_runs.rs"]
-mod run_conditions;
-
 #[path = "phone_control/recovery_boot.rs"]
 mod kernel;
 #[path = "attention_origin.rs"]
@@ -30,16 +23,10 @@ pub(crate) use origin::LocalTurn;
 mod stopped;
 pub(crate) use stopped::StopRecord;
 
-#[path = "attention_withdrawal.rs"]
-mod withdrawal;
-pub use withdrawal::{AttentionWithdrawal, WithdrawalUrgency};
-
 use crate::permissions::set_private_permissions;
-use crate::runs::{RunStore, RunStoreError};
 
-const SCHEMA_VERSION: u8 = 1;
+const SCHEMA_VERSION: u8 = 2;
 const MAX_SESSION_ID_BYTES: usize = 256;
-const MAX_STAGE_BYTES: usize = 64;
 
 /// The subject whose condition needs operator attention.
 #[derive(Clone, Copy, Debug, Deserialize, Ord, PartialEq, Eq, PartialOrd, Serialize)]
@@ -47,13 +34,9 @@ const MAX_STAGE_BYTES: usize = 64;
 pub enum AttentionSubjectKind {
     /// A live ACP conversation.
     Session,
-    /// A durable workflow Run.
-    Run,
-    /// The operator's local supply, independent of Session and Run lifetimes.
-    Supply,
 }
 
-/// The closed v1 Attention taxonomy.
+/// The closed Session Attention taxonomy.
 #[derive(Clone, Copy, Debug, Deserialize, Ord, PartialEq, Eq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttentionKind {
@@ -61,18 +44,8 @@ pub enum AttentionKind {
     TurnReady,
     /// An explicit ACP permission request awaits the operator.
     PermissionRequired,
-    /// A Run is waiting for an operator decision after exhaustion.
-    RunParked,
-    /// Saved verified work awaits an explicit operator decision beyond its Run lifetime.
-    PromotionPending,
     /// A Session ended with an error while work remains to inspect.
     SessionFailed,
-    /// A Skill candidate awaits the local admission ceremony.
-    SkillApprovalPending,
-    /// Trusted posture evidence does not verify Skill supply.
-    SkillUnverified,
-    /// An Endorsement covering usable admitted supply was withdrawn.
-    EndorsementWithdrawn,
 }
 
 impl AttentionKind {
@@ -82,48 +55,9 @@ impl AttentionKind {
         match self {
             Self::TurnReady => "Agent turn is ready",
             Self::PermissionRequired => "Permission is required",
-            Self::RunParked => "Run is Parked",
-            Self::PromotionPending => "Saved result awaits review",
             Self::SessionFailed => "Session failed",
-            Self::SkillApprovalPending => "Skill approval is pending",
-            Self::SkillUnverified => "Skill supply is unverified",
-            Self::EndorsementWithdrawn => "Endorsement was withdrawn",
         }
     }
-}
-
-/// Closed, non-text detail carried by Skill-related Attention conditions.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttentionCode {
-    /// A candidate requires the local Skill Admission ceremony.
-    AdmissionRequired,
-    /// The trusted release is absent or not root-owned.
-    RootTrustFailed,
-    /// Trusted bytes do not have a valid signature.
-    SignatureInvalid,
-    /// A signed Skill Generation is not remotely witnessed.
-    WitnessMissing,
-    /// Provider-native instruction sources are not completely controlled.
-    NativeSupplyUncertain,
-    /// Runtime bytes do not match their registered measurement.
-    RuntimeDrift,
-    /// Isolation evidence is absent, contradictory, or failed.
-    IsolationFailed,
-    /// The authenticated local control broker is unavailable.
-    BrokerUnavailable,
-    /// Durable audit persistence is unavailable.
-    AuditPersistenceUnavailable,
-    /// Provider disclosure is absent or incomplete.
-    ProviderDisclosureMissing,
-    /// Required trusted evidence is absent.
-    EvidenceMissing,
-    /// Retained proof no longer establishes the current posture dimension.
-    EvidenceInvalidated,
-    /// Emergency quarantine has withdrawn a Session's authority.
-    Quarantined,
-    /// A failure has no recognized typed diagnosis.
-    UnknownFailure,
 }
 
 /// Identity of one retry-safe Attention condition.
@@ -132,7 +66,7 @@ pub enum AttentionCode {
 pub struct AttentionKey {
     /// Kind of subject carrying the condition.
     pub subject_kind: AttentionSubjectKind,
-    /// Session identifier, canonical Run UUID, or canonical nonzero operator UID for Supply.
+    /// Session identifier.
     pub subject_id: String,
     /// Typed condition.
     pub kind: AttentionKind,
@@ -156,7 +90,7 @@ pub struct AttentionPhoneControl {
 pub struct AttentionDraft {
     /// Kind of subject carrying the condition.
     pub subject_kind: AttentionSubjectKind,
-    /// Session identifier, canonical Run UUID, or canonical nonzero operator UID for Supply.
+    /// Session identifier.
     pub subject_id: String,
     /// Optional inert Session display name, bounded to 256 UTF-8 bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,19 +104,6 @@ pub struct AttentionDraft {
     pub source_operation_id: String,
     /// Unix epoch milliseconds when the condition became unresolved.
     pub created_at_ms: u64,
-    /// Optional linked Run for a Session condition.
-    pub linked_run_id: Option<String>,
-    /// Optional bounded workflow stage name.
-    pub stage: Option<String>,
-    /// Optional closed detail code; required for Skill conditions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<AttentionCode>,
-    /// Bounded evidence required only for a supply Endorsement withdrawal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub withdrawal: Option<AttentionWithdrawal>,
-    /// Exact private saved-result identifier; present only for `promotion_pending`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result_id: Option<String>,
 }
 
 impl AttentionDraft {
@@ -202,7 +123,7 @@ impl AttentionDraft {
 pub struct AttentionItem {
     /// Kind of subject carrying the condition.
     pub subject_kind: AttentionSubjectKind,
-    /// Session identifier, canonical Run UUID, or canonical nonzero operator UID for Supply.
+    /// Session identifier.
     pub subject_id: String,
     /// Optional inert Session display name, bounded to 256 UTF-8 bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,19 +144,6 @@ pub struct AttentionItem {
     pub stopped: bool,
     /// Fixed display label derived from `kind`.
     pub reason: String,
-    /// Optional linked Run for a Session condition.
-    pub linked_run_id: Option<String>,
-    /// Optional bounded workflow stage name.
-    pub stage: Option<String>,
-    /// Optional closed detail code; required for Skill conditions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<AttentionCode>,
-    /// Bounded evidence required only for a supply Endorsement withdrawal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub withdrawal: Option<AttentionWithdrawal>,
-    /// Exact private saved-result identifier, never source or verification payloads.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result_id: Option<String>,
 }
 
 impl AttentionItem {
@@ -282,9 +190,6 @@ pub enum AttentionError {
     /// Persisted Attention JSON is malformed.
     #[error("Attention data is malformed: {0}")]
     Json(#[from] serde_json::Error),
-    /// Authoritative Run state could not be read or validated.
-    #[error("Attention Run reconciliation failed: {0}")]
-    Run(#[from] RunStoreError),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -303,14 +208,11 @@ struct PersistedAttention {
     // Only unfinished cleanup needs the identity of the verified file.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     retiring_stops: BTreeMap<String, [u8; 32]>,
-    #[serde(default)]
-    broker_projection: Option<projection::ProjectionCursor>,
 }
 
 impl PersistedAttention {
     fn dismissed(&self, key: &AttentionKey) -> bool {
-        key.subject_kind == AttentionSubjectKind::Session
-            && key.kind == AttentionKind::TurnReady
+        key.kind == AttentionKind::TurnReady
             && self
                 .dismissed_turns
                 .contains(&(key.subject_id.clone(), key.source_operation_id.clone()))
@@ -321,23 +223,20 @@ impl PersistedAttention {
 #[derive(Clone, Debug)]
 pub struct AttentionStore {
     root: PathBuf,
-    runs: Option<RunStore>,
     local_boot: Option<origin::LocalBoot>,
 }
 
 impl AttentionStore {
-    /// Open or initialize Attention, optionally reconciling local Run conditions.
+    /// Open or initialize Attention, retiring obsolete conditions from v1.
     /// Create missing directories privately and restore mode 0700 on the store
     /// directory. A symlink at the store root is refused.
-    /// Without Run support, retain Run alerts rather than inferring resolution.
     ///
     /// # Errors
     ///
     /// Returns filesystem or malformed-state errors.
-    pub fn new(root: impl AsRef<Path>, runs: Option<RunStore>) -> Result<Self, AttentionError> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, AttentionError> {
         let store = Self {
             root: root.as_ref().to_path_buf(),
-            runs,
             local_boot: origin::LocalBoot::current(),
         };
         // An exiting editor can observe the directory before permission repair.
@@ -351,7 +250,7 @@ impl AttentionStore {
         store.with_lock(|store| {
             reject_symlink(&store.state_path(), "Attention state")?;
             if store.state_path().exists() {
-                store.load()
+                store.open_state()
             } else {
                 let state = PersistedAttention {
                     schema_version: SCHEMA_VERSION,
@@ -360,7 +259,6 @@ impl AttentionStore {
                     dismissed_turns: BTreeSet::new(),
                     dismissed_proofs: BTreeSet::new(),
                     retiring_stops: BTreeMap::new(),
-                    broker_projection: None,
                 };
                 store.persist(&state).map(|()| state)
             }
@@ -368,10 +266,7 @@ impl AttentionStore {
         Ok(store)
     }
 
-    /// Read current conditions, durably clearing resolved local Park alerts.
-    ///
-    /// Broker conditions and delivery eligibility of retained items are unchanged.
-    /// This blocking operation may read Run records and advance the generation.
+    /// Read current conditions and reconcile stopped turns.
     ///
     /// # Errors
     ///
@@ -399,8 +294,7 @@ impl AttentionStore {
     }
 
     /// Add or update one condition; repeating identical data is a no-op.
-    /// Local Park replays retain the unresolved condition's original creation time.
-    /// Late updates for resolved local Parks or dismissed Session turns are no-ops.
+    /// Late updates for dismissed Session turns are no-ops.
     ///
     /// # Errors
     ///
@@ -415,15 +309,10 @@ impl AttentionStore {
         local: Option<LocalTurn>,
     ) -> Result<AttentionSnapshot, AttentionError> {
         validate_draft(&draft)?;
-        if draft.kind == AttentionKind::PromotionPending {
-            return Err(AttentionError::Invalid(
-                "saved results require an ordered broker projection".into(),
-            ));
-        }
         self.with_lock(|store| {
             let mut state = store.load()?;
             let key = draft.key();
-            if state.dismissed(&key) || store.local_park_resolved(&key)? {
+            if state.dismissed(&key) {
                 return Ok(snapshot(state));
             }
             let mut item = AttentionItem {
@@ -437,20 +326,11 @@ impl AttentionStore {
                 eligible: false,
                 stopped: false,
                 reason: draft.kind.reason().to_owned(),
-                linked_run_id: draft.linked_run_id,
-                stage: draft.stage,
-                code: draft.code,
-                withdrawal: draft.withdrawal,
-                result_id: draft.result_id,
             };
             let changed = if let Some(current) =
                 state.items.iter_mut().find(|current| current.key() == key)
             {
                 item.stopped = current.stopped;
-                if run_conditions::is_local_park(&key) {
-                    // Another editor may discover this same unresolved Park later.
-                    item.created_at_ms = current.created_at_ms;
-                }
                 if same_content(current, &item) {
                     false
                 } else {
@@ -515,11 +395,6 @@ impl AttentionStore {
     /// Rejects an invalid key and reports persistence failures.
     pub fn clear(&self, key: &AttentionKey) -> Result<AttentionSnapshot, AttentionError> {
         validate_key(key)?;
-        if key.kind == AttentionKind::PromotionPending {
-            return Err(AttentionError::Invalid(
-                "saved results resolve only through their broker decision".into(),
-            ));
-        }
         self.with_lock(|store| {
             let mut state = store.load()?;
             let previous = state.items.len();
@@ -618,9 +493,7 @@ impl AttentionStore {
         let mut selected = BTreeSet::new();
         for key in keys {
             validate_key(key)?;
-            if key.subject_kind != AttentionSubjectKind::Session
-                || key.kind != AttentionKind::TurnReady
-            {
+            if key.kind != AttentionKind::TurnReady {
                 return Err(AttentionError::Invalid(
                     "only Session turn_ready items can be cleared as seen".into(),
                 ));
@@ -707,11 +580,9 @@ impl AttentionStore {
         self.with_lock(|store| {
             let mut state = store.load()?;
             let previous = state.items.len();
-            state.items.retain(|item| {
-                item.subject_kind != AttentionSubjectKind::Session
-                    || item.subject_id != session_id
-                    || item.kind != kind
-            });
+            state
+                .items
+                .retain(|item| item.subject_id != session_id || item.kind != kind);
             if state.items.len() != previous {
                 advance_generation(&mut state)?;
                 store.persist(&state)?;
@@ -730,9 +601,7 @@ impl AttentionStore {
         self.with_lock(|store| {
             let mut state = store.load()?;
             let previous = state.items.len();
-            state.items.retain(|item| {
-                item.subject_kind != AttentionSubjectKind::Session || item.subject_id != session_id
-            });
+            state.items.retain(|item| item.subject_id != session_id);
             if state.items.len() != previous {
                 advance_generation(&mut state)?;
                 store.persist(&state)?;
@@ -767,11 +636,67 @@ impl AttentionStore {
         result
     }
 
+    // Upgrade only on open, under attention.lock. Validate the entire surviving
+    // inbox before replacing the old image. Never open the retired Run store.
+    fn open_state(&self) -> Result<PersistedAttention, AttentionError> {
+        let bytes = fs::read(self.state_path())?;
+        if let Ok(mut state) = serde_json::from_slice::<PersistedAttention>(&bytes)
+            && state.schema_version == SCHEMA_VERSION
+        {
+            validate_state(&state)?;
+            self.reconcile_stopped(&mut state)?;
+            return Ok(state);
+        }
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if old["schema_version"] != 1 {
+            return Err(AttentionError::Invalid(
+                "invalid or unsupported Attention state".into(),
+            ));
+        }
+        let items = old["items"]
+            .as_array_mut()
+            .ok_or_else(|| AttentionError::Invalid("missing Attention items".into()))?;
+        let count = items.len();
+        items.retain(|item| {
+            !matches!(item["subject_kind"].as_str(), Some("run" | "supply"))
+                && !matches!(
+                    item["kind"].as_str(),
+                    Some(
+                        "run_parked"
+                            | "promotion_pending"
+                            | "skill_approval_pending"
+                            | "skill_unverified"
+                            | "endorsement_withdrawn"
+                    )
+                )
+        });
+        let changed = items.len() != count;
+        for item in items
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+        {
+            item.remove("linked_run_id");
+            item.remove("stage");
+        }
+        let object = old
+            .as_object_mut()
+            .ok_or_else(|| AttentionError::Invalid("invalid Attention state".into()))?;
+        object.remove("broker_projection");
+        old["schema_version"] = SCHEMA_VERSION.into();
+        let mut state: PersistedAttention = serde_json::from_value(old)?;
+        validate_state(&state)?;
+        if changed {
+            advance_generation(&mut state)?;
+        }
+        self.persist(&state)?;
+        self.reconcile_stopped(&mut state)?;
+        Ok(state)
+    }
+
     fn load(&self) -> Result<PersistedAttention, AttentionError> {
         let mut state: PersistedAttention =
             serde_json::from_reader(BufReader::new(File::open(self.state_path())?))?;
         validate_state(&state)?;
-        self.reconcile_local_parks(&mut state)?;
         self.reconcile_stopped(&mut state)?;
         Ok(state)
     }
@@ -838,9 +763,6 @@ fn snapshot(state: PersistedAttention) -> AttentionSnapshot {
 }
 
 fn validate_state(state: &PersistedAttention) -> Result<(), AttentionError> {
-    if let Some(cursor) = &state.broker_projection {
-        cursor.validate()?;
-    }
     if state.schema_version != SCHEMA_VERSION {
         return Err(AttentionError::Invalid(
             "Attention schema version is unsupported".to_owned(),
@@ -903,37 +825,21 @@ fn reject_symlink(path: &Path, label: &str) -> Result<(), AttentionError> {
 
 fn validate_draft(draft: &AttentionDraft) -> Result<(), AttentionError> {
     validate_key(&draft.key())?;
-    validate_session_name(draft.subject_kind, draft.session_name.as_deref())?;
-    validate_phone_control(draft.subject_kind, draft.phone_control.as_deref())?;
+    validate_session_name(draft.session_name.as_deref())?;
+    validate_phone_control(draft.phone_control.as_deref())?;
     if draft.created_at_ms == 0 {
         return Err(AttentionError::Invalid(
             "created_at_ms must be positive".to_owned(),
         ));
     }
-    validate_context(
-        draft.subject_kind,
-        draft.linked_run_id.as_deref(),
-        draft.stage.as_deref(),
-    )?;
-    validate_code(draft.kind, draft.code, draft.stage.as_deref())?;
-    withdrawal::validate(draft.kind, draft.withdrawal.as_ref())?;
-    validate_result(
-        draft.kind,
-        draft.subject_kind,
-        draft.result_id.as_deref(),
-        draft.stage.as_deref(),
-        draft.linked_run_id.as_deref(),
-    )
+    Ok(())
 }
 
 fn validate_item(item: &AttentionItem) -> Result<(), AttentionError> {
     validate_key(&item.key())?;
-    validate_session_name(item.subject_kind, item.session_name.as_deref())?;
-    validate_phone_control(item.subject_kind, item.phone_control.as_deref())?;
-    if item.stopped
-        && (item.subject_kind != AttentionSubjectKind::Session
-            || item.kind != AttentionKind::TurnReady)
-    {
+    validate_session_name(item.session_name.as_deref())?;
+    validate_phone_control(item.phone_control.as_deref())?;
+    if item.stopped && item.kind != AttentionKind::TurnReady {
         return Err(AttentionError::Invalid(
             "stopped requires a Session turn_ready".into(),
         ));
@@ -948,20 +854,7 @@ fn validate_item(item: &AttentionItem) -> Result<(), AttentionError> {
             "Attention reason does not match kind".to_owned(),
         ));
     }
-    validate_context(
-        item.subject_kind,
-        item.linked_run_id.as_deref(),
-        item.stage.as_deref(),
-    )?;
-    validate_code(item.kind, item.code, item.stage.as_deref())?;
-    withdrawal::validate(item.kind, item.withdrawal.as_ref())?;
-    validate_result(
-        item.kind,
-        item.subject_kind,
-        item.result_id.as_deref(),
-        item.stage.as_deref(),
-        item.linked_run_id.as_deref(),
-    )
+    Ok(())
 }
 
 #[expect(
@@ -972,10 +865,7 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-fn validate_phone_control(
-    kind: AttentionSubjectKind,
-    target: Option<&AttentionPhoneControl>,
-) -> Result<(), AttentionError> {
+fn validate_phone_control(target: Option<&AttentionPhoneControl>) -> Result<(), AttentionError> {
     if let Some(target) = target {
         let valid = |id: &str| {
             id.len() == 32
@@ -983,10 +873,7 @@ fn validate_phone_control(
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         };
-        if kind != AttentionSubjectKind::Session
-            || !valid(&target.controller_id)
-            || !valid(&target.subject_id)
-        {
+        if !valid(&target.controller_id) || !valid(&target.subject_id) {
             return Err(AttentionError::Invalid(
                 "invalid phone-control target".into(),
             ));
@@ -995,42 +882,9 @@ fn validate_phone_control(
     Ok(())
 }
 
-fn validate_result(
-    kind: AttentionKind,
-    subject: AttentionSubjectKind,
-    result: Option<&str>,
-    stage: Option<&str>,
-    linked_run: Option<&str>,
-) -> Result<(), AttentionError> {
-    let valid = if kind == AttentionKind::PromotionPending {
-        subject == AttentionSubjectKind::Run
-            && stage.is_none()
-            && linked_run.is_none()
-            && result.is_some_and(|id| {
-                !id.is_empty()
-                    && id.len() <= 128
-                    && id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            })
-    } else {
-        result.is_none()
-    };
-    if !valid {
-        return Err(AttentionError::Invalid(
-            "saved-result metadata does not match condition".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_session_name(
-    subject_kind: AttentionSubjectKind,
-    name: Option<&str>,
-) -> Result<(), AttentionError> {
+fn validate_session_name(name: Option<&str>) -> Result<(), AttentionError> {
     let Some(name) = name else { return Ok(()) };
-    if subject_kind != AttentionSubjectKind::Session
-        || name.trim().is_empty()
+    if name.trim().is_empty()
         || name.len() > 256
         || name
             .chars()
@@ -1043,88 +897,9 @@ fn validate_session_name(
     Ok(())
 }
 
-fn validate_code(
-    kind: AttentionKind,
-    code: Option<AttentionCode>,
-    stage: Option<&str>,
-) -> Result<(), AttentionError> {
-    let valid = match kind {
-        AttentionKind::SkillApprovalPending => code == Some(AttentionCode::AdmissionRequired),
-        AttentionKind::SkillUnverified => {
-            code.is_some_and(|value| value != AttentionCode::AdmissionRequired)
-        }
-        _ => code.is_none(),
-    };
-    if !valid {
-        return Err(AttentionError::Invalid(
-            "Attention code does not match kind".to_owned(),
-        ));
-    }
-    if matches!(
-        kind,
-        AttentionKind::SkillApprovalPending | AttentionKind::SkillUnverified
-    ) && stage.is_some()
-    {
-        return Err(AttentionError::Invalid(
-            "Skill Attention conditions cannot carry stage text".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 fn validate_key(key: &AttentionKey) -> Result<(), AttentionError> {
     validate_subject_id(&key.subject_id)?;
-    if key.kind == AttentionKind::PromotionPending && key.subject_kind != AttentionSubjectKind::Run
-    {
-        return Err(AttentionError::Invalid(
-            "saved-result conditions require a Run subject".into(),
-        ));
-    }
-    if key.subject_kind == AttentionSubjectKind::Run {
-        validate_uuid(&key.subject_id, "Run subject_id")?;
-    }
-    if key.subject_kind == AttentionSubjectKind::Supply {
-        if !key
-            .subject_id
-            .parse::<u32>()
-            .is_ok_and(|uid| uid != 0 && uid.to_string() == key.subject_id)
-        {
-            return Err(AttentionError::Invalid(
-                "Supply subject_id must be a canonical nonzero operator UID".into(),
-            ));
-        }
-        if !matches!(
-            key.kind,
-            AttentionKind::SkillApprovalPending | AttentionKind::EndorsementWithdrawn
-        ) {
-            return Err(AttentionError::Invalid(
-                "Supply condition kind must be skill_approval_pending or endorsement_withdrawn"
-                    .into(),
-            ));
-        }
-    }
-    if key.kind == AttentionKind::EndorsementWithdrawn
-        && key.subject_kind != AttentionSubjectKind::Supply
-    {
-        return Err(AttentionError::Invalid(
-            "Endorsement withdrawal requires a Supply subject".into(),
-        ));
-    }
     validate_uuid(&key.source_operation_id, "source_operation_id")
-}
-
-fn validate_context(
-    subject_kind: AttentionSubjectKind,
-    linked_run: Option<&str>,
-    stage: Option<&str>,
-) -> Result<(), AttentionError> {
-    if subject_kind == AttentionSubjectKind::Supply && (linked_run.is_some() || stage.is_some()) {
-        return Err(AttentionError::Invalid(
-            "Supply conditions cannot carry Run or stage context".into(),
-        ));
-    }
-    validate_linked_run(linked_run)?;
-    validate_stage(stage)
 }
 
 fn validate_subject_id(subject_id: &str) -> Result<(), AttentionError> {
@@ -1136,28 +911,6 @@ fn validate_subject_id(subject_id: &str) -> Result<(), AttentionError> {
     {
         return Err(AttentionError::Invalid(
             "subject_id is empty, too long, or contains whitespace".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_linked_run(value: Option<&str>) -> Result<(), AttentionError> {
-    if let Some(value) = value {
-        validate_uuid(value, "linked_run_id")?;
-    }
-    Ok(())
-}
-
-fn validate_stage(value: Option<&str>) -> Result<(), AttentionError> {
-    let Some(value) = value else { return Ok(()) };
-    if value.is_empty()
-        || value.len() > MAX_STAGE_BYTES
-        || value
-            .bytes()
-            .any(|byte| !(byte.is_ascii_alphanumeric() || b"._/-".contains(&byte)))
-    {
-        return Err(AttentionError::Invalid(
-            "stage is empty, too long, or contains unsupported characters".to_owned(),
         ));
     }
     Ok(())
@@ -1194,11 +947,6 @@ fn same_content(left: &AttentionItem, right: &AttentionItem) -> bool {
         && left.source_operation_id == right.source_operation_id
         && left.created_at_ms == right.created_at_ms
         && left.reason == right.reason
-        && left.linked_run_id == right.linked_run_id
-        && left.stage == right.stage
-        && left.code == right.code
-        && left.withdrawal == right.withdrawal
-        && left.result_id == right.result_id
 }
 
 fn advance_generation(state: &mut PersistedAttention) -> Result<(), AttentionError> {

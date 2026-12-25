@@ -11,7 +11,7 @@ private data class PhoneTargetRead(
 )
 /** Navigation only: never retain a page or its decrypted source across an Activity recreation. */
 internal data class PhoneHistoryPosition(
-    val target: PhoneControlTarget, val oldest: Long?, val linked: PhoneRunSessionTarget?,
+    val target: PhoneControlTarget, val oldest: Long?,
     val recreationGrant: PhoneControlGrant? = null,
 )
 
@@ -22,13 +22,11 @@ private const val REFRESH_INTERVAL_MS = 5_000L
 internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     private val actionHistory get() = activity.actionHistory
     private val answers get() = activity.answers
-    private val attention get() = activity.attention
     private val authority get() = activity.authority
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val queueControls get() = activity.queueControls
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionSelection get() = activity.sessionSelection
     private val settingControls get() = activity.settingControls
     private val stopControls get() = activity.stopControls
@@ -67,11 +65,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     fun historyPosition(): PhoneHistoryPosition? {
         val selected = target ?: return null
         if (offline.showingOffline || offline.awaitingUnlock || composer.showingDrafts || composer.awaitingUnlock ||
-            actionHistory.showingActionHistory || runReview.showingRuns || runReview.showingPrepared ||
+            actionHistory.showingActionHistory ||
             voice.showingVoice || sessionSelection.showingSelection) return null
-        val linked = runReview.linkedRunSession
-        return lockedHistory?.takeIf { it.target == selected && it.linked == linked }
-            ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq, linked)
+        return lockedHistory?.takeIf { it.target == selected }
+            ?: PhoneHistoryPosition(selected, sessionPage?.entries?.firstOrNull()?.seq)
     }
 
     fun positionForRecreation(): PhoneHistoryPosition? {
@@ -89,7 +86,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     fun restoreHistoryPosition(position: PhoneHistoryPosition) {
         target = position.target
-        runReview.restoreLinkedRunSession(position.linked)
         lockedHistory = position
     }
 
@@ -188,11 +184,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         sessionSelection.clearSelection()
         voice.stopVoicePlayback()
         voice.showingVoice = false
-        runReview.clearRunSession()
         activity.handler.removeCallbacks(refreshPoll)
-        attention.clearRunTarget()
-        runReview.clearRuns()
-        runReview.clearPrepared()
         offline.showingOffline = false
         composer.closeDraftList()
         offline.clearSelectedCopy()
@@ -254,7 +246,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                         row.summary.project, sessionState(row.summary.status), row.target.controllerId, row.target.subjectId,
                         if (row.summary.truncated) activity.getString(R.string.phone_truncated) else "")
                     setOnClickListener {
-                        runReview.clearRunSession()
                         selectTarget(row.target, PhoneOfflineSource(current.grant.receiverIdentity, row.target,
                             row.summary.name, row.summary.agent, row.summary.project))
                         activity.conversation.removeAllViews()
@@ -272,15 +263,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     fun readTarget(older: Boolean = false, interaction: Boolean = !restoringHistory, restart: Boolean = false) {
         val current = authority.period ?: return
         val requested = target ?: return
-        val linked = runReview.linkedRunSession
-        fun stillViewingTarget() = target == requested && runReview.linkedRunSession == linked && !sessionSelection.showingSelection &&
-            !composer.showingDrafts && !offline.showingOffline && !actionHistory.showingActionHistory && !runReview.showingPrepared && !runReview.showingRuns && !voice.showingVoice
+        fun stillViewingTarget() = target == requested && !sessionSelection.showingSelection &&
+            !composer.showingDrafts && !offline.showingOffline && !actionHistory.showingActionHistory && !voice.showingVoice
         if (!interaction && !stillViewingTarget()) return
-        if (linked != null && linked.session != requested) {
-            activity.showFailure(PhoneControlOutcome.STALE_SUBJECT)
-            return
-        }
-        val local = if (linked == null) offline.offlineKey else null
+        val local = offline.offlineKey
         val receiver = current.grant.receiverIdentity
         val selected = selectedSource?.takeIf { it.target == requested && it.receiver == receiver }
         val fallback = PhoneOfflineSource(receiver, requested, activity.getString(R.string.phone_open_session), "", "")
@@ -318,9 +304,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             } else null
             fun read(cursor: Long, revision: Long, limit: Int, userInteraction: Boolean): PhoneControlResult<PhoneControlReply.SessionPage> {
                 val permitted = { activity.foreground && maySend() && pairing.binding() == binding && current.isActive(SystemClock.elapsedRealtime()) }
-                return if (linked == null) activity.client.readSession(current, requested, SystemClock.elapsedRealtime(), before = cursor,
-                    limit = limit, expectedRevision = revision, interaction = userInteraction, maySend = permitted)
-                else activity.client.readRunSession(current, linked, SystemClock.elapsedRealtime(), before = cursor,
+                return activity.client.readSession(current, requested, SystemClock.elapsedRealtime(), before = cursor,
                     limit = limit, expectedRevision = revision, interaction = userInteraction, maySend = permitted)
             }
             when (val first = read(before, if (older) previous?.revision ?: 0 else 0, 50, interaction)) {
@@ -341,8 +325,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                                 else listOf(first.value)
                             var message: Int? = null
                             if (interaction && (!older || priorPages.isNotEmpty())) {
-                                if (linked != null) message = R.string.phone_run_session_read_only
-                                else if (local == null || openedAt == null) message = R.string.phone_offline_not_saved
+                                if (local == null || openedAt == null) message = R.string.phone_offline_not_saved
                                 else {
                                     val save = offlineResult {
                                         val key = local.key()

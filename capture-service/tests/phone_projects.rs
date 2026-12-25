@@ -1,4 +1,4 @@
-//! Private identities and retained approved-root relationships for Run reads.
+//! Private identities and retained approved-root relationships for phone grants.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -6,62 +6,7 @@
     reason = "test fixtures abort on setup or assertion failure"
 )]
 
-use louiselm_capture::{PhoneProjectError, PhoneProjectStore, RunProjectBinding};
-
-fn binding(project_id: &str) -> RunProjectBinding {
-    RunProjectBinding {
-        run_id: "11111111-1111-4111-8111-111111111111".into(),
-        project_id: project_id.into(),
-        source_id: "02".repeat(16),
-        checkout_id: "03".repeat(16),
-        agents: vec!["codex".into(), "other".into()],
-    }
-}
-
-#[test]
-fn retained_parent_scope_survives_project_deletion_and_requires_every_agent() {
-    let base = tempfile::tempdir().unwrap();
-    let parent = base.path().join("approved");
-    let project = parent.join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let store = PhoneProjectStore::open(base.path().join("owner-state")).unwrap();
-    let root_id = store.register_root(&parent).unwrap();
-    assert_eq!(
-        store.check_current_root(&root_id).unwrap(),
-        std::fs::canonicalize(&parent).unwrap()
-    );
-    let project_id = store
-        .register_project(&project, std::slice::from_ref(&root_id))
-        .unwrap();
-    let record = binding(&project_id);
-    assert!(
-        store
-            .matches_scope(
-                &record,
-                std::slice::from_ref(&root_id),
-                &["codex".into(), "other".into()]
-            )
-            .unwrap()
-    );
-    assert!(
-        !store
-            .matches_scope(&record, std::slice::from_ref(&root_id), &["codex".into()])
-            .unwrap()
-    );
-    assert!(
-        !store
-            .matches_scope(&record, &[], &["codex".into(), "other".into()])
-            .unwrap()
-    );
-    std::fs::remove_dir(project).unwrap();
-    drop(store);
-    let store = PhoneProjectStore::open(base.path().join("owner-state")).unwrap();
-    assert!(
-        store
-            .matches_scope(&record, &[root_id], &["codex".into(), "other".into()])
-            .unwrap()
-    );
-}
+use louiselm_capture::{PhoneProjectError, PhoneProjectStore};
 
 #[test]
 fn replacement_never_reuses_an_existing_project_identity() {
@@ -209,12 +154,10 @@ fn a_new_parent_can_be_explicitly_linked_to_the_same_live_project() {
     let project_id = store.register_project(&project, &[original]).unwrap();
     let added = store.register_root(&parent).unwrap();
     let unrelated = store.register_root(&foreign).unwrap();
-    let record = binding(&project_id);
-    let agents = vec!["codex".into(), "other".into()];
     assert!(
-        !store
-            .matches_scope(&record, std::slice::from_ref(&added), &agents)
-            .unwrap()
+        !store.projects_after("").unwrap().projects[0]
+            .root_ids
+            .contains(&added)
     );
     assert!(matches!(
         store.link_project_roots(&project_id, std::slice::from_ref(&unrelated)),
@@ -231,7 +174,11 @@ fn a_new_parent_can_be_explicitly_linked_to_the_same_live_project() {
     drop(store);
     std::fs::remove_dir(&project).unwrap();
     let store = PhoneProjectStore::open(&state).unwrap();
-    assert!(store.matches_scope(&record, &[added], &agents).unwrap());
+    assert!(
+        store.projects_after("").unwrap().projects[0]
+            .root_ids
+            .contains(&added)
+    );
     assert!(store.link_project_roots(&project_id, &[unrelated]).is_err());
 }
 

@@ -48,7 +48,6 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
@@ -86,7 +85,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     private fun renderAnswerStatus() {
         if (!activity.foreground || !activity.deviceUsable() || authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
             sessionScreen.target == null || sessionScreen.sessionPage == null || offline.showingOffline || composer.showingDrafts ||
-            sessionSelection.showingSelection || actionHistory.showingActionHistory || runReview.showingPrepared || runReview.showingRuns ||
+            sessionSelection.showingSelection || actionHistory.showingActionHistory ||
             voice.showingVoice) {
             hideAnswerStatus()
             return
@@ -122,7 +121,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
             is PhoneControlEntry.Plan -> {
                 line(activity.getString(R.string.phone_plan, entry.seq, entry.text))
                 val selected = sessionScreen.target
-                if (current != null && !current.incomplete && !entry.truncated && selected != null && runReview.linkedRunSession == null) {
+                if (current != null && !current.incomplete && !entry.truncated && selected != null) {
                     val choices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
                     for (label in listOf(R.string.phone_plan_approve, R.string.phone_plan_changes, R.string.phone_plan_abandon)) {
                         choices.addView(RadioButton(activity).apply { id = View.generateViewId(); setText(label) })
@@ -209,7 +208,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
         page.currentPermission?.let { permission ->
             line(activity.getString(R.string.phone_current_permission, value(permission.title)))
             val selected = sessionScreen.target
-            if (selected != null && runReview.linkedRunSession == null && !permission.incomplete &&
+            if (selected != null && !permission.incomplete &&
                 permission.options.size in 1..50) {
                 val choices = RadioGroup(activity).apply { orientation = LinearLayout.VERTICAL }
                 for (option in permission.options) choices.addView(RadioButton(activity).apply {
@@ -236,7 +235,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 } else if (seen.add(entry.requestId)) {
                     val questions = requireNotNull(groups[entry.requestId])
                     val selected = sessionScreen.target
-                    if (selected != null && runReview.linkedRunSession == null && answerableQuestions(questions, current)) {
+                    if (selected != null && answerableQuestions(questions, current)) {
                         addQuestionSet(page, questions, selected)
                     } else {
                         questions.forEach { addInteraction(page, it, line = line) }
@@ -275,7 +274,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     private fun questionAvailable(card: PhoneQuestionCard): Boolean {
         val page = sessionScreen.sessionPage ?: return false
         if (!activity.foreground || activity.busy || offline.showingOffline || composer.showingDrafts || sessionSelection.showingSelection || actionHistory.showingActionHistory ||
-            runReview.showingPrepared || runReview.showingRuns || voice.showingVoice || runReview.linkedRunSession != null || sessionScreen.target != card.target ||
+            voice.showingVoice || sessionScreen.target != card.target ||
             page.revision != card.revision || page.currentInteractions?.let { current ->
                 val questions = card.inputs.map { it.question }
                 current.entries.filterIsInstance<PhoneControlEntry.Question>().filter { it.requestId == questions.first().requestId } == questions &&
@@ -322,7 +321,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     private fun planAvailable(card: PhonePlanCard): Boolean {
         val page = sessionScreen.sessionPage ?: return false
         if (!activity.foreground || activity.busy || offline.showingOffline || composer.showingDrafts || sessionSelection.showingSelection || actionHistory.showingActionHistory ||
-            runReview.showingPrepared || runReview.showingRuns || voice.showingVoice || runReview.linkedRunSession != null || sessionScreen.target != card.target ||
+            voice.showingVoice || sessionScreen.target != card.target ||
             page.revision != card.revision || page.currentInteractions?.let {
                 !it.incomplete && !card.plan.truncated && card.plan in it.entries
             } != true || authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||
@@ -414,7 +413,7 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
     private fun permissionAvailable(card: PhonePermissionCard): Boolean {
         val page = sessionScreen.sessionPage ?: return false
         if (!activity.foreground || activity.busy || offline.showingOffline || composer.showingDrafts || sessionSelection.showingSelection || actionHistory.showingActionHistory ||
-            runReview.showingPrepared || runReview.showingRuns || voice.showingVoice || runReview.linkedRunSession != null || sessionScreen.target != card.target ||
+            voice.showingVoice || sessionScreen.target != card.target ||
             page.revision != card.revision || page.currentPermission != card.permission ||
             card.permission.incomplete || card.permission.options.size !in 1..50 ||
             authority.period?.isActive(SystemClock.elapsedRealtime()) != true ||

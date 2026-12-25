@@ -31,10 +31,7 @@ use super::{
     barrier::{BarrierBinding, CutoffError, ReceiverBarrier},
     barrier_log::CutoffKind,
     evidence::DetailRemoval,
-    fixed,
-    prepared_owner::{OwnerPreparedError, PreparedAdmission, PreparedOwner, Publication},
-    source::PhoneSourceError,
-    valid_string,
+    fixed, valid_string,
 };
 use crate::{
     PairingRegistry,
@@ -784,10 +781,7 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
             complete,
             source,
         } => {
-            let (before, limit) = if request.action == 57 {
-                let query = super::run_session_query(request).map_err(|_| Refusal::Unavailable)?;
-                (query.before, usize::from(query.limit))
-            } else {
+            let (before, limit) = {
                 let payload = fixed::<10>(&request.payload).map_err(|_| Refusal::Unavailable)?;
                 let mut before_bytes = [0_u8; 8];
                 before_bytes.copy_from_slice(&payload[..8]);
@@ -1544,7 +1538,6 @@ pub(super) struct AdminSocket {
     authority: Arc<Authority>,
     pairing: Arc<PairingRegistry>,
     controllers: Arc<ControllerRegistry>,
-    prepared: Option<PreparedOwner>,
     evidence: Option<Arc<Result<ActionEvidenceStore, ActionEvidenceError>>>,
 }
 
@@ -1577,14 +1570,8 @@ impl AdminSocket {
             authority,
             pairing,
             controllers,
-            prepared: None,
             evidence: None,
         })
-    }
-
-    pub(super) fn with_prepared(mut self, prepared: Option<PreparedOwner>) -> Self {
-        self.prepared = prepared;
-        self
     }
 
     pub(super) fn with_evidence(
@@ -1605,10 +1592,9 @@ impl AdminSocket {
                     let authority = self.authority.clone();
                     let pairing = self.pairing.clone();
                     let controllers = self.controllers.clone();
-                    let prepared = self.prepared.clone();
                     let evidence = self.evidence.clone();
                     let hash = self.socket.operator_hash.clone();
-                    clients.spawn(async move { serve_admin(stream, authority, pairing, controllers, prepared, evidence, &hash).await });
+                    clients.spawn(async move { serve_admin(stream, authority, pairing, controllers, evidence, &hash).await });
                 }
                 Some(_) = clients.join_next(), if !clients.is_empty() => {}
             }
@@ -1635,72 +1621,6 @@ enum AdminRequest {
         v: u64,
         capability: String,
         operation_id: String,
-    },
-    PublishPrepared {
-        v: u64,
-        capability: String,
-        run_id: String,
-        source_id: String,
-        checkout_id: String,
-        selection: String,
-        registration_id: String,
-        expected_revision: u64,
-    },
-    ListPrepared {
-        v: u64,
-        capability: String,
-    },
-    InspectPrepared {
-        v: u64,
-        capability: String,
-        registration_id: String,
-        revision: u64,
-    },
-    OpenPrepared {
-        v: u64,
-        capability: String,
-        registration_id: String,
-        revision: u64,
-    },
-    AdmitPrepared {
-        v: u64,
-        capability: String,
-        registration_id: String,
-        revision: u64,
-        selection_sha256: String,
-        generated_work_max: u64,
-        park_ttl_ms: u64,
-    },
-    UnpublishPrepared {
-        v: u64,
-        capability: String,
-        registration_id: String,
-        expected_revision: u64,
-    },
-    PrepareRunCheckout {
-        v: u64,
-        capability: String,
-        run_id: String,
-        source_id: String,
-        checkout: String,
-    },
-    InspectRunCheckout {
-        v: u64,
-        capability: String,
-        run_id: String,
-    },
-    FreezeRunSource {
-        v: u64,
-        capability: String,
-        project_id: String,
-        run_id: String,
-        snapshot: String,
-        includes: Vec<String>,
-    },
-    InspectRunSource {
-        v: u64,
-        capability: String,
-        run_id: String,
     },
     Projects {
         v: u64,
@@ -1809,16 +1729,6 @@ impl AdminRequest {
         match self {
             Self::DispatchQueued { v, capability, .. }
             | Self::RemoveActionDetails { v, capability, .. }
-            | Self::PublishPrepared { v, capability, .. }
-            | Self::ListPrepared { v, capability, .. }
-            | Self::InspectPrepared { v, capability, .. }
-            | Self::OpenPrepared { v, capability, .. }
-            | Self::AdmitPrepared { v, capability, .. }
-            | Self::UnpublishPrepared { v, capability, .. }
-            | Self::PrepareRunCheckout { v, capability, .. }
-            | Self::InspectRunCheckout { v, capability, .. }
-            | Self::FreezeRunSource { v, capability, .. }
-            | Self::InspectRunSource { v, capability, .. }
             | Self::Projects { v, capability, .. }
             | Self::ProjectRoots { v, capability, .. }
             | Self::RegisterProject { v, capability, .. }
@@ -1917,7 +1827,6 @@ async fn serve_admin(
     authority: Arc<Authority>,
     pairing: Arc<PairingRegistry>,
     controllers: Arc<ControllerRegistry>,
-    prepared: Option<PreparedOwner>,
     evidence: Option<Arc<Result<ActionEvidenceStore, ActionEvidenceError>>>,
     hash: &str,
 ) -> io::Result<()> {
@@ -1948,7 +1857,6 @@ async fn serve_admin(
                         &authority,
                         &pairing,
                         &controllers,
-                        prepared.as_ref(),
                         evidence.as_deref(),
                         request,
                     )
@@ -2061,7 +1969,6 @@ fn process_admin(
     authority: &Authority,
     pairing: &PairingRegistry,
     controllers: &ControllerRegistry,
-    prepared: Option<&PreparedOwner>,
     evidence: Option<&Result<ActionEvidenceStore, ActionEvidenceError>>,
     request: AdminRequest,
 ) -> Result<Value, Refusal> {
@@ -2095,19 +2002,7 @@ fn process_admin(
                 Err(_) => Err(Refusal::Unavailable),
             }
         }
-        request @ (AdminRequest::PublishPrepared { .. }
-        | AdminRequest::ListPrepared { .. }
-        | AdminRequest::InspectPrepared { .. }
-        | AdminRequest::OpenPrepared { .. }
-        | AdminRequest::AdmitPrepared { .. }
-        | AdminRequest::UnpublishPrepared { .. }) => {
-            process_prepared_admin(prepared.ok_or(Refusal::Unsupported)?, request)
-        }
-        request @ (AdminRequest::PrepareRunCheckout { .. }
-        | AdminRequest::InspectRunCheckout { .. }
-        | AdminRequest::FreezeRunSource { .. }
-        | AdminRequest::InspectRunSource { .. }
-        | AdminRequest::Projects { .. }
+        request @ (AdminRequest::Projects { .. }
         | AdminRequest::ProjectRoots { .. }
         | AdminRequest::RegisterProject { .. }
         | AdminRequest::LinkProjectRoots { .. }
@@ -2191,160 +2086,6 @@ fn process_admin(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one closed owner protocol dispatch keeps exact reply handling together"
-)]
-fn process_prepared_admin(owner: &PreparedOwner, request: AdminRequest) -> Result<Value, Refusal> {
-    match request {
-        AdminRequest::PublishPrepared {
-            run_id,
-            source_id,
-            checkout_id,
-            selection,
-            registration_id,
-            expected_revision,
-            ..
-        } => {
-            let previous = match (registration_id.is_empty(), expected_revision) {
-                (true, 0) => None,
-                (false, 1..=MAX_INTEGER) => Some((registration_id.as_str(), expected_revision)),
-                _ => return Err(Refusal::Malformed),
-            };
-            let request = Publication {
-                run_id: &run_id,
-                source_id: &source_id,
-                checkout_id: &checkout_id,
-                selection: Path::new(&selection),
-                previous,
-            };
-            let summary = owner
-                .publish(&request)
-                .map_err(|error| prepared_refusal(&error))?;
-            Ok(
-                json!({"v":1,"type":"prepared_registered","registration_id":summary.id,"run_id":summary.run_id,"revision":summary.revision}),
-            )
-        }
-        AdminRequest::ListPrepared { .. } => {
-            let items = owner.list().map_err(|error| prepared_refusal(&error))?;
-            Ok(json!({"v":1,"type":"prepared_list","items":items}))
-        }
-        AdminRequest::InspectPrepared {
-            registration_id,
-            revision,
-            ..
-        } => {
-            if revision == 0 || revision > MAX_INTEGER {
-                return Err(Refusal::Malformed);
-            }
-            let registration = owner
-                .inspect(&registration_id)
-                .map_err(|error| prepared_refusal(&error))?;
-            let saved = registration
-                .revisions
-                .iter()
-                .find(|saved| saved.revision == revision)
-                .ok_or(Refusal::StaleSubject)?;
-            Ok(
-                json!({"v":1,"type":"prepared_inspection","registration_id":registration.id,"published":registration.published,"revision":saved.revision,"binding":saved.binding,"selection":saved.selection}),
-            )
-        }
-        AdminRequest::OpenPrepared {
-            registration_id,
-            revision,
-            ..
-        } => {
-            if revision == 0 || revision > MAX_INTEGER {
-                return Err(Refusal::Malformed);
-            }
-            owner
-                .with_published(&registration_id, revision, |saved, uid| {
-                    super::prepared_selection::project_detail(saved, uid)
-                        .map_err(|_| Refusal::Malformed)?;
-                    Ok(
-                        json!({"v":1,"type":"prepared_waiting","registration_id":registration_id,
-                    "revision":saved.revision,"binding":saved.binding,"selection":saved.selection}),
-                    )
-                })
-                .map_err(|error| prepared_refusal(&error))?
-        }
-        AdminRequest::AdmitPrepared {
-            registration_id,
-            revision,
-            selection_sha256,
-            generated_work_max,
-            park_ttl_ms,
-            ..
-        } => {
-            if revision == 0
-                || revision > MAX_INTEGER
-                || generated_work_max == 0
-                || generated_work_max > MAX_INTEGER
-                || park_ttl_ms == 0
-                || park_ttl_ms > MAX_INTEGER
-            {
-                return Err(Refusal::Malformed);
-            }
-            let token = uuid::Uuid::new_v4().to_string();
-            let request = PreparedAdmission {
-                registration_id: &registration_id,
-                revision,
-                selection_sha256: &selection_sha256,
-                generated_work_max,
-                park_ttl_ms,
-                token: &token,
-            };
-            let run_id = owner
-                .admit(&request)
-                .map_err(|error| prepared_refusal(&error))?;
-            Ok(
-                json!({"v":1,"type":"prepared_admitted","registration_id":registration_id,
-                "revision":revision,"run_id":run_id,"token":token}),
-            )
-        }
-        AdminRequest::UnpublishPrepared {
-            registration_id,
-            expected_revision,
-            ..
-        } => {
-            if expected_revision == 0 || expected_revision > MAX_INTEGER {
-                return Err(Refusal::Malformed);
-            }
-            owner
-                .unpublish(&registration_id, expected_revision)
-                .map_err(|error| prepared_refusal(&error))?;
-            Ok(
-                json!({"v":1,"type":"prepared_unpublished","registration_id":registration_id,"revision":expected_revision}),
-            )
-        }
-        _ => Err(Refusal::Malformed),
-    }
-}
-
-fn prepared_refusal(error: &OwnerPreparedError) -> Refusal {
-    match error {
-        OwnerPreparedError::Source(PhoneSourceError::Unsupported) => Refusal::Unsupported,
-        OwnerPreparedError::Source(
-            PhoneSourceError::Conflict
-            | PhoneSourceError::Invalid("source or checkout identity is stale"),
-        )
-        | OwnerPreparedError::Run(crate::RunStoreError::Invalid(_))
-        | OwnerPreparedError::Prepared(crate::PreparedRunError::Invalid(_)) => {
-            Refusal::StaleSubject
-        }
-        OwnerPreparedError::Invalid(_)
-        | OwnerPreparedError::Selection(
-            super::prepared_selection::SelectionError::Invalid(_)
-            | super::prepared_selection::SelectionError::Json(_),
-        ) => Refusal::Malformed,
-        _ => Refusal::Unavailable,
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "The closed desktop project and grant protocol dispatch keeps replies together."
-)]
 fn process_project_admin(
     authority: &Authority,
     pairing: &PairingRegistry,
@@ -2353,33 +2094,6 @@ fn process_project_admin(
 ) -> Result<Value, Refusal> {
     let recover = matches!(&request, AdminRequest::RecoverLegacyProject { .. });
     match request {
-        AdminRequest::PrepareRunCheckout {
-            run_id,
-            source_id,
-            checkout,
-            ..
-        } => {
-            let proof = authority.prepare_run_checkout(&run_id, &source_id, &checkout)?;
-            Ok(checkout_result(&proof))
-        }
-        AdminRequest::InspectRunCheckout { run_id, .. } => {
-            let proof = authority.inspect_run_checkout(&run_id)?;
-            Ok(checkout_result(&proof))
-        }
-        AdminRequest::FreezeRunSource {
-            project_id,
-            run_id,
-            snapshot,
-            includes,
-            ..
-        } => {
-            let proof = authority.freeze_run_source(&project_id, &run_id, &snapshot, &includes)?;
-            Ok(source_result(&proof))
-        }
-        AdminRequest::InspectRunSource { run_id, .. } => {
-            let proof = authority.inspect_run_source(&run_id)?;
-            Ok(source_result(&proof))
-        }
         AdminRequest::Projects { after, .. } => {
             let page = authority.projects(&after)?;
             Ok(json!({"v":1,"type":"projects","projects":page.projects,
@@ -2466,18 +2180,6 @@ fn process_project_admin(
         }
         _ => Err(Refusal::Malformed),
     }
-}
-
-fn source_result(proof: &super::source::SourceProof) -> Value {
-    json!({"v":1,"type":"run_source","run_id":proof.run_id,"project_id":proof.project_id,
-        "source_id":proof.source_id,"snapshot_digest":proof.snapshot_digest,
-        "base_digest":proof.base_digest,"base_commit":proof.base_commit})
-}
-
-fn checkout_result(proof: &super::source_checkout::CheckoutProof) -> Value {
-    json!({"v":1,"type":"run_checkout","run_id":proof.run_id,"project_id":proof.project_id,
-        "source_id":proof.source_id,"checkout_id":proof.checkout_id,
-        "snapshot_digest":proof.snapshot_digest,"head":proof.head,"reviewed":proof.reviewed})
 }
 
 #[cfg(test)]
@@ -2762,7 +2464,6 @@ mod tests {
         )
         .await;
         assert_eq!(linked["type"], "project_roots_linked");
-        assert_source_admin(path, project, token, &registered["project_id"]).await;
         let review = exchange(
             path,
             json!({"v":2,"type":"inspect_grant","capability":token,"device_id":device}),
@@ -2774,399 +2475,6 @@ mod tests {
             "device_id":device,"grant_id":review["grant_id"],"grant_revision":review["grant_revision"],
             "scope_digest":review["scope_digest"],"project_id":registered["project_id"]})).await;
         assert_eq!(confirm["code"], "unsupported");
-    }
-
-    async fn assert_source_admin(
-        path: &std::path::Path,
-        project: &std::path::Path,
-        token: &str,
-        project_id: &Value,
-    ) {
-        let denied = exchange(
-            path,
-            json!({"v":1,"type":"freeze_run_source","capability":"wrong",
-                "project_id":project_id,"run_id":"11111111-1111-4111-8111-111111111111",
-                "snapshot":project.join("snapshot").to_str().unwrap(),"includes":[]}),
-        )
-        .await;
-        assert_eq!(denied["code"], "unauthenticated");
-        let absent = exchange(
-            path,
-            json!({"v":1,"type":"inspect_run_source","capability":token,
-                "run_id":"11111111-1111-4111-8111-111111111111"}),
-        )
-        .await;
-        assert_eq!(absent["code"], "unavailable");
-    }
-
-    #[tokio::test]
-    async fn prepared_owner_requires_authentication_and_explicit_run_support() {
-        let root = tempfile::tempdir().unwrap();
-        let authority =
-            Arc::new(Authority::open(&root.path().join("grants/state"), &"01".repeat(32)).unwrap());
-        let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
-        let path = root.path().join("operator.sock");
-        let capability = root.path().join("operator-capability");
-        let server = super::AdminSocket::bind(
-            &path,
-            &capability,
-            authority,
-            pairing,
-            Arc::new(super::ControllerRegistry::test_admin()),
-        )
-        .await
-        .unwrap();
-        let token = std::fs::read_to_string(&capability).unwrap();
-        let task = tokio::spawn(server.serve());
-        let denied = exchange(
-            &path,
-            json!({"v":1,"type":"list_prepared","capability":"wrong"}),
-        )
-        .await;
-        assert_eq!(denied["code"], "unauthenticated");
-        let absent = exchange(
-            &path,
-            json!({"v":1,"type":"list_prepared","capability":token}),
-        )
-        .await;
-        assert_eq!(absent["code"], "unsupported");
-        let waiting = exchange(
-            &path,
-            json!({"v":1,"type":"open_prepared","capability":token,
-            "registration_id":"22".repeat(16),"revision":1}),
-        )
-        .await;
-        assert_eq!(waiting["code"], "unsupported");
-        let admission = exchange(
-            &path,
-            json!({"v":1,"type":"admit_prepared","capability":token,
-            "registration_id":"22".repeat(16),"revision":1,"selection_sha256":"33".repeat(32),
-            "generated_work_max":3,"park_ttl_ms":3_600_000}),
-        )
-        .await;
-        assert_eq!(admission["code"], "unsupported");
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-    }
-
-    async fn assert_checkout_admin(
-        path: &std::path::Path,
-        root: &std::path::Path,
-        token: &str,
-        source: &Value,
-    ) -> Value {
-        let request = |capability: &str, source_id: &Value, checkout: &std::path::Path| {
-            json!({
-                "v":1,"type":"prepare_run_checkout","capability":capability,
-                "run_id":source["run_id"],"source_id":source_id,"checkout":checkout.to_str().unwrap()
-            })
-        };
-        let denied = exchange(
-            path,
-            request("wrong", &source["source_id"], &root.join("checkout")),
-        )
-        .await;
-        assert_eq!(denied["code"], "unauthenticated");
-        let stale = exchange(
-            path,
-            request(token, &json!("ff".repeat(16)), &root.join("checkout")),
-        )
-        .await;
-        assert_eq!(stale["code"], "stale_subject");
-        let checkout = exchange(
-            path,
-            request(token, &source["source_id"], &root.join("checkout")),
-        )
-        .await;
-        assert_eq!(checkout["type"], "run_checkout");
-        assert_eq!(checkout["source_id"], source["source_id"]);
-        assert_eq!(checkout["reviewed"], false);
-        assert_eq!(
-            std::fs::read(root.join("checkout/source")).unwrap(),
-            b"original"
-        );
-        let duplicate = exchange(
-            path,
-            request(token, &source["source_id"], &root.join("other-checkout")),
-        )
-        .await;
-        assert_eq!(duplicate["code"], "stale_subject");
-        checkout
-    }
-
-    #[tokio::test]
-    #[ignore = "requires the optional root-owned installed skills integration"]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one end-to-end owner lifecycle verifies source and checkout across restarts"
-    )]
-    async fn operator_source_freeze_survives_project_removal_and_restart() {
-        use sha2::{Digest, Sha256};
-        use std::{os::unix::fs::PermissionsExt, process::Command};
-
-        let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let project = root.path().join("project");
-        std::fs::create_dir(&project).unwrap();
-        let git = |args: &[&str]| {
-            assert!(
-                Command::new("/usr/bin/git")
-                    .current_dir(&project)
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        };
-        git(&["init", "--quiet"]);
-        std::fs::write(project.join("source"), "original").unwrap();
-        git(&["add", "--", "source"]);
-        git(&[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "initial",
-        ]);
-        let grants = root.path().join("grants/state");
-        let authority = Arc::new(Authority::open(&grants, &"01".repeat(32)).unwrap());
-        let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
-        let path = root
-            .path()
-            .join("louiselm/workflow/phone-control-admin.sock");
-        let capability = root.path().join("louiselm/workflow/operator-capability");
-        let server = super::AdminSocket::bind(
-            &path,
-            &capability,
-            authority,
-            pairing.clone(),
-            Arc::new(super::ControllerRegistry::test_admin()),
-        )
-        .await
-        .unwrap();
-        let token = std::fs::read_to_string(&capability).unwrap();
-        let task = tokio::spawn(server.serve());
-        let selected = exchange(
-            &path,
-            json!({"v":1,"type":"register_root","capability":token,
-            "path":project.to_str().unwrap()}),
-        )
-        .await;
-        let registered = exchange(
-            &path,
-            json!({"v":1,"type":"register_project","capability":token,
-            "path":project.to_str().unwrap(),"root_ids":[selected["root_id"]]}),
-        )
-        .await;
-        let run_id = "11111111-1111-4111-8111-111111111111";
-        let frozen = exchange(
-            &path,
-            json!({"v":1,"type":"freeze_run_source","capability":token,
-            "project_id":registered["project_id"],"run_id":run_id,
-            "snapshot":root.path().join("snapshot").to_str().unwrap(),"includes":[]}),
-        )
-        .await;
-        assert_eq!(frozen["type"], "run_source");
-        let duplicate = exchange(
-            &path,
-            json!({"v":1,"type":"freeze_run_source","capability":token,
-            "project_id":registered["project_id"],"run_id":run_id,
-            "snapshot":root.path().join("other").to_str().unwrap(),"includes":[]}),
-        )
-        .await;
-        assert_eq!(duplicate["code"], "stale_subject");
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        std::fs::rename(&project, root.path().join("moved-project")).unwrap();
-        let authority = Arc::new(Authority::open(&grants, &"01".repeat(32)).unwrap());
-        let runs = crate::RunStore::new(root.path().join("runs")).unwrap();
-        let prepared = super::PreparedOwner::new(root.path().join("grants"), runs.clone());
-        let server = super::AdminSocket::bind(
-            &path,
-            &capability,
-            authority,
-            pairing,
-            Arc::new(super::ControllerRegistry::test_admin()),
-        )
-        .await
-        .unwrap();
-        let task = tokio::spawn(server.serve());
-        let restored = exchange(
-            &path,
-            json!({"v":1,"type":"inspect_run_source","capability":token,
-            "run_id":run_id}),
-        )
-        .await;
-        assert_eq!(restored, frozen);
-        let checkout = assert_checkout_admin(&path, root.path(), &token, &restored).await;
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        let authority = Arc::new(Authority::open(&grants, &"01".repeat(32)).unwrap());
-        let pairing = Arc::new(PairingRegistry::open(root.path().join("pairing")).unwrap());
-        let server = super::AdminSocket::bind(
-            &path,
-            &capability,
-            authority,
-            pairing,
-            Arc::new(super::ControllerRegistry::test_admin()),
-        )
-        .await
-        .unwrap()
-        .with_prepared(Some(prepared));
-        let task = tokio::spawn(server.serve());
-        let restored_checkout = exchange(
-            &path,
-            json!({"v":1,"type":"inspect_run_checkout",
-            "capability":token,"run_id":run_id}),
-        )
-        .await;
-        assert_eq!(restored_checkout, checkout);
-        let selection_path = root.path().join("selection.json");
-        let selection = super::super::prepared_owner_tests::selection(
-            root.path(),
-            checkout["head"].as_str().unwrap(),
-            "private instructions",
-        );
-        std::fs::write(&selection_path, &selection).unwrap();
-        std::fs::set_permissions(&selection_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let request = |capability: &str| {
-            json!({"v":1,"type":"publish_prepared","capability":capability,
-            "run_id":run_id,"source_id":restored["source_id"],"checkout_id":checkout["checkout_id"],
-            "selection":selection_path.to_str().unwrap(),"registration_id":"","expected_revision":0})
-        };
-        assert_eq!(
-            exchange(&path, request("wrong")).await["code"],
-            "unauthenticated"
-        );
-        std::fs::write(root.path().join("checkout/source"), "dirty").unwrap();
-        assert_eq!(
-            exchange(&path, request(&token)).await["code"],
-            "unavailable"
-        );
-        std::fs::write(root.path().join("checkout/source"), "original").unwrap();
-        let registration = exchange(&path, request(&token)).await;
-        assert_eq!(registration["type"], "prepared_registered");
-        assert!(runs.run(run_id).is_err());
-        let list = exchange(
-            &path,
-            json!({"v":1,"type":"list_prepared","capability":token}),
-        )
-        .await;
-        assert_eq!(list["items"].as_array().unwrap().len(), 1);
-        assert!(!list.to_string().contains("private instructions"));
-        assert!(!list.to_string().contains(selection_path.to_str().unwrap()));
-        std::fs::remove_file(&selection_path).unwrap();
-        let inspect = || {
-            json!({"v":1,"type":"inspect_prepared","capability":token,
-            "registration_id":registration["registration_id"],"revision":registration["revision"]})
-        };
-        let saved = exchange(&path, inspect()).await;
-        assert_eq!(saved["selection"], selection);
-        let waiting_request = |capability: &str, revision: u64| {
-            json!({"v":1,"type":"open_prepared",
-            "capability":capability,"registration_id":registration["registration_id"],"revision":revision})
-        };
-        assert_eq!(
-            exchange(&path, waiting_request("wrong", 1)).await["code"],
-            "unauthenticated"
-        );
-        assert_eq!(
-            exchange(&path, waiting_request(&token, 2)).await["code"],
-            "stale_subject"
-        );
-        let waiting = exchange(&path, waiting_request(&token, 1)).await;
-        assert_eq!(waiting["type"], "prepared_waiting");
-        assert_eq!(waiting["selection"], selection);
-        assert_eq!(waiting["binding"]["run_id"], run_id);
-        assert!(runs.run(run_id).is_err());
-        let selection_sha256 = crate::hex::lower_hex(&Sha256::digest(selection.as_bytes()));
-        let admission_request = |capability: &str, digest: &str| {
-            json!({"v":1,"type":"admit_prepared",
-            "capability":capability,"registration_id":registration["registration_id"],
-                "revision":registration["revision"],"selection_sha256":digest,
-                "generated_work_max":3,"park_ttl_ms":3_600_000})
-        };
-        assert_eq!(
-            exchange(&path, admission_request("wrong", &selection_sha256)).await["code"],
-            "unauthenticated"
-        );
-        assert_eq!(
-            exchange(&path, admission_request(&token, &"00".repeat(32))).await["code"],
-            "malformed"
-        );
-        let mut wrong_limit = admission_request(&token, &selection_sha256);
-        wrong_limit["generated_work_max"] = 4.into();
-        assert_eq!(exchange(&path, wrong_limit).await["code"], "malformed");
-        assert!(runs.run(run_id).is_err());
-        let admitted = if let Some(binary) = std::env::var_os("LOUISELM_TEST_CAPTURE") {
-            let state = root.path().to_path_buf();
-            let registration_id = registration["registration_id"].as_str().unwrap().to_owned();
-            let selection_sha256 = selection_sha256.clone();
-            tokio::task::spawn_blocking(move || {
-                let output = Command::new(binary)
-                    .args([
-                        "--require-interface=1",
-                        "phone-control",
-                        "admit-prepared",
-                        "--registration-id",
-                        &registration_id,
-                        "--revision",
-                        "1",
-                        "--selection-sha256",
-                        &selection_sha256,
-                        "--generated-work-max",
-                        "3",
-                        "--park-ttl-ms",
-                        "3600000",
-                    ])
-                    .env("LOUISELM_CAPTURE_STATE_DIR", state)
-                    .output()
-                    .unwrap();
-                assert!(output.status.success());
-                serde_json::from_slice::<Value>(&output.stdout).unwrap()
-            })
-            .await
-            .unwrap()
-        } else {
-            exchange(&path, admission_request(&token, &selection_sha256)).await
-        };
-        assert_eq!(admitted["type"], "prepared_admitted");
-        assert_eq!(admitted["run_id"], run_id);
-        assert!(uuid::Uuid::parse_str(admitted["token"].as_str().unwrap()).is_ok());
-        let bound = runs.run(run_id).unwrap();
-        assert_eq!(bound.state, "admitted");
-        assert!(bound.session_id.is_none());
-        assert_eq!(bound.phone_binding.unwrap().agents, vec!["codex"]);
-        assert_eq!(
-            exchange(&path, waiting_request(&token, 1)).await["code"],
-            "stale_subject"
-        );
-        let removed = exchange(&path, json!({"v":1,"type":"unpublish_prepared","capability":token,
-            "registration_id":registration["registration_id"],"expected_revision":registration["revision"]})).await;
-        assert_eq!(removed["type"], "prepared_unpublished");
-        assert_eq!(
-            exchange(&path, waiting_request(&token, 1)).await["code"],
-            "stale_subject"
-        );
-        assert_eq!(exchange(&path, inspect()).await["selection"], selection);
-        assert_eq!(
-            exchange(
-                &path,
-                json!({"v":1,"type":"list_prepared","capability":token})
-            )
-            .await["items"]
-                .as_array()
-                .unwrap()
-                .as_slice(),
-            &[] as &[Value]
-        );
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
     }
 
     #[tokio::test]

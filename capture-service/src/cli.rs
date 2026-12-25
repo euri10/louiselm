@@ -17,7 +17,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 mod arguments;
-use arguments::{Attention, Cli, Command, PhoneControl, Run};
+use arguments::{Attention, Cli, Command, PhoneControl};
 
 mod managed_pairings;
 mod managed_registration;
@@ -27,11 +27,9 @@ mod service;
 
 use crate::time::now_ms;
 use crate::{
-    AttentionError, AttentionSocketError, AttentionStore, BeadsGenerator, CaptureDraft,
-    CaptureSource, CaptureState, GenerateRequest, GeneratedWorkReservation, GenerationError,
-    IdentityError, NetworkProfile, NetworkProfileError, NetworkProfileKind, OpenAiTranscriber,
-    PairingError, PairingRegistry, ReserveResult, RunAdmission, RunDraft, RunSession,
-    RunSocketError, RunStore, RunStoreError, Store, StoreError, TlsIdentity, Transcript,
+    AttentionError, AttentionSocketError, AttentionStore, CaptureDraft, CaptureSource,
+    CaptureState, IdentityError, NetworkProfile, NetworkProfileError, NetworkProfileKind,
+    OpenAiTranscriber, PairingError, PairingRegistry, Store, StoreError, TlsIdentity, Transcript,
     TranscriptionWorker,
 };
 
@@ -56,26 +54,9 @@ pub enum CliError {
     /// Attention store operation failed.
     #[error(transparent)]
     Attention(#[from] AttentionError),
-    /// Durable Run-store operation failed.
-    #[error(transparent)]
-    Run(#[from] RunStoreError),
-    /// Local Run observation socket failed.
-    #[error(transparent)]
-    RunSocket(#[from] RunSocketError),
     /// Local Attention socket failed.
     #[error(transparent)]
     AttentionSocket(#[from] AttentionSocketError),
-    /// Generated-work broker failed.
-    #[error(transparent)]
-    Generation(#[from] GenerationError),
-    /// Ambiguous generated work can be retried with the same safe mutation identity.
-    #[error("{source}; retry with LOUISELM_MUTATION_ID={mutation_id}")]
-    GenerationRetry {
-        /// Retry identity that prevents duplicate generated work.
-        mutation_id: String,
-        /// Failure that left the mutation outcome uncertain.
-        source: GenerationError,
-    },
     /// Pairing operation failed.
     #[error(transparent)]
     Pairing(#[from] PairingError),
@@ -115,6 +96,12 @@ pub async fn run() -> Result<(), CliError> {
         {
             error.print()?;
             return Ok(());
+        }
+        Err(error) if error.kind() == clap::error::ErrorKind::InvalidSubcommand => {
+            return Err(CliError::Invalid(
+                "unsupported command. Update the plugin or use --help to list available commands"
+                    .into(),
+            ));
         }
         Err(_) => {
             return Err(CliError::Invalid(
@@ -255,7 +242,6 @@ async fn execute(command: Command, paths: Paths) -> Result<(), CliError> {
         })
         .await
         .map_err(std::io::Error::other)?,
-        Command::Run { command } => run_command(&paths, command),
         Command::ConfigureNetwork { profile, bind, url } => {
             configure_network(&paths, &profile, bind, &url)
         }
@@ -332,21 +318,8 @@ async fn phone_control_admin_stream(
     command: PhoneControl,
     stream: tokio::net::UnixStream,
 ) -> Result<serde_json::Value, CliError> {
-    let timeout = if matches!(
-        &command,
-        PhoneControl::FreezeRunSource { .. } | PhoneControl::PrepareRunCheckout { .. }
-    ) {
-        std::time::Duration::from_secs(195)
-    } else if matches!(
-        &command,
-        PhoneControl::PublishPrepared { .. } | PhoneControl::AdmitPrepared { .. }
-    ) {
-        std::time::Duration::from_secs(45)
-    } else {
-        std::time::Duration::from_secs(5)
-    };
     tokio::time::timeout(
-        timeout,
+        std::time::Duration::from_secs(5),
         phone_control_admin_exchange(paths, command, stream),
     )
     .await
@@ -363,10 +336,6 @@ async fn phone_control_admin_exchange(
     phone_control_write_request(stream, &request, expected).await
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the closed administration protocol keeps its command mappings together"
-)]
 fn phone_control_admin_request(
     command: PhoneControl,
     capability: &str,
@@ -391,41 +360,6 @@ fn phone_control_admin_request(
         PhoneControl::RemoveActionDetails { operation_id } => (
             serde_json::json!({"v":1,"type":"remove_action_details","capability":capability,"operation_id":operation_id}),
             "action_details_removed",
-        ),
-        prepared @ (PhoneControl::PublishPrepared { .. }
-        | PhoneControl::ListPrepared
-        | PhoneControl::InspectPrepared { .. }
-        | PhoneControl::OpenPrepared { .. }
-        | PhoneControl::AdmitPrepared { .. }
-        | PhoneControl::UnpublishPrepared { .. }) => {
-            return phone_control_prepared_request(prepared, capability);
-        }
-        PhoneControl::PrepareRunCheckout {
-            run_id,
-            source_id,
-            checkout,
-        } => (
-            serde_json::json!({"v":1,"type":"prepare_run_checkout","capability":capability,
-                "run_id":run_id,"source_id":source_id,"checkout":checkout}),
-            "run_checkout",
-        ),
-        PhoneControl::InspectRunCheckout { run_id } => (
-            serde_json::json!({"v":1,"type":"inspect_run_checkout","capability":capability,"run_id":run_id}),
-            "run_checkout",
-        ),
-        PhoneControl::FreezeRunSource {
-            project_id,
-            run_id,
-            snapshot,
-            includes,
-        } => (
-            serde_json::json!({"v":1,"type":"freeze_run_source","capability":capability,
-                "project_id":project_id,"run_id":run_id,"snapshot":snapshot,"includes":includes}),
-            "run_source",
-        ),
-        PhoneControl::InspectRunSource { run_id } => (
-            serde_json::json!({"v":1,"type":"inspect_run_source","capability":capability,"run_id":run_id}),
-            "run_source",
         ),
         PhoneControl::Projects { after } => (
             serde_json::json!({"v":1,"type":"projects","capability":capability,"after":after}),
@@ -487,64 +421,6 @@ fn phone_control_admin_request(
             )
         }
         enrollment => return phone_control_enrollment_request(enrollment, capability),
-    })
-}
-
-fn phone_control_prepared_request(
-    command: PhoneControl,
-    capability: &str,
-) -> Result<(serde_json::Value, &'static str), CliError> {
-    Ok(match command {
-        PhoneControl::PublishPrepared {
-            run_id,
-            source_id,
-            checkout_id,
-            selection,
-            registration_id,
-            expected_revision,
-        } => (
-            serde_json::json!({"v":1,"type":"publish_prepared","capability":capability,
-                "run_id":run_id,"source_id":source_id,"checkout_id":checkout_id,"selection":selection,
-                "registration_id":registration_id.unwrap_or_default(),"expected_revision":expected_revision.unwrap_or_default()}),
-            "prepared_registered",
-        ),
-        PhoneControl::ListPrepared => (
-            serde_json::json!({"v":1,"type":"list_prepared","capability":capability}),
-            "prepared_list",
-        ),
-        PhoneControl::InspectPrepared {
-            registration_id,
-            revision,
-        } => (
-            serde_json::json!({"v":1,"type":"inspect_prepared","capability":capability,"registration_id":registration_id,"revision":revision}),
-            "prepared_inspection",
-        ),
-        PhoneControl::OpenPrepared {
-            registration_id,
-            revision,
-        } => (
-            serde_json::json!({"v":1,"type":"open_prepared","capability":capability,"registration_id":registration_id,"revision":revision}),
-            "prepared_waiting",
-        ),
-        PhoneControl::AdmitPrepared {
-            registration_id,
-            revision,
-            selection_sha256,
-            generated_work_max,
-            park_ttl_ms,
-        } => (
-            serde_json::json!({"v":1,"type":"admit_prepared","capability":capability,"registration_id":registration_id,
-                "revision":revision,"selection_sha256":selection_sha256,"generated_work_max":generated_work_max,"park_ttl_ms":park_ttl_ms}),
-            "prepared_admitted",
-        ),
-        PhoneControl::UnpublishPrepared {
-            registration_id,
-            expected_revision,
-        } => (
-            serde_json::json!({"v":1,"type":"unpublish_prepared","capability":capability,"registration_id":registration_id,"expected_revision":expected_revision}),
-            "prepared_unpublished",
-        ),
-        _ => return Err(CliError::Invalid("expected a prepared Run command".into())),
     })
 }
 
@@ -702,179 +578,7 @@ fn phone_control_admin_response(
 }
 
 fn attention_store(paths: &Paths) -> Result<AttentionStore, CliError> {
-    let runs = if paths.runs().try_exists()? {
-        Some(RunStore::new(paths.runs())?)
-    } else {
-        None
-    };
-    Ok(AttentionStore::new(paths.attention(), runs)?)
-}
-
-fn run_command(paths: &Paths, command: Run) -> Result<(), CliError> {
-    match command {
-        Run::List => {
-            let runs = RunStore::new(paths.runs())?.list_resumable(now_ms())?;
-            println!("{}", serde_json::to_string(&runs)?);
-        }
-        Run::Admit {
-            id,
-            generated_work_max,
-            park_ttl_ms,
-        } => {
-            let token = uuid::Uuid::new_v4().to_string();
-            let admission = RunAdmission {
-                id,
-                generated_work_ceiling: generated_work_max,
-                park_ttl_ms,
-            };
-            RunStore::new(paths.runs())?.admit(admission.clone(), &token)?;
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({
-                    "id": admission.id, "state": "active", "token": token,
-                    "generated_work": {"ceiling": admission.generated_work_ceiling, "consumed": 0, "reserved": 0}
-                }))?
-            );
-        }
-        Run::Attach(session) => {
-            let session = RunSession {
-                id: session.id,
-                session_id: session.session_id,
-                agent: session.agent,
-                acp_session_id: session.acp_session_id,
-                working_dir: session.cwd,
-                load_session: session.load_session,
-            };
-            RunStore::new(paths.runs())?.attach(session.clone())?;
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({"id": session.id, "state": "active"}))?
-            );
-        }
-        Run::Generate { command, arguments } => return generate(paths, command, arguments),
-        Run::Park {
-            session,
-            claims,
-            claim_guards,
-        } => {
-            let draft = RunDraft {
-                id: session.id,
-                session_id: session.session_id,
-                agent: session.agent,
-                acp_session_id: session.acp_session_id,
-                working_dir: session.cwd,
-                load_session: session.load_session,
-                claim_guards: serde_json::from_str(&claim_guards)
-                    .map_err(|_| CliError::Invalid("invalid Park claim guards".into()))?,
-                claimed_issue_ids: claims
-                    .split(',')
-                    .filter(|claim| !claim.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            };
-            RunStore::new(paths.runs())?.park_cold(draft.clone(), now_ms())?;
-            println!(
-                "{}",
-                serde_json::to_string(
-                    &serde_json::json!({"id": draft.id, "state": "cold_parked"})
-                )?
-            );
-        }
-        command @ (Run::Reserve { .. } | Run::Confirm { .. } | Run::Release { .. }) => {
-            return reservation(paths, command);
-        }
-    }
-    Ok(())
-}
-
-/// Drive one generated-work reservation against the Run ledger.
-/// Credentials arrive through the environment, never argv.
-/// Exhaustion is a successful Park outcome named in JSON.
-fn reservation(paths: &Paths, command: Run) -> Result<(), CliError> {
-    let run_id = required_environment("LOUISELM_RUN_ID")?;
-    let token = required_environment("LOUISELM_RUN_TOKEN")?;
-    let store = RunStore::new(paths.runs())?;
-    let state = match command {
-        Run::Reserve {
-            mutation_id,
-            kind,
-            units,
-        } => {
-            match store.reserve_generated_work(
-                GeneratedWorkReservation {
-                    run_id: run_id.clone(),
-                    token: token.clone(),
-                    mutation_id,
-                    kind,
-                    units,
-                },
-                now_ms(),
-            )? {
-                ReserveResult::Reserved => "reserved",
-                ReserveResult::Pending => "pending",
-                ReserveResult::Consumed => "consumed",
-                ReserveResult::Exhausted => "exhausted",
-            }
-        }
-        Run::Confirm {
-            mutation_id,
-            issue_id,
-        } => {
-            store.confirm_generated_work(&run_id, &token, &mutation_id, &issue_id)?;
-            "confirmed"
-        }
-        Run::Release { mutation_id } => {
-            store.release_generated_work(&run_id, &token, &mutation_id)?;
-            "released"
-        }
-        _ => return Err(CliError::Invalid("expected a reservation command".into())),
-    };
-    let budget = store.run(&run_id)?.generated_work;
-    println!(
-        "{}",
-        serde_json::to_string(&serde_json::json!({
-            "id": run_id, "state": state,
-            "generated_work": {"ceiling": budget.ceiling, "consumed": budget.consumed, "reserved": budget.reserved}
-        }))?
-    );
-    Ok(())
-}
-
-fn generate(paths: &Paths, command: String, arguments: Vec<String>) -> Result<(), CliError> {
-    let mutation_id = env::var("LOUISELM_MUTATION_ID")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let request = GenerateRequest {
-        run_id: required_environment("LOUISELM_RUN_ID")?,
-        token: required_environment("LOUISELM_RUN_TOKEN")?,
-        mutation_id: mutation_id.clone(),
-        command,
-        arguments,
-    };
-    let generator = BeadsGenerator::new(
-        required_environment("LOUISELM_REAL_BR")?,
-        required_environment("BEADS_DB")?,
-    );
-    let command = request.command.clone();
-    let issue = generator
-        .generate(&RunStore::new(paths.runs())?, &request, now_ms())
-        .map_err(|source| match source {
-            GenerationError::Ambiguous(_) => CliError::GenerationRetry {
-                mutation_id,
-                source,
-            },
-            source => CliError::Generation(source),
-        })?;
-    if command == "q" {
-        println!("{}", issue.id);
-    } else {
-        print!("{}", issue.stdout);
-        if !issue.stdout.ends_with('\n') {
-            println!();
-        }
-    }
-    Ok(())
+    Ok(AttentionStore::new(paths.attention())?)
 }
 
 fn required_environment(name: &str) -> Result<String, CliError> {
@@ -1258,14 +962,6 @@ impl Paths {
         self.state.join("louiselm/capture/uploads")
     }
 
-    fn runs(&self) -> PathBuf {
-        self.state.join("louiselm/workflow/runs")
-    }
-
-    fn run_socket(&self) -> PathBuf {
-        self.state.join("louiselm/workflow/run.sock")
-    }
-
     fn operator_capability(&self) -> PathBuf {
         self.state.join("louiselm/workflow/operator-capability")
     }
@@ -1468,46 +1164,6 @@ mod tests {
                 })
             );
         }
-    }
-
-    #[test]
-    fn prepared_publication_cli_requires_an_exact_revision_pair() {
-        let base = [
-            "louiselm-capture",
-            "phone-control",
-            "publish-prepared",
-            "--run-id",
-            "run",
-            "--source-id",
-            "source",
-            "--checkout-id",
-            "checkout",
-            "--selection",
-            "/private/selection",
-        ];
-        let parsed = Cli::try_parse_from(base).expect("new registration");
-        assert!(matches!(
-            &parsed.command,
-            Some(Command::PhoneControl { .. })
-        ));
-        if let Some(Command::PhoneControl { command }) = parsed.command {
-            let (request, expected) =
-                phone_control_admin_request(command, "capability").expect("request");
-            assert_eq!(request["registration_id"], "");
-            assert_eq!(request["expected_revision"], 0);
-            assert_eq!(expected, "prepared_registered");
-        }
-        assert!(Cli::try_parse_from(base.into_iter().chain(["--registration-id", "id"])).is_err());
-        assert!(Cli::try_parse_from(base.into_iter().chain(["--expected-revision", "1"])).is_err());
-        assert!(
-            Cli::try_parse_from(base.into_iter().chain([
-                "--registration-id",
-                "id",
-                "--expected-revision",
-                "1"
-            ]))
-            .is_ok()
-        );
     }
 
     #[test]

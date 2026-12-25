@@ -19,7 +19,6 @@ use super::{
 };
 use super::{
     authority::{Authority, EnrollmentStatus, History, Lease, ReadPermit, Refusal},
-    prepared_owner::OwnerRunReader,
     socket::{ControllerRegistry, validate_read_response},
 };
 use crate::{PairingRegistry, hex::lower_hex, time::now_ms};
@@ -39,26 +38,14 @@ mod cleanup_tests;
 #[path = "http_create_tests.rs"]
 mod create_tests;
 #[cfg(test)]
-#[path = "http_installed_saved_review.rs"]
-mod installed_saved_review;
-#[cfg(test)]
 #[path = "http_interaction_tests.rs"]
 mod interaction_tests;
 #[cfg(test)]
 #[path = "http_permission_tests.rs"]
 mod permission_tests;
 #[cfg(test)]
-#[path = "http_prepared_tests.rs"]
-mod prepared_tests;
-#[cfg(test)]
 #[path = "http_queue_tests.rs"]
 mod queue_tests;
-#[cfg(test)]
-#[path = "http_run_e2e.rs"]
-mod run_e2e;
-#[cfg(test)]
-#[path = "http_run_tests.rs"]
-mod run_tests;
 #[cfg(test)]
 #[path = "http_selection_tests.rs"]
 mod selection_tests;
@@ -84,7 +71,6 @@ struct HttpState {
     pairing: Arc<PairingRegistry>,
     controllers: Arc<ControllerRegistry>,
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
-    prepared: Option<OwnerRunReader>,
     attention: Option<crate::AttentionStore>,
     attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
@@ -100,7 +86,6 @@ pub(super) fn router(
     pairing: Arc<PairingRegistry>,
     controllers: Arc<ControllerRegistry>,
     evidence: Arc<Result<ActionEvidenceStore, ActionEvidenceError>>,
-    prepared: Option<OwnerRunReader>,
     attention: Option<crate::AttentionStore>,
     attention_history_root: Option<PathBuf>,
     voice_root: Option<PathBuf>,
@@ -121,7 +106,6 @@ pub(super) fn router(
             pairing,
             controllers,
             evidence,
-            prepared,
             attention,
             attention_history_root,
             voice_root,
@@ -295,11 +279,7 @@ async fn process_http(
                 88 => return finish_recorded_attention_seen(state, credential, *permit).await,
                 84 | 85 => return finish_voice_mutation(state, credential, *permit).await,
                 81 | 82 => return finish_voice(state, credential, *permit).await,
-                80 => return finish_saved_review(state, credential, *permit, &request).await,
-                57 => return finish_run_session(state, credential, *permit, &request).await,
                 50 => return finish_selection(state, credential, *permit, &request).await,
-                56 => return finish_live_run(state, credential, *permit, &request).await,
-                52..=55 => return finish_owner(state, credential, *permit).await,
                 _ => {}
             }
             let mut listed_controllers = Vec::new();
@@ -499,24 +479,7 @@ fn begin_http(
         }
         if matches!(
             signed.request.action,
-            1 | 12
-                | 48
-                | 49
-                | 50
-                | 52
-                | 53
-                | 54
-                | 55
-                | 56
-                | 57
-                | 80
-                | 81
-                | 82
-                | 84
-                | 85
-                | 86
-                | 87
-                | 88
+            1 | 12 | 48 | 49 | 50 | 81 | 82 | 84 | 85 | 86 | 87 | 88
         ) {
             let permit = state
                 .authority
@@ -730,142 +693,6 @@ async fn finish_voice(
         state
             .authority
             .finish_voice_delivery(&permit, &state.pairing, &credential, &archive)
-    })
-    .await
-    .unwrap_or(Err(Refusal::Unavailable))
-}
-
-async fn finish_saved_review(
-    state: HttpState,
-    credential: String,
-    permit: ReadPermit,
-    request: &Request,
-) -> Result<Value, Refusal> {
-    let query = super::saved_review_query(request).map_err(|_| Refusal::Malformed)?;
-    let before = state.clone();
-    let before_credential = credential.clone();
-    let (permit, checked) = tokio::task::spawn_blocking(move || {
-        let checked = before.authority.preflight_saved_review(
-            &permit,
-            &before.pairing,
-            &before_credential,
-            before.prepared.as_ref(),
-        );
-        (permit, checked)
-    })
-    .await
-    .map_err(|_| Refusal::Unavailable)?;
-    checked?;
-    let reader = state.prepared.clone();
-    let page = tokio::task::spawn_blocking(move || {
-        reader
-            .ok_or(Refusal::Unsupported)?
-            .read_saved_review(&query)
-    })
-    .await
-    .unwrap_or(Err(Refusal::Unavailable));
-    let checked = tokio::task::spawn_blocking(move || {
-        let checked = state.authority.finish_saved_review(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.prepared.as_ref(),
-            page.as_ref().ok(),
-        );
-        (checked, page)
-    })
-    .await
-    .unwrap_or((Err(Refusal::Unavailable), Err(Refusal::Unavailable)));
-    match checked {
-        (Ok(value), Ok(_)) => Ok(value),
-        (Err(Refusal::Unavailable) | Ok(_), Err(error)) | (Err(error), _) => Err(error),
-    }
-}
-
-async fn finish_run_session(
-    state: HttpState,
-    credential: String,
-    permit: ReadPermit,
-    request: &Request,
-) -> Result<Value, Refusal> {
-    let before = state.clone();
-    let before_credential = credential.clone();
-    let (permit, checked) = tokio::task::spawn_blocking(move || {
-        let result = before.authority.preflight_run_session_delivery(
-            &permit,
-            &before.pairing,
-            &before_credential,
-            before.prepared.as_ref(),
-            &before.controllers,
-        );
-        (permit, result)
-    })
-    .await
-    .map_err(|_| Refusal::Unavailable)?;
-    checked?;
-    let response = match state
-        .controllers
-        .dispatch(&request.controller_id, permit.frame.clone())
-        .await
-    {
-        Ok(bytes) => validate_read_response(&bytes, request),
-        Err(error) => Err(error),
-    };
-    let success = response.is_ok();
-    let checked = tokio::task::spawn_blocking(move || {
-        state.authority.finish_run_session_delivery(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.prepared.as_ref(),
-            &state.controllers,
-            success,
-        )
-    })
-    .await
-    .unwrap_or(Err(Refusal::Unavailable));
-    match (checked, response) {
-        (Ok(()), result) => result,
-        (Err(Refusal::Unavailable), Err(error)) | (Err(error), _) => Err(error),
-    }
-}
-
-async fn finish_live_run(
-    state: HttpState,
-    credential: String,
-    permit: ReadPermit,
-    request: &Request,
-) -> Result<Value, Refusal> {
-    let id =
-        uuid::Uuid::from_bytes(fixed::<16>(&request.subject_id).map_err(|_| Refusal::Malformed)?)
-            .to_string();
-    let probe = super::run_probe::collect(state.controllers.clone(), &id).await;
-    tokio::task::spawn_blocking(move || {
-        state.authority.finish_live_owner_delivery(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.prepared.as_ref(),
-            &probe,
-            &state.controllers,
-        )
-    })
-    .await
-    .unwrap_or(Err(Refusal::Unavailable))
-}
-
-async fn finish_owner(
-    state: HttpState,
-    credential: String,
-    permit: ReadPermit,
-) -> Result<Value, Refusal> {
-    tokio::task::spawn_blocking(move || {
-        state.authority.finish_owner_delivery(
-            &permit,
-            &state.pairing,
-            &credential,
-            state.prepared.as_ref(),
-        )
     })
     .await
     .unwrap_or(Err(Refusal::Unavailable))
@@ -1317,8 +1144,6 @@ mod tests {
 
         let nvim = std::env::var_os("LOUISELM_TEST_NVIM").unwrap();
         let binary = std::env::var_os("LOUISELM_TEST_CAPTURE").unwrap();
-        assert!(!std::path::Path::new("/usr/bin/louiselm-skills").exists());
-        assert!(!std::path::Path::new("/bin/louiselm-skills").exists());
         let project = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).unwrap();
         let root = tempfile::tempdir().unwrap();
         let tls =
@@ -1351,7 +1176,7 @@ mod tests {
             .await
             .unwrap();
         let controller_task = tokio::spawn(sockets.serve());
-        let attention = crate::AttentionStore::new(root.path().join("attention"), None).unwrap();
+        let attention = crate::AttentionStore::new(root.path().join("attention")).unwrap();
         let app = crate::Receiver::with_attention(
             crate::Store::new(root.path().join("captures")).unwrap(),
             attention.clone(),
@@ -1427,11 +1252,6 @@ mod tests {
                 kind: crate::AttentionKind::TurnReady,
                 source_operation_id: "11111111-2222-4333-8444-555555555555".into(),
                 created_at_ms: 1,
-                linked_run_id: None,
-                stage: None,
-                code: None,
-                withdrawal: None,
-                result_id: None,
             })
             .unwrap();
         if std::env::var("LOUISELM_TEST_ANDROID").as_deref() == Ok("1") {
@@ -1632,6 +1452,49 @@ mod tests {
         assert!(status.success());
         https.abort();
         controller_task.abort();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the signed fixture spells out each wire field"
+    )]
+    pub(super) fn signed_owner_request(
+        fixture: &Value,
+        grant: &StoredGrant,
+        period: &str,
+        action: u8,
+        subject: &str,
+        payload: &[u8],
+        revision: u64,
+        operation: u128,
+    ) -> Value {
+        let zero = "00".repeat(16);
+        let hash = lower_hex(&Sha256::digest(payload));
+        let operation = format!("{operation:032x}");
+        let mut bytes = prefix(2);
+        bytes.extend(fixed::<16>(&grant.grant_id).unwrap());
+        bytes.extend(grant.grant_revision.to_be_bytes());
+        bytes.extend(fixed::<16>(period).unwrap());
+        bytes.extend(fixed::<32>(&grant.receiver_identity).unwrap());
+        bytes.extend(fixed::<16>(&zero).unwrap());
+        bytes.extend(fixed::<16>(subject).unwrap());
+        bytes.push(action);
+        bytes.extend(fixed::<32>(&hash).unwrap());
+        bytes.extend(fixed::<16>(&operation).unwrap());
+        bytes.extend(revision.to_be_bytes());
+        bytes.push(1);
+        let key = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_ASN1_SIGNING,
+            &unhex(fixture["keys"]["working"]["pkcs8"].as_str().unwrap()),
+        )
+        .unwrap();
+        let signature = key.sign(&SystemRandom::new(), &bytes).unwrap();
+        json!({"v":1,"type":"request","request":{
+            "grant_id":grant.grant_id,"grant_revision":grant.grant_revision,"period_id":period,
+            "receiver_identity":grant.receiver_identity,"controller_id":zero,"subject_id":subject,
+            "action":action,"payload":lower_hex(payload),"payload_hash":hash,"operation_id":operation,
+            "expected_revision":revision,"interaction":1,"signature":lower_hex(signature.as_ref())
+        }})
     }
 
     pub(super) fn signed_history(
@@ -1961,6 +1824,27 @@ mod tests {
         )
         .await;
         let zero = "00".repeat(16);
+        for action in [52, 53, 54, 55, 56, 57, 80] {
+            let old = signed_owner_request(
+                &fixture,
+                &grant,
+                &period,
+                action,
+                &zero,
+                &[0; 17],
+                0,
+                u128::from(action),
+            );
+            let (code, reply) = post(
+                app.clone(),
+                "/v1/phone-control/request",
+                &phone.credential,
+                &old.to_string(),
+            )
+            .await;
+            assert_eq!(reply["code"], "unsupported");
+            assert_eq!(code, axum::http::StatusCode::BAD_REQUEST);
+        }
         let missing = signed_discovery(&fixture, &grant, &period, &zero, 48, 1);
         let (_, result) = post(
             app.clone(),
@@ -2145,7 +2029,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             false,
         );
         let (_, denied) = post(
@@ -2208,7 +2091,6 @@ mod tests {
             pairing,
             Arc::default(),
             Arc::new(evidence),
-            None,
             None,
             None,
             None,

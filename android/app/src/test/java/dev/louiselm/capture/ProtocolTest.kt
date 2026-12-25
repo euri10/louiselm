@@ -11,34 +11,24 @@ import org.json.JSONObject
 
 class ProtocolTest {
     @Test
-    fun promotionPendingIsReadOnlyBoundedRunScopedMetadata() {
-        val payload = """{"generation":1,"items":[{
-          "subject_kind":"run","subject_id":"11111111-2222-4333-8444-555555555555",
-          "kind":"promotion_pending","source_operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "created_at_ms":1,"eligible":true,"reason":"Saved result awaits review",
-          "linked_run_id":null,"stage":null,"result_id":"saved-result-1"
-        }]}"""
-        val parsed = parseAttentionResponse(payload)
-        assertTrue(parsed is AttentionFetch.Success)
-        val item = (parsed as AttentionFetch.Success).snapshot.items.single()
-        assertEquals("saved-result-1", item.resultId)
-        for ((field, value) in listOf(
-            "result_id" to "../source", "result_id" to "x".repeat(129),
-            "result_id" to JSONObject.NULL, "subject_kind" to "session", "stage" to "candidate diff",
-            "payload" to "source bytes",
-        )) {
-            val malformed = JSONObject(payload)
-            malformed.getJSONArray("items").getJSONObject(0).put(field, value)
-            assertTrue(parseAttentionResponse(malformed.toString()) is AttentionFetch.OperatorAction)
-        }
+    fun retiredAttentionConditionsAreRejected() {
+        val value = JSONObject(sessionAttentionPayload)
+        val item = value.getJSONArray("items").getJSONObject(0)
+        item.put("subject_kind", "run").put("subject_id", "11111111-2222-4333-8444-555555555555")
+            .put("kind", "run_parked").put("reason", "Run is Parked")
+        assertTrue(parseAttentionResponse(value.toString()) is AttentionFetch.OperatorAction)
+        item.put("subject_kind", "supply").put("subject_id", "1000")
+            .put("kind", "skill_approval_pending").put("reason", "Skill approval is pending")
+            .put("code", "admission_required")
+        assertTrue(parseAttentionResponse(value.toString()) is AttentionFetch.OperatorAction)
     }
 
     @Test
-    fun sessionNamesAreOptionalBoundedStringsAndCannotLabelOtherSubjects() {
-        fun payload(name: Any?, subject: String = "session"): String {
-            val value = JSONObject(invalidatedAttentionPayload)
+    fun sessionNamesAreOptionalBoundedStrings() {
+        fun payload(name: Any?): String {
+            val value = JSONObject(sessionAttentionPayload)
             value.getJSONArray("items").getJSONObject(0)
-                .put("session_name", name).put("subject_kind", subject)
+                .put("session_name", name)
             return value.toString()
         }
         for (name in listOf(null, JSONObject.NULL, "session-24", "Android <inbox> polish", "é".repeat(128))) {
@@ -47,36 +37,6 @@ class ProtocolTest {
         for (name in listOf("", " ", "line\nbreak", "bad\u0085name", "bad\u2028name", "é".repeat(129), 42, true, JSONObject())) {
             assertTrue(parseAttentionResponse(payload(name)) is AttentionFetch.OperatorAction)
         }
-        val supply = JSONObject(payload("session-24", "supply"))
-        val supplyItem = supply.getJSONArray("items").getJSONObject(0)
-            .put("subject_id", "1000")
-            .put("kind", "skill_approval_pending")
-            .put("reason", "Skill approval is pending")
-            .put("code", "admission_required")
-        assertTrue(parseAttentionResponse(supply.toString()) is AttentionFetch.OperatorAction)
-        supplyItem.remove("session_name")
-        assertTrue(parseAttentionResponse(supply.toString()) is AttentionFetch.Success)
-    }
-
-    @Test
-    fun quarantinedAttentionSnapshotIsAccepted() {
-        val result = parseAttentionResponse(invalidatedAttentionPayload.replace("evidence_invalidated", "quarantined"))
-        assertTrue(result is AttentionFetch.Success)
-        val item = (result as AttentionFetch.Success).snapshot.items.single()
-        assertEquals("QUARANTINED", item.code?.name)
-    }
-
-    @Test
-    fun invalidatedEvidenceSnapshotIsAcceptedButUnknownCodesAreRejected() {
-        val result = parseAttentionResponse(invalidatedAttentionPayload)
-        assertTrue(result is AttentionFetch.Success)
-        val item = (result as AttentionFetch.Success).snapshot.items.single()
-        assertEquals(AttentionKind.SKILL_UNVERIFIED, item.kind)
-        assertEquals("EVIDENCE_INVALIDATED", item.code?.name)
-        assertEquals(
-            AttentionFetch.OperatorAction("receiver returned an invalid Attention inbox"),
-            parseAttentionResponse(invalidatedAttentionPayload.replace("evidence_invalidated", "future_code")),
-        )
     }
 
     @Test
@@ -154,31 +114,7 @@ class ProtocolTest {
                 "source_operation_id": "11111111-2222-4333-8444-555555555555",
                 "created_at_ms": 123,
                 "eligible": true,
-                "reason": "Permission is required",
-                "linked_run_id": "11111111-2222-4333-8444-555555555555",
-                "stage": "review/execute"
-              }, {
-                "subject_kind": "run",
-                "subject_id": "11111111-2222-4333-8444-555555555555",
-                "kind": "skill_approval_pending",
-                "source_operation_id": "22222222-3333-4444-8555-666666666666",
-                "created_at_ms": 124,
-                "eligible": true,
-                "reason": "Skill approval is pending",
-                "linked_run_id": null,
-                "stage": null,
-                "code": "admission_required"
-              }, {
-                "subject_kind": "session",
-                "subject_id": "session-2",
-                "kind": "skill_unverified",
-                "source_operation_id": "33333333-4444-4555-8666-777777777777",
-                "created_at_ms": 125,
-                "eligible": true,
-                "reason": "Skill supply is unverified",
-                "linked_run_id": "11111111-2222-4333-8444-555555555555",
-                "stage": null,
-                "code": "witness_missing"
+                "reason": "Permission is required"
               }]
             }
             """.trimIndent(),
@@ -187,11 +123,6 @@ class ProtocolTest {
         assertEquals(4, snapshot.generation)
         assertEquals(AttentionKind.PERMISSION_REQUIRED, snapshot.items[0].kind)
         assertEquals("Permission is required", snapshot.items[0].kind.reason)
-        assertEquals("review/execute", snapshot.items[0].stage)
-        assertEquals(AttentionKind.SKILL_APPROVAL_PENDING, snapshot.items[1].kind)
-        assertEquals(AttentionCode.ADMISSION_REQUIRED, snapshot.items[1].code)
-        assertEquals(AttentionKind.SKILL_UNVERIFIED, snapshot.items[2].kind)
-        assertEquals(AttentionCode.WITNESS_MISSING, snapshot.items[2].code)
     }
 
     @Test
@@ -226,37 +157,17 @@ class ProtocolTest {
             {
               "generation": 1,
               "items": [{
-                "subject_kind": "run",
-                "subject_id": "not-a-uuid",
-                "kind": "run_parked",
+                "subject_kind": "session",
+                "subject_id": "",
+                "kind": "turn_ready",
                 "source_operation_id": "11111111-2222-4333-8444-555555555555",
                 "created_at_ms": 123,
                 "eligible": false,
-                "reason": "Run is Parked",
-                "linked_run_id": null,
-                "stage": null
+                "reason": "Agent turn is ready"
               }]
             }
         """.trimIndent()
         assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(malformed) }
 
-        val hostileSkillCode = """
-            {
-              "generation": 1,
-              "items": [{
-                "subject_kind": "session",
-                "subject_id": "session-1",
-                "kind": "skill_unverified",
-                "source_operation_id": "11111111-2222-4333-8444-555555555555",
-                "created_at_ms": 123,
-                "eligible": false,
-                "reason": "Skill supply is unverified",
-                "linked_run_id": null,
-                "stage": null,
-                "code": "/home/operator/.ssh/id_ed25519"
-              }]
-            }
-        """.trimIndent()
-        assertThrows(IllegalArgumentException::class.java) { AttentionSnapshot.parse(hostileSkillCode) }
     }
 }

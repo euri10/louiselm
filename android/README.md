@@ -161,7 +161,7 @@ Keystore read key only works while the phone is unlocked. It can read
 authorized Session content (including conversation, queue and action evidence),
 request voice transcriptions (including retry and cancel), and dismiss verified
 stopped-Session Attention items. It can never Send, answer, stop, change a
-queue or settings, create a Session, control a Run or apply a saved result.
+queue or settings, or create a Session.
 
 To send a prompt, answer a request, stop a turn, change the queue or settings,
 or create a Session, also approve **Operate Sessions** (`operate_sessions`).
@@ -192,7 +192,7 @@ If you set `phone_control = { enabled = false }`, remove that setting in
 the Neovim instance that owns the Session.
 **Phone control** lists live Sessions in the approved project and
 Agent scope, even without Attention. The Session list appears first; **More tools**
-contains workspace tools such as Runs, drafts, and offline copies. **Refresh**
+contains workspace tools such as drafts and offline copies. **Refresh**
 remains at the top, alongside **Lock actions** while an Act period is open. Each row shows the Session name,
 Agent, project and current state. Open a Session to see its full controller and
 Session IDs; screen readers can also read the IDs from the row. Use **More Sessions**
@@ -232,8 +232,7 @@ period. For a complete, current request, review your response and tap **Answer**
   or **Abandon**.
 
 The first valid response from the phone or desktop wins. Incomplete or
-shortened requests, history entries, offline copies and Sessions opened
-through a [Run](#runs-and-prepared-selections) are read-only.
+shortened requests, history entries and offline copies are read-only.
 See the [Answer formats](../docs/phone-control-wire.md#signed-request-and-first-payload)
 for details.
 
@@ -489,40 +488,13 @@ context cannot fit the available draft storage, Insert and Replace leave the
 draft unchanged and explain the limit. To send the transcript, review the
 draft in the selected Session and tap **Send**.
 
-### Runs and prepared selections
-
-**Runs** browses authorized durable Run records or opens the exact Run from an
-Attention card. The screen shows generated-work bounds, Park/expiry and the
-Agent's advertised `session/load` capability without promising recovery. Live
-controller availability is checked separately: an absent or unreachable owner
-does not erase the durable record. A connected owner's current phase and linked
-Sessions are observations from that read, not guarantees it remains connected.
-Open a linked Session to read it under the exact Run owner and revision; this
-view is read-only and does not save offline copies. A stale owner or revision
-requires a fresh Run read rather than redirecting to a replacement.
-
-**Prepared Runs** lists only selections explicitly published by the desktop
-operator, with protected instructions and limits in their detail view. Viewing
-one does not Start a Run, allocate Sessions, grant capability, or start a
-deadline. The operator may reopen its waiting controller after a restart; the
-phone never launches one automatically. Run support uses optional skills-core
-integration and reports unsupported if it is absent; ordinary Sessions do not
-depend on it. Phone Start is separate work.
-
-Open a saved-work Attention item to review bounded changes and verification
-evidence while the result is pending. Refresh the exact review to see a later
-desktop acceptance or discard. An interrupted application is shown as unknown;
-completed application without a confirmed acceptance is shown separately. These
-are observations at the last refresh. Inspect uncertain work on the desktop.
-
 ### Saved offline copies
 
 Opened Session pages save automatically while the phone is unlocked; no
 separate cache authentication is needed.
 **Keep offline** downloads the available older pages for the selected Session;
 progress and any missing, redacted, shortened or incomplete material are shown.
-Desktop archive history is not yet available. Saved-result previews are also
-not yet available for offline download.
+Desktop archive history is not yet available.
 
 Use **Offline copies** on the unlocked phone to read without a computer or
 network connection. Each copy shows its original computer, controller and
@@ -567,19 +539,16 @@ downloaded copy.
 
 When paired, **Attention inbox** reads the authenticated `/v1/attention`
 snapshot through the same pinned receiver identity. It displays only the
-closed typed kind, fixed reason, bounded Session or Run identifier, optional
-Session name, linked Run or stage, and age. Session names appear above the persistent
+closed typed kind, fixed reason, bounded Session identifier, optional
+Session name and age. Session names appear above the persistent
 ID and survive offline caching. Neovim supplies the chosen name or its local
 `session-N` fallback; older stored items without a name still show their ID.
 Names are inert, single-line text bounded to 256 UTF-8 bytes. This requires
-Attention interface 3 and receiver interface 2: update the receiver, app and Neovim together.
-Local supply withdrawals show the affected package
-digest, local endorser label and urgency (`relied_on` or `subject_only`), with a
-fixed suggestion to review locally and consider quarantine. Supply Admission
-requests show only fixed text and the request reference; profile bytes, Dossier
-diffs, paths and Agent prose are never inbox content. Labels are inert text,
-and supply cards have accessible headings and grouping. Transient network
-failures retain the last safely parsed screen, explicitly labelled as cached
+Attention interface 3 and receiver interface 2. Upgrade the receiver before
+opening the new app so the first refresh replaces any cached Run or supply
+cards with the current Session inbox. Update Neovim in the same rollout.
+
+Transient network failures retain the last safely parsed screen, labelled as cached
 and possibly changed. Item age measures the Attention condition, not Session
 uptime. Refresh shows **Refreshing inbox…** and disables repeat requests until
 the result is displayed. Recording, receiver and inbox controls precede the
@@ -599,9 +568,7 @@ require an Act period. A stale snapshot is refused; refresh first.
 A restart of the same computer also confirms an ordinary turn from a
 previous kernel boot when the editor and receiver recorded its origin.
 Suspend and clock changes have no effect. Without this proof the editor
-must observe process exit after local Disposal. For a Contained
-Session it must also receive confirmation that the supervisor finished cleanup
-and the Control broker stored the signed Disposal for that exact launch.
+must observe process exit after local Disposal.
 Missing or late confirmation leaves the turn unknown. A private workspace
 outside the phone's approved projects stays out of scope.
 
@@ -669,7 +636,7 @@ The sender uses high-priority, collapsible **data-only** FCM messages with exact
 one decimal `generation` value. It must not send an FCM `notification` block:
 Android would display that block in the background before app validation. The
 app rejects malformed, duplicate, older, and already-seen wake-ups. It never
-puts Session/Run IDs, remote display text, or inbox content into notifications.
+puts Session IDs, remote display text, or inbox content into notifications.
 Do not use Firebase Console notification campaigns as this protocol's test.
 
 The manifest enables FID mode. The worker uses `register()`/`unregister()` and
@@ -802,16 +769,6 @@ operator’s unaided answers separately (`louiselm-bqree.9` #7590,
   only the fixed generic copy; tap to fetch the matching private inbox. Repeat
   the same/older generation, then a newer one: no duplicate alert, then a new
   alert. Reopen/restart the app and repeat to check durable deduplication.
-- Supply Attention (`louiselm-d6fv.8.12`): record the APK and receiver builds.
-  Confirm a withdrawal with no live Session shows the exact affected package,
-  local endorser and urgency; inspect both urgency levels and a supply Admission
-  request. With TalkBack, check card grouping, headings and literal labels.
-  The request must show only fixed text and its reference, with no profile or
-  Dossier content and no approval/rejection/quarantine controls. Check offline
-  restart retains these cards, unchanged state sends no reminders, and every
-  notification stays generic. Retained/parked references must keep the withdrawal
-  visible until authoritative reconciliation clears it. Automated tests do not
-  establish this paired-device acceptance.
 - Disconnect Tailscale but leave internet available. Trigger a wake-up: generic
   notification still appears; tapping shows a retryable unavailable inbox, with
   no action resolved. Restore Tailscale and refresh/reopen to consume the

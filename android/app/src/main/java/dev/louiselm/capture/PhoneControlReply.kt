@@ -42,14 +42,6 @@ internal sealed class PhoneControlReply {
     data class SelectionList(val controllerId: String, val operationId: String,
         val agents: List<String>, val projects: List<PhoneSelectionProject>, val nextAfter: String,
         val operateSessions: Boolean) : PhoneControlReply()
-    data class PreparedPage(val requestId: String, val items: List<PhonePreparedSummary>, val nextAfter: String) : PhoneControlReply()
-    data class PreparedDetail(val requestId: String, val registrationId: String, val runId: String,
-        val revision: Long, val detail: PhonePreparedDraft) : PhoneControlReply()
-    data class RunPage(val requestId: String, val items: List<PhoneRunSummary>, val nextAfter: String) : PhoneControlReply()
-    data class RunDetail(val requestId: String, val run: PhoneRunView) : PhoneControlReply()
-    data class RunLive(val requestId: String, val runId: String, val durableRevision: Long,
-        val controller: PhoneRunController, val live: PhoneRunLiveView?) : PhoneControlReply()
-    data class SavedReview(val requestId: String, val review: PhoneSavedReviewPayload) : PhoneControlReply()
     data class AttentionDismissed(val requestId: String, val generation: Long, val dismissed: Long) : PhoneControlReply()
     data class AttentionRecorded(val requestId: String, val generation: Long, val items: List<PhoneRecordedAttention>) : PhoneControlReply()
     data class AttentionSeen(val requestId: String, val generation: Long, val cleared: Long) : PhoneControlReply()
@@ -368,7 +360,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 val rows = fields.wireArray("records").map { item ->
                     val row = requireNotNull(item).wireObject()
                     row.wireKeys("id", "controller", "subject", "project", "agent", "has_result", "state", "failure")
-                    val id = row.wireString("id").also { phoneControlRunIdBytes(it) }
+                    val id = row.wireString("id").also { phoneControlUuidBytes(it) }
                     val target = PhoneControlTarget(row.wireHex("controller", 16), row.wireHex("subject", 16))
                     require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
                     val state = row.wireString("state")
@@ -384,7 +376,7 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
             }
             "voice_result" -> {
                 keys("operation_id", "id", "receiver", "controller", "subject", "project", "agent", "draft", "revision", "offset", "next_offset", "total_bytes", "text")
-                val id = string("id").also { phoneControlRunIdBytes(it) }
+                val id = string("id").also { phoneControlUuidBytes(it) }
                 val target = PhoneControlTarget(hex("controller", 16), hex("subject", 16))
                 require(target.controllerId != "00".repeat(16) && target.subjectId != "00".repeat(16))
                 val offset = number("offset")
@@ -606,12 +598,6 @@ internal fun parsePhoneControlReply(bytes: ByteArray): PhoneControlReply {
                 PhoneControlReply.SelectionList(controller, hex("operation_id", 16), agents, projects, next,
                     fields.wireBoolean("operate_sessions"))
             }
-            "prepared_page" -> parsePreparedPage(fields)
-            "prepared_detail" -> parsePreparedDetail(fields)
-            "run_page" -> parseRunPage(fields)
-            "run_detail" -> parseRunDetail(fields)
-            "run_live" -> parseRunLive(fields)
-            "saved_review" -> parseSavedReview(fields)
             "action_history" -> {
                 keys("request_id", "record")
                 PhoneControlReply.ActionHistory(hex("request_id", 16), parseActionRecord(requireNotNull(fields["record"])))

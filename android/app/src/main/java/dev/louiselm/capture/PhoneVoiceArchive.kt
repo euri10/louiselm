@@ -11,7 +11,6 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
     private val authority get() = activity.authority
     private val composer get() = activity.composer
     private val offline get() = activity.offline
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val voice get() = activity.voice
 
@@ -33,8 +32,6 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         composer.showingDrafts = false
         offline.showingOffline = false
         actionHistory.showingActionHistory = false
-        runReview.showingPrepared = false
-        runReview.showingRuns = false
         clearVoiceReview()
         sessionScreen.cancelRefresh()
         authority.task({ maySend -> activity.client.voiceHistory(online, SystemClock.elapsedRealtime(), after) {

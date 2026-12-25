@@ -72,7 +72,7 @@ fn read_key_authenticates_read_frames_but_not_acting_frames() {
     fields.remove("signature_raw");
     fields.remove("transcript");
     read["proof"] = proof;
-    read["grant"]["groups"] = json!(["read", "operate_sessions", "control_runs", "saved_results"]);
+    read["grant"]["groups"] = json!(["read", "operate_sessions"]);
     assert_eq!(verify(&read, &receiver), Ok(()));
 
     let send: Value = serde_json::from_str(include_str!(

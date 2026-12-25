@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "generation": 5,
+  "items": [
+    {
+      "subject_kind": "session",
+      "subject_id": "agent/a",
+      "kind": "turn_ready",
+      "source_operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0",
+      "created_at_ms": 1789430400000,
+      "eligible": true,
+      "reason": "Agent turn is ready",
+      "linked_run_id": null,
+      "stage": null
+    },
+    {
+      "subject_kind": "session",
+      "subject_id": "agent/b",
+      "kind": "permission_required",
+      "source_operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+      "created_at_ms": 1789430400000,
+      "eligible": true,
+      "reason": "Permission is required",
+      "linked_run_id": null,
+      "stage": null
+    },
+    {
+      "subject_kind": "run",
+      "subject_id": "11111111-2222-4333-8444-555555555551",
+      "kind": "run_parked",
+      "source_operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+      "created_at_ms": 1789430400000,
+      "eligible": true,
+      "reason": "Run is Parked",
+      "linked_run_id": null,
+      "stage": null
+    },
+    {
+      "subject_kind": "run",
+      "subject_id": "11111111-2222-4333-8444-555555555551",
+      "kind": "promotion_pending",
+      "source_operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+      "created_at_ms": 1789430400000,
+      "eligible": true,
+      "reason": "Saved result awaits review",
+      "linked_run_id": null,
+      "stage": null,
+      "result_id": "result-1"
+    },
+    {
+      "subject_kind": "supply",
+      "subject_id": "1000",
+      "kind": "skill_approval_pending",
+      "source_operation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4",
+      "created_at_ms": 1789430400000,
+      "eligible": true,
+      "reason": "Skill approval is pending",
+      "linked_run_id": null,
+      "stage": null,
+      "code": "admission_required"
+    }
+  ],
+  "broker_projection": {
+    "sequence": 5,
+    "digest": "644afac235136daeb3b23f47530fc068fc33e0eb4360c752e98f360fc56f6b64"
+  }
+}

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Private-VM gate for the real linked CLI, durable broker and read-only UID boundary."""
 
+from contextlib import contextmanager
+import faulthandler
 import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
-import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -15,29 +17,99 @@ import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-COMMON = runpy.run_path(str(Path(__file__).with_name("test-broker-attention.py")))
-command = COMMON["command"]
+
+
+@contextmanager
+def diagnostics(timeout=90):
+    """Report static phases and one stack before CI's unchanged 120s watchdog."""
+    started = time.monotonic()
+
+    def phase(label):
+        print(f"[broker-admission] {time.monotonic() - started:.3f}s {label}",
+              file=sys.stderr, flush=True)
+
+    # Stack locations only: no locals, credentials, requests or child output.
+    faulthandler.dump_traceback_later(timeout, repeat=False, exit=False)
+    try:
+        yield phase
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+def command(*args, **options):
+    result = subprocess.run(args, check=False, text=True, capture_output=True, timeout=20, **options)
+    if result.returncode:
+        raise RuntimeError(f"{args[0]} failed: {result.stderr}")
+    return result
+
+
+def mount_private_etc(root):
+    """Keep fixture account and provisioning writes off the machine's /etc."""
+    # Eagerly copying the runner's unrelated configuration dominated CI setup.
+    # OverlayFS preserves the full view and copies only files the fixture changes.
+    upper, work = root / "etc-upper", root / "etc-work"
+    upper.mkdir(mode=0o755)
+    work.mkdir(mode=0o700)
+    command("mount", "-t", "overlay", "overlay", "-o",
+            f"lowerdir=/etc,upperdir={upper},workdir={work}", "/etc")
+
+
+@unittest.skipUnless(os.environ.get("LOUISELM_REQUIRE_BROKER_ADMISSION") == "1",
+                     "requires explicit disposable VM privileged gate")
+class InstalledEtcIsolation(unittest.TestCase):
+    def test_private_etc_does_not_copy_unrelated_files_or_modify_lower(self):
+        self.assertEqual(os.geteuid(), 0)
+        self.assertNotEqual(os.readlink("/proc/self/ns/mnt"), os.readlink("/proc/1/ns/mnt"))
+        with tempfile.TemporaryDirectory(prefix="louiselm-etc-", dir="/var/tmp") as temporary:
+            root = Path(temporary)
+            lower = root / "lower"
+            lower.mkdir(mode=0o755)
+            account = lower / "passwd"
+            account.write_text("fixture account database\n")
+            account.chmod(0o644)
+            (lower / "account-link").symlink_to("passwd")
+            (lower / "existing-policy").write_text("machine provisioning\n")
+            # Unrelated runner files must not be read or materialized at setup.
+            os.mkfifo(lower / "unrelated-pipe", 0o600)
+            command("mount", "--bind", str(lower), "/etc")
+            mounted = False
+            try:
+                mount_private_etc(root)
+                mounted = True
+                self.assertEqual(Path("/etc/passwd").read_text(), account.read_text())
+                self.assertEqual(stat.S_IMODE(Path("/etc/passwd").stat().st_mode), 0o644)
+                self.assertEqual(os.readlink("/etc/account-link"), "passwd")
+                self.assertTrue(stat.S_ISFIFO(Path("/etc/unrelated-pipe").stat().st_mode))
+                Path("/etc/passwd").write_text("private fixture account\n")
+                Path("/etc/provisioned").write_text("private fixture configuration\n")
+                Path("/etc/existing-policy").unlink()
+                self.assertEqual(account.read_text(), "fixture account database\n")
+                self.assertFalse((lower / "provisioned").exists())
+                self.assertEqual((lower / "existing-policy").read_text(), "machine provisioning\n")
+            finally:
+                if mounted:
+                    command("umount", "/etc")
+                command("umount", "/etc")
 
 
 @unittest.skipUnless(os.environ.get("LOUISELM_REQUIRE_BROKER_ADMISSION") == "1",
                      "requires explicit disposable VM privileged gate")
 class LinkedAdmission(unittest.TestCase):
     def setUp(self):
-        self.phase = self.enterContext(COMMON["diagnostics"](component="broker-admission"))
+        self.phase = self.enterContext(diagnostics())
 
     def test_cli_outage_restart_and_read_only_evidence(self):
         self.phase("validate disposable environment")
         self.assertEqual(os.geteuid(), 0)
         self.assertNotEqual(os.readlink("/proc/self/ns/mnt"), os.readlink("/proc/1/ns/mnt"))
         self.phase("locate test binaries")
-        builder = runpy.run_path(str(REPO / "scripts/test-skill-requests"))
-        broker_binary = os.environ.get("LOUISELM_TEST_ADMISSION_BROKER") or builder["test_binary"]("skills-core", "broker")
+        broker_binary = Path(os.environ["LOUISELM_TEST_ADMISSION_BROKER"])
         skills_binary = Path(os.environ["LOUISELM_TEST_SKILLS"])
         self.phase("create scratch directory")
         with tempfile.TemporaryDirectory(prefix="admission-gate-", dir="/var/tmp") as temporary:
             scratch = Path(temporary)
             self.phase("mount private /etc")
-            COMMON["mount_private_etc"](scratch)
+            mount_private_etc(scratch)
             for target in ("/var/lib", "/run", "/usr/local/lib"):
                 self.phase(f"mount private {target}")
                 command("mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", target)

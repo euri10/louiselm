@@ -1,6 +1,6 @@
 //! Closed capture command grammar; parsing has no storage or service effects.
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf};
 
 #[derive(Parser)]
@@ -52,11 +52,6 @@ pub(super) enum Command {
     /// Process currently ready transcriptions once.
     #[command(after_help = transcription_help())]
     TranscribeOnce,
-    /// Manage durable Runs and generated-work reservations.
-    Run {
-        #[command(subcommand)]
-        command: Run,
-    },
     /// Configure one private receiver network profile.
     ConfigureNetwork {
         #[arg(long, value_parser = ["lan", "overlay", "private"])]
@@ -124,87 +119,6 @@ pub(super) enum PhoneControl {
         #[arg(long)]
         operation_id: String,
     },
-    /// Make one exact, reviewed private selection available for phone reads.
-    PublishPrepared {
-        #[arg(long)]
-        run_id: String,
-        #[arg(long)]
-        source_id: String,
-        #[arg(long)]
-        checkout_id: String,
-        #[arg(long)]
-        selection: String,
-        #[arg(long, requires = "expected_revision")]
-        registration_id: Option<String>,
-        #[arg(long, requires = "registration_id", value_parser = clap::value_parser!(u64).range(1..))]
-        expected_revision: Option<u64>,
-    },
-    /// List owner-local, explicitly published prepared Run identities.
-    ListPrepared,
-    /// Inspect one retained private selection revision locally.
-    InspectPrepared {
-        #[arg(long)]
-        registration_id: String,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        revision: u64,
-    },
-    /// Open the current published private selection for a waiting controller, without starting it.
-    OpenPrepared {
-        #[arg(long)]
-        registration_id: String,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        revision: u64,
-    },
-    /// Record an exact owner's reviewed binding; this does not authorize or start execution.
-    AdmitPrepared {
-        #[arg(long)]
-        registration_id: String,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        revision: u64,
-        #[arg(long)]
-        selection_sha256: String,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        generated_work_max: u64,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        park_ttl_ms: u64,
-    },
-    /// Remove one exact revision from phone discovery without deleting it.
-    UnpublishPrepared {
-        #[arg(long)]
-        registration_id: String,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        expected_revision: u64,
-    },
-    /// Freeze a selected original project for a future phone-bound Run.
-    FreezeRunSource {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        run_id: String,
-        #[arg(long)]
-        snapshot: String,
-        #[arg(long = "include")]
-        includes: Vec<String>,
-    },
-    /// Inspect an exact previously recorded source freeze.
-    InspectRunSource {
-        #[arg(long)]
-        run_id: String,
-    },
-    /// Materialize a separate, still-unreviewed checkout from the exact freeze.
-    PrepareRunCheckout {
-        #[arg(long)]
-        run_id: String,
-        #[arg(long)]
-        source_id: String,
-        #[arg(long)]
-        checkout: String,
-    },
-    /// Inspect the retained checkout creation proof.
-    InspectRunCheckout {
-        #[arg(long)]
-        run_id: String,
-    },
     /// List retained private root identities for desktop approval.
     ProjectRoots {
         #[arg(long, default_value = "")]
@@ -255,7 +169,7 @@ pub(super) enum PhoneControl {
         projects: Vec<String>,
         #[arg(long = "agent")]
         agents: Vec<String>,
-        #[arg(long = "group", value_parser = ["read", "operate_sessions", "control_runs", "saved_results"])]
+        #[arg(long = "group", value_parser = ["read", "operate_sessions"])]
         groups: Vec<String>,
         /// Confirm the supplied lists are the complete intended scope, including empty lists.
         #[arg(long, required = true)]
@@ -326,7 +240,7 @@ pub(super) enum PhoneControl {
         project_root_ids: Vec<String>,
         #[arg(long = "agent")]
         agents: Vec<String>,
-        #[arg(long = "group", value_parser = ["read", "operate_sessions", "control_runs", "saved_results"])]
+        #[arg(long = "group", value_parser = ["read", "operate_sessions"])]
         groups: Vec<String>,
     },
     /// Disable workspace access while retaining capture pairing.
@@ -354,75 +268,4 @@ pub(super) enum Attention {
     List,
     /// Summarize unresolved items.
     Status,
-}
-
-#[derive(Args)]
-pub(super) struct SessionArgs {
-    #[arg(long)]
-    pub id: String,
-    #[arg(long)]
-    pub session_id: String,
-    #[arg(long)]
-    pub agent: String,
-    #[arg(long)]
-    pub acp_session_id: String,
-    #[arg(long)]
-    pub cwd: String,
-    #[arg(long, action = clap::ArgAction::Set)]
-    pub load_session: bool,
-}
-
-#[derive(Subcommand)]
-pub(super) enum Run {
-    /// Admit a Run with an explicit generated-work ceiling.
-    Admit {
-        #[arg(long)]
-        id: String,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        generated_work_max: u64,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        park_ttl_ms: u64,
-    },
-    /// Attach a Session to an active Run.
-    Attach(SessionArgs),
-    /// Generate Beads work using credentials from the environment.
-    Generate {
-        #[arg(long)]
-        command: String,
-        #[arg(last = true, required = true, num_args = 1..)]
-        arguments: Vec<String>,
-    },
-    /// List resumable Runs.
-    List,
-    /// Persist a cold Park of a Run.
-    Park {
-        #[command(flatten)]
-        session: SessionArgs,
-        #[arg(long)]
-        claims: String,
-        /// JSON object binding each releasable issue ID to its database and `updated_at`.
-        #[arg(long, default_value = "{}")]
-        claim_guards: String,
-    },
-    /// Reserve generated-work budget.
-    Reserve {
-        #[arg(long)]
-        mutation_id: String,
-        #[arg(long)]
-        kind: String,
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        units: u64,
-    },
-    /// Confirm a generated-work reservation.
-    Confirm {
-        #[arg(long)]
-        mutation_id: String,
-        #[arg(long)]
-        issue_id: String,
-    },
-    /// Release a generated-work reservation.
-    Release {
-        #[arg(long)]
-        mutation_id: String,
-    },
 }

@@ -168,7 +168,7 @@ class AttentionNotificationTest {
     }
 
     @Test
-    fun supplyInboxNeverEntersNotificationsOrRepeatsAfterServiceRestart() {
+    fun sessionInboxNeverEntersNotificationsOrRepeatsAfterServiceRestart() {
         val context = RuntimeEnvironment.getApplication()
         shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         context.getSharedPreferences("pairing-v2", Context.MODE_PRIVATE).edit().putString("ciphertext", "fixture").commit()
@@ -176,7 +176,7 @@ class AttentionNotificationTest {
         assertTrue(state.enable())
         val owner = checkNotNull(state.owner())
         assertTrue(state.registered(owner))
-        assertTrue(state.cache(owner, AttentionSnapshot.parse(supplyAttentionPayload())))
+        assertTrue(state.cache(owner, AttentionSnapshot.parse(sessionAttentionPayload)))
         val manager = context.getSystemService(NotificationManager::class.java)
         fun wake(vararg fields: Pair<String, String>) {
             val controller = Robolectric.buildService(AttentionMessagingService::class.java).create()
@@ -190,7 +190,7 @@ class AttentionNotificationTest {
                 controller.destroy()
             }
         }
-        for (field in listOf("package_digest", "endorser", "profile", "request", "urgency")) {
+        for (field in listOf("subject_id", "session_name", "kind", "request", "reason")) {
             wake("generation" to "9", field to "private metadata")
         }
         assertEquals(0, shadowOf(manager).size())
@@ -204,6 +204,6 @@ class AttentionNotificationTest {
         wake("generation" to "9")
         wake("generation" to "8")
         assertEquals(0, shadowOf(manager).size())
-        assertEquals(3, AttentionState(context).cached(owner)?.items?.size)
+        assertEquals(1, AttentionState(context).cached(owner)?.items?.size)
     }
 }

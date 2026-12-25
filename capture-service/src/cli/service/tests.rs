@@ -25,7 +25,6 @@ fn paths(root: &std::path::Path) -> Paths {
 fn attention_only() -> Features {
     Features {
         attention: true,
-        runs: false,
         receiver: false,
         transcription: false,
         push: false,
@@ -39,7 +38,7 @@ async fn attention_only_serves_snapshots_without_capture_run_or_delivery_resourc
     let paths = paths(root.path());
     let socket = paths.attention_socket();
     let prepared = prepare(paths.clone(), attention_only()).unwrap();
-    let mut server = tokio::spawn(serve_prepared(prepared, attention_only(), None, None));
+    let mut server = tokio::spawn(serve_prepared(prepared, attention_only(), None));
     let stream = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(stream) = UnixStream::connect(&socket).await {
@@ -64,8 +63,8 @@ async fn attention_only_serves_snapshots_without_capture_run_or_delivery_resourc
     let snapshot: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(snapshot["type"], "snapshot");
     for absent in [
-        paths.runs(),
-        paths.run_socket(),
+        paths.state.join("louiselm/workflow/runs"),
+        paths.state.join("louiselm/workflow/run.sock"),
         paths.captures(),
         paths.voice_captures(),
         paths.pairing(),
@@ -335,7 +334,7 @@ async fn check_damaged_grant_recovery() {
         .tls_certs_only([reqwest::Certificate::from_pem(&certificate).unwrap()])
         .build()
         .unwrap();
-    let mut server = tokio::spawn(serve_prepared(prepared, features, None, None));
+    let mut server = tokio::spawn(serve_prepared(prepared, features, None));
     let base = format!("https://localhost:{}", address.port());
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -473,31 +472,4 @@ fn malformed_phone_grant_store_stays_sealed_and_untouched() {
         assert!(!prepared.phone_control.unwrap().0.authority_available());
         assert_eq!(std::fs::read(paths.phone_control_store()).unwrap(), damaged);
     }
-}
-
-#[test]
-fn disabling_runs_preserves_and_rejects_retained_obligations() {
-    let root = tempfile::tempdir().unwrap();
-    let paths = paths(root.path());
-    let runs = RunStore::new(paths.runs()).unwrap();
-    let id = "11111111-1111-4111-8111-111111111111";
-    runs.admit(
-        crate::RunAdmission {
-            id: id.into(),
-            generated_work_ceiling: 1,
-            park_ttl_ms: 60000,
-        },
-        "test-token-at-least-sixteen-bytes",
-    )
-    .unwrap();
-    let before = std::fs::read(paths.runs().join(format!("{id}.json"))).unwrap();
-    let Err(error) = prepare(paths.clone(), attention_only()) else {
-        panic!("retained Runs must block disabling")
-    };
-    assert!(error.to_string().contains("retained Runs"));
-    assert_eq!(
-        std::fs::read(paths.runs().join(format!("{id}.json"))).unwrap(),
-        before
-    );
-    assert!(!paths.attention().exists());
 }

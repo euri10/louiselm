@@ -25,10 +25,8 @@ internal enum class PhonePinWarning(val message: Int?) {
 /** Owns downloaded-copy browsing, retention controls, local key and periodic pin refresh for one Activity. */
 internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     private val actionHistory get() = activity.actionHistory
-    private val attention get() = activity.attention
     private val authority get() = activity.authority
     private val composer get() = activity.composer
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
@@ -165,7 +163,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     fun renderOfflineControls(unlocked: Boolean, offlineAvailable: Boolean) {
         offlineCopiesButton.visibility = if (offlineAvailable) View.VISIBLE else View.GONE
         offlineCopiesButton.isEnabled = !activity.busy
-        offlineKeepButton.visibility = if (unlocked && offlineAvailable && runReview.linkedRunSession == null &&
+        offlineKeepButton.visibility = if (unlocked && offlineAvailable &&
             sessionScreen.target != null && !showingOffline && !actionHistory.showingActionHistory) View.VISIBLE else View.GONE
         offlineKeepButton.isEnabled = !activity.busy
         offlineOlderButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null &&
@@ -187,10 +185,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         val current = offlineKey ?: return
         voice.stopVoicePlayback()
         voice.showingVoice = false
-        runReview.clearRunSession()
-        attention.clearRunTarget()
-        runReview.clearRuns()
-        runReview.clearPrepared()
         showingOffline = true
         composer.closeDraftList()
         selectedOffline = null
@@ -238,7 +232,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
                     setOnClickListener { confirmRemoveDamaged(id) }
                 })
             }
-            activity.conversation.addView(TextView(activity).apply { text = activity.getString(R.string.phone_offline_unsupported) })
             if (restore != null) activity.restoreScrollAfterLayout()
         }
     }
@@ -368,7 +361,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     }
 
     private fun keepOffline() {
-        if (runReview.linkedRunSession != null) return
         val online = authority.period ?: return
         val local = offlineKey ?: return
         val requested = sessionScreen.target ?: return

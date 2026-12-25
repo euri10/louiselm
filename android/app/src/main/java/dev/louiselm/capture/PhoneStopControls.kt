@@ -22,7 +22,6 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val reconciliation get() = activity.reconciliation
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
     private val sessionSelection get() = activity.sessionSelection
     private val voice get() = activity.voice
@@ -47,7 +46,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         val turn = page.stopTurnId ?: page.queue?.replacement?.takeIf {
             it.status == "acknowledged" && it.cancellation == "acknowledged"
         }?.targetTurnId
-        if (selected != null && turn != null && runReview.linkedRunSession == null) {
+        if (selected != null && turn != null) {
             val button = Button(activity).apply { setText(R.string.phone_stop) }
             val status = TextView(activity)
             val card = PhoneStopCard(selected, page.revision, turn, button, status)
@@ -73,7 +72,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         val page = sessionScreen.sessionPage ?: return R.string.phone_stop_and_send_unavailable
         val pending = page.queue?.replacement?.takeIf { it.status == "acknowledged" && it.cancellation == "acknowledged" }
         if (!activity.foreground || activity.busy || offline.showingOffline || composer.showingDrafts || sessionSelection.showingSelection || actionHistory.showingActionHistory ||
-            runReview.showingPrepared || runReview.showingRuns || voice.showingVoice || runReview.linkedRunSession != null || sessionScreen.target != target ||
+            voice.showingVoice || sessionScreen.target != target ||
             page.revision != revision || (page.stopTurnId != turnId && pending?.targetTurnId != turnId) ||
             authority.period?.isActive(SystemClock.elapsedRealtime()) != true) return R.string.phone_stop_and_send_unavailable
         if (!authority.canRequestSessionActions) return R.string.phone_unsupported

@@ -13,8 +13,6 @@ import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION_GENERATION
 import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION_OPERATION_ID
 import dev.louiselm.capture.PhoneControlActivity.Companion.ATTENTION_RECORDED
 import dev.louiselm.capture.PhoneControlActivity.Companion.CONTROLLER_ID
-import dev.louiselm.capture.PhoneControlActivity.Companion.RESULT_ID
-import dev.louiselm.capture.PhoneControlActivity.Companion.RUN_ID
 import dev.louiselm.capture.PhoneControlActivity.Companion.SUBJECT_ID
 
 private data class AttentionDismiss(val generation: Long, val operationId: String?, val count: Int)
@@ -22,7 +20,6 @@ private data class AttentionDismiss(val generation: Long, val operationId: Strin
 /** Owns the incoming Attention target and recorded-result draw/seen handshake for one Activity. */
 internal class PhoneAttentionNavigation(private val activity: PhoneControlActivity) {
     private val authority get() = activity.authority
-    private val runReview get() = activity.runReview
     private val sessionScreen get() = activity.sessionScreen
 
     var attentionNavigation = false
@@ -36,35 +33,15 @@ internal class PhoneAttentionNavigation(private val activity: PhoneControlActivi
     private var attentionRecordedSeen = false
     private var attentionDrawObserver: ViewTreeObserver? = null
     private var attentionDrawListener: ViewTreeObserver.OnDrawListener? = null
-    var attentionRunId: String? = null
-        private set
-    var attentionResultId: String? = null
-        private set
-
     fun readIntent(intent: Intent) {
         attentionNavigation = intent.getBooleanExtra(ATTENTION, false) || intent.hasExtra(CONTROLLER_ID) ||
-            intent.hasExtra(SUBJECT_ID) || intent.hasExtra(RUN_ID) || intent.hasExtra(RESULT_ID)
+            intent.hasExtra(SUBJECT_ID)
         sessionScreen.target = try {
             val controller = intent.getStringExtra(CONTROLLER_ID)
             val subject = intent.getStringExtra(SUBJECT_ID)
             if (controller != null && subject != null) PhoneControlTarget(controller, subject) else null
         } catch (_: IllegalArgumentException) {
             null
-        }
-        attentionRunId = try {
-            intent.getStringExtra(RUN_ID)?.also { phoneControlRunIdBytes(it) }
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-        if (intent.hasExtra(RUN_ID) && (intent.hasExtra(CONTROLLER_ID) || intent.hasExtra(SUBJECT_ID))) {
-            sessionScreen.target = null
-            attentionRunId = null
-        }
-        attentionResultId = intent.getStringExtra(RESULT_ID)?.takeIf(::validSavedResultId)
-        if (intent.hasExtra(RESULT_ID) && (attentionResultId == null || attentionRunId == null)) {
-            sessionScreen.target = null
-            attentionRunId = null
-            attentionResultId = null
         }
         val dismissMode = intent.getStringExtra(ATTENTION_DISMISS)
         if (dismissMode != null) {
@@ -78,9 +55,8 @@ internal class PhoneAttentionNavigation(private val activity: PhoneControlActivi
                     operation != "00000000-0000-0000-0000-000000000000"
                 else -> false
             }
-            if (validTarget && generation in 0..9_007_199_254_740_991L && sessionScreen.target == null && attentionRunId == null &&
-                !intent.hasExtra(CONTROLLER_ID) && !intent.hasExtra(SUBJECT_ID) && !intent.hasExtra(RUN_ID) &&
-                !intent.hasExtra(RESULT_ID)) {
+            if (validTarget && generation in 0..9_007_199_254_740_991L && sessionScreen.target == null &&
+                !intent.hasExtra(CONTROLLER_ID) && !intent.hasExtra(SUBJECT_ID)) {
                 attentionDismiss = AttentionDismiss(generation, operation, count)
             }
         }
@@ -89,22 +65,16 @@ internal class PhoneAttentionNavigation(private val activity: PhoneControlActivi
             val generation = intent.getLongExtra(ATTENTION_GENERATION, -1)
             if (intent.getBooleanExtra(ATTENTION_RECORDED, false) && generation in 0..9_007_199_254_740_991L &&
                 dismissMode == null && !intent.hasExtra(ATTENTION_OPERATION_ID) && !intent.hasExtra(CONTROLLER_ID) &&
-                !intent.hasExtra(SUBJECT_ID) && !intent.hasExtra(RUN_ID) && !intent.hasExtra(RESULT_ID)) {
+                !intent.hasExtra(SUBJECT_ID)) {
                 attentionRecordedGeneration = generation
             } else {
                 attentionDismiss = null
             }
         }
-        runReview.restoreAttentionTarget(attentionRunId, attentionResultId)
     }
 
-    fun invalidTarget(): Boolean = attentionNavigation && sessionScreen.target == null && attentionRunId == null &&
+    fun invalidTarget(): Boolean = attentionNavigation && sessionScreen.target == null &&
         attentionDismiss == null && attentionRecordedGeneration == null
-
-    fun clearRunTarget() {
-        attentionRunId = null
-        attentionResultId = null
-    }
 
     fun openRecordedOrDismiss(): Boolean {
         val recordedGeneration = attentionRecordedGeneration
