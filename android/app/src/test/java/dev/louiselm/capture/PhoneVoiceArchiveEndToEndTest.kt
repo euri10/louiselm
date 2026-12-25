@@ -87,6 +87,8 @@ class PhoneVoiceArchiveEndToEndTest {
         }
         fun openVoiceHistory() {
             button("More tools").performClick()
+            button("Saved").performClick()
+            drain()
             button("Desktop voice history").performClick()
             drain()
         }

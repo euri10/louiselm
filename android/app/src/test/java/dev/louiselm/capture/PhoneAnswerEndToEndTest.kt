@@ -3,6 +3,7 @@ package dev.louiselm.capture
 import android.app.KeyguardManager
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -201,6 +202,22 @@ class PhoneAnswerEndToEndTest {
             val question = views(activity.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
                 .first { if (plan) it.startsWith("Plan #") && it.contains("byvq approval QA")
                     else it.startsWith("Question #") && it.endsWith(": Which QA color?") }
+            if (case == "readOnly") {
+                assertFalse("A read-only Session must not offer a choice",
+                    views(activity.window.decorView).any { it.isShown && it is RadioButton })
+                assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any {
+                    it.isShown && it.text.toString() == "Answer"
+                })
+                assertEquals(0, answersPosted)
+                // Skip the screen. The laptop itself must refuse an answer from this phone.
+                val page = requireNotNull(activity.sessionScreen.sessionPage)
+                val asked = requireNotNull(page.currentInteractions).entries.filterIsInstance<PhoneControlEntry.Question>().single()
+                activity.client.answerQuestion(requireNotNull(activity.authority.actPeriod), requireNotNull(activity.sessionScreen.target),
+                    page.revision, asked.seq, 1, PendingPhoneActionStore(app, keyAccess), SystemClock.elapsedRealtime()) { true }
+                assertEquals(1, answersPosted)
+                assertEquals(PhoneControlOutcome.OUT_OF_SCOPE, refusal)
+                return
+            }
             val blue = views(activity.window.decorView).filterIsInstance<RadioButton>()
                 .singleOrNull { it.isShown && it.text.toString().contains(if (plan) "Request changes" else "Blue") }
             assertTrue("Current question must offer a selectable Blue option", blue != null)
@@ -250,12 +267,6 @@ class PhoneAnswerEndToEndTest {
             assertTrue(submit.performClick())
             if (case == "phone") answer.performClick() // An immediate duplicate must not send another response.
             repeat(12) { drain() }
-            if (case == "readOnly") {
-                assertEquals(1, answersPosted)
-                assertEquals(PhoneControlOutcome.OUT_OF_SCOPE, refusal)
-                assertTrue(visible(activity.getString(R.string.phone_current_interactions)))
-                return
-            }
             if (case == "revoked") {
                 assertEquals(1, answersPosted)
                 assertEquals(PhoneControlOutcome.REVOKED, refusal)
