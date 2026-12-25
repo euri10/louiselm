@@ -1,7 +1,7 @@
 // Uses the action's exact locked Release Please library with in-memory GitHub
 // history/content fixtures. No network, credentials, PRs, or tags are created.
 const assert = require('node:assert/strict');
-const {readFileSync, readdirSync, mkdtempSync, rmSync, existsSync} = require('node:fs');
+const {readFileSync, readdirSync, mkdtempSync, rmSync, existsSync, writeFileSync} = require('node:fs');
 const {tmpdir} = require('node:os');
 const {join} = require('node:path');
 const {spawnSync} = require('node:child_process');
@@ -474,6 +474,50 @@ test('a pending peer PR cannot suppress a checked proposal or become its draft',
     await runComponent(github, component, 'draft', sha);
     assert.deepEqual(writes, [branch, component === 'plugin' ? 'plugin-v0.4.3' : 'capture-v0.1.0']);
   }
+});
+
+test('commit files come from local history, with the API only for an unknown commit', async () => {
+  const {readFilesLocally} = require('./release-component.cjs');
+  const directory = mkdtempSync(join(tmpdir(), 'release-files-'));
+  const git = args => {
+    const result = spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+      {cwd: directory, encoding: 'utf8'});
+    if (result.status !== 0) throw new Error(result.stderr);
+    return result.stdout;
+  };
+  const commit = message => { git(['add', '-A']); git(['commit', '-qm', message]); return git(['rev-parse', 'HEAD']).trim(); };
+  try {
+    git(['init', '-q', '--initial-branch=main']);
+    writeFileSync(join(directory, 'old name.txt'), 'one\ntwo\nthree\nfour\n');
+    const root = commit('root');
+    git(['mv', 'old name.txt', 'né\nw.txt']);
+    const renamed = commit('rename');
+    git(['switch', '-qc', 'side', root]);
+    writeFileSync(join(directory, 'side.txt'), 'side');
+    commit('side');
+    git(['switch', '-q', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', 'merge', 'side']);
+    const merge = git(['rev-parse', 'HEAD']).trim();
+    const requests = [];
+    const github = readFilesLocally({async getCommitFiles(sha) { requests.push(sha); return ['remote.txt']; }}, git);
+    assert.deepEqual(await github.getCommitFiles(root), ['old name.txt']);
+    assert.deepEqual(await github.getCommitFiles(renamed), ['né\nw.txt']);
+    assert.deepEqual(await github.getCommitFiles(merge), ['side.txt']);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(await github.getCommitFiles('c'.repeat(40)), ['remote.txt']);
+    assert.deepEqual(requests, ['c'.repeat(40)]);
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('a refused call is named without request data', () => {
+  const {describeFailure} = require('./release-component.cjs');
+  const cause = {request: {method: 'GET', url: 'https://user:secret@api.github.com/repos/o/r/commits/abc?token=secret',
+    headers: {authorization: 'secret'}, body: 'secret'}, response: {headers: {'x-ratelimit-remaining': '0'}, data: {message: 'secret'}}};
+  assert.equal(describeFailure({status: 403, message: 'secret', cause}),
+    ' (HTTP 403) at GET /repos/o/r/commits/abc: hourly request limit used up');
+  assert.equal(describeFailure(new Error('secret')), '');
 });
 
 test('automatic and manual preflight isolate blocked jobs and retries recheck the selected main', () => {

@@ -1,6 +1,36 @@
 // The pinned action ignores path in manifest mode. Use its locked library so
 // component selection retains the repository's version, history and file rules.
+const {execFileSync} = require('node:child_process');
 const {GitHub, Manifest} = require('release-please');
+
+// One API request per commit since the last release exhausts GitHub's hourly
+// limit. The job has the full history, so read the changed files from Git.
+function readFilesLocally(github, git = args => execFileSync('git', args, {encoding: 'utf8', maxBuffer: 2 ** 26, stdio: ['ignore', 'pipe', 'ignore']})) {
+  const remote = github.getCommitFiles;
+  github.getCommitFiles = async sha => {
+    let output;
+    try {
+      // Like the API: a merge against its first parent, a rename by its new name.
+      output = git(['show', '--format=', '--name-only', '--first-parent', '-m', '-M', '-z', sha, '--']);
+    } catch {
+      return remote.call(github, sha); // main advanced after the checkout
+    }
+    return output.split('\0').filter(Boolean);
+  };
+  return github;
+}
+
+// Name the refused call, but never its query, headers or body.
+function describeFailure(error) {
+  const status = Number.isInteger(error.status) ? ' (HTTP ' + error.status + ')' : '';
+  const {request, response} = error.cause ?? error;
+  let call = '';
+  if (/^[A-Z]+$/.test(request?.method) && URL.canParse(request.url)) {
+    call = ' at ' + request.method + ' ' + new URL(request.url).pathname;
+  }
+  const limited = response?.headers?.['x-ratelimit-remaining'] === '0' ? ': hourly request limit used up' : '';
+  return status + call + limited;
+}
 
 async function runComponent(github, component, operation, sha) {
   if (!['plugin', 'capture'].includes(component) || !['draft', 'propose'].includes(operation)
@@ -33,16 +63,15 @@ async function runComponent(github, component, operation, sha) {
   return manifest.createPullRequests();
 }
 
-module.exports = {runComponent};
+module.exports = {runComponent, readFilesLocally, describeFailure};
 
 if (require.main === module) {
   const {RELEASE_TOKEN, COMPONENT, CHECKED_SHA} = process.env;
   GitHub.create({owner: 'euri10', repo: 'louiselm', defaultBranch: 'main', token: RELEASE_TOKEN})
-    .then(github => runComponent(github, COMPONENT, process.argv[2], CHECKED_SHA))
+    .then(github => runComponent(readFilesLocally(github), COMPONENT, process.argv[2], CHECKED_SHA))
     .catch(error => {
-      // API errors can include request data. Report only the operation and status.
-      const status = Number.isInteger(error.status) ? ' (HTTP ' + error.status + ')' : '';
-      console.error('Release Please failed for ' + COMPONENT + ' ' + process.argv[2] + status);
+      // API errors can include request data. Report only selected facts.
+      console.error('Release Please failed for ' + COMPONENT + ' ' + process.argv[2] + describeFailure(error));
       process.exitCode = 1;
     });
 }
