@@ -134,7 +134,7 @@ if not start_only then
   -- turn is still unread after prompt_started supersedes the first.
   local first, state = workers[1]:inspect(), workers[2]:inspect()
   assert(first.acp_session_id == state.acp_session_id and first.turn_id ~= state.turn_id)
-  local op = require("louiselm.workflow.attention_key").uuid_from_seed("turn:" .. state.turn_id)
+  local op = require("louiselm.capture.attention_key").uuid_from_seed("turn:" .. state.turn_id)
   local directory = nvim.fs.joinpath(attention.state_root, "louiselm", "workflow", "attention")
   assert(nvim.deep_equal(nvim.fn.readdir(directory), { op .. ".pending" }))
   local path = nvim.fs.joinpath(directory, op .. ".pending")

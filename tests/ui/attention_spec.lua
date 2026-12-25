@@ -1,6 +1,6 @@
 local MiniTest = require("mini.test")
-local AttentionClient = require("louiselm.workflow.attention_client")
-local RunClient = require("louiselm.workflow.run_client")
+local AttentionClient = require("louiselm.capture.attention_client")
+local Socket = require("louiselm.capture.socket")
 local Attention = require("louiselm.ui.attention")
 local AttentionPaste = require("louiselm.ui.attention_paste")
 
@@ -10,7 +10,7 @@ local nvim = vim
 local T = MiniTest.new_set()
 
 T["disposal clears durable turn alerts even without local entries and cancels delayed delivery"] = function()
-  local original_read = RunClient.read_operator_capability
+  local original_read = Socket.read_operator_capability
   local original_connect = AttentionClient.connect
   local paste_dispatcher = AttentionPaste.new()
   local attention
@@ -19,7 +19,7 @@ T["disposal clears durable turn alerts even without local entries and cancels de
       attention:dispose()
     end
     paste_dispatcher:dispose()
-    RunClient.read_operator_capability = original_read
+    Socket.read_operator_capability = original_read
     AttentionClient.connect = original_connect
   end)
   -- Live receiver generation 3475 retained a turn_ready for a Session absent
@@ -54,7 +54,7 @@ T["disposal clears durable turn alerts even without local entries and cancels de
   end
   local connected
   ---@diagnostic disable-next-line: duplicate-set-field
-  RunClient.read_operator_capability = function(_, callback)
+  Socket.read_operator_capability = function(_, callback)
     callback("capability", nil)
     return true
   end
@@ -91,7 +91,7 @@ T["disposal clears durable turn alerts even without local entries and cancels de
 end
 
 T["resuming in a fresh controller durably clears only that Session failure"] = function()
-  local original_read = RunClient.read_operator_capability
+  local original_read = Socket.read_operator_capability
   local original_connect = AttentionClient.connect
   local paste_dispatcher = AttentionPaste.new()
   local attention
@@ -100,7 +100,7 @@ T["resuming in a fresh controller durably clears only that Session failure"] = f
       attention:dispose()
     end
     paste_dispatcher:dispose()
-    RunClient.read_operator_capability = original_read
+    Socket.read_operator_capability = original_read
     AttentionClient.connect = original_connect
   end)
   local retained = {
@@ -124,7 +124,7 @@ T["resuming in a fresh controller durably clears only that Session failure"] = f
   end
   local connected
   ---@diagnostic disable-next-line: duplicate-set-field
-  RunClient.read_operator_capability = function(_, callback)
+  Socket.read_operator_capability = function(_, callback)
     callback("capability", nil)
     return true
   end
@@ -152,7 +152,7 @@ T["resuming in a fresh controller durably clears only that Session failure"] = f
 end
 
 T["emits unseen turns only after inactivity and clears when seen"] = function()
-  local original_read = RunClient.read_operator_capability
+  local original_read = Socket.read_operator_capability
   local original_connect = AttentionClient.connect
   local paste_dispatcher = AttentionPaste.new()
   local attention
@@ -161,7 +161,7 @@ T["emits unseen turns only after inactivity and clears when seen"] = function()
       attention:dispose()
     end
     paste_dispatcher:dispose()
-    RunClient.read_operator_capability = original_read
+    Socket.read_operator_capability = original_read
     AttentionClient.connect = original_connect
   end)
   local fake = {
@@ -204,7 +204,7 @@ T["emits unseen turns only after inactivity and clears when seen"] = function()
   end
   local connected
   ---@diagnostic disable-next-line: duplicate-set-field
-  RunClient.read_operator_capability = function(_, callback)
+  Socket.read_operator_capability = function(_, callback)
     callback("capability", nil)
     return true
   end
@@ -284,12 +284,12 @@ T["emits unseen turns only after inactivity and clears when seen"] = function()
 
   attention:dispose()
   MiniTest.expect.equality(fake.disposed, true)
-  RunClient.read_operator_capability = original_read
+  Socket.read_operator_capability = original_read
   AttentionClient.connect = original_connect
 end
 
 T["deduplicates typed conditions and clears their authoritative transitions"] = function()
-  local original_read = RunClient.read_operator_capability
+  local original_read = Socket.read_operator_capability
   local original_connect = AttentionClient.connect
   local paste_dispatcher = AttentionPaste.new()
   local attention
@@ -298,7 +298,7 @@ T["deduplicates typed conditions and clears their authoritative transitions"] = 
       attention:dispose()
     end
     paste_dispatcher:dispose()
-    RunClient.read_operator_capability = original_read
+    Socket.read_operator_capability = original_read
     AttentionClient.connect = original_connect
   end)
   local fake = {
@@ -342,7 +342,7 @@ T["deduplicates typed conditions and clears their authoritative transitions"] = 
   local connected
   local connections = 0
   ---@diagnostic disable-next-line: duplicate-set-field
-  RunClient.read_operator_capability = function(_, callback)
+  Socket.read_operator_capability = function(_, callback)
     callback("capability", nil)
     return true
   end
@@ -433,7 +433,7 @@ T["deduplicates typed conditions and clears their authoritative transitions"] = 
     queue = #attention.queue,
     entries = nvim.tbl_count(attention.entries),
   }, counts)
-  RunClient.read_operator_capability = original_read
+  Socket.read_operator_capability = original_read
   AttentionClient.connect = original_connect
 end
 

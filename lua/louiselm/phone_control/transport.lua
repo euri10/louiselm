@@ -2,7 +2,7 @@
 
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns the event loop.
 local nvim = vim
-local RunClient = require("louiselm.workflow.run_client")
+local CaptureSocket = require("louiselm.capture.socket")
 local ProcessIdentity = require("louiselm.phone_control.process_identity")
 local BootClock = require("louiselm.phone_control.boot_clock")
 local M = {}
@@ -257,7 +257,7 @@ connect = function(self)
     return
   end
   local generation = self.generation
-  local started = RunClient.read_operator_capability(self.capability_path, function(capability)
+  local started = CaptureSocket.read_operator_capability(self.capability_path, function(capability)
     if self.disposed or self.generation ~= generation then
       return
     end

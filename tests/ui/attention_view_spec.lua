@@ -1,5 +1,5 @@
 local MiniTest = require("mini.test")
-local Client = require("louiselm.workflow.attention_client")
+local Client = require("louiselm.capture.attention_client")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
 local T = MiniTest.new_set()

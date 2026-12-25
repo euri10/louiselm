@@ -1,7 +1,7 @@
 local MiniTest = require("mini.test")
 local Attention = require("louiselm.ui.attention")
 local AttentionPaste = require("louiselm.ui.attention_paste")
-local AttentionClient = require("louiselm.workflow.attention_client")
+local AttentionClient = require("louiselm.capture.attention_client")
 local Chat = require("louiselm.ui.chat")
 local Session = require("louiselm.session")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.

@@ -12,7 +12,6 @@ local QueueReports = require("louiselm.phone_control.queue_reports")
 local AdmissionGate = require("louiselm.phone_control.admission_gate")
 local InteractionPayload = require("louiselm.phone_control.interaction_payload")
 local BootClock = require("louiselm.phone_control.boot_clock")
-local RunOwner = require("louiselm.phone_control.run_owner")
 local M = {}
 local Controller = {}
 Controller.__index = Controller
@@ -396,13 +395,20 @@ local function current(self, subject_id)
   return subject, state
 end
 
-local function current_run_session(self, linked, subject_id)
-  local snapshot = self.runs:snapshot(linked.id, self.controller_id, function(session)
+local function run_snapshot(self, id)
+  if self.runs == nil then
+    return nil
+  end
+  return self.runs:snapshot(id, self.controller_id, function(session)
     local tracked = self.sessions[session]
     if tracked and tracked.id and current(self, tracked.id) == tracked then
       return { controller_id = self.controller_id, subject_id = tracked.id }
     end
   end)
+end
+
+local function current_run_session(self, linked, subject_id)
+  local snapshot = run_snapshot(self, linked.id)
   if snapshot == nil or not snapshot.admitted or snapshot.owner_id ~= linked.owner_id then
     return false
   end
@@ -448,7 +454,7 @@ local function run_probe(self, message, line, callback)
     or message.v ~= 1
     or not line:match('"v"%s*:%s*1%s*[,}]')
     or not hex_id(message.controller_id)
-    or not RunOwner.valid_run_id(message.run_id)
+    or not require("louiselm.workflow.run_owner").valid_run_id(message.run_id)
   then
     nvim.schedule(function()
       callback(error_result("malformed"))
@@ -461,12 +467,7 @@ local function run_probe(self, message, line, callback)
       callback(error_result("stale_subject"))
       return
     end
-    local snapshot, err = self.runs:snapshot(message.run_id, self.controller_id, function(session)
-      local tracked = self.sessions[session]
-      if tracked and tracked.id and current(self, tracked.id) == tracked then
-        return { controller_id = self.controller_id, subject_id = tracked.id }
-      end
-    end)
+    local snapshot, err = run_snapshot(self, message.run_id)
     if err then
       callback(error_result(err))
     else
@@ -1020,10 +1021,12 @@ function Controller:attach(controller_id, registration)
   self.seen_controllers[controller_id] = true
   self.controller_id = controller_id
   self.registration = registration
-  local refreshed, refresh_error = self.runs:reidentify()
-  if not refreshed then
-    self:detach()
-    return false, refresh_error
+  if self.runs ~= nil then
+    local refreshed, refresh_error = self.runs:reidentify()
+    if not refreshed then
+      self:detach()
+      return false, refresh_error
+    end
   end
   for _, subject in pairs(self.sessions) do
     local id, err = allocate(self, subject)
@@ -1138,13 +1141,16 @@ function Controller:track_run(executor)
   if self.disposed then
     return false, "controller is disposed"
   end
+  self.runs = self.runs or require("louiselm.workflow.run_owner").new()
   return self.runs:track(executor)
 end
 
 ---Release this exact association, without affecting a replacement.
 ---@param executor louiselm.workflow.BeadExecutor
 function Controller:untrack_run(executor)
-  self.runs:untrack(executor)
+  if self.runs ~= nil then
+    self.runs:untrack(executor)
+  end
 end
 
 local function prepare_creation(self, grant, request, selection, attached, generation, finish)
@@ -1885,7 +1891,7 @@ function Controller:dispose()
   self.seen_subjects = {}
   self.seen_controllers = {}
   self.uncertain_sessions = {}
-  self.runs = RunOwner.new()
+  self.runs = nil
   return detached, detach_error
 end
 
@@ -1909,7 +1915,6 @@ function M.new(options)
     on_created = options.on_created,
     agents = agents,
     sessions = {},
-    runs = RunOwner.new(),
     subjects = {},
     actions = {},
     queued_actions = {},

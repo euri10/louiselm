@@ -9,7 +9,6 @@ local Status = require("louiselm.ui.chat.status")
 local ChatBuffer = require("louiselm.ui.chat.buffer")
 local Draft = require("louiselm.ui.chat.draft")
 local Handoffs = require("louiselm.ui.chat.handoff")
-local Recovery = require("louiselm.workflow.recovery")
 local Picker = require("louiselm.ui.picker")
 local Skills = require("louiselm.skills")
 local Transcript = require("louiselm.session.transcript")
@@ -121,7 +120,8 @@ local nvim = vim
 ---@field resume_discovery? {session?: louiselm.session.Session} Pending discovery/load owned by this chat.
 ---@field overview? louiselm.ui.OverviewState Current-Session sidebar owned by this chat.
 ---@field handoffs louiselm.ui.Handoffs Review buffers and takeover validation.
----@field recovery louiselm.workflow.Recovery Park admission and pending resume resources.
+---@field recovery_options louiselm.workflow.RecoveryOptions Configuration for explicit Park commands.
+---@field recovery? louiselm.workflow.Recovery Park admission and pending resume resources.
 ---@field disposed boolean Whether the chat UI has been disposed.
 ---@field attach fun(self: louiselm.ui.Chat, session: louiselm.session.Session, options?: louiselm.ui.AttachOptions): boolean, string? Attach or focus a session.
 ---@field buffer fun(self: louiselm.ui.Chat, session_id?: string): integer? Return a session buffer.
@@ -1819,7 +1819,7 @@ function M.new(api, options)
       end
     end,
   })
-  chat.recovery = Recovery.new({
+  chat.recovery_options = {
     enabled = options and options.workflows == true,
     attention = options and options.attention == true,
     beads = options and options.beads == true,
@@ -1844,7 +1844,7 @@ function M.new(api, options)
     on_error = function(message)
       nvim.notify("louiselm: " .. message, nvim.log.levels.ERROR)
     end,
-  })
+  }
   local limits_unsubscribe, limits_error = api:on_agent_limits(function(state)
     -- ACP notifications can arrive in a fast event; UI work belongs on the main loop.
     nvim.schedule(function()
@@ -2053,7 +2053,7 @@ local function attach_session(self, session, event_relay, background)
     end)
   else
     view.unsubscribe = function()
-      Recovery.discard_relay(event_relay)
+      require("louiselm.workflow.recovery").discard_relay(event_relay)
     end
   end
   self.views[state.id] = view
@@ -2291,6 +2291,13 @@ function Chat:staged_context()
   return staged
 end
 
+---@param chat louiselm.ui.Chat
+---@return louiselm.workflow.Recovery
+local function park_recovery(chat)
+  chat.recovery = chat.recovery or require("louiselm.workflow.recovery").new(chat.recovery_options)
+  return chat.recovery
+end
+
 ---Cold-Park the current Session through a newly admitted Run.
 ---@param self louiselm.ui.Chat
 ---@return boolean started
@@ -2299,8 +2306,9 @@ function Chat:park()
   if self.disposed then
     return false, "chat UI is disposed"
   end
-  if self.recovery.prerequisite_error ~= nil then
-    return false, self.recovery.prerequisite_error
+  local recovery = park_recovery(self)
+  if recovery.prerequisite_error ~= nil then
+    return false, recovery.prerequisite_error
   end
   local view = self.current_id and self.views[self.current_id]
   if view == nil then
@@ -2316,7 +2324,7 @@ function Chat:park()
   local has_staged = staged_count > 0 or staged.pending_skill
 
   local function begin()
-    local started, park_error = self.recovery:park(session, function(run_id, error_message)
+    local started, park_error = recovery:park(session, function(run_id, error_message)
       if self.disposed or self.views[state.id] ~= view then
         return
       end
@@ -3956,7 +3964,8 @@ function Chat:resume_park()
   if self.disposed then
     return false, "chat UI is disposed"
   end
-  return self.recovery:list(function(runs, list_error)
+  local recovery = park_recovery(self)
+  return recovery:list(function(runs, list_error)
     if self.disposed then
       return
     end
@@ -3977,14 +3986,14 @@ function Chat:resume_park()
       if selected == nil or self.disposed then
         return
       end
-      local started, resume_error = self.recovery:resume(selected, function(result, error_message)
+      local started, resume_error = recovery:resume(selected, function(result, error_message)
         if result == nil then
           nvim.notify("louiselm: " .. (error_message or "could not resume cold Park"), nvim.log.levels.ERROR)
           return
         end
         local attached, attach_error = attach_session(self, result.session, result.relay)
         if not attached then
-          Recovery.discard_relay(result.relay)
+          require("louiselm.workflow.recovery").discard_relay(result.relay)
           if result.relay ~= nil then
             result.session:dispose()
           end
@@ -4063,7 +4072,9 @@ function Chat:dispose()
   if self.attention ~= nil then
     self.attention:dispose()
   end
-  self.recovery:dispose()
+  if self.recovery ~= nil then
+    self.recovery:dispose()
+  end
   self.limits_unsubscribe()
   for agent_name in pairs(self.limits_timers) do
     close_limits_timer(self, agent_name)

@@ -73,7 +73,7 @@ local function encode(records)
 end
 
 local function extract(records, candidate)
-  local ok, history = pcall(require, "louiselm.workflow.attention_history")
+  local ok, history = pcall(require, "louiselm.capture.attention_history")
   assert(ok, "recorded Attention result reader is unavailable: " .. tostring(history))
   local called, text, failure = false, nil, nil
   local cancel, start_error = history.extract(encode(records), "codex", candidate or item, function(value, err)
@@ -140,7 +140,7 @@ T["refuses duplicate JSON fields in recorded output"] = function()
     local changed, replacements = bytes:gsub('"messageId":"final"', '"messageId":"final",' .. duplicate, 1)
     assert(replacements == 1)
     local called, text = false, nil
-    assert(require("louiselm.workflow.attention_history").extract(changed, "codex", item, function(value)
+    assert(require("louiselm.capture.attention_history").extract(changed, "codex", item, function(value)
       called, text = true, value
     end))
     assert(nvim.wait(1000, function()
@@ -151,7 +151,7 @@ T["refuses duplicate JSON fields in recorded output"] = function()
 end
 
 T["cancellation suppresses a queued result"] = function()
-  local history = require("louiselm.workflow.attention_history")
+  local history = require("louiselm.capture.attention_history")
   local called = false
   local cancel = assert(history.extract(encode(events()), "codex", item, function()
     called = true
@@ -162,7 +162,7 @@ T["cancellation suppresses a queued result"] = function()
 end
 
 T["reads a matching private log without following a Session directory link"] = function()
-  local history = require("louiselm.workflow.attention_history")
+  local history = require("louiselm.capture.attention_history")
   local root = nvim.fn.tempname()
   local directory = nvim.fs.joinpath(root, session_id)
   assert(nvim.fn.mkdir(directory, "p", 448) == 1)

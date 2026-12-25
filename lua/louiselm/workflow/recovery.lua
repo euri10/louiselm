@@ -2,6 +2,7 @@
 local Workflow = require("louiselm.workflow")
 local ParkObserver = require("louiselm.workflow.park_observer")
 local ResumeController = require("louiselm.workflow.resume_controller")
+local CaptureSocket = require("louiselm.capture.socket")
 local RunClient = require("louiselm.workflow.run_client")
 local WorkflowService = require("louiselm.workflow.service")
 local Run = require("louiselm.workflow.run")
@@ -345,7 +346,7 @@ local function ensure_resume_controller(self, callback)
   end
   self.park_observer = observer
   local socket_path, capability_path = resume_paths()
-  local capability_started, capability_error = RunClient.read_operator_capability(
+  local capability_started, capability_error = CaptureSocket.read_operator_capability(
     capability_path,
     function(capability, read_error)
       if self.disposed or settled then

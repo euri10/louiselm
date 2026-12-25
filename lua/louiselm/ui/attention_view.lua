@@ -1,18 +1,18 @@
 ---Present capture-service's durable Attention state and recorded results.
 ---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
 local nvim = vim
-local Client = require("louiselm.workflow.attention_client")
-local History = require("louiselm.workflow.attention_history")
-local Key = require("louiselm.workflow.attention_key")
-local RunClient = require("louiselm.workflow.run_client")
+local Client = require("louiselm.capture.attention_client")
+local History = require("louiselm.capture.attention_history")
+local Key = require("louiselm.capture.attention_key")
+local CaptureSocket = require("louiselm.capture.socket")
 local M = {}
 local View = {}
 View.__index = View
 
 ---@class louiselm.ui.AttentionView
 ---@field buffer integer Owned scratch buffer.
----@field client? louiselm.workflow.AttentionClient Snapshot subscription.
----@field writer? louiselm.workflow.AttentionClient Temporary local mutation connection.
+---@field client? louiselm.capture.AttentionClient Snapshot subscription.
+---@field writer? louiselm.capture.AttentionClient Temporary local mutation connection.
 ---@field cancel_history? fun() Pending recorded-result read.
 ---@field snapshot? table Latest validated snapshot.
 ---@field mode string Current inbox or results display.
@@ -238,7 +238,7 @@ local function dismiss_stopped(view, all)
       nvim.notify("louiselm: " .. message, nvim.log.levels.WARN)
     end
   end
-  local started = RunClient.read_operator_capability(view.capability_path, function(capability, err)
+  local started = CaptureSocket.read_operator_capability(view.capability_path, function(capability, err)
     if not active() then
       return
     end
@@ -343,7 +343,7 @@ local function clear_displayed(view, epoch, generation, records)
   if not active_results(view, epoch) or nvim.api.nvim_get_current_buf() ~= view.buffer then
     return
   end
-  local started = RunClient.read_operator_capability(view.capability_path, function(capability, err)
+  local started = CaptureSocket.read_operator_capability(view.capability_path, function(capability, err)
     if not active_results(view, epoch) or nvim.api.nvim_get_current_buf() ~= view.buffer then
       return
     end

@@ -271,7 +271,7 @@ T["supervised exit binds the exact unread turn independently of delayed cleanup"
     }
     attention:turn_done(state, false)
     state.status = "disposed"
-    local operation = require("louiselm.workflow.attention_key").uuid_from_seed("turn:" .. turn)
+    local operation = require("louiselm.capture.attention_key").uuid_from_seed("turn:" .. turn)
     local path = nvim.fs.joinpath(root, "louiselm", "workflow", "attention", operation .. ".pending")
     return {
       session = {

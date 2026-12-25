@@ -2,9 +2,9 @@
 
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
-local AttentionClient = require("louiselm.workflow.attention_client")
-local AttentionKey = require("louiselm.workflow.attention_key")
-local RunClient = require("louiselm.workflow.run_client")
+local AttentionClient = require("louiselm.capture.attention_client")
+local AttentionKey = require("louiselm.capture.attention_key")
+local CaptureSocket = require("louiselm.capture.socket")
 local PrivateFile = require("louiselm.private_file")
 
 ---@class louiselm.ui.AttentionOptions
@@ -25,7 +25,7 @@ local PrivateFile = require("louiselm.private_file")
 ---@field now_ms fun(): integer
 ---@field on_error fun(message: string)
 ---@field last_error? string Last reported failure since successful communication.
----@field client louiselm.workflow.AttentionClient?
+---@field client louiselm.capture.AttentionClient?
 ---@field connecting boolean
 ---@field queue table[] Pending socket operations.
 ---@field entries table<string, table> Unresolved Attention entries by typed key.
@@ -195,7 +195,7 @@ local function ensure_connection(self)
     return
   end
   self.connecting = true
-  local started, read_error = RunClient.read_operator_capability(
+  local started, read_error = CaptureSocket.read_operator_capability(
     self.capability_path,
     function(capability, error_message)
       if self.disposed then

@@ -1,8 +1,8 @@
 ---Read a single unambiguous recorded turn without starting an Agent.
 ---@diagnostic disable-next-line: undefined-global -- Neovim supplies JSON and scheduling.
 local nvim = vim
-local Key = require("louiselm.workflow.attention_key")
-local RegularFile = require("louiselm.workflow.read_regular_file")
+local Key = require("louiselm.capture.attention_key")
+local RegularFile = require("louiselm.read_regular_file")
 local Validation = require("louiselm.session.validation")
 local M = {}
 

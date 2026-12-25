@@ -13,6 +13,10 @@ T["Attention requires the interface with fenced result clearing"] = function()
   MiniTest.expect.equality(compatibility.check(current, "attention"), true)
 end
 
+local clients = {
+  run = "louiselm.workflow.run_client",
+  attention = "louiselm.capture.attention_client",
+}
 for _, interface in ipairs({ "run", "attention" }) do
   T[interface .. " refuses missing, malformed or unsupported interfaces before mutations"] = function()
     for _, metadata in ipairs({
@@ -38,7 +42,7 @@ for _, interface in ipairs({ "run", "attention" }) do
         self.writes[#self.writes + 1] = data
       end
       local errors = {}
-      local client = assert(require("louiselm.workflow." .. interface .. "_client").connect("fixture", function()
+      local client = assert(require(clients[interface]).connect("fixture", function()
         error("incompatible snapshot must not reach consumer")
       end, {
         pipe_factory = function()

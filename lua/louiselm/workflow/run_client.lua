@@ -1,6 +1,6 @@
 ---Asynchronous local client for authoritative durable Run snapshots.
 
-local Socket = require("louiselm.workflow.socket")
+local Socket = require("louiselm.capture.socket")
 local Compatibility = require("louiselm.capture.compatibility")
 
 local M = {}
@@ -166,67 +166,6 @@ local function handle_line(client, line)
     return
   end
   report_error(client, "Run socket returned an invalid message")
-end
-
----Read the daemon-managed operator capability asynchronously without exposing it to Agent config.
----@param path string Capability file path.
----@param callback fun(capability: string?, error_message?: string) Called on Neovim's main loop.
----@param uv? table Testable libuv boundary.
----@return boolean started
----@return string? error_message
-function M.read_operator_capability(path, callback, uv)
-  if type(path) ~= "string" or path == "" then
-    return false, "operator capability path must be a non-empty string"
-  end
-  if type(callback) ~= "function" then
-    return false, "operator capability callback must be a function"
-  end
-  uv = uv or nvim.uv
-  local finished = false
-  local function finish(capability, error_message)
-    if finished then
-      return
-    end
-    finished = true
-    nvim.schedule(function()
-      callback(capability, error_message)
-    end)
-  end
-  uv.fs_open(path, "r", 384, function(open_error, descriptor)
-    if open_error ~= nil or descriptor == nil then
-      finish(nil, "could not open operator capability")
-      return
-    end
-    uv.fs_fstat(descriptor, function(stat_error, stat)
-      if
-        stat_error ~= nil
-        or type(stat) ~= "table"
-        or type(stat.size) ~= "number"
-        or stat.size < 1
-        or stat.size > 128
-      then
-        uv.fs_close(descriptor, function() end)
-        finish(nil, "operator capability file is invalid")
-        return
-      end
-      uv.fs_read(descriptor, stat.size, 0, function(read_error, value)
-        uv.fs_close(descriptor, function() end)
-        if
-          read_error ~= nil
-          or type(value) ~= "string"
-          or value:match(
-              "^[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]$"
-            )
-            == nil
-        then
-          finish(nil, "operator capability file is invalid")
-          return
-        end
-        finish(value)
-      end)
-    end)
-  end)
-  return true
 end
 
 ---Connect to the local Run socket. Every connection waits for its authoritative initial snapshot.

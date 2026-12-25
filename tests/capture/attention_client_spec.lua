@@ -1,5 +1,5 @@
 local MiniTest = require("mini.test")
-local AttentionClient = require("louiselm.workflow.attention_client")
+local AttentionClient = require("louiselm.capture.attention_client")
 
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim

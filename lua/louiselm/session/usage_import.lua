@@ -2,7 +2,7 @@
 local nvim = vim
 local Validation = require("louiselm.session.validation")
 local Stream = require("louiselm.session.usage_import_stream")
-local RegularFile = require("louiselm.workflow.read_regular_file")
+local RegularFile = require("louiselm.read_regular_file")
 
 ---@class louiselm.session.ImportProposal
 ---@field agent string Nonblank configured Agent name proposed by the operator.

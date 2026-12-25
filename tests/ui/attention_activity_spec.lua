@@ -1,8 +1,8 @@
 local MiniTest = require("mini.test")
 local Attention = require("louiselm.ui.attention")
 local AttentionPaste = require("louiselm.ui.attention_paste")
-local AttentionClient = require("louiselm.workflow.attention_client")
-local RunClient = require("louiselm.workflow.run_client")
+local AttentionClient = require("louiselm.capture.attention_client")
+local Socket = require("louiselm.capture.socket")
 local Buffer = require("louiselm.ui.chat.buffer")
 
 ---@diagnostic disable-next-line: undefined-global -- Neovim injects its runtime API.
@@ -11,7 +11,7 @@ local T = MiniTest.new_set()
 
 -- Advance the eligibility clock independently of scheduled socket acknowledgements.
 local function fixture()
-  local original_read, original_connect = RunClient.read_operator_capability, AttentionClient.connect
+  local original_read, original_connect = Socket.read_operator_capability, AttentionClient.connect
   local paste_dispatcher = AttentionPaste.new()
   local attention
   MiniTest.finally(function()
@@ -19,7 +19,7 @@ local function fixture()
       attention:dispose()
     end
     paste_dispatcher:dispose()
-    RunClient.read_operator_capability, AttentionClient.connect = original_read, original_connect
+    Socket.read_operator_capability, AttentionClient.connect = original_read, original_connect
   end)
   local clock, timers, eligible = 0, {}, {}
   local callbacks = 0
@@ -48,7 +48,7 @@ local function fixture()
     return true
   end
   ---@diagnostic disable-next-line: duplicate-set-field -- Isolated asynchronous transport boundary.
-  RunClient.read_operator_capability = function(_, callback)
+  Socket.read_operator_capability = function(_, callback)
     acknowledge(callback, "fixture-capability")
     return true
   end

@@ -1,5 +1,6 @@
 local MiniTest = require("mini.test")
 local Recovery = require("louiselm.workflow.recovery")
+local Socket = require("louiselm.capture.socket")
 local RunClient = require("louiselm.workflow.run_client")
 local Service = require("louiselm.workflow.service")
 local T = MiniTest.new_set()
@@ -26,7 +27,7 @@ end
 
 local function fixture()
   local f = { connected = 0, closed = 0, listed = 0, results = {} }
-  local read, connect, list = RunClient.read_operator_capability, RunClient.connect, Service.list
+  local read, connect, list = Socket.read_operator_capability, RunClient.connect, Service.list
   local owner = Recovery.new({
     enabled = true,
     attention = true,
@@ -41,7 +42,7 @@ local function fixture()
       f.error = message
     end,
   })
-  rawset(RunClient, "read_operator_capability", function(_, callback)
+  rawset(Socket, "read_operator_capability", function(_, callback)
     f.read = callback
     return true
   end)
@@ -71,7 +72,7 @@ local function fixture()
   end)
   MiniTest.finally(function()
     owner:dispose()
-    rawset(RunClient, "read_operator_capability", read)
+    rawset(Socket, "read_operator_capability", read)
     rawset(RunClient, "connect", connect)
     rawset(Service, "list", list)
   end)

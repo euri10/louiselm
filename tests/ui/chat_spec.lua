@@ -5,6 +5,7 @@ local Usage = require("louiselm.routing.usage")
 local Workflow = require("louiselm.routing")
 local Runs = require("louiselm.workflow")
 local ResumeController = require("louiselm.workflow.resume_controller")
+local Socket = require("louiselm.capture.socket")
 local RunClient = require("louiselm.workflow.run_client")
 local WorkflowService = require("louiselm.workflow.service")
 
@@ -773,6 +774,7 @@ T["chat"]["cold-Parks through an admitted Run with live claims"] = function()
   local chat =
     assert(Chat.new(fake_api(), { workflows = true, attention = true, beads = true, attention_paste = paste_owner() }))
   -- This fixture starts after the authenticated Run service readiness handshake.
+  chat.recovery = require("louiselm.workflow.recovery").new(chat.recovery_options)
   rawset(chat.recovery, "resume_client", connected_run_client())
   rawset(chat.recovery, "resume_controller", {
     dispose = function()
@@ -854,6 +856,7 @@ T["chat"]["reuses the admitted Run id after a cold Park write fails"] = function
   session.client = { agent_capabilities = { loadSession = true } }
   local chat =
     assert(Chat.new(fake_api(), { workflows = true, attention = true, beads = true, attention_paste = paste_owner() }))
+  chat.recovery = require("louiselm.workflow.recovery").new(chat.recovery_options)
   rawset(chat.recovery, "resume_client", connected_run_client())
   rawset(chat.recovery, "resume_controller", {
     dispose = function()
@@ -943,6 +946,7 @@ T["chat"]["retained Park resume focuses its existing history without replacing t
   local buffer = assert(chat:buffer())
   local view = chat.views["retained-session"]
   local lines = buffer_lines(buffer)
+  chat.recovery = require("louiselm.workflow.recovery").new(chat.recovery_options)
   function chat.recovery:list(callback)
     nvim.schedule(function()
       callback({
@@ -997,7 +1001,7 @@ T["chat"]["reconstructs the Run and preserves replay after cold resume"] = funct
   local chat =
     assert(Chat.new(api, { workflows = true, attention = true, beads = true, attention_paste = paste_owner() }))
   local original_list = WorkflowService.list
-  local original_read_capability = RunClient.read_operator_capability
+  local original_read_capability = Socket.read_operator_capability
   local original_connect = RunClient.connect
   local original_random = nvim.uv.random
   local original_select = nvim.ui.select
@@ -1044,7 +1048,7 @@ T["chat"]["reconstructs the Run and preserves replay after cold resume"] = funct
     })
     return true
   end)
-  rawset(RunClient, "read_operator_capability", function(_, callback)
+  rawset(Socket, "read_operator_capability", function(_, callback)
     callback("operator-capability")
     return true
   end)
@@ -1080,7 +1084,7 @@ T["chat"]["reconstructs the Run and preserves replay after cold resume"] = funct
   end)
   MiniTest.finally(function()
     rawset(WorkflowService, "list", original_list)
-    rawset(RunClient, "read_operator_capability", original_read_capability)
+    rawset(Socket, "read_operator_capability", original_read_capability)
     rawset(RunClient, "connect", original_connect)
     rawset(nvim.uv, "random", original_random)
     nvim.ui.select = original_select
@@ -1284,7 +1288,7 @@ T["chat"]["reconciles service Parks into live Runs and bounded operator state"] 
   assert(chat:attach(session))
 
   local original_list = WorkflowService.list
-  local original_read_capability = RunClient.read_operator_capability
+  local original_read_capability = Socket.read_operator_capability
   local original_connect = RunClient.connect
   local original_notify = nvim.notify
   local snapshot_callback
@@ -1300,7 +1304,7 @@ T["chat"]["reconciles service Parks into live Runs and bounded operator state"] 
     callback({})
     return true
   end)
-  rawset(RunClient, "read_operator_capability", function(_, callback)
+  rawset(Socket, "read_operator_capability", function(_, callback)
     callback("operator-capability")
     return true
   end)
@@ -1316,7 +1320,7 @@ T["chat"]["reconciles service Parks into live Runs and bounded operator state"] 
   end
   MiniTest.finally(function()
     rawset(WorkflowService, "list", original_list)
-    rawset(RunClient, "read_operator_capability", original_read_capability)
+    rawset(Socket, "read_operator_capability", original_read_capability)
     rawset(RunClient, "connect", original_connect)
     rawset(nvim, "notify", original_notify)
     chat:dispose()
@@ -1364,9 +1368,9 @@ T["chat"]["reports cold Park list errors instead of announcing an empty list"] =
   local chat =
     assert(Chat.new(fake_api(), { workflows = true, attention = true, beads = true, attention_paste = paste_owner() }))
   local read, connect, list, notify =
-    RunClient.read_operator_capability, RunClient.connect, WorkflowService.list, nvim.notify
+    Socket.read_operator_capability, RunClient.connect, WorkflowService.list, nvim.notify
   local messages = {}
-  rawset(RunClient, "read_operator_capability", function(_, callback)
+  rawset(Socket, "read_operator_capability", function(_, callback)
     nvim.schedule(function()
       callback("capability")
     end)
@@ -1393,7 +1397,7 @@ T["chat"]["reports cold Park list errors instead of announcing an empty list"] =
   end)
   MiniTest.finally(function()
     chat:dispose()
-    rawset(RunClient, "read_operator_capability", read)
+    rawset(Socket, "read_operator_capability", read)
     rawset(RunClient, "connect", connect)
     rawset(WorkflowService, "list", list)
     rawset(nvim, "notify", notify)

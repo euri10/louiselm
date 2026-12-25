@@ -1,7 +1,7 @@
 local MiniTest = require("mini.test")
 ---@diagnostic disable-next-line: undefined-global -- Neovim test runtime.
 local nvim = vim
-local RunOwner = require("louiselm.phone_control.run_owner")
+local RunOwner = require("louiselm.workflow.run_owner")
 
 local T = MiniTest.new_set()
 local RUN = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"

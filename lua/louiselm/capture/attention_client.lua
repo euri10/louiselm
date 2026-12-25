@@ -3,24 +3,24 @@
 ---@diagnostic disable-next-line: undefined-global -- `vim` is Neovim's injected runtime API.
 local nvim = vim
 
-local Socket = require("louiselm.workflow.socket")
+local Socket = require("louiselm.capture.socket")
 local Compatibility = require("louiselm.capture.compatibility")
 
 local M = {}
 local Client = {}
 Client.__index = Client
 
----@class louiselm.workflow.AttentionClientOptions
+---@class louiselm.capture.AttentionClientOptions
 ---@field operator_capability? string Shared owner capability; omission creates a read-only observer.
 ---@field on_error? fun(message: string)
 ---@field pipe_factory? fun(): table Test seam returning a `vim.uv` pipe-compatible handle.
 
----@class louiselm.workflow.LocalTurn
+---@class louiselm.capture.LocalTurn
 ---@field agent string
 ---@field working_dir string
 ---@field boot string Local kernel boot UUID.
 
----@class louiselm.workflow.AttentionClient
+---@class louiselm.capture.AttentionClient
 ---@field local_turn? boolean Receiver accepts private turn origins.
 ---@field path string
 ---@field operator_capability? string
@@ -33,14 +33,14 @@ Client.__index = Client
 ---@field next_request_id integer
 ---@field disposed boolean
 ---@field ready boolean
----@field dispose fun(self: louiselm.workflow.AttentionClient): boolean
----@field upsert fun(self: louiselm.workflow.AttentionClient, attention: table, callback: fun(snapshot: table?, error_message?: string), origin?: louiselm.workflow.LocalTurn): boolean, string?
----@field set_eligible fun(self: louiselm.workflow.AttentionClient, key: table, eligible: boolean, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
----@field clear fun(self: louiselm.workflow.AttentionClient, key: table, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
----@field clear_seen fun(self: louiselm.workflow.AttentionClient, generation: integer, keys: table[], callback: fun(snapshot: table?, error_message?: string)): boolean, string?
----@field clear_stopped fun(self: louiselm.workflow.AttentionClient, generation: integer, keys: table[], callback: fun(snapshot: table?, error_message?: string)): boolean, string?
----@field clear_session fun(self: louiselm.workflow.AttentionClient, session_id: string, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
----@field clear_session_kind fun(self: louiselm.workflow.AttentionClient, session_id: string, kind: string, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field dispose fun(self: louiselm.capture.AttentionClient): boolean
+---@field upsert fun(self: louiselm.capture.AttentionClient, attention: table, callback: fun(snapshot: table?, error_message?: string), origin?: louiselm.capture.LocalTurn): boolean, string?
+---@field set_eligible fun(self: louiselm.capture.AttentionClient, key: table, eligible: boolean, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field clear fun(self: louiselm.capture.AttentionClient, key: table, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field clear_seen fun(self: louiselm.capture.AttentionClient, generation: integer, keys: table[], callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field clear_stopped fun(self: louiselm.capture.AttentionClient, generation: integer, keys: table[], callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field clear_session fun(self: louiselm.capture.AttentionClient, session_id: string, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
+---@field clear_session_kind fun(self: louiselm.capture.AttentionClient, session_id: string, kind: string, callback: fun(snapshot: table?, error_message?: string)): boolean, string?
 
 local function report_error(client, message)
   if not client.disposed and client.on_error ~= nil then
@@ -147,8 +147,8 @@ end
 ---Connect to the local Attention socket.
 ---@param path string Unix-domain socket path.
 ---@param on_snapshot fun(snapshot: table) Called on Neovim's main loop.
----@param options? louiselm.workflow.AttentionClientOptions
----@return louiselm.workflow.AttentionClient? client
+---@param options? louiselm.capture.AttentionClientOptions
+---@return louiselm.capture.AttentionClient? client
 ---@return string? error_message
 function M.connect(path, on_snapshot, options)
   if type(path) ~= "string" or path == "" then
@@ -221,10 +221,10 @@ function M.connect(path, on_snapshot, options)
 end
 
 ---Upsert one validated typed Attention draft.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@param attention table Attention draft matching the socket protocol.
 ---@param callback fun(snapshot: table?, error_message?: string)
----@param origin? louiselm.workflow.LocalTurn Private local evidence sent only when advertised.
+---@param origin? louiselm.capture.LocalTurn Private local evidence sent only when advertised.
 ---@return boolean sent
 ---@return string? error_message
 function Client:upsert(attention, callback, origin)
@@ -236,7 +236,7 @@ function Client:upsert(attention, callback, origin)
 end
 
 ---Change eligibility for one Attention key.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@param key table Attention key matching the socket protocol.
 ---@param eligible boolean New eligibility.
 ---@param callback fun(snapshot: table?, error_message?: string)
@@ -247,7 +247,7 @@ function Client:set_eligible(key, eligible, callback)
 end
 
 ---Clear one Attention key.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@param key table Attention key matching the socket protocol.
 ---@param callback fun(snapshot: table?, error_message?: string)
 ---@return boolean sent
@@ -257,7 +257,7 @@ function Client:clear(key, callback)
 end
 
 ---Clear exact displayed results only if the observed snapshot is still current.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@param generation integer Observed Attention snapshot generation.
 ---@param keys table[] Session turn-ready keys whose results were displayed.
 ---@param callback fun(snapshot: table?, error_message?: string)
@@ -268,7 +268,7 @@ function Client:clear_seen(generation, keys, callback)
 end
 
 ---Dismiss exact verified-stopped turns only if the observed snapshot is current.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@param generation integer Observed Attention snapshot generation.
 ---@param keys table[] Session turn-ready keys whose stops were verified.
 ---@param callback fun(snapshot: table?, error_message?: string)
@@ -279,7 +279,7 @@ function Client:clear_stopped(generation, keys, callback)
 end
 
 ---Clear every Attention condition belonging to one Session.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@param session_id string Agent-side Session identifier.
 ---@param callback fun(snapshot: table?, error_message?: string)
 ---@return boolean sent
@@ -289,7 +289,7 @@ function Client:clear_session(session_id, callback)
 end
 
 ---Clear one Attention kind belonging to a Session.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@param session_id string Agent-side Session identifier.
 ---@param kind string Closed Attention kind.
 ---@param callback fun(snapshot: table?, error_message?: string)
@@ -300,7 +300,7 @@ function Client:clear_session_kind(session_id, kind, callback)
 end
 
 ---Dispose the transport and make queued or late callbacks inert.
----@param self louiselm.workflow.AttentionClient
+---@param self louiselm.capture.AttentionClient
 ---@return boolean disposed
 function Client:dispose()
   if self.disposed then
