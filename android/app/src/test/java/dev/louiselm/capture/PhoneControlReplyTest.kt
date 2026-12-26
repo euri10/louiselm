@@ -109,6 +109,15 @@ class PhoneControlReplyTest {
     }
 
     @Test
+    fun usageLimitPagePreservesOnlyAValidResetTimestamp() {
+        val page = """{"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"error","failure":"usage_limit","failure_resets_at":4102444800,"entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
+        assertEquals(4102444800L, (parse(page) as PhoneControlReply.SessionPage).failureResetsAt)
+        assertTrue(parse(page.replace("4102444800", "0")) is PhoneControlReply.Failure)
+        assertTrue(parse(page.replace("usage_limit", "error")) is PhoneControlReply.Failure)
+        assertTrue(parse(page.replace(",\"failure_resets_at\":4102444800", "")) is PhoneControlReply.SessionPage)
+    }
+
+    @Test
     fun activeStopTargetIsBoundedAndNeverAttachedToAnIdleSession() {
         val page = """{"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":"${"01".repeat(16)}","subject_id":"${"02".repeat(16)}","operation_id":"${"03".repeat(16)}","revision":1,"status":"running","stop_turn_id":"${"ab".repeat(16)}","entries":[],"next_before":0,"complete":true,"source":{"replay":"not_applicable","archive":"unavailable","redaction":"unknown","missing":false,"truncated":false}}"""
         assertEquals("ab".repeat(16), (parse(page) as PhoneControlReply.SessionPage).stopTurnId)

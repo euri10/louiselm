@@ -135,4 +135,15 @@ class PhoneControlDiscoveryReplyTest {
         row.remove("name_truncated")
         assertEquals(malformed, parse(page.toString()))
     }
+
+    @Test
+    fun usageLimitDiscoveryRowPreservesItsResetTimestamp() {
+        val page = JSONObject(sessionPage())
+        val row = page.getJSONArray("sessions").getJSONObject(0)
+            .put("failure", "usage_limit").put("failure_resets_at", 4102444800L)
+        val summary = (parse(page.toString()) as PhoneControlReply.SessionList).sessions.single()
+        assertEquals(4102444800L, summary.failureResetsAt)
+        assertEquals(PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED),
+            parse(page.put("sessions", JSONArray().put(row.put("failure_resets_at", 0))).toString()))
+    }
 }

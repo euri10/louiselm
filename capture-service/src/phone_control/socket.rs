@@ -336,6 +336,8 @@ enum ReadResponse {
         answer_seq: Option<u64>,
         #[serde(default, deserialize_with = "deserialize_present")]
         failure: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        failure_resets_at: Option<u64>,
         #[serde(default)]
         settings: Box<ReadSettings>,
         #[serde(default, deserialize_with = "deserialize_permission")]
@@ -906,6 +908,7 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
             unread_turn_id,
             answer_seq,
             failure,
+            failure_resets_at,
             controller_id,
             subject_id,
             operation_id,
@@ -934,6 +937,7 @@ pub(super) fn validate_read_response(bytes: &[u8], request: &Request) -> Result<
                 || failure
                     .as_deref()
                     .is_some_and(|kind| !matches!(kind, "warning" | "error" | "usage_limit"))
+                || !super::discovery::valid_failure_reset(failure.as_deref(), failure_resets_at)
                 || unread_turn_id
                     .as_ref()
                     .is_some_and(|turn| !matches!(fixed::<16>(turn), Ok(bytes) if bytes != [0;16]))
@@ -3209,6 +3213,33 @@ mod tests {
                 super::validate_read_response(&serde_json::to_vec(&bad).unwrap(), &request),
                 Err(super::Refusal::Unavailable)
             );
+        }
+    }
+
+    #[test]
+    fn a_page_reset_time_needs_a_usage_limit() {
+        let request: super::super::Request = serde_json::from_value(json!({
+            "grant_id":"04".repeat(16), "grant_revision":1, "period_id":"05".repeat(16),
+            "receiver_identity":"06".repeat(32), "controller_id":"01".repeat(16), "subject_id":"02".repeat(16),
+            "action":1, "payload":"00000000000000000032", "payload_hash":"07".repeat(32),
+            "operation_id":"03".repeat(16), "expected_revision":12, "interaction":0, "signature":"3006020101020101"
+        })).unwrap();
+        let accepts = |failure: &str, resets_at: Value| {
+            let page = json!({"v":5,"type":"session_page","limits":{"status":"unknown"},"controller_id":request.controller_id,
+                "subject_id":request.subject_id,"operation_id":request.operation_id,"revision":12,"status":"ready",
+                "failure":failure,"failure_resets_at":resets_at,"entries":[],"next_before":0,"complete":false,
+                "source":{"replay":"not_applicable","archive":"unavailable","redaction":"present","missing":false,"truncated":false}});
+            super::validate_read_response(&serde_json::to_vec(&page).unwrap(), &request).is_ok()
+        };
+        assert!(accepts("usage_limit", json!(1_798_300_800)));
+        assert!(!accepts("error", json!(1_798_300_800)));
+        for bad in [
+            json!(0),
+            json!("soon"),
+            json!(253_402_300_800_u64),
+            Value::Null,
+        ] {
+            assert!(!accepts("usage_limit", bad));
         }
     }
 

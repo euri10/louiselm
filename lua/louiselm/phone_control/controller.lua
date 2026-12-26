@@ -1902,6 +1902,7 @@ function Controller:read(line, callback)
                 local owner = subject.session.owner
                 page.limits = Projection.limits(owner.inspect_agent_limits and owner:inspect_agent_limits(agent) or nil)
                 page.failure = Discovery.failure_kind(state_now.session_failure)
+                page.failure_resets_at = Discovery.failure_reset(state_now.session_failure)
                 page.unread_turn_id = state_now.unread_turn_id
                 page.answer_seq = answer_sequence(subject.session, state_now, page, before)
                 page.controller_id, page.subject_id, page.operation_id =

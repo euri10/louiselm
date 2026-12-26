@@ -51,6 +51,11 @@
     <string name="phone_session_details">Details and settings</string>
     <string name="phone_session_project">%1$s · %2$s</string>
     <string name="phone_session_limit">Usage limit reached</string>
+    <string name="phone_session_limit_reset">Usage limit reached · available in %1$s</string>
+    <string name="phone_session_limit_over">Usage limit reached earlier · should be available now</string>
+    <string name="phone_limit_minutes">%1$d min</string>
+    <string name="phone_limit_hours">%1$d h %2$d min</string>
+    <string name="phone_limit_days">%1$d d %2$d h</string>
     <string name="phone_session_failure">Session error</string>
     <string name="phone_session_warning">Temporary warning</string>
     <string name="phone_session_read_only">Read only. Reply in Neovim.</string>

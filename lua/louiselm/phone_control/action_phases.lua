@@ -74,15 +74,15 @@ end
 
 ---Record the prompt callback without interpreting a failure as completion.
 ---@param succeeded boolean True only for a successful Session callback.
----@param cancelled? boolean True only on a terminal ACP cancellation reply to a direct Send.
-function Phases:completed(succeeded, cancelled)
+---@param ended? boolean True only when the Agent itself ended a direct Send with a cancellation or an error reply.
+function Phases:completed(succeeded, ended)
   nvim.schedule(function()
     if self.disposed or self.terminal or self.turn_id == nil then
       return
     end
     self.terminal = true
     self.unsubscribe()
-    local interrupted = cancelled and self.identity.action == 3 and self.dispatched
+    local interrupted = ended and self.identity.action == 3 and self.dispatched
     self.terminal_outcome = succeeded and "completed" or (interrupted and "interrupted" or "unknown")
     append(self, self.terminal_outcome)
   end)

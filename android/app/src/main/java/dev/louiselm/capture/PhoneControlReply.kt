@@ -42,6 +42,7 @@ internal sealed class PhoneControlReply {
         val unreadTurnId: String? = null,
         val answerSeq: Long? = null,
         val failure: String? = null,
+        val failureResetsAt: Long? = null,
         val exchangeUser: PhoneControlEntry.Message? = null,
         val context: PhoneContextUsage? = null,
         val limits: PhoneAccountLimits? = null,
@@ -93,6 +94,7 @@ internal data class PhoneControlSessionSummary(
     val status: String, val truncated: Boolean, val nameTruncated: Boolean,
     val sessionId: String? = null, val unreadTurnId: String? = null, val failure: String? = null,
     val localId: String? = null,
+    val failureResetsAt: Long? = null,
 )
 
 internal data class PhoneSelectionProject(val id: String, val path: String)
@@ -425,7 +427,7 @@ internal fun readWireObject(bytes: ByteArray): Map<String, Any> {
 }
 
 private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSummary {
-    val optional = setOf("local_id", "session_id", "unread_turn_id", "failure")
+    val optional = setOf("local_id", "session_id", "unread_turn_id", "failure", "failure_resets_at")
     require(row.keys - optional == setOf("subject_id", "name", "agent", "project", "status", "truncated", "name_truncated"))
     val subject = row.wireHex("subject_id", 16).also { require(it != "00".repeat(16)) }
     val name = row.wireString("name", 512)
@@ -449,7 +451,14 @@ private fun parseSessionSummary(row: Map<String, Any>): PhoneControlSessionSumma
     val failure = row["failure"]?.let {
         row.wireString("failure").also { if (it !in setOf("error", "usage_limit", "warning")) throw UnsupportedReply() }
     }
-    return PhoneControlSessionSummary(subject, name, agent, project, status, truncated, nameTruncated, sessionId, unread, failure, localId)
+    val failureResetsAt = row["failure_resets_at"]?.let { row.wireNumber("failure_resets_at").also(::requireValidFailureReset) }
+    require(failureResetsAt == null || failure == "usage_limit")
+    return PhoneControlSessionSummary(subject, name, agent, project, status, truncated, nameTruncated, sessionId, unread, failure,
+        localId, failureResetsAt)
+}
+
+private fun requireValidFailureReset(value: Long) {
+    require(value in 1..253402300799L)
 }
 
 /** Also check the rendered window, since pagination can remove an entry after decoding. */
@@ -660,7 +669,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
                 val optional = if (legacy) emptySet() else if (offline) setOf("exchange_user")
                     else setOf("exchange_user", "operate_sessions", "settings", "project_path", "context", "limits", "current_permission",
-                    "current_interactions", "queue", "stop_turn_id", "unread_turn_id", "answer_seq", "failure")
+                    "current_interactions", "queue", "stop_turn_id", "unread_turn_id", "answer_seq", "failure", "failure_resets_at")
                 require(fields.keys.containsAll(required) && optional.containsAll(fields.keys - required))
                 val unread = if ("unread_turn_id" in fields) hex("unread_turn_id", 16).also {
                     require(it != "00".repeat(16))
@@ -668,6 +677,8 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 val failure = if ("failure" in fields) string("failure").also {
                     require(it in setOf("error", "usage_limit", "warning"))
                 } else null
+                val failureResetsAt = fields["failure_resets_at"]?.let { fields.wireNumber("failure_resets_at").also(::requireValidFailureReset) }
+                require(failureResetsAt == null || failure == "usage_limit")
                 val answer = if ("answer_seq" in fields) number("answer_seq") else null
                 val settings = if ("settings" in fields) {
                     parseSessionSettings(requireNotNull(fields["settings"]))
@@ -728,7 +739,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.SessionPage(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16), revision,
                     status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
                     queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"),
-                    unread, answer, failure, prompt, context, limits, projectPath).also { require(answer == null || it.hasIntactAnswer()) }
+                    unread, answer, failure, failureResetsAt, prompt, context, limits, projectPath).also { require(answer == null || it.hasIntactAnswer()) }
             }
             "controller_list" -> {
                 keys("operation_id", "controllers", "next_after", "editor_state", "roster_stamp")

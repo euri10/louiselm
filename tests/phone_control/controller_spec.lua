@@ -85,6 +85,7 @@ T["v5 reports the shared failure and unread cases without guessing a sequence"] 
       and {
         severity = case.failure == "warning" and "warning" or "error",
         category = case.failure == "usage_limit" and "limit" or "other",
+        resets_at = 1798300800,
       }
     local page = read(controller, frame)
     if case.colour == "absent" then
@@ -92,6 +93,7 @@ T["v5 reports the shared failure and unread cases without guessing a sequence"] 
     else
       MiniTest.expect.equality(page.v, 5)
       MiniTest.expect.equality(page.failure, case.failure)
+      MiniTest.expect.equality(page.failure_resets_at, case.failure == "usage_limit" and 1798300800 or nil)
       MiniTest.expect.equality(page.unread_turn_id, case.unread_turn_id)
       MiniTest.expect.equality(page.answer_seq, nil)
     end

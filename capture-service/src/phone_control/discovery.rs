@@ -37,6 +37,7 @@ struct SessionSummary {
     session_id: Option<String>,
     unread_turn_id: Option<String>,
     failure: Option<String>,
+    failure_resets_at: Option<u64>,
 }
 
 /// The editor's own short name, such as session-5. It repeats across editors and restarts.
@@ -46,6 +47,12 @@ fn valid_local_id(id: &str) -> bool {
             && !number.starts_with('0')
             && number.bytes().all(|byte| byte.is_ascii_digit())
     })
+}
+
+/// A reset time (Unix seconds, up to year 9999) belongs only to a confirmed usage limit.
+pub(super) fn valid_failure_reset(failure: Option<&str>, resets_at: Option<u64>) -> bool {
+    resets_at
+        .is_none_or(|time| failure == Some("usage_limit") && (1..=253_402_300_799).contains(&time))
 }
 
 fn valid_summary(row: &SessionSummary) -> bool {
@@ -70,6 +77,7 @@ fn valid_summary(row: &SessionSummary) -> bool {
             row.failure.as_deref(),
             None | Some("error" | "usage_limit" | "warning")
         )
+        && valid_failure_reset(row.failure.as_deref(), row.failure_resets_at)
         && matches!(
             row.status.as_str(),
             "starting"
@@ -237,5 +245,34 @@ mod tests {
         assert_eq!(validate_session_list(&oversized, &request), refused);
         request.payload = format!("{}32", "33".repeat(16));
         assert_eq!(validate_session_list(encoded.as_bytes(), &request), refused);
+    }
+
+    #[test]
+    fn a_reset_time_belongs_only_to_a_usage_limit_row() {
+        let mut page: Value = serde_json::from_str(include_str!(
+            "../../../android/app/src/test/resources/session-list-v3.json"
+        ))
+        .unwrap();
+        let request: Request = serde_json::from_value(json!({
+            "grant_id":"04".repeat(16), "grant_revision":1, "period_id":"05".repeat(16),
+            "receiver_identity":"06".repeat(32), "controller_id":page["controller_id"], "subject_id":"00".repeat(16),
+            "action":49, "payload":format!("{}32","00".repeat(16)), "payload_hash":"07".repeat(32),
+            "operation_id":page["operation_id"], "expected_revision":0, "interaction":0, "signature":""
+        })).unwrap();
+        let mut accepts = |failure: &str, resets_at: Value| {
+            page["sessions"][0]["failure"] = json!(failure);
+            page["sessions"][0]["failure_resets_at"] = resets_at;
+            validate_session_list(page.to_string().as_bytes(), &request).is_ok()
+        };
+        assert!(accepts("usage_limit", json!(1_798_300_800)));
+        assert!(!accepts("error", json!(1_798_300_800)));
+        for bad in [
+            json!(0),
+            json!(1.5),
+            json!(253_402_300_800_u64),
+            Value::Null,
+        ] {
+            assert!(!accepts("usage_limit", bad));
+        }
     }
 }
