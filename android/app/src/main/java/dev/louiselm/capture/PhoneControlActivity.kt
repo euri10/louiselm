@@ -163,7 +163,7 @@ open class PhoneControlActivity : Activity() {
         dialog.findViewById<TextView>(android.R.id.message)?.label(17)
         val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE)) {
-            val button = dialog.getButton(which)?.takeIf { it.visibility == View.VISIBLE } ?: continue
+            val button = dialog.getButton(which)?.takeIf { it.isVisible } ?: continue
             button.isAllCaps = false
             button.isSingleLine = false
             button.pill(outline = which != AlertDialog.BUTTON_POSITIVE)
