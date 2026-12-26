@@ -13,8 +13,7 @@ local function reported(directory, operation, kind)
   for _, report in ipairs(owner_reports(directory)) do
     if
       report.identity.operation_id == operation
-      and type(report.outcome) == "table"
-      and type(report.outcome[kind]) == "table"
+      and (report.outcome == kind or (type(report.outcome) == "table" and type(report.outcome[kind]) == "table"))
     then
       return true
     end
@@ -46,7 +45,7 @@ T["queued Send requires a complete owner report for the matching operation"] = f
   end, "Expected value")
 end
 
-T["registered queue changes use the reviewed queue revision and durable owner journal"] = function()
+local function registered_queue(send_text, expected)
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
@@ -81,21 +80,20 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
   local api = assert(Session.new({
     mock = {
       provider = "test-service",
-      command = nvim.v.progpath,
-      env = { LOUISELM_MOCK_MODE = "echo" },
-      args = {
-        "--headless",
-        "--noplugin",
-        "-u",
-        root .. "/tests/mock/init.lua",
-        "-c",
-        "lua require('louiselm.dev.mock_agent').run()",
-      },
+      command = "python3",
+      env = { LOUISELM_SYNTHETIC_COUNTS = directory },
+      args = { root .. "/tests/fixtures/session_progress_agent.py", "phone-stop" },
     },
   }, nil, { usage_directory = directory .. "/usage" }))
   local controller = Controller.new({ service = { "python3", root .. "/tests/fixtures/phone_control_owner_stub.py" } })
   MiniTest.finally(function()
     controller:dispose()
+    for _, id in ipairs(api:list_sessions()) do
+      local owned = api:get_session(id)
+      if owned and owned:queue_inspect().uncertain then
+        assert(owned:abandon())
+      end
+    end
     local disposed, disposal_error
     assert(api:dispose(function(ok, err)
       disposed, disposal_error = ok, err
@@ -198,7 +196,6 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
     end))
   end
   local send_operation = string.rep("20", 16)
-  local send_text = "phone queued instruction"
   local send_bytes = string.char(1) .. send_text
   local send = {
     v = 1,
@@ -309,13 +306,33 @@ T["registered queue changes use the reviewed queue revision and durable owner jo
   assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
   assert(
     nvim.wait(6000, function()
-      return reported(directory, send.request.operation_id, "completed")
+      return reported(directory, send.request.operation_id, expected)
     end),
-    "completed queued Send has no durable owner outcome"
+    "missing queued Send outcome " .. expected
   )
   local reports = table.concat(nvim.fn.readfile(directory .. "/owner-reports.jsonl"), "\n")
   MiniTest.expect.equality(reports:find(replacement, 1, true), nil)
   MiniTest.expect.equality(reports:find(send_text, 1, true), nil)
+  if expected == "interrupted" then
+    MiniTest.expect.equality(session:inspect().session_failure.category, "limit")
+    MiniTest.expect.equality(session:queue_inspect().paused, true)
+  end
+end
+
+T["registered queue changes use the reviewed queue revision and durable owner journal"] = function()
+  registered_queue("phone queued instruction", "completed")
+end
+
+T["a quota reply interrupts the dispatched queued Send and keeps waiting work paused"] = function()
+  registered_queue("failure", "interrupted")
+end
+
+T["a lost Agent leaves the dispatched queued Send unknown"] = function()
+  registered_queue("lose reply", "unknown")
+end
+
+T["a malformed prompt reply leaves the dispatched queued Send unknown"] = function()
+  registered_queue("malformed", "unknown")
 end
 
 return T

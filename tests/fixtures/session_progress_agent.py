@@ -61,6 +61,13 @@ for line in sys.stdin:
         if directory := os.getenv("LOUISELM_SYNTHETIC_COUNTS"):
             with (Path(directory) / session).open("a") as counts:
                 print(msg["id"], file=counts)
+            if task == "malformed":
+                # Synthetic invalid result. A failure label cannot validate its stop reason.
+                failure = {"id": "failure", "revision": 1, "severity": "error", "title": "Capacity unavailable"}
+                send(id=msg["id"], result={"stopReason": 1, "_meta": {
+                    "jetbrains": {"air": {"version": 1, "sessionFailure": failure}}
+                }})
+                continue
             if task == "lose reply":
                 break
         pending = msg["id"]

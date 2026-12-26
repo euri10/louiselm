@@ -4027,10 +4027,64 @@ class PhoneControlActivityTest {
     }
 
     private fun completeHeldReplacement() {
-        // A hypothetical later exact terminal record: the current owner records
-        // dispatch only. Do not infer this from removal of the reservation.
+        // Only the dispatch operation's own history can prove completion.
         PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.COMPLETED
         removeHeldReplacementFromPage()
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun interruptedReplacementRetainsTextWithoutRepeatingEitherAction() {
+        val store = beginHeldReplacement()
+        acknowledgeHeldReplacement()
+        observeHeldReplacementDispatch()
+        PhoneScreenFixture.evidenceStates["14".repeat(16)] = PhoneActionState.INTERRUPTED
+        removeHeldReplacementFromPage()
+        submittedCard("reviewed replacement")
+        shownButtonText("Send again").performClick()
+        repeat(6) { drainBackground() }
+        assertEquals("reviewed replacement", replyInput().text.toString())
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertFalse(visibleText("Saved on this phone. Not sent."))
+        shownButtonText("Drop it").performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        repeat(6) { drainBackground() }
+        reconcileTextActions()
+        assertTrue(store.pending().none { it.action == 11 })
+        assertEquals(1, PhoneScreenFixture.replacementCalls)
+        assertEquals(1, PhoneScreenFixture.replacementDispatches)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun interruptedQueuedSendAllowsNewTextAndOffersTheOldTextForReview() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.evidenceState = PhoneActionState.QUEUED
+        val store = openTextDraftSession(textDraftIntent())
+        val input = replyInput()
+        input.setText("queued instruction")
+        repeat(5) { drainBackground() }
+        submitTextAction { button(R.string.phone_send).performClick() }
+        val operation = store.pending().single().operationId
+        PhoneScreenFixture.previouslyDispatched += operation
+        PhoneScreenFixture.evidenceStates[operation] = PhoneActionState.DISPATCHED
+        reconcileTextActions()
+        PhoneScreenFixture.evidenceStates[operation] = PhoneActionState.INTERRUPTED
+        reconcileTextActions()
+        submittedCard("queued instruction")
+        input.setText("new instruction")
+        repeat(5) { drainBackground() }
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertFalse(shownButtonText("Send again").isEnabled)
+        input.setText("")
+        repeat(5) { drainBackground() }
+        shownButtonText("Send again").performClick()
+        repeat(5) { drainBackground() }
+        assertEquals("queued instruction", input.text.toString())
+        assertTrue(button(R.string.phone_send).isEnabled)
+        assertEquals(1, PhoneScreenFixture.sendCalls)
     }
 
     @Test
@@ -6021,7 +6075,7 @@ class PhoneControlActivityTest {
         val steps = listOf("The Agent must confirm cancellation of the current turn shown above.",
             "The computer checks your permission to act again.",
             "If permission still holds, only this new instruction goes next.") + when (waiting) {
-            0 -> listOf("Nothing is waiting. After this replacement, choose Continue queue to send more.")
+            0 -> listOf("Nothing is waiting. If this finishes normally and the queue is still empty, it resumes.")
             1 -> listOf("The waiting instruction stays paused until you choose Continue queue.")
             else -> listOf("Earlier instructions stay paused until you choose Continue queue.")
         } + "Stopping does not undo changes already made."

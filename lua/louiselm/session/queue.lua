@@ -1,6 +1,7 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns scheduling and identities.
 local nvim = vim
 local Routing = require("louiselm.routing.routing")
+local Validation = require("louiselm.session.validation")
 local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 
 ---@class louiselm.session.QueueEntry
@@ -20,6 +21,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field reason? string Why the replacement is unavailable.
 ---@field phone_operation_id? string Phone operation whose second authority check is required.
 ---@field phone_authority? table Original phone grant, period and Session identities.
+---@field dispatch_identity? table Payload-free action 11 identity for this replacement only.
 
 ---@class louiselm.session.QueueStop
 ---@field target_turn_id string Exact reviewed turn.
@@ -66,7 +68,8 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field stop_target? string Exact live turn for the latest cancellation request.
 ---@field stop_pending? boolean A peer cancellation outcome is still outstanding.
 ---@field phone_gate? table Fresh phone authority for a pending replacement.
----@field phone_dispatch_done? fun(outcome: string) Replacement dispatch result.
+---@field phone_dispatch_identity? table Action 11 identity awaiting durable admission.
+---@field phone_dispatch_done? fun(outcome: string, turn_id?: string) Replacement dispatch result.
 ---@field phone_queue_gate? table Current one-use permit for ordinary phone work.
 ---@field phone_queue_turn_id? string Exact admitted queued turn.
 ---@field phone_queue_starting? boolean Queue prompt is publishing its new turn.
@@ -90,7 +93,7 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field veto_replacement fun(self: louiselm.session.Queue, target: string): boolean
 ---@field target_result fun(self: louiselm.session.Queue, target: string, cancelled: boolean, failed?: boolean)
 ---@field replacement_authorized fun(self: louiselm.session.Queue, turn_id: string): boolean
----@field authorize_phone_replacement fun(self: louiselm.session.Queue, target: string, entry: string, operation: string, authority: table, gate: table, callback: fun(outcome: string)): boolean, string?
+---@field authorize_phone_replacement fun(self: louiselm.session.Queue, target: string, entry: string, operation: string, authority: table, gate: table, callback: fun(outcome: string, turn_id?: string)): boolean, string?
 ---@field record_stop fun(self: louiselm.session.Queue, target: string, status: string)
 ---@field phone_queue_authorized fun(self: louiselm.session.Queue, turn_id: string): boolean
 
@@ -127,8 +130,8 @@ local function valid_phone_authority(value)
     and value.grant_revision % 1 == 0
 end
 
-local function valid_phone_action(value)
-  if type(value) ~= "table" or value.action ~= 3 then
+local function valid_phone_action(value, action)
+  if type(value) ~= "table" or value.action ~= action then
     return false
   end
   local fields = {
@@ -200,7 +203,7 @@ local function valid_phone_origin(value)
     and (
       value.action_identity == nil
       or (
-        valid_phone_action(value.action_identity)
+        valid_phone_action(value.action_identity, 3)
         and value.action_identity.grant_id == value.grant_id
         and value.action_identity.grant_revision == value.grant_revision
         and value.action_identity.receiver_identity == value.receiver_identity
@@ -219,12 +222,20 @@ local function phone_origin_matches(value, prompt)
     )
 end
 
-local function phone_report(entry, outcome, turn_id)
-  local action = entry and entry.phone_origin and entry.phone_origin.action_identity
+local function phone_report(entry, outcome, turn_id, dispatch_identity)
+  local action = dispatch_identity or (entry and entry.phone_origin and entry.phone_origin.action_identity)
   if action == nil then
     return nil
   end
   return { identity = nvim.deepcopy(action), entry_id = entry.id, outcome = outcome, turn_id = turn_id or "" }
+end
+
+local function replacement_report(replacement, outcome)
+  if replacement == nil or replacement.dispatch_identity == nil then
+    return nil
+  end
+  local turn = outcome ~= "unknown" and replacement.turn_id or nil
+  return phone_report(replacement.entry, outcome, turn, replacement.dispatch_identity)
 end
 
 -- A saved in-flight entry can become unknown only after its former owner is
@@ -234,6 +245,21 @@ function M.recovery_phone_report(snapshot)
     return nil
   end
   local state, entry = snapshot.state, snapshot.state.active
+  local replacement = state.replacement
+  if
+    state.disposed ~= true
+    and type(replacement) == "table"
+    and (replacement.status == "admitting" or replacement.status == "dispatched" or replacement.status == "uncertain")
+    and valid_phone_action(replacement.dispatch_identity, 11)
+    and replacement.dispatch_identity.project == snapshot.working_dir
+    and replacement.dispatch_identity.agent == snapshot.agent
+    and type(replacement.entry) == "table"
+    and type(replacement.entry.id) == "string"
+    and #replacement.entry.id == 32
+    and replacement.entry.id:match("^[0-9a-f]+$") ~= nil
+  then
+    return replacement_report(replacement, "unknown")
+  end
   if
     state.disposed == true
     or type(entry) ~= "table"
@@ -344,6 +370,7 @@ local function restore_saved(queue, records, error_message)
           unsent = true,
           uncertain = true,
         })[replacement.status]
+        and (replacement.dispatch_identity == nil or valid_phone_action(replacement.dispatch_identity, 11))
         and (replacement.turn_id == nil or type(replacement.turn_id) == "string")
         and (replacement.phone_operation_id == nil or (type(replacement.phone_operation_id) == "string" and #replacement.phone_operation_id == 32 and replacement.phone_operation_id:match(
           "^[0-9a-f]+$"
@@ -484,7 +511,7 @@ function Queue:reconcile(snapshot, callback)
     end
     local function uncertain(reason)
       self.state.reason = reason
-      local report = self.state.active_status ~= "not_sent" and phone_report(self.state.active, "unknown") or nil
+      local report = M.recovery_phone_report(snapshot)
       if report == nil then
         callback()
         return
@@ -771,6 +798,7 @@ persist_disposal = function(self)
     if self.replacement_dispatched or replacement.status == "dispatched" or replacement.status == "uncertain" then
       replacement.status = "uncertain"
       replacement.reason = "Session disposed after replacement dispatch; outcome is unknown"
+      reports[#reports + 1] = replacement_report(replacement, "unknown")
       state.uncertain = true
     else
       replacement.status = "unsent"
@@ -983,9 +1011,9 @@ end
 
 local function finish_phone_dispatch(self, outcome)
   local callback = self.phone_dispatch_done
-  self.phone_dispatch_done, self.phone_gate = nil, nil
+  self.phone_dispatch_done, self.phone_gate, self.phone_dispatch_identity = nil, nil, nil
   if callback ~= nil then
-    callback(outcome)
+    callback(outcome, self.replacement_turn_id)
   end
 end
 
@@ -1234,7 +1262,7 @@ function Queue:authorize_phone_replacement(target, entry, operation, authority, 
     or replacement.target_turn_id ~= target
     or replacement.entry.id ~= entry
     or replacement.phone_operation_id ~= operation
-    or not valid_phone_authority(authority)
+    or not valid_phone_action(authority, 11)
     or replacement.phone_authority == nil
     or replacement.phone_authority.grant_id ~= authority.grant_id
     or replacement.phone_authority.grant_revision ~= authority.grant_revision
@@ -1253,6 +1281,7 @@ function Queue:authorize_phone_replacement(target, entry, operation, authority, 
     return false, "phone admission unavailable"
   end
   self.phone_gate, self.phone_dispatch_done = gate, callback
+  self.phone_dispatch_identity = nvim.deepcopy(authority)
   nvim.schedule(function()
     next_operation(self)
   end)
@@ -1523,6 +1552,7 @@ local function dispatch_replacement(self)
     return false
   end
   replacement.status = "admitting"
+  replacement.dispatch_identity = self.phone_dispatch_identity
   state.revision = state.revision + 1
   commit(self, state, function(err)
     if err ~= nil or self.stopped then
@@ -1540,33 +1570,41 @@ local function dispatch_replacement(self)
     end
     local entry = replacement.entry
     self.replacement_starting = true
-    local turn_id, prompt_error = self.session:prompt(entry.prompt, function(result, turn_error)
+    local turn_id, prompt_error
+    turn_id, prompt_error = self.session:prompt(entry.prompt, function(result, turn_error, peer_ended)
       if self.stopped then
         return
       end
-      local dispatched = self.replacement_dispatched == true
-      local delivery_unknown = turn_error ~= nil and dispatched and self.session.state.status == "error"
+      local outcome = Validation.prompt_outcome(result, turn_error, peer_ended)
       enqueue_operation(self, function()
         local completed = self:inspect()
-        if completed.replacement == nil or completed.replacement.entry.id ~= entry.id then
+        local current = completed.replacement
+        if current == nil or current.entry.id ~= entry.id or current.turn_id ~= turn_id then
           next_operation(self)
           return
         end
-        if delivery_unknown then
-          completed.replacement.status = "uncertain"
-          completed.replacement.reason = "replacement delivery outcome is unknown"
+        local dispatched = current.status == "dispatched"
+        local report = dispatched and replacement_report(current, outcome) or nil
+        if current.status == "uncertain" or (dispatched and outcome == "unknown") then
+          current.status = "uncertain"
+          current.reason = "replacement delivery outcome is unknown"
           completed.uncertain = true
         elseif not dispatched then
-          completed.replacement.status = "unsent"
-          completed.replacement.reason = turn_error or "replacement stopped before dispatch"
+          current.status = "unsent"
+          current.reason = turn_error or "replacement stopped before dispatch"
         else
           completed.replacement = nil
           self.replacement_target, self.replacement_turn_id = nil, nil
         end
-        completed.paused = true
-        completed.reason = turn_error or "replacement settled; review the queue"
+        completed.paused = outcome ~= "completed" or not empty_and_certain(completed)
+        if completed.paused then
+          completed.reason = turn_error or "replacement settled; review the queue"
+        else
+          completed.reason = nil
+          self.pause_requested = false
+        end
         completed.revision = completed.revision + 1
-        commit(self, completed)
+        commit(self, completed, nil, { report })
       end)
     end, entry.metadata, entry.display_text)
     self.replacement_starting = false
@@ -1682,32 +1720,22 @@ pump = function(self)
       self.resend_once = nil
       self.phone_queue_gate, self.phone_queue_done = gate, done
       self.phone_queue_starting = gate ~= nil
-      local turn_id, prompt_error = session:prompt(entry.prompt, function(result, turn_error)
+      local turn_id, prompt_error
+      turn_id, prompt_error = session:prompt(entry.prompt, function(result, turn_error, peer_ended)
         if self.stopped then
           return
         end
+        local outcome = Validation.prompt_outcome(result, turn_error, peer_ended)
         enqueue_operation(self, function()
           local completed = self:inspect()
-          local delivery_unknown = completed.active_status == "uncertain"
-            or (
-              turn_error ~= nil
-              and session.state.status == "error"
-              and session.recording_turn ~= nil
-              and session.recording_turn.dispatched
-            )
-          local not_sent = turn_error ~= nil
-            and not delivery_unknown
-            and (session.recording_turn == nil or not session.recording_turn.dispatched)
-          local successful = turn_error == nil
-            and type(result) == "table"
-            and ({ end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true })[result.stopReason]
-              == true
-          local report = not not_sent
-              and phone_report(
-                completed.active,
-                successful and "completed" or "unknown",
-                successful and completed.active_turn_id or nil
-              )
+          if completed.active == nil or completed.active.id ~= entry.id or completed.active_turn_id ~= turn_id then
+            next_operation(self)
+            return
+          end
+          local dispatched = completed.active_status == "dispatched"
+          local delivery_unknown = completed.active_status == "uncertain" or (dispatched and outcome == "unknown")
+          local not_sent = not delivery_unknown and not dispatched
+          local report = dispatched and phone_report(completed.active, outcome, outcome ~= "unknown" and turn_id or nil)
             or nil
           if delivery_unknown or not_sent then
             completed.active_status = delivery_unknown and "uncertain" or "not_sent"
@@ -1716,9 +1744,9 @@ pump = function(self)
             completed.active, completed.active_status, completed.active_turn_id = nil, nil, nil
             self.current_turn_id = nil
           end
-          if turn_error ~= nil or (type(result) == "table" and result.stopReason == "cancelled") then
+          if outcome ~= "completed" then
             completed.paused = true
-            completed.reason = turn_error or "turn cancelled"
+            completed.reason = turn_error or (delivery_unknown and "turn outcome is unknown" or "turn cancelled")
             self.pause_requested = true
           end
           completed.revision = completed.revision + 1
@@ -1811,13 +1839,15 @@ function Queue:observe(event)
       state.replacement.status = data.result == "dispatched" and "dispatched"
         or (data.result == "uncertain" and "uncertain" or "unsent")
       state.revision = state.revision + 1
+      local report = data.result == "dispatched" and replacement_report(state.replacement, "dispatched")
+        or (data.result == "uncertain" and replacement_report(state.replacement, "unknown") or nil)
       commit(self, state, function(err)
         finish_phone_dispatch(
           self,
           (err ~= nil or data.result == "uncertain") and "unknown"
             or (data.result == "dispatched" and "sent" or "not_sent")
         )
-      end)
+      end, { report })
     end)
   elseif event.type == "admission_settled" and self.state.active ~= nil then
     local data = event.data

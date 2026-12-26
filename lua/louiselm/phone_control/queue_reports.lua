@@ -23,7 +23,8 @@ local function valid(report)
   end
   local action = report.identity
   local kind = report.outcome
-  return action.action == 3
+  local turn = kind == "dispatched" or kind == "completed" or kind == "interrupted"
+  return (action.action == 3 or action.action == 11)
     and hex(action.operation_id, 16)
     and type(action.recorded_at_ms) == "number"
     and action.recorded_at_ms >= 0
@@ -31,10 +32,11 @@ local function valid(report)
     and action.recorded_at_ms % 1 == 0
     and hex(report.entry_id, 16)
     and type(report.outbox_id) == "number"
-    and (kind == "queued" or kind == "removed" or kind == "dispatched" or kind == "completed" or kind == "unknown")
     and (
-      (kind ~= "dispatched" and kind ~= "completed" and report.turn_id == "")
-      or ((kind == "dispatched" or kind == "completed") and hex(report.turn_id, 16))
+      (turn and hex(report.turn_id, 16))
+      or (
+        report.turn_id == "" and (kind == "unknown" or (action.action == 3 and (kind == "queued" or kind == "removed")))
+      )
     )
 end
 

@@ -1908,6 +1908,36 @@ T["a different unresolved turn still blocks recovery after exit"] = function()
   MiniTest.expect.equality(restored:inspect().current_turn, 0)
 end
 
+T["normal replacement completion releases an empty queue for the next desktop Send"] = function()
+  local _, session = fixture()
+  local permissions = {}
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      permissions[#permissions + 1] = event
+    end
+  end)
+  local target = assert(session:prompt("active"))
+  wait_for(function()
+    return #permissions == 1
+  end)
+  assert(session:stop_and_send(target, "replacement", function() end))
+  wait_for(function()
+    return #permissions == 2
+  end)
+  assert(permissions[2].respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
+  wait_for(function()
+    local state = session:queue_inspect()
+    return session:inspect().status == "ready" and state.replacement == nil and not state.pending
+  end)
+  local queue = session:queue_inspect()
+  MiniTest.expect.equality({ queue.paused, queue.reason }, { false, nil })
+  assert(admit(session, "next"))
+  wait_for(function()
+    return #permissions == 3
+  end)
+  MiniTest.expect.equality(session:queue_inspect().active.display_text, "next")
+end
+
 T["Stop-and-send waits for cancellation and keeps ordinary work paused"] = function()
   local holding, release, released = true, nil, false
   MiniTest.finally(function()

@@ -632,8 +632,10 @@ function Store:next_phone_recovery(after, callback)
       local sql = ".timeout 1000\nPRAGMA trusted_schema=OFF;\nSELECT id,revision,payload FROM queues WHERE id>"
         .. text(after)
         .. " AND CASE WHEN json_valid(payload) THEN"
-        .. " json_extract(payload,'$.state.active.phone_origin.action_identity.action')=3"
-        .. " AND json_extract(payload,'$.state.active_status') IN ('admitting','dispatched','uncertain')"
+        .. " ((json_extract(payload,'$.state.active.phone_origin.action_identity.action')=3"
+        .. " AND json_extract(payload,'$.state.active_status') IN ('admitting','dispatched','uncertain'))"
+        .. " OR (json_extract(payload,'$.state.replacement.dispatch_identity.action')=11"
+        .. " AND json_extract(payload,'$.state.replacement.status') IN ('admitting','dispatched','uncertain')))"
         .. " AND coalesce(json_extract(payload,'$.state.disposed'),0)<>1 ELSE 0 END"
         .. " ORDER BY id LIMIT 1;"
       local started, process = pcall(nvim.system, {

@@ -370,9 +370,9 @@ string|table
 - `permission_store: louiselm.permission.Store` -- Remembered-permission owner.
 - `phone_queue_authorizers: table<table, fun(entry: table, deliver: fun(gate?: table, done?: fun(sent: boolean))):boolean>?` -- Live receiver checks for an admitted phone queue entry.
 - `phone_subjects: table<string, string>?` -- Every phone subject and controller bound to this live Session.
-- `prompt: fun(self: louiselm.session.Session, prompt: string|table, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, before_dispatch?: fun(turn_id: string):boolean, string?):string?, string?`
+- `prompt: fun(self: louiselm.session.Session, prompt: string|table, callback?: fun(result: unknown, error?: string, peer_ended?: boolean), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, before_dispatch?: fun(turn_id: string):boolean, string?):string?, string?`
 - `prompt_callback: fun(result: unknown, error?: string, peer_ended?: boolean)?` -- Current prompt completion callback. `peer_ended` is true only when the Agent itself ended the turn with an error.
-- `prompt_phone: fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string), identity?: table):string?, string?` -- Admit phone text through the registered one-use gate.
+- `prompt_phone: fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string, peer_ended?: boolean), identity?: table):string?, string?` -- Admit phone text through the registered one-use gate.
 - `queue: (louiselm.session.Queue)?` -- Session-owned submitted instructions.
 - `queue_cancel: fun(self: louiselm.session.Session, id: string, revision: integer, callback: fun(changed: boolean, error_message?: string)):boolean, string?`
 - `queue_continue: fun(self: louiselm.session.Session, revision: integer, callback: fun(changed: boolean, error_message?: string)):boolean, string?`

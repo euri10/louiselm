@@ -68,22 +68,29 @@ local function exercise_phases(initialized)
   MiniTest.expect.equality(phases.completed_evidence, string.rep("3", 64))
   local existing = run({ v = 1, type = "inspect", identity = identity })
   MiniTest.expect.equality(existing.outcome.completed.evidence, string.rep("3", 64))
-  identity.operation_id = string.rep("08", 16)
-  MiniTest.expect.equality(run({ v = 2, type = "begin", generation = generation, identity = identity }).type, "begun")
-  for index, state in ipairs({ "accepted", "dispatched", "interrupted" }) do
-    local result = run({
-      v = 1,
-      type = "report",
-      identity = identity,
-      outcome = { [state] = { evidence = string.rep(tostring(index), 64) } },
-      at_ms = 1000 + index,
-    })
-    MiniTest.expect.equality(result.type, "recorded")
+  for index, admission in ipairs({ "accepted", "queued", false }) do
+    identity.operation_id = string.rep("0" .. (6 + index), 16)
+    identity.action = admission and 3 or 11
+    MiniTest.expect.equality(run({ v = 2, type = "begin", generation = generation, identity = identity }).type, "begun")
+    for number, state in ipairs({ admission, "dispatched", "interrupted" }) do
+      if state then
+        local result = run({
+          v = 1,
+          type = "report",
+          identity = identity,
+          outcome = { [state] = { evidence = string.rep(tostring(number), 64) } },
+          at_ms = 1000 + number,
+        })
+        MiniTest.expect.equality(result.type, "recorded")
+      end
+    end
+    local interrupted = run({ v = 1, type = "inspect_phases", identity = identity })
+    MiniTest.expect.equality(interrupted.type, "action_phases")
+    MiniTest.expect.equality(interrupted.outcome.interrupted.evidence, string.rep("3", 64))
+    MiniTest.expect.equality(interrupted.accepted_evidence, admission and string.rep("1", 64) or "")
+    MiniTest.expect.equality(interrupted.dispatched_evidence, string.rep("2", 64))
+    MiniTest.expect.equality(interrupted.completed_evidence, "")
   end
-  local interrupted = run({ v = 1, type = "inspect_phases", identity = identity })
-  MiniTest.expect.equality(interrupted.type, "action_phases")
-  MiniTest.expect.equality(interrupted.outcome.interrupted.evidence, string.rep("3", 64))
-  MiniTest.expect.equality(interrupted.completed_evidence, "")
 end
 
 T["an uninitialized owner refuses phase reports and inspection"] = function()

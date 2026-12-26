@@ -277,9 +277,11 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
     val dispatched = record.wireString("dispatched_evidence")
     val completed = record.wireString("completed_evidence")
     listOf(accepted, dispatched, completed).filter { it.isNotEmpty() }.forEach { phoneControlHex(it, 32) }
+    val action = record.wireNumber("action")
     when (state) {
         PhoneActionState.UNKNOWN -> require(completed.isEmpty())
-        PhoneActionState.INTERRUPTED -> require(accepted.isNotEmpty() && dispatched.isNotEmpty() && completed.isEmpty())
+        PhoneActionState.INTERRUPTED -> require(dispatched.isNotEmpty() && completed.isEmpty() &&
+            (action == 3L && accepted.isNotEmpty() || action == 11L && accepted.isEmpty()))
         PhoneActionState.ACCEPTED, PhoneActionState.QUEUED -> require(evidence == accepted && dispatched.isEmpty() && completed.isEmpty())
         PhoneActionState.DISPATCHED -> require(evidence == dispatched && completed.isEmpty())
         PhoneActionState.COMPLETED -> require(evidence == completed)
@@ -287,7 +289,6 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
         PhoneActionState.REJECTED, PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.DETAILS_REMOVED ->
             require(accepted.isEmpty() && dispatched.isEmpty() && completed.isEmpty())
     }
-    val action = record.wireNumber("action")
     val grantRevision = record.wireNumber("grant_revision")
     val recorded = record.wireNumber("recorded_at_ms")
     val updated = record.wireNumber("updated_at_ms")
@@ -300,7 +301,6 @@ private fun parseActionRecord(value: Any): PhoneActionRecord {
             require(completed == phoneCloseEvidence("completed", operation, subject))
         }
     }
-    require(state != PhoneActionState.INTERRUPTED || action == 3L)
     require(action in 3..255 && grantRevision > 0 && updated >= recorded && (state !in setOf(PhoneActionState.QUEUED, PhoneActionState.REMOVED) || action == 3L) &&
         (state != PhoneActionState.DETAILS_REMOVED || action in 3L..9L || action == 51L))
     val replacement = record["replacement"]?.let { value ->

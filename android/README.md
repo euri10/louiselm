@@ -393,6 +393,8 @@ prevents automatic continuation.
 Refresh Sessions and inspect action history and the reserved replacement before
 deciding what to do.
 Cancellation acknowledgement alone does not confirm replacement delivery.
+When the replacement finishes normally and the queue is empty and certain,
+the next Send goes straight to the Agent.
 Older waiting instructions, including ordinary Sends added during cancellation
 or pause, stay paused until an explicit **Continue queue**.
 
@@ -404,6 +406,12 @@ refusal, and an unknown delivery or later outcome. The **Your next instruction**
 box is empty; typing there creates a separate local edit. **Saved on this phone.
 Not sent.** acknowledges a successful local save. **Clear text** clears only
 that edit and its selected context.
+
+If the Agent confirms cancellation or ends a Send with an error such as a
+usage limit, you can send a new instruction. This also applies to a queued
+Send or a replacement. The earlier instruction may have run. **Send again**
+copies it into an empty box for review. Only **Send** submits it. **Drop it**
+removes the saved copy after confirmation.
 
 **Copy to box** copies the previous text and context into an empty next box,
 without sending anything or changing the previous outcome. **Remove saved
@@ -439,11 +447,10 @@ uncertainty intact.
 For different work, explicitly choose another live Session and review the
 instruction there, subject to the existing authority and independence guards.
 
-Only exact completion evidence clears a submitted copy automatically. For
-the interrupting choice this must be evidence for the separate replacement action, not
-the cancellation. The current owner records dispatch, not replacement-turn
-completion, so a sent replacement is retained until exact proof or explicit
-discard. A vanished reservation is not completion proof.
+Only exact completion evidence clears a submitted copy automatically.
+For a replacement, the computer records when the replacement turn finishes.
+Cancelling the previous turn or removing the reservation cannot prove that
+the replacement finished.
 Cards and the next instruction share the composer panel; voice input remains
 in its own section.
 Each ordinary waiting instruction has its own block with its text first,
