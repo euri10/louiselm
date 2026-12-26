@@ -10,7 +10,7 @@ local Permission = require("louiselm.permission")
 
 local T = MiniTest.new_set()
 
-T["a registered phone changes only the reviewed Session option and records its acknowledgement"] = function()
+local function registered_session()
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
@@ -152,6 +152,150 @@ T["a registered phone changes only the reviewed Session option and records its a
       remaining_ms = 5000,
     })
   end
+  return session, request, read, commit, directory, controller, api, root, subject
+end
+
+T["Close needs current review, operate permission and the original work at gate use"] = function()
+  local session, request, read, commit, directory, controller, api, root = registered_session()
+  local worker = assert(api:create_session("mock", { cwd = root, delegated = true }))
+  assert(nvim.wait(6000, function()
+    return worker:inspect().status == "ready"
+  end))
+  assert(controller:track(worker))
+  assert(worker:prompt("delegated work"))
+  assert(nvim.wait(6000, function()
+    return worker:inspect().status == "waiting_permission"
+  end))
+  local signed = request.request
+  local function review()
+    signed.action, request.type, signed.payload, signed.expected_revision = 1, "read_session", "00000000000000000001", 0
+    local page = read(request)
+    MiniTest.expect.equality(page.type, "session_page")
+    signed.action, request.type, signed.payload, signed.expected_revision = 14, "close_session", "01", page.revision
+    signed.payload_hash = nvim.fn.sha256(string.char(1))
+  end
+  request.grant.groups = { "read" }
+  review()
+  MiniTest.expect.equality(read(request).code, "out_of_scope")
+  request.grant.groups = { "read", "operate_sessions" }
+  signed.interaction = 0
+  MiniTest.expect.equality(read(request).code, "malformed")
+  signed.interaction = 1
+  MiniTest.expect.equality(read(request).type, "action_prepared")
+  local permission
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      permission = event
+    end
+  end)
+  assert(session:prompt("new work"))
+  assert(nvim.wait(6000, function()
+    return permission ~= nil
+  end))
+  MiniTest.expect.equality(commit(signed.operation_id, "06").state, "fenced_no_effect")
+  MiniTest.expect.equality(session:inspect().status, "waiting_permission")
+  signed.operation_id = string.rep("0a", 16)
+  review()
+  MiniTest.expect.equality(read(request).type, "action_prepared")
+  local queued
+  assert(session:enqueue("waiting", function(id, err)
+    assert(id, err)
+    queued = true
+  end))
+  assert(nvim.wait(6000, function()
+    return queued and not session:queue_inspect().pending
+  end))
+  MiniTest.expect.equality(commit(signed.operation_id, "07").state, "fenced_no_effect")
+  MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "waiting")
+  assert(session.queue):pause("review before dispatch")
+  assert(nvim.wait(6000, function()
+    local queue = session:queue_inspect()
+    return queue.paused and not queue.pending
+  end))
+  signed.operation_id = string.rep("0b", 16)
+  review()
+  MiniTest.expect.equality(read(request).type, "action_prepared")
+  MiniTest.expect.equality(commit(signed.operation_id, "08").state, "accepted")
+  assert(nvim.wait(6000, function()
+    for _, report in ipairs(owner_reports(directory)) do
+      if
+        report.identity.operation_id == signed.operation_id
+        and type(report.outcome) == "table"
+        and report.outcome.completed
+      then
+        return true
+      end
+    end
+    return false
+  end))
+  MiniTest.expect.equality(session:inspect().status, "disposed")
+  assert(session:queue_inspect().disposed)
+  MiniTest.expect.equality(worker:inspect().status, "waiting_permission")
+  MiniTest.expect.equality(worker:inspect().config_options[2].current_value, "safe")
+  assert(not permission.respond({ outcome = { outcome = "selected", optionId = "allow-once" } }))
+end
+
+for _, failure in ipairs({ "queue", "shutdown" }) do
+  T["Close retains unknown after failed " .. failure] = function()
+    local session, request, read, commit, directory = registered_session()
+    request.grant.groups = { "read", "operate_sessions" }
+    local signed = request.request
+    if failure == "queue" then
+      assert(session:prompt("busy"))
+      assert(nvim.wait(6000, function()
+        return session:inspect().status == "waiting_permission"
+      end))
+      local waiting
+      assert(session:enqueue("waiting", function(id, err)
+        assert(id, err)
+        waiting = true
+      end))
+      assert(nvim.wait(6000, function()
+        return waiting and not session:queue_inspect().pending
+      end))
+      session.owner.queue_store.save = function(_, _, _, snapshot, callback)
+        assert(snapshot.state.disposed)
+        nvim.schedule(function()
+          callback("uncertain fence")
+        end)
+      end
+    else
+      local client = assert(session.client)
+      local close = client.close
+      client.close = function(self)
+        assert(close(self))
+        return false, "shutdown not confirmed"
+      end
+    end
+    signed.action, request.type, signed.payload, signed.expected_revision = 1, "read_session", "00000000000000000001", 0
+    local page = read(request)
+    signed.action, request.type, signed.payload, signed.expected_revision = 14, "close_session", "01", page.revision
+    signed.payload_hash = nvim.fn.sha256(string.char(1))
+    MiniTest.expect.equality(read(request).type, "action_prepared")
+    local result = commit(signed.operation_id, "07")
+    assert(nvim.wait(6000, function()
+      for _, report in ipairs(owner_reports(directory)) do
+        if report.outcome == "unknown" then
+          return true
+        end
+      end
+      return false
+    end))
+    if failure == "queue" then
+      assert(session:queue_inspect().uncertain)
+      assert(session:abandon())
+    end
+    MiniTest.expect.equality(
+      result.evidence,
+      nvim.fn.sha256(
+        "louiselm-phone-owner-accepted-v1:" .. signed.operation_id .. ":" .. signed.subject_id .. ":" .. failure
+      )
+    )
+  end
+end
+
+T["a registered phone changes only the reviewed Session option and records its acknowledgement"] = function()
+  local session, request, read, commit, directory, controller, api, root, subject = registered_session()
   local blocked_change, blocked_turn
   session:on(function(event)
     if event.type == "state_changed" and event.data.status == "configuring" then

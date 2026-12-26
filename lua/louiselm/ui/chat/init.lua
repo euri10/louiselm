@@ -1370,6 +1370,14 @@ local function handle_event(self, view, event, completed_state)
     view.renderer:close_reasoning()
     view.renderer:reset_response()
     local reason = view.session:inspect().disposal_reason
+    if reason == "Closed from phone" then
+      -- Reconcile the editable prompt after the terminal event, including late typing.
+      nvim.schedule(function()
+        if not self.disposed and self.views[event.session_id] == view then
+          self:discard_empty_background(event.session_id)
+        end
+      end)
+    end
     if reason ~= nil then
       view.renderer:append({ reason .. ". Use :LouiselmResume to resume this Session; your draft is retained." })
     end
@@ -2740,15 +2748,23 @@ end
 ---@param session_id string Local Session identity.
 function Chat:discard_empty_background(session_id)
   local view = self.views[session_id]
-  if view == nil or self.current_id == session_id then
+  if view == nil then
+    return
+  end
+  local phone = view.session:inspect().disposal_reason == "Closed from phone"
+  if (self.current_id == session_id and not phone) or view.resuming or view.closing then
     return
   end
   local draft = view.draft
-  if #draft.contexts > 0 or draft.pending_skill ~= nil or has_queued_work(view.session) then
+  if #draft.contexts > 0 or draft.pending_skill ~= nil or (not phone and has_queued_work(view.session)) then
     return
   end
   if nvim.api.nvim_buf_is_valid(view.renderer.buffer) and view.renderer:prompt_text() ~= "" then
     return
+  end
+  if phone and self.current_id == session_id and nvim.api.nvim_get_current_buf() ~= view.renderer.buffer then
+    -- A current Chat can be hidden behind another buffer. Never switch that buffer.
+    self.current_id = nil
   end
   close_view(self, view, nil, true)
 end

@@ -725,6 +725,7 @@ local function action_commit(self, message, line, callback)
     gate_options.projection = pending.subject.projection
     gate_options.expected_revision = pending.identity.expected_revision
     gate_options.answer = pending.answer
+    gate_options.closing = pending.closing
     gate_options.setting = pending.setting
     gate_options.stop_turn_id = pending.stop_turn_id
     gate_options.replacement = pending.replacement
@@ -1297,6 +1298,7 @@ function Controller:read(line, callback)
   local selecting = message.type == "list_selection" and request.action == 50
   local creating = message.type == "create_session" and request.action == 51
   local reading_settings = message.type == "read_settings" and request.action == 12
+  local closing = message.type == "close_session" and request.action == 14
   local changing_setting = message.type == "set_setting" and request.action == 13
   local sending = message.type == "send_prompt" and request.action == 3
   local answering = message.type == "answer_question" and request.action == 4
@@ -1307,7 +1309,7 @@ function Controller:read(line, callback)
     or (message.type == "queue_move" and request.action == 6)
     or (message.type == "queue_replace" and request.action == 7)
     or (message.type == "queue_continue" and request.action == 8)
-  local writing = sending or answering or stopping or replacing or queueing or changing_setting
+  local writing = closing or sending or answering or stopping or replacing or queueing or changing_setting
   if (writing or creating) and self.registration == nil then
     nvim.schedule(function()
       callback(error_result("unsupported"))
@@ -1345,6 +1347,17 @@ function Controller:read(line, callback)
       and request.subject_id ~= string.rep("0", 32)
     then
       seen_turn = payload:sub(3)
+      before, limit = 0, 1
+    end
+  elseif closing then
+    if
+      request.payload == "01"
+      and request.payload_hash == nvim.fn.sha256(string.char(1))
+      and request.interaction == 1
+      and request.operation_id ~= string.rep("0", 32)
+      and request.subject_id ~= string.rep("0", 32)
+      and request.controller_id ~= string.rep("0", 32)
+    then
       before, limit = 0, 1
     end
   elseif creating or queueing then
@@ -1488,7 +1501,7 @@ function Controller:read(line, callback)
       if
         not contains(grant.groups, writing and "operate_sessions" or "read")
         or not contains(grant.agents, state.agent)
-        or (changing_setting and not contains(grant.groups, "read"))
+        or ((closing or changing_setting) and not contains(grant.groups, "read"))
       then
         finish(error_result("out_of_scope"))
         return
@@ -1594,6 +1607,7 @@ function Controller:read(line, callback)
               subject = subject,
               identity = identity,
               answer = answer,
+              closing = closing,
               setting = setting,
               stop_turn_id = stop_turn_id,
               replacement = replacement,
@@ -1621,6 +1635,27 @@ function Controller:read(line, callback)
                 then
                   return false, "stale_subject"
                 end
+                if closing then
+                  local session, review = subject.session, subject.close_review
+                  local queue = session:queue_inspect()
+                  local state_now = session:inspect()
+                  if
+                    not review
+                    or review.revision ~= expected
+                    or session.history.revision ~= expected
+                    or review.turn ~= state_now.turn_id
+                    or review.status ~= state_now.status
+                    or review.queue ~= queue.revision
+                    or queue.pending
+                    or queue.uncertain
+                    or session.disposal_callbacks
+                    or state_now.status == "disposing"
+                    or #session.permission_queue > 0
+                    or session.permission_event ~= review.permission
+                  then
+                    return false, "stale_subject"
+                  end
+                end
                 if self.uncertain_sessions[subject.session] then
                   return false, "unavailable"
                 end
@@ -1629,6 +1664,7 @@ function Controller:read(line, callback)
                     prior ~= pending
                     and prior.subject.session == subject.session
                     and prior.action.admitted
+                    and not (closing and nvim.tbl_contains({ 3, 9, 10, 11, 13, 51 }, prior.identity.action))
                     and not ((answering or stopping or replacing or queueing) and prior.identity.action == 3)
                     and not (sending and prior.identity.action == 3 and subject.session:inspect().status ~= "ready")
                     and not (
@@ -1698,7 +1734,9 @@ function Controller:read(line, callback)
                 finish(outcome)
               end
             end
-            if queue_request ~= nil then
+            if closing then
+              action:close(identity, completed)
+            elseif queue_request ~= nil then
               action:queue(identity, queue_request, completed)
             elseif replacement ~= nil then
               action:replacement(identity, replacement, completed)
@@ -1775,6 +1813,26 @@ function Controller:read(line, callback)
                 if #nvim.json.encode(page) + 1 > MAX_LINE then
                   finish(error_result("unavailable"))
                 else
+                  -- History advances on every request, transition and published queue change.
+                  -- Refuse a review that omitted live requests or unresolved queue state.
+                  if before == 0 then
+                    subject.close_review = nil
+                    if
+                      page.queue
+                      and not page.queue.uncertain
+                      and not (page.current_interactions and page.current_interactions.incomplete)
+                      and not (page.current_permission and page.current_permission.incomplete)
+                      and (state_now.status ~= "waiting_permission" or page.current_permission)
+                    then
+                      subject.close_review = {
+                        revision = page.revision,
+                        turn = state_now.turn_id,
+                        status = state_now.status,
+                        queue = page.queue.revision,
+                        permission = subject.session.permission_event,
+                      }
+                    end
+                  end
                   if page.answer_seq then
                     subject.answer_revision, subject.answer_turn = page.revision, page.unread_turn_id
                   end
@@ -1824,6 +1882,7 @@ function Controller:detach()
   for _, subject in pairs(self.sessions) do
     subject.id = nil
     subject.history_subject = nil
+    subject.close_review = nil
     subject.answer_revision, subject.answer_turn = nil, nil
   end
   for id, queued in pairs(self.queued_actions) do

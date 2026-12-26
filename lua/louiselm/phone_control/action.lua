@@ -43,7 +43,7 @@ local function release(self, permit)
   return ok
 end
 
-local function execute(self, identity, text, answer, callback, stop_turn, replacement, setting, queue)
+local function execute(self, identity, text, answer, callback, stop_turn, replacement, setting, queue, closing)
   if self.disposed or self.pending then
     nvim.schedule(function()
       if not self.disposed then
@@ -69,7 +69,9 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
       return string.char(tonumber(pair, 16))
     end))
   end
-  if queue ~= nil then
+  if closing then
+    payload = string.char(1)
+  elseif queue ~= nil then
     payload = type(queue) == "table" and queue.payload or nil
   elseif setting ~= nil then
     if
@@ -118,7 +120,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
   end
   if
     type(identity) ~= "table"
-    or identity.action ~= (queue and queue.action or (setting and 13 or (replacement and (replacement.text and 10 or 11) or (stop_turn and 9 or (answer and 4 or 3)))))
+    or identity.action ~= (closing and 14 or queue and queue.action or (setting and 13 or (replacement and (replacement.text and 10 or 11) or (stop_turn and 9 or (answer and 4 or 3)))))
     or type(identity.operation_id) ~= "string"
     or type(identity.payload_hash) ~= "string"
     or type(identity.expected_revision) ~= "number"
@@ -260,6 +262,47 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
           report("fenced_no_effect", code)
         else
           finish(failure("unavailable"))
+        end
+        return
+      end
+      if closing then
+        if not AdmissionGate.check_close(permit.gate, self.session) then
+          release(self, permit)
+          report("fenced_no_effect", "unavailable")
+          return
+        end
+        admitted, self.admitted = true, true
+        local phases = ActionPhases.new(self.session, self.journal, identity, self.on_terminal)
+        self.phases[#self.phases + 1] = phases
+        local started, err = self.session:dispose("Closed from phone", function(disposed, cause, release_unfenced)
+          self.last_error = cause
+          -- A queue-only failure offers local release. A terminal Session with a
+          -- failed callback fenced its queue but could not confirm shutdown.
+          local binding = identity.subject_id
+          if not disposed then
+            local part = release_unfenced and "queue"
+              or (self.session:inspect().status == "disposed" and "shutdown" or "both")
+            binding = binding .. ":" .. part
+          end
+          local released = release(self, permit)
+          phases:admitted(binding, function(evidence)
+            if evidence == nil or not released then
+              finish(failure("unavailable"))
+            else
+              finish({
+                v = 1,
+                type = "action_result",
+                operation_id = identity.operation_id,
+                state = "accepted",
+                code = "",
+                evidence = evidence,
+              })
+            end
+          end)
+          phases:completed(disposed)
+        end)
+        if not started then
+          self.last_error = err
         end
         return
       end
@@ -598,6 +641,13 @@ end
 ---@param callback fun(result: table) Called at most once on the main loop.
 function Action:answer(identity, answer, callback)
   execute(self, identity, nil, answer, callback)
+end
+
+---Dispose only the reviewed live Session. Completion follows its callback.
+---@param identity table
+---@param callback fun(result: table)
+function Action:close(identity, callback)
+  execute(self, identity, nil, nil, callback, nil, nil, nil, nil, true)
 end
 
 ---Reserve, authorize and submit one exact advertised setting choice.

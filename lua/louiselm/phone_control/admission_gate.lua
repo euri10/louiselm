@@ -248,6 +248,12 @@ function M.registered(options)
     end
     queue = nvim.deepcopy(queue)
   end
+  if options.closing then
+    if answer or stop or replacement or setting or queue or nvim.fn.sha256(string.char(1)) ~= options.payload_hash then
+      return nil, "unavailable"
+    end
+    gate.closing = true
+  end
   gate.session, gate.projection, gate.expected_revision, gate.answer =
     options.session, options.projection, options.expected_revision, answer
   gate.stop_turn_id = stop
@@ -336,7 +342,8 @@ function M.check(gate, session, text)
     return false
   end
   gate.used = true
-  return gate.answer == nil
+  return not gate.closing
+    and gate.answer == nil
     and gate.stop_turn_id == nil
     and gate.replacement == nil
     and gate.setting == nil
@@ -474,6 +481,21 @@ function M.check_stop(gate, session, turn_id)
   gate.used = true
   return gate.stop_turn_id ~= nil
     and gate.stop_turn_id == turn_id
+    and gate.session == session
+    and rawget(gate.projection, "revision") == gate.expected_revision
+    and consume(gate)
+end
+
+---Consume a Close gate once, immediately before Session Disposal.
+---@param gate table
+---@param session table
+---@return boolean valid
+function M.check_close(gate, session)
+  if type(gate) ~= "table" or getmetatable(gate) ~= Gate or gate.used then
+    return false
+  end
+  gate.used = true
+  return gate.closing == true
     and gate.session == session
     and rawget(gate.projection, "revision") == gate.expected_revision
     and consume(gate)
