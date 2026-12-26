@@ -346,11 +346,17 @@ pub(crate) fn verify_native_frame(
     Ok(())
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(super) struct EnrollmentOffer {
     pub(super) enrollment_id: String,
     pub(super) matching_code: String,
     pub(super) expires_at_ms: u64,
+}
+
+impl std::fmt::Debug for EnrollmentOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EnrollmentOffer(redacted)")
+    }
 }
 
 struct PendingEnrollment {
@@ -3395,6 +3401,124 @@ mod tests {
         assert_eq!(submit(read), Err(Refusal::Unauthenticated));
     }
 
+    // Run the real registry and authority in a disposable process. The test harness normally
+    // captures print macros and would hide accidental output on either stream.
+    #[test]
+    fn setup_secrets_stay_off_the_console() {
+        let probe = "phone_control::authority::tests::setup_secret_probe";
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", probe, "--nocapture"])
+            // Stack addresses can themselves contain runs of eight digits.
+            .env("RUST_BACKTRACE", "0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && out.contains("1 passed"),
+            "setup probe failed"
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains("synthetic setup panic"));
+        for stream in [&result.stdout, &result.stderr] {
+            assert!(!stream.windows(8).any(|s| s.iter().all(u8::is_ascii_digit)));
+            assert!(
+                !stream
+                    .windows(64)
+                    .any(|s| s.iter().all(u8::is_ascii_hexdigit))
+            );
+            assert!(!String::from_utf8_lossy(stream).contains(['█', '▀', '▄']));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "synthetic setup panic")]
+    fn setup_secret_probe() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = crate::PairingRegistry::open(root.path()).unwrap();
+        let issue = || {
+            registry
+                .issue("https://laptop.example", &"ab".repeat(32), 1_000, 500)
+                .unwrap()
+        };
+        let qr = issue();
+        let token = &qr.token;
+        assert!(serde_json::to_string(&qr).unwrap().contains(token));
+        let state = || std::fs::read_to_string(root.path().join("pairing.json")).unwrap();
+        assert!(!state().contains(token));
+        let expired = registry.consume(token, "Pocket", 1_501).unwrap_err();
+        assert!(
+            matches!(expired, crate::PairingError::Rejected(ref msg) if msg.contains("expired"))
+        );
+        assert!(!format!("{expired} {expired:?}").contains(token));
+        let fresh = issue();
+        let phone = registry.consume(&fresh.token, "Pocket", 1_001).unwrap();
+        let status = registry.status().unwrap();
+        assert_eq!(status.devices.len(), 1);
+        let public = format!(
+            "{status:?} {} {}",
+            serde_json::to_string(&status).unwrap(),
+            state()
+        );
+        for secret in [token, &fresh.token, &phone.credential] {
+            assert!(!public.contains(secret));
+        }
+
+        let now = Instant::now();
+        let auth = Authority::open(&root.path().join("grants.json"), &"ab".repeat(32)).unwrap();
+        let device = &phone.device_id;
+        for reason in [
+            super::EndReason::Cancelled,
+            super::EndReason::Refused,
+            super::EndReason::Expired,
+        ] {
+            let offer = auth.start(device, now, 1_000).unwrap();
+            let id = &offer.enrollment_id;
+            let error = auth
+                .submit(device, id, &offer.matching_code, "bad", "bad", now)
+                .unwrap_err();
+            assert_eq!(error, Refusal::Malformed);
+            assert!(!format!("{error:?}").contains(&offer.matching_code));
+            let at = if reason == super::EndReason::Expired {
+                now + super::OFFER_LIFETIME
+            } else {
+                auth.cancel(device, id, reason == super::EndReason::Refused)
+                    .unwrap();
+                now
+            };
+            assert!(matches!(auth.enrollment(device, Some(id), at),
+                Ok(super::EnrollmentStatus::Ended(end)) if end == reason));
+            assert!(!state().contains(&format!(r#""{}""#, offer.matching_code)));
+            assert!(!root.path().join("grants.json").exists());
+        }
+        let offer = auth.start(device, now, 1_000).unwrap();
+        panic!("synthetic setup panic: {fresh:?} {phone:?} {offer:?}");
+    }
+
+    #[test]
+    fn setup_debug_never_formats_qr_or_comparison_secrets() {
+        let qr = crate::PairingOffer {
+            version: 2,
+            receiver_url: "https://laptop.example".into(),
+            receiver_identity_sha256: "ab".repeat(32),
+            token: "FACEB00C".repeat(8),
+            expires_at_ms: 60_000,
+        };
+        let phone = crate::DeviceCredential {
+            device_id: "phone".into(),
+            device_name: "Pocket".into(),
+            credential: "decafbad".repeat(8),
+        };
+        let offer = super::EnrollmentOffer {
+            enrollment_id: "ac".repeat(16),
+            matching_code: "04713926".into(),
+            expires_at_ms: 120_000,
+        };
+        let report = format!("{qr:#?} {phone:?} {offer:#?}");
+        assert!(!report.contains(&qr.token));
+        assert!(!report.contains(&phone.credential));
+        assert!(!report.contains(&offer.matching_code));
+    }
+
     #[test]
     fn enrollment_requires_current_offer_and_explicit_approval() {
         let temporary = tempfile::tempdir().unwrap();
@@ -3451,6 +3575,9 @@ mod tests {
                 now,
             )
             .unwrap();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert!(!stored.contains("matching_code"));
+        assert!(!stored.contains(&format!(r#""{}""#, offer.matching_code)));
         assert_ne!(grant.grant_revision, 0);
         assert!(
             authority

@@ -30,7 +30,7 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 const LOCK_RETRY: Duration = Duration::from_millis(10);
 
 /// One-time pairing material intended for a QR payload.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct PairingOffer {
     /// Pairing protocol version.
     #[serde(rename = "v")]
@@ -49,8 +49,14 @@ pub struct PairingOffer {
     pub expires_at_ms: u64,
 }
 
+impl std::fmt::Debug for PairingOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairingOffer(redacted)")
+    }
+}
+
 /// Secret returned exactly once to a newly paired device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceCredential {
     /// Stable public device identifier used for revocation.
     pub device_id: String,
@@ -58,6 +64,12 @@ pub struct DeviceCredential {
     pub device_name: String,
     /// Bearer credential; only its hash is persisted by the receiver.
     pub credential: String,
+}
+
+impl std::fmt::Debug for DeviceCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceCredential(redacted)")
+    }
 }
 
 /// Public device information safe to display.
