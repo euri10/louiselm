@@ -21,7 +21,7 @@ local function open(agents, roots)
   end)
   assert(cmd.configure({
     agents = agents or { codex = {} },
-    capture = { service = { "python3", "tests/fixtures/setup_phone.py", dir } },
+    capture = { service = { "python3", n.fn.fnamemodify("tests/fixtures/setup_phone.py", ":p"), dir } },
   }))
   assert(cmd.register())
   if roots then
@@ -197,23 +197,35 @@ T["a long scope is shown in full, keeps folder identities and can be approved"] 
     agents[name], names[#names + 1] = {}, name
   end
   local here = assert(n.uv.fs_realpath(n.fn.getcwd()))
+  local parent = n.fs.dirname(here)
+  -- Leave room for the retained parent in addition to the synthetic long folder.
+  local height = n.o.lines
+  MiniTest.finally(function()
+    n.o.lines = height
+  end)
+  n.o.lines = height + math.floor(n.fn.strdisplaywidth(parent) / 56)
   local long = "/srv/" .. string.rep("a-long-folder-name/", 8) .. "end"
   local dir = open(agents, {
-    { n.fs.dirname(here), string.rep("ab", 16) },
+    { parent, string.rep("ab", 16) },
     { long, string.rep("cd", 16) },
     { "/srv/other", string.rep("ef", 16) },
   })
   see("Pocket")
   press("j<CR>")
-  -- The retained parent folder is suggested, not the current one inside it.
-  see("Folders       " .. n.fs.dirname(here))
+  -- Long labels show a count. Check the exact suggestion in the picker.
+  see("Folders       " .. (n.fn.strdisplaywidth(parent) > 56 and "1 selected" or parent))
   assert(text():find("9 selected", 1, true))
   press("<CR>")
   see("[ ] /srv/other")
   -- Paths: current folder, then retained folders in order.
   local lines = n.split(text(), "\n")
   local position = 0
+  local suggested = {}
   for _, line in ipairs(lines) do
+    local selected = line:match("%[x%] (.+)$")
+    if selected then
+      suggested[#suggested + 1] = selected
+    end
     if line:find("%[[x ]%] ") then
       position = position + 1
       if line:find("/srv/", 1, true) then
@@ -221,6 +233,7 @@ T["a long scope is shown in full, keeps folder identities and can be approved"] 
       end
     end
   end
+  MiniTest.expect.equality(suggested, { parent })
   press("<CR>")
   see("3 selected")
   -- Each finished choice leads to the next row, then to the review.
@@ -235,7 +248,7 @@ T["a long scope is shown in full, keeps folder identities and can be approved"] 
   press("<CR>")
   see("Start approval now")
   local shown = text():gsub("\n%s*↳ ", ""):gsub("%s+", " ")
-  for _, value in ipairs(n.list_extend({ n.fs.dirname(here), long, "/srv/other", "Operate Sessions" }, names)) do
+  for _, value in ipairs(n.list_extend({ parent, long, "/srv/other", "Operate Sessions" }, names)) do
     assert(shown:find(value, 1, true), value)
   end
   for _, line in ipairs(n.split(text(), "\n")) do
@@ -373,23 +386,53 @@ T["lost approval reply inspects the exact grant without a retry"] = function()
   assert(calls[#calls] == "inspect-grant" and n.fn.count(calls, "approve") == 1)
 end
 
+local function review_project(title)
+  n.cmd("LouiselmPhoneProject")
+  see(title)
+  local review = text():gsub("\n%s*↳ ", "")
+  MiniTest.expect.equality(review:match("\n  Project +([^\n]+)\n"), n.fn.getcwd())
+end
+
+T["project review wraps only beyond the last available display cell"] = function()
+  local cwd, columns = n.fn.getcwd(), n.o.columns
+  local root = assert(n.uv.fs_mkdtemp("/tmp/louiselm-project-XXXXXX"))
+  MiniTest.finally(function()
+    n.fn.chdir(cwd)
+    n.o.columns = columns
+    assert(n.fn.delete(root, "rf") == 0)
+  end)
+  n.o.columns = 80
+  local dir = open()
+  see("Pocket")
+  press("<Esc>")
+  -- At 80 columns, the first 58 cells fit. Only the last path has a continuation.
+  local prefix = root .. "/" .. string.rep("a", 56 - #root)
+  for _, suffix in ipairs({ "", "b", "bc" }) do
+    local project = prefix .. suffix
+    assert(n.fn.mkdir(project) == 1)
+    n.fn.chdir(project)
+    review_project("Offer this project?")
+    local continuation = text():match("\n +↳ ([^\n]+)")
+    MiniTest.expect.equality(continuation, suffix == "bc" and "c" or nil)
+    press("<Esc>")
+  end
+  assert(n.fn.count(n.fn.readfile(dir .. "/calls"), "project-offer") == 3)
+  assert(n.fn.filereadable(dir .. "/offered") == 0)
+end
+
 T["offer and withdraw only the reviewed working directory without IDs"] = function()
   local dir = open()
   see("Pocket")
   press("<Esc>")
-  n.cmd("LouiselmPhoneProject")
-  see("Offer this project?")
-  see(n.fn.getcwd())
+  review_project("Offer this project?")
   press("<Esc>")
   assert(n.fn.filereadable(dir .. "/offered") == 0)
-  n.cmd("LouiselmPhoneProject")
-  see("Offer this project?")
+  review_project("Offer this project?")
   press("<CR>")
   see("Project offered")
   assert(n.fn.readfile(dir .. "/offered")[1] == n.fn.getcwd())
   press("<Esc>")
-  n.cmd("LouiselmPhoneProject")
-  see("Withdraw this project?")
+  review_project("Withdraw this project?")
   press("<CR>")
   see("Project withdrawn")
   assert(n.fn.filereadable(dir .. "/offered") == 0)
