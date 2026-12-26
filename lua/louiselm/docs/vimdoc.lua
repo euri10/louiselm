@@ -499,7 +499,12 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "With Markdown highlighting enabled, tool rows start with four spaces so Markdown treats commands as literal code. Yanking a whole row includes those spaces. Tool rows show the first 100 characters of a long title followed by an ellipsis. Chat and transcript captions display embedded NUL bytes as ␀. Use :LouiselmInspectTool on a row to see the full payload. For a single completed tool, za also reveals the full title. Transcript exports retain full titles.",
+        "Tool cards show the Agent’s tool name when supplied, then the title. ✓ means Completed, ⊘ Denied, ✗ Failed and ■ Cancelled. Plain successes hide the word Completed on screen. For screen readers or missing glyphs, use :setlocal conceallevel=0 in the chat. Yanks and transcript exports keep the outcome. A nonzero exit stays visible even on a completed call.",
+        context
+      )
+      append_prose(
+        lines,
+        "With Markdown highlighting enabled, tool rows start with four spaces so Markdown treats commands as literal code. Yanking a whole row includes those spaces. Tool rows show the first 100 characters of a long caption followed by an ellipsis. Chat and transcript captions display embedded NUL bytes as ␀. Use :LouiselmInspectTool on a row to see the full payload. For a single folded tool, za also reveals the full title. Transcript exports retain full titles.",
         context
       )
       append_prose(

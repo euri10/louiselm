@@ -4585,7 +4585,7 @@ T["new"]["cancel settles an unfinished mock tool across Chat, transcript, histor
   local transcript = session.transcript:snapshot()
   local projected = assert(phone:page(0, 10, 0))
   MiniTest.expect.equality({
-    nvim.tbl_contains(lines, "[tool] t: Read (Cancelled)"),
+    nvim.tbl_contains(lines, "Read  Cancelled"),
     transcript[2].raw.status,
     history.entries[2].status,
     projected.entries[2].status,

@@ -45,11 +45,114 @@ T["tool labels use the latest known status during replay"] = function()
       { type = "tool_call_finished", session_id = "buffer-test", data = { toolCallId = status, title = "Updated" } },
       true
     )
-    MiniTest.expect.equality(
-      nvim.tbl_contains(buffer_lines(owner.buffer), "[tool] " .. status .. ": Updated (" .. label .. ")"),
-      true
-    )
+    MiniTest.expect.equality(nvim.tbl_contains(buffer_lines(owner.buffer), "Updated  " .. label), true)
   end
+end
+
+T["nested calls retain their own names, stable icon slot and readable state across undo"] = function()
+  local owner = new_buffer({ markdown_highlighting = true })
+  owner:append({ "before", "" })
+  local function render(data)
+    owner:render({
+      type = data.status == "completed" and "tool_call_finished" or "tool_call_started",
+      session_id = "buffer-test",
+      data = data,
+    })
+  end
+  render({
+    toolCallId = "parent",
+    title = "Agent",
+    status = "in_progress",
+    _meta = { claudeCode = { toolName = "Agent" } },
+  })
+  render({
+    toolCallId = "child",
+    title = "git\nstatus",
+    status = "pending",
+    _meta = { claudeCode = { toolName = "Bash", parentToolUseId = "parent" } },
+  })
+  local function check(label)
+    local rows = buffer_lines(owner.buffer)
+    local title = "Bash: git status"
+    local expected = label == "Completed" and label .. " " .. title or title .. "  " .. label
+    MiniTest.expect.equality(rows[9], "    " .. expected)
+    local marks = nvim.api.nvim_buf_get_extmarks(owner.buffer, -1, { 8, 0 }, { 8, -1 }, { details = true })
+    local width = 0
+    for _, mark in ipairs(marks) do
+      if mark[4].virt_text then
+        MiniTest.expect.equality(mark[3], 4)
+        width = width + nvim.fn.strdisplaywidth(mark[4].virt_text[1][1])
+      elseif mark[4].conceal then
+        MiniTest.expect.equality({ mark[3], mark[4].end_col }, { 4, 4 + #"Completed" })
+        width = width + nvim.fn.strdisplaywidth(mark[4].conceal .. " ")
+      end
+    end
+    MiniTest.expect.equality(width, 2)
+  end
+  check("Pending")
+  render({ toolCallId = "child", status = "in_progress" })
+  check("Running")
+  render({ toolCallId = "child", status = "completed" })
+  check("Completed")
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[8], "    Agent  Running")
+  nvim.cmd("let &undolevels = &undolevels")
+  nvim.api.nvim_buf_set_lines(owner.buffer, 5, 6, false, {})
+  owner:reconcile()
+  nvim.cmd("undo")
+  owner:reconcile()
+  check("Completed")
+  nvim.api.nvim_win_set_cursor(0, { 9, 4 })
+  MiniTest.expect.equality(owner:tool_at_cursor(), "child")
+end
+
+T["a compact success uses exactly the icon and gap at the wrap boundary"] = function()
+  local owner = new_buffer({ markdown_highlighting = true })
+  local columns = nvim.o.columns
+  MiniTest.finally(function()
+    nvim.o.columns = columns
+  end)
+  nvim.o.columns = 44
+  nvim.wo[owner.window][0].wrap = true
+  local title = ("x"):rep(38)
+  owner:render({
+    type = "tool_call_finished",
+    session_id = "buffer-test",
+    data = { toolCallId = "id", title = title, status = "completed" },
+  })
+  local function height()
+    return nvim.api.nvim_win_text_height(owner.window, { start_row = 5, end_row = 5 }).all
+  end
+  MiniTest.expect.equality(height(), 1)
+  nvim.wo[owner.window][0].conceallevel = 0
+  owner:show(owner.window, false)
+  MiniTest.expect.equality(nvim.wo[owner.window].conceallevel, 0)
+  MiniTest.expect.equality(height(), 2)
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "    Completed " .. title)
+end
+
+T["nonzero exit stays visible even when the group has already folded"] =
+  MiniTest.new_set({ parametrize = { { true }, { false } } })
+T["nonzero exit stays visible even when the group has already folded"]["on completion"] = function(late)
+  local owner = new_buffer({ markdown_highlighting = true })
+  local function complete(i, code)
+    owner:render({
+      type = "tool_call_finished",
+      session_id = "buffer-test",
+      data = { toolCallId = tostring(i), status = "completed", title = "check" },
+      tool_result = { outcome = "completed", reason = "exit", exit_code = code, executed = true },
+    })
+  end
+  complete(1, 0)
+  complete(2, late and 0 or 7)
+  complete(3, 0)
+  owner:finish_turn()
+  if late then
+    MiniTest.expect.equality(nvim.fn.foldclosed(7), 6)
+    complete(2, 7)
+    owner:show(owner.window, false)
+  end
+  MiniTest.expect.equality(nvim.fn.foldclosed(7), -1)
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[7], "    check  Completed · Exit 7")
 end
 
 T["Markdown source"] = MiniTest.new_set({ parametrize = { { true }, { false } } })
@@ -120,9 +223,9 @@ T["Markdown keeps tool rows literal across reasoning, late updates and a table"]
     blocks[#blocks + 1] = nvim.treesitter.get_node_text(node, owner.buffer)
   end
   MiniTest.expect.equality(#blocks, 2)
-  assert(blocks[1]:find("[tool] a: call(1,2,{foo=3})", 1, true))
-  assert(blocks[1]:find("[tool] b: echo **literal**", 1, true))
-  assert(blocks[2]:find("[tool] c: ", 1, true))
+  assert(blocks[1]:find("call(1,2,{foo=3})", 1, true))
+  assert(blocks[1]:find("echo **literal**", 1, true))
+  assert(blocks[2]:find(title:sub(1, 100) .. "…", 1, true))
   assert(blocks[2]:find(title .. " updated", 1, true))
   MiniTest.expect.equality(owner:prompt_text(), "draft")
 end
@@ -135,7 +238,7 @@ T["reply navigation skips actual tools and preserves indented examples in prose"
     session_id = "buffer-test",
     data = { toolCallId = "read", title = "Read", status = "completed" },
   })
-  local example = "    [tool] read: Read (Completed)"
+  local example = "    Completed Read"
   owner:render({ type = "chunk", session_id = "buffer-test", data = { text = example } })
   nvim.api.nvim_win_set_cursor(0, { 1, 0 })
   nvim.api.nvim_feedkeys("]x", "mx", false)
@@ -226,7 +329,7 @@ T["replay displays NUL in tool previews and folds without changing the original 
   owner:render({ type = "tool_call_finished", session_id = "buffer-test", data = data })
   -- The following statusless update reuses the cached title.
   owner:render({ type = "tool_call_started", session_id = "buffer-test", data = { toolCallId = "nul" } })
-  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "[tool] nul: " .. prefix .. "␀界… (Completed)")
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], prefix .. "␀界…  Completed")
   owner:render({
     type = "tool_call_finished",
     session_id = "buffer-test",
@@ -302,7 +405,7 @@ T["tool and compaction updates retain their rows after transcript edits"] = func
     data = { toolCallId = "read", status = "completed" },
   })
   MiniTest.expect.equality(owner:compaction({ id = "compact", status = "completed" }), false)
-  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "[tool] read: Read (Completed)")
+  MiniTest.expect.equality(buffer_lines(owner.buffer)[6], "Read  Completed")
   MiniTest.expect.equality(owner:prompt_text(), "draft\nstill draft")
 end
 
@@ -415,7 +518,7 @@ T["preserves multiline prompts and drafts while prose streams between tool and r
     "hello",
     "world",
     "",
-    "[tool] read: Read (Completed)",
+    "Read  Completed",
     "[thinking]",
     "consider",
     "this",
@@ -466,16 +569,16 @@ T["updates one completed tool row across replay notifications and late payloads"
   owner:finish_turn()
   local rows = {}
   for line, text in ipairs(buffer_lines(owner.buffer)) do
-    if text:match("^%[tool%]") then
+    nvim.api.nvim_win_set_cursor(0, { line, 0 })
+    if owner:tool_at_cursor() then
       rows[#rows + 1] = text
-      nvim.api.nvim_win_set_cursor(0, { line, 0 })
       MiniTest.expect.equality(owner:tool_at_cursor(), ({ "one", "two", "three" })[#rows])
     end
   end
   MiniTest.expect.equality(rows, {
-    "[tool] one: Read one (Completed)",
-    "[tool] two: Read two (Completed)",
-    "[tool] three: Read three (Completed)",
+    "Read one  Completed",
+    "Read two  Completed",
+    "Read three  Completed",
   })
   local before = #buffer_lines(owner.buffer)
   owner:render({
@@ -485,7 +588,7 @@ T["updates one completed tool row across replay notifications and late payloads"
   })
   MiniTest.expect.equality(#buffer_lines(owner.buffer), before)
   MiniTest.expect.equality(
-    table.concat(buffer_lines(owner.buffer), "\n"):find("Updated read (Failed)", 1, true) ~= nil,
+    table.concat(buffer_lines(owner.buffer), "\n"):find("Updated read  Failed", 1, true) ~= nil,
     true
   )
 end
@@ -563,9 +666,9 @@ T["coalesces repeated nonterminal tool_call_started frames into one row"] = func
 
   local lines = buffer_lines(owner.buffer)
   local tool_lines = nvim.tbl_filter(function(line)
-    return line:find("exec-1", 1, true) ~= nil
+    return line:find("Run tests", 1, true) ~= nil
   end, lines)
-  MiniTest.expect.equality(tool_lines, { "[tool] exec-1: Run tests (Completed)" })
+  MiniTest.expect.equality(tool_lines, { "Run tests  Completed" })
 end
 
 return T

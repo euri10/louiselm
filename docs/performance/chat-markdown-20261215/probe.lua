@@ -32,18 +32,14 @@ for i = 1, 40 do
   if mode == "fence" then
     lines[#lines + 1] = "~~~"
   end
-  for j = 1, 20 do
-    local row = "[tool] tool-"
-      .. ((i - 1) * 20 + j)
-      .. ": "
-      .. string.rep("call(123,456,{foo=333,bar=25})", 3)
-      .. " (started)"
-    if mode == "label" then
-      row = "tool: " .. row:sub(7)
-    end
+  -- The recorded samples used the historical captions in 5ab3be81.
+  for _ = 1, 20 do
+    local name = mode == "label" and "Exec" or "Bash"
+    local body = string.rep("call(123,456,{foo=333,bar=25})", 3) .. "  Running"
     if mode == "words" then
-      row = "[tool] " .. string.rep("x", #row - 7)
+      body = string.rep("x", #body)
     end
+    local row = name .. ": " .. body
     if mode == "indent" then
       row = "    " .. row
     end

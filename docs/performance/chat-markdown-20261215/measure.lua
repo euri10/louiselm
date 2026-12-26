@@ -4,7 +4,7 @@ local nvim = vim
 local api = nvim.api
 nvim.opt.rtp:prepend(nvim.fn.getcwd())
 local Buffer = require("louiselm.ui.chat.buffer")
-local Tables = require("louiselm.ui.chat.tables")
+
 local mode = arg[1]
 local modes = {
   natural = true,
@@ -71,7 +71,7 @@ local function run(cycle)
   end
   local tables
   if mode == "tables" or mode == "replies" then
-    tables = Tables.new(target, function()
+    tables = require("louiselm.ui.chat.tables").new(target, function()
       return api.nvim_buf_line_count(target)
     end)
   end
@@ -121,18 +121,16 @@ local function run(cycle)
     return report
   end
 
+  local sample = "call(123,456,{foo=333,bar=25})"
   local function tool(i)
     local id = "tool-" .. i
-    event(
-      "tool_call_finished",
-      { toolCallId = id, status = "completed", title = string.rep("call(123,456,{foo=333,bar=25})", 230) .. i }
-    )
+    event("tool_call_finished", { toolCallId = id, status = "completed", title = string.rep(sample, 230) .. i })
     event("tool_call_started", { toolCallId = id })
     if mode == "literal" then
       -- This synthetic pair always updates the row directly above the prompt.
       -- Include the extra edit in the cost. Never change the real renderer.
       local row = api.nvim_buf_line_count(buf) - 2
-      if api.nvim_buf_get_lines(buf, row, row + 1, false)[1]:sub(1, 7) == "[tool] " then
+      if not nvim.startswith(api.nvim_buf_get_lines(buf, row, row + 1, false)[1], "    ") then
         api.nvim_buf_set_text(buf, row, 0, row, 0, { "    " })
       end
     end
@@ -210,13 +208,12 @@ local function run(cycle)
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
   local count, indented = 0, 0
   for i, line in ipairs(lines) do
-    if line:sub(1, 11) == "    [tool] " then
-      indented = indented + 1
-      line = line:sub(5)
-      lines[i] = line
-    end
-    if line:sub(1, 7) == "[tool] " then
+    if line:find(sample, 1, true) then
       count = count + 1
+      if nvim.startswith(line, "    ") then
+        indented = indented + 1
+        lines[i] = line:sub(5)
+      end
     end
   end
   assert(count == 800 + 2 * turns, "missing tool rows")

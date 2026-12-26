@@ -69,7 +69,7 @@ T["live and loaded tools share structured results, labels and theme icons"] = fu
     return nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
   end
   assert(nvim.wait(6000, function()
-    return table.concat(rows(), "\n"):find("h: auto", 1, true) ~= nil
+    return table.concat(rows(), "\n"):find("auto  Denied", 1, true) ~= nil
   end))
   MiniTest.expect.equality({ asked, session:inspect().status, events.a.data.status }, { 0, "ready", "failed" })
   local history
@@ -102,6 +102,7 @@ T["live and loaded tools share structured results, labels and theme icons"] = fu
     b = { outcome = "failed", reason = "exit", exit_code = 1, executed = true },
     c = { outcome = "cancelled" },
     d = { outcome = "completed", reason = "exit", exit_code = 0, executed = true },
+    i = { outcome = "completed", reason = "exit", exit_code = 7, executed = true },
     e = { outcome = "failed" },
     f = { outcome = "failed" },
     g = { outcome = "denied", reason = "user_rejected", executed = false },
@@ -118,48 +119,56 @@ T["live and loaded tools share structured results, labels and theme icons"] = fu
   MiniTest.expect.equality(seen, results)
   local text = table.concat(rows(), "\n")
   for _, expected in ipairs({
-    "a: updated (Denied) · Unsafe path.",
-    "b: exit 1 (Failed) · Exit 1",
-    "c: build (Cancelled)",
-    "d: check (Completed)",
-    "e: unknown (Failed)",
-    "f: malformed (Failed)",
-    "g: rejected (Denied) · Permission rejected",
-    "h: auto (Denied) · Check path ",
+    "Bash: rm -rf …  Denied · Safety rule",
+    "Bash: npm test  Failed · Exit 1",
+    "Bash: npm run build  Cancelled",
+    "Completed Bash: git status",
+    "check  Completed · Exit 7",
+    "unknown  Failed",
+    "malformed  Failed",
+    "rejected  Denied · Permission rejected",
+    "auto  Denied · Check path ",
   }) do
     assert(text:find(expected, 1, true), text)
   end
   MiniTest.expect.equality(text:find(string.rep("x", 100), 1, true), nil)
-  local explanation = assert(text:match("h: auto %(Denied%) · ([^\n]+)"))
+  local explanation = assert(text:match("auto  Denied · ([^\n]+)"))
   assert(#explanation <= 80 and explanation:sub(-3) == "…" and not explanation:find("%c"), explanation)
+  assert(not text:find("Exit 0", 1, true))
+  assert(not text:find("```", 1, true))
   local icons = {}
   for _, mark in ipairs(nvim.api.nvim_buf_get_extmarks(buffer, -1, 0, -1, { details = true })) do
     local chunks = mark[4].virt_text
-    if chunks and mark[4].virt_text_pos == "inline" then
-      local id = rows()[mark[2] + 1]:match("%[tool%] (%w):")
-      if id then
-        icons[id] = chunks[1]
+    if mark[4].conceal and rows()[mark[2] + 1] == "    Completed Bash: git status" then
+      MiniTest.expect.equality(mark[3], 4)
+      icons["git status"] = { mark[4].conceal .. " ", mark[4].hl_group }
+    elseif chunks and mark[4].virt_text_pos == "inline" then
+      local title = rows()[mark[2] + 1]:match("^    Bash: (.-)  ")
+      if title then
+        MiniTest.expect.equality(mark[3], 4)
+        icons[title] = chunks[1]
       end
     end
   end
-  MiniTest.expect.equality({ icons.a, icons.b, icons.c, icons.d }, {
-    { "⊘ ", "DiagnosticWarn" },
-    { "✗ ", "DiagnosticError" },
-    { "■ ", "Comment" },
-    { "✓ ", "DiagnosticOk" },
+  MiniTest.expect.equality(icons, {
+    ["rm -rf …"] = { "⊘ ", "DiagnosticWarn" },
+    ["npm test"] = { "✗ ", "DiagnosticError" },
+    ["npm run build"] = { "■ ", "Comment" },
+    ["git status"] = { "✓ ", "DiagnosticOk" },
   })
   for _, render in ipairs({ Transcript.render, Transcript.render_handoff }) do
     local exported = render(session.transcript:snapshot(), session:inspect())
-    assert(exported:find("**updated** — denied", 1, true), exported)
+    assert(exported:find("**git status** — completed", 1, true), exported)
+    assert(exported:find("**rm -rf …** — denied", 1, true), exported)
   end
   for line, row in ipairs(rows()) do
-    if row:find("a: updated", 1, true) then
+    if row:find("Bash: rm -rf …", 1, true) then
       nvim.api.nvim_win_set_cursor(0, { line, 0 })
     end
   end
   assert(chat:inspect_tool())
   local inspector = table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-  for _, expected in ipairs({ "Denied", "Unsafe path.", 'status = "failed"' }) do
+  for _, expected in ipairs({ "Denied", "```", "Safety rule", 'status = "failed"' }) do
     assert(inspector:find(expected, 1, true), inspector)
   end
 end

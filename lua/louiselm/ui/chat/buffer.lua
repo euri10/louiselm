@@ -33,6 +33,8 @@ local nvim = vim
 ---@field package compaction_marks table<string, integer> Undo-restored compaction row anchors by ID.
 ---@field package tool_labels table<string, string> Latest display label including any short reason.
 ---@field package tool_statuses table<string, string> Latest tool status by ID.
+---@field package tool_names table<string, string> Structured names can precede title and status updates.
+---@field package tool_success table<string, boolean> Plain completions eligible for compact display and folding.
 ---@field package tool_titles table<string, string> Tool titles by ID.
 ---@field package context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
 ---@field package fold_counts table<integer, integer> Number of context folds installed in each window.
@@ -187,10 +189,13 @@ end
 
 -- Native theme groups follow :colorscheme without a per-view autocmd.
 local TOOL_ICONS = {
-  completed = { "✓ ", "DiagnosticOk" },
-  denied = { "⊘ ", "DiagnosticWarn" },
-  failed = { "✗ ", "DiagnosticError" },
-  cancelled = { "■ ", "Comment" },
+  pending = { "○", "Comment" },
+  in_progress = { "◐", "DiagnosticInfo" },
+  unknown = { " ", "Comment" },
+  completed = { "✓", "DiagnosticOk" },
+  denied = { "⊘", "DiagnosticWarn" },
+  failed = { "✗", "DiagnosticError" },
+  cancelled = { "■", "Comment" },
 }
 
 ---@param view louiselm.ui.ChatBuffer
@@ -198,17 +203,29 @@ local TOOL_ICONS = {
 ---@param id string
 ---@param line integer
 local function anchor_row(view, marks, id, line)
-  local icon = marks == view.tool_marks and TOOL_ICONS[view.tool_statuses[id]]
-  marks[id] = nvim.api.nvim_buf_set_extmark(view.buffer, view.fold_namespace, line, 0, {
+  local icon = marks == view.tool_marks and view.tool_indent ~= "" and TOOL_ICONS[view.tool_statuses[id]]
+  local col = icon and #view.tool_indent or 0
+  local opts = {
     id = marks[id],
-    virt_text = icon and { icon } or nil,
-    virt_text_pos = "inline",
     end_row = line + 1,
     end_col = 0,
     right_gravity = true,
     end_right_gravity = false,
     invalidate = true,
-  })
+  }
+  if icon and view.tool_success[id] then
+    -- Replace the word in place. Concealing a suffix can wrap an extra
+    -- blank cell, and a virtual icon alone disappears from copied text.
+    opts.end_row = line
+    opts.end_col = col + #view.tool_labels[id]
+    opts.conceal = icon[1]
+    opts.hl_group = icon[2]
+    opts.priority = nvim.hl.priorities.treesitter + 2
+  elseif icon then
+    opts.virt_text = { { icon[1] .. " ", icon[2] } }
+    opts.virt_text_pos = "inline"
+  end
+  marks[id] = nvim.api.nvim_buf_set_extmark(view.buffer, view.fold_namespace, line, col, opts)
 end
 
 ---@param view louiselm.ui.ChatBuffer
@@ -249,6 +266,27 @@ local function apply_incremental_folds(view, win, folds, counts)
   counts[win] = #folds
 end
 
+-- A late result can supersede an apparent success after its group folded.
+-- Retire only that automatic fold, including for windows yet to show it.
+---@param view louiselm.ui.ChatBuffer
+---@param line integer
+local function reveal_tool(view, line)
+  for _, fold in ipairs(view.tool_folds) do
+    if fold.mark and resolve_fold(view, fold) and fold.first <= line and line <= fold.last then
+      nvim.api.nvim_buf_del_extmark(view.buffer, view.fold_namespace, fold.mark)
+      fold.mark = nil
+      for _, win in ipairs(nvim.fn.win_findbuf(view.buffer)) do
+        nvim.api.nvim_win_call(win, function()
+          if nvim.fn.foldclosed(line + 1) == fold.first + 1 then
+            nvim.api.nvim_cmd({ cmd = "foldopen", range = { line + 1 } }, {})
+          end
+        end)
+      end
+      return
+    end
+  end
+end
+
 ---@param view louiselm.ui.ChatBuffer
 local function close_tool_fold_run(view)
   local run = view.tool_fold_run
@@ -258,7 +296,7 @@ local function close_tool_fold_run(view)
   if run.first == run.last and run.last == view.transcript_tail then
     local id = view.tool_ids[run.first]
     local title = id and view.tool_titles[id]
-    if title ~= nil and nvim.fn.strchars(title) > TOOL_TITLE_CHARS and view.tool_statuses[id] == "completed" then
+    if title ~= nil and nvim.fn.strchars(title) > TOOL_TITLE_CHARS and view.tool_success[id] then
       nvim.api.nvim_buf_set_lines(view.buffer, run.last + 1, run.last + 1, false, { view.tool_indent .. "  " .. title })
       view.transcript_tail = run.last + 1
       run.last = run.last + 1
@@ -271,7 +309,7 @@ local function close_tool_fold_run(view)
   local added = false
   for line = run.first, run.last + 1 do
     local id = view.tool_ids[line]
-    if id ~= nil and view.tool_statuses[id] == "completed" then
+    if id ~= nil and view.tool_success[id] then
       fold_first = fold_first or line
     elseif fold_first ~= nil then
       if line - fold_first > 1 then
@@ -699,6 +737,7 @@ local function navigation_targets(view, kind)
           targets[#targets + 1] = zero_based
         elseif
           not thinking_lines[zero_based]
+          and not view.tool_ids[zero_based]
           and (
             (kind == "usage" and text:sub(1, 8) == "[usage] ")
             or (kind == "diagnostic" and (text:sub(1, 6) == "Error:" or text:sub(1, 8) == "Warning:"))
@@ -998,6 +1037,15 @@ function Buffer:render(event, replay_active, continuing_prompt)
     close_thought_fold_run(view)
     local status = field(event.data, "status")
     local id = tool_id(event.data)
+    local line = view.tool_lines[id]
+    local meta = type(event.data) == "table" and event.data._meta
+    local name = field(type(meta) == "table" and meta.claudeCode, "toolName") or field(event.data, "toolName")
+    if name then
+      name = nvim.trim(single_line(name))
+      if name ~= "" then
+        view.tool_names[id] = nvim.fn.strcharpart(name, 0, TOOL_TITLE_CHARS + 1)
+      end
+    end
     local new_title = field(event.data, "title")
     if new_title ~= nil then
       view.tool_titles[id] = single_line(new_title)
@@ -1005,11 +1053,13 @@ function Buffer:render(event, replay_active, continuing_prompt)
     local title = view.tool_titles[id]
     -- Markdown parses even folded rows. Bound the caption before its first
     -- write and keep the full title for completion text and standalone folds.
-    local detail = id
-    if title ~= nil then
-      local prefix = nvim.fn.strcharpart(title, 0, TOOL_TITLE_CHARS)
-      detail = detail .. ": " .. prefix .. (#prefix < #title and "…" or "")
+    name = view.tool_names[id]
+    local detail = title or name or "Tool"
+    if name and title and title ~= name and not nvim.startswith(title, name .. ":") then
+      detail = name .. ": " .. title
     end
+    local prefix = nvim.fn.strcharpart(detail, 0, TOOL_TITLE_CHARS)
+    detail = prefix .. (#prefix < #detail and "…" or "")
     local completion_text
     local started = event.type == "tool_call_started"
     local label
@@ -1020,10 +1070,18 @@ function Buffer:render(event, replay_active, continuing_prompt)
       status, label = view.tool_statuses[id], view.tool_labels[id]
     else
       status, label = Status.tool_status(status)
-      label = "(" .. label .. ")"
     end
     view.tool_statuses[id], view.tool_labels[id] = status, label
-    local line_text = view.tool_indent .. "[tool] " .. detail .. " " .. label
+    if event.tool_result or (type(event.data) == "table" and event.data.status ~= nil) then
+      local code = event.tool_result and event.tool_result.exit_code
+      local success = status == "completed" and (code == nil or code == 0)
+      if line and view.tool_success[id] and not success then
+        reveal_tool(view, line)
+      end
+      view.tool_success[id] = success
+    end
+    local compact = view.tool_indent ~= "" and view.tool_success[id]
+    local line_text = view.tool_indent .. (compact and label .. " " .. detail or detail .. "  " .. label)
     if not started and status == "completed" then
       completion_text = terminal_completion_text(event.data, title)
       if tool_has_image(event.data) then
@@ -1031,7 +1089,6 @@ function Buffer:render(event, replay_active, continuing_prompt)
       end
     end
     -- Replay can send more updates even after a completed tool_call.
-    local line = view.tool_lines[id]
     if line ~= nil and line < nvim.api.nvim_buf_line_count(view.buffer) then
       if new_title ~= nil and title ~= nil and view.tool_ids[line + 1] == id then
         nvim.api.nvim_buf_set_lines(view.buffer, line + 1, line + 2, false, { view.tool_indent .. "  " .. title })
@@ -1140,6 +1197,11 @@ function Buffer:show(window, start_insert)
   self.window = window
   nvim.api.nvim_set_current_win(window)
   nvim.api.nvim_win_set_buf(window, self.buffer)
+  if self.tool_indent ~= "" and self.tool_fold_counts[window] == nil then
+    local options = nvim.wo[window][0]
+    options.conceallevel = 1
+    options.concealcursor = "nc"
+  end
   nvim.api.nvim_win_set_cursor(window, { self.prompt_line + 1, 2 })
   if start_insert and #nvim.api.nvim_list_uis() > 0 then
     nvim.cmd.startinsert()
@@ -1214,6 +1276,8 @@ function M.new(state, options)
     compaction_marks = {},
     tool_labels = {},
     tool_statuses = {},
+    tool_names = {},
+    tool_success = {},
     tool_titles = {},
     context_folds = {},
     fold_counts = {},
@@ -1229,6 +1293,17 @@ function M.new(state, options)
     prompt_namespace = nvim.api.nvim_create_namespace("louiselm.chat.prompt"),
     header_namespace = nvim.api.nvim_create_namespace("louiselm.chat.header"),
   }, Buffer)
+  if options.markdown_highlighting then
+    -- Level one keeps fenced lines. Reveal Markdown punctuation everywhere
+    -- including the draft. Only the higher-priority success icon wins.
+    nvim.api.nvim_buf_set_extmark(buffer, view.fold_namespace, 0, 0, {
+      end_row = #initial_lines,
+      end_col = 0,
+      right_gravity = false,
+      conceal = false,
+      priority = nvim.hl.priorities.treesitter + 1,
+    })
+  end
   mark_prompt(view, view.prompt_line)
   nvim.api.nvim_buf_attach(buffer, false, {
     on_lines = function(_, _, _, _, last_line)

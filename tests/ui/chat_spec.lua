@@ -1523,7 +1523,7 @@ T["chat"]["renders later events after undo shifts the prompt boundary"] = functi
     data = { toolCallId = "tool-1", title = "Read file" },
   })
   nvim.wait(20)
-  MiniTest.expect.equality(nvim.tbl_contains(buffer_lines(buffer), "    [tool] tool-1: Read file (Unknown)"), true)
+  MiniTest.expect.equality(nvim.tbl_contains(buffer_lines(buffer), "    Read file  Unknown"), true)
 
   first:emit({
     type = "chunk",
@@ -1622,7 +1622,7 @@ T["chat"]["renders session events and forwards slash prompts"] = function()
       "",
       "hello **world**",
       "",
-      "    [tool] tool-1: Read file (Completed)",
+      "    Completed Read file",
       "> ",
     })
   )
@@ -1667,9 +1667,9 @@ T["chat"]["folds completed parallel tool runs when superseded"] = function()
   -- then the real one): the second must update the same row rather than
   -- append a duplicate, so completion still folds a clean 3-line run.
   local lines = buffer_lines(chat:buffer())
-  MiniTest.expect.equality(lines[6], "    [tool] tool-1: Read file 1 (Completed)")
-  MiniTest.expect.equality(lines[7], "    [tool] tool-2: Read file 2 (Completed)")
-  MiniTest.expect.equality(lines[8], "    [tool] tool-3: Read file 3 (Completed)")
+  MiniTest.expect.equality(lines[6], "    Completed Read file 1")
+  MiniTest.expect.equality(lines[7], "    Completed Read file 2")
+  MiniTest.expect.equality(lines[8], "    Completed Read file 3")
   MiniTest.expect.equality({ fold_range(6) }, { 6, 8 })
   chat:dispose()
 end
@@ -1700,9 +1700,9 @@ T["chat"]["keeps long tool runs bounded while inspection and export retain the f
     return nvim.api.nvim_buf_line_count(buf) >= 9
   end, 5))
   local lines = buffer_lines(buf)
-  MiniTest.expect.equality(lines[6], "    [tool] a: " .. prefix .. "… (Unknown)")
-  MiniTest.expect.equality(lines[7], "    [tool] b: " .. prefix .. "… (Completed)")
-  MiniTest.expect.equality(lines[8], "    [tool] c: " .. prefix .. " (Completed)")
+  MiniTest.expect.equality(lines[6], "    " .. prefix .. "…  Unknown")
+  MiniTest.expect.equality(lines[7], "    Completed " .. prefix .. "…")
+  MiniTest.expect.equality(lines[8], "    Completed " .. prefix)
   tool("tool_call_finished", "a", nil, "completed")
   tool("tool_call_finished", "b", "new " .. title, "completed")
   session:emit({ type = "chunk", session_id = "session-1", data = { text = "done" } })
@@ -1710,8 +1710,8 @@ T["chat"]["keeps long tool runs bounded while inspection and export retain the f
     return nvim.tbl_contains(buffer_lines(buf), "done")
   end, 5))
   lines = buffer_lines(buf)
-  MiniTest.expect.equality(lines[6], "    [tool] a: " .. prefix .. "… (Completed)")
-  MiniTest.expect.equality(lines[7], "    [tool] b: new " .. string.rep("x", 96) .. "… (Completed)")
+  MiniTest.expect.equality(lines[6], "    Completed " .. prefix .. "…")
+  MiniTest.expect.equality(lines[7], "    Completed new " .. string.rep("x", 96) .. "…")
   MiniTest.expect.equality({ fold_range(6) }, { 6, 8 })
   local full = require("louiselm.session.transcript").render(session.transcript:snapshot(), session:inspect())
   assert(full:find("new " .. title, 1, true))
@@ -2019,7 +2019,7 @@ T["chat"]["folds each reasoning paragraph separately around tool calls"] = funct
   MiniTest.expect.equality({ fold_range(first_header + 1) }, { first_header, first_header + 1 })
   -- The tool line sits between the two paragraphs and stays outside both folds.
   MiniTest.expect.equality(lines[first_header + 2], "")
-  MiniTest.expect.equality(lines[first_header + 3]:find("^    %[tool%]", 1) ~= nil, true)
+  MiniTest.expect.equality(lines[first_header + 3], "    Completed Read file")
   MiniTest.expect.equality({ fold_range(first_header + 3) }, { -1, -1 })
   MiniTest.expect.equality(lines[second_header + 1], "after the tool")
   MiniTest.expect.equality({ fold_range(second_header) }, { second_header, second_header + 1 })
@@ -2367,7 +2367,7 @@ T["chat"]["inspects finished and active tool payloads from their lines"] = funct
     data = { toolCallId = "tool-1", status = "completed", rawOutput = { stdout = "ok" } },
   })
   nvim.wait(100, function()
-    return buffer_lines(chat:buffer())[6] == "    [tool] tool-1: Read file (Completed)"
+    return buffer_lines(chat:buffer())[6] == "    Completed Read file"
   end, 1)
   nvim.api.nvim_set_current_buf(chat:buffer())
   nvim.api.nvim_win_set_cursor(0, { 6, 0 })
@@ -2523,13 +2523,12 @@ T["chat"]["marks image tool results with the raw-payload fallback"] = function()
   })
 
   nvim.wait(100, function()
-    return buffer_lines(chat:buffer())[6]
-      == "    [tool] tool-1: Generate image (Completed) · image result — use :LouiselmInspectTool"
+    return buffer_lines(chat:buffer())[6] == "    Completed Generate image · image result — use :LouiselmInspectTool"
   end, 1)
 
   MiniTest.expect.equality(
     buffer_lines(chat:buffer())[6],
-    "    [tool] tool-1: Generate image (Completed) · image result — use :LouiselmInspectTool"
+    "    Completed Generate image · image result — use :LouiselmInspectTool"
   )
   chat:dispose()
 end
@@ -2559,7 +2558,7 @@ T["chat"]["renders a terminal task-complete result inline"] = function()
     return table.concat(buffer_lines(chat:buffer()), "\n"):find("Conclusion", 1, true) ~= nil
   end, 1)
 
-  MiniTest.expect.equality(buffer_lines(chat:buffer())[6], "    [tool] tool-1: task_complete (Completed)")
+  MiniTest.expect.equality(buffer_lines(chat:buffer())[6], "    Completed task_complete")
   MiniTest.expect.equality(table.concat(buffer_lines(chat:buffer()), "\n"):find("Conclusion", 1, true) ~= nil, true)
   nvim.api.nvim_win_set_cursor(0, { 6, 0 })
   assert(chat:inspect_tool())
@@ -4254,7 +4253,7 @@ T["chat"]["keeps interleaved response and tool events chronological"] = function
       "",
       "before tool",
       "",
-      "    [tool] tool-1: Read file (Completed)",
+      "    Completed Read file",
       "",
       "after tool",
       "",
@@ -4302,8 +4301,8 @@ T["chat"]["does not separate consecutive tool calls with a blank line"] = functi
       "",
       "> hello",
       "",
-      "    [tool] tool-1: Read file (Completed)",
-      "    [tool] tool-2: Write file (Completed)",
+      "    Completed Read file",
+      "    Completed Write file",
       "> ",
     })
   )
@@ -4342,7 +4341,7 @@ T["chat"]["does not double a blank line between a replayed user chunk and a tool
       "",
       "> previous prompt",
       "",
-      "    [tool] tool-1: Read file (Unknown)",
+      "    Read file  Unknown",
       "> ",
     })
   )
@@ -4373,7 +4372,7 @@ T["chat"]["keeps multiline tool titles on one buffer line"] = function()
     buffer_lines(chat:buffer()),
     chat_lines("claude · session-1", "status=ready · display=Your turn", {
       "",
-      "    [tool] tool-1: first line second line (Completed)",
+      "    Completed first line second line",
       "> ",
     })
   )
@@ -5609,7 +5608,7 @@ T["chat"]["keeps the boundary when a tool call is the first event"] = function()
       "",
       "> hello",
       "",
-      "    [tool] tool-1: Read file (Unknown)",
+      "    Read file  Unknown",
       "> ",
     })
   )
@@ -9418,6 +9417,13 @@ T["chat"]["navigates usage and diagnostics outside prompts, contexts and thinkin
     session_id = session.state.id,
     data = { content = { type = "text", text = "[usage] thinking\nError: thinking" } },
   })
+  for _, title in ipairs({ "[usage] tool", "Error: tool" }) do
+    session:emit({
+      type = "tool_call_finished",
+      session_id = session.state.id,
+      data = { toolCallId = title, status = "failed", title = title },
+    })
+  end
   session:emit({
     type = "chunk",
     session_id = session.state.id,
@@ -9474,9 +9480,9 @@ T["chat"]["navigates tool runs and thinking without changing folds or streaming"
   end)
   local thinking = line_of(buffer, "[thinking]")
   nvim.wait(100, function()
-    return nvim.tbl_contains(buffer_lines(buffer), "    [tool] tool-1: Read file (Completed)")
+    return nvim.tbl_contains(buffer_lines(buffer), "    Completed Read file")
   end, 1)
-  local tool = line_of(buffer, "    [tool] tool-1: Read file (Completed)")
+  local tool = line_of(buffer, "    Completed Read file")
   -- Native fold navigation cannot reach a standalone tool row.
   MiniTest.expect.equality(nvim.fn.foldlevel(tool), 0)
   nvim.api.nvim_win_set_cursor(0, { tool - 1, 0 })
@@ -9499,7 +9505,7 @@ T["chat"]["navigates tool runs and thinking without changing folds or streaming"
   nvim.wait(100, function()
     return nvim.tbl_contains(buffer_lines(buffer), "Live reasoning")
   end, 1)
-  local tool_run = line_of(buffer, "    [tool] tool-2: Read another file (Completed)")
+  local tool_run = line_of(buffer, "    Completed Read another file")
   local live_thinking = line_of(buffer, "Live reasoning") - 1
   local folds_before = { { fold_range(thinking) }, { fold_range(tool_run) }, { fold_range(live_thinking) } }
   MiniTest.expect.equality(nvim.fn.foldlevel(live_thinking), 0)

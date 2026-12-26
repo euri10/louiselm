@@ -28,7 +28,9 @@ local function explanation(content)
   for _, block in ipairs(content) do
     local part = type(block) == "table" and block.type == "content" and block.content
     if type(part) == "table" and part.type == "text" and type(part.text) == "string" then
-      local text = nvim.trim(nvim.fn.strcharpart(part.text, 0, 256):gsub("[%c%s]+", " "))
+      -- Claude wraps a plain safety message in a Markdown code fence.
+      local text = nvim.fn.strcharpart(part.text, 0, 256):gsub("^%s*```%s*", ""):gsub("%s*```%s*$", "")
+      text = nvim.trim(text:gsub("[%c%s]+", " "))
       if text ~= "" then
         local short = nvim.fn.strcharpart(text, 0, 72)
         return short == text and short or short .. "…"
@@ -46,7 +48,10 @@ function M.tool_label(result, content)
   if result.outcome == "denied" then
     reason = explanation(content) or reason
   end
-  return "(" .. label .. ")" .. (reason and " · " .. reason or "")
+  if result.outcome == "completed" and result.exit_code == 0 then
+    return label
+  end
+  return label .. (reason and " · " .. reason or "")
 end
 
 ---Use only the reported tool status, including during replay.
