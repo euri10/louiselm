@@ -679,7 +679,7 @@ class PhoneOfflineScreenTest {
         PhoneOfflineStore(File(app.filesDir, "phone-offline-v1")).save(source, sequenceOf(page), true,
             System.currentTimeMillis(), System.currentTimeMillis(), 1_000_000, SecretKeySpec(OfflineScreenFixture.material, "AES")) { true }
         openCopy()
-        assertTrue(contains("Session state when saved: Waiting for permission"))
+        assertTrue(contains("Session state when saved: Permission needed"))
         assertFalse(contains("Current permission request"))
         assertFalse(contains("Private request"))
         assertFalse(contains("Allow once"))
