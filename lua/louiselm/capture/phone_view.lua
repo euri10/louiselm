@@ -57,7 +57,7 @@ function M.open(disposed)
   n.bo[buf].bufhidden = "wipe"
   n.bo[buf].swapfile = false
   n.bo[buf].undolevels = -1
-  n.wo[win].wrap = false
+  n.wo[win].wrap = true
   n.wo[win].list = false
   n.wo[win].winfixbuf = true
   n.wo[win].scrolloff = 0
@@ -66,11 +66,27 @@ function M.open(disposed)
   local dead = false
   local page ---@type louiselm.capture.PhonePage
   local index, typed = 1, ""
+  -- Persistent virtual text is readable through nvim_buf_get_extmarks, even on a scratch buffer.
+  local private_rows = {}
+  api.nvim_set_decoration_provider(ns, {
+    on_win = function(_, window, buffer)
+      return window == win and buffer == buf and not dead
+    end,
+    on_range = function(_, _, _, first, _, last, last_col)
+      for row, mark in pairs(private_rows) do
+        if row >= first and (row < last or (row == last and last_col > 0)) then
+          api.nvim_buf_set_extmark(buf, ns, row, 0, mark)
+        end
+      end
+    end,
+  })
   local function close()
     if dead then
       return
     end
     dead = true
+    private_rows, page = {}, { title = "" }
+    api.nvim_set_decoration_provider(ns, {})
     disposed()
     if api.nvim_buf_is_valid(buf) then
       api.nvim_buf_clear_namespace(buf, ns, 0, -1)
@@ -88,10 +104,15 @@ function M.open(disposed)
     { "BufLeave", "BufHidden", "BufWipeout", "WinLeave" },
     { group = group, buffer = buf, callback = close }
   )
-  api.nvim_create_autocmd(
-    { "FocusLost", "VimResized", "VimLeavePre", "VimSuspend" },
-    { group = group, callback = close }
-  )
+  api.nvim_create_autocmd({ "FocusLost", "VimResized", "ExitPre", "VimLeavePre", "VimSuspend" }, {
+    group = group,
+    callback = function(event)
+      close()
+      if event.event == "ExitPre" then
+        n.cmd("redraw!")
+      end
+    end,
+  })
   api.nvim_create_autocmd("BufWipeout", {
     buffer = buf,
     once = true,
@@ -185,7 +206,11 @@ function M.open(disposed)
       end
       line("› " .. typed, "Heading")
     end
-    while #lines < h - 3 do
+    local spill = 0
+    for _, value in ipairs(lines) do
+      spill = spill + math.floor((n.fn.strdisplaywidth(value) - 1) / w)
+    end
+    while #lines + spill < h - 3 do
       line("")
     end
     line(string.rep("─", w - 4))
@@ -196,16 +221,30 @@ function M.open(disposed)
     api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     n.bo[buf].modifiable = false
     for i, style in pairs(marks) do
-      api.nvim_buf_set_extmark(buf, ns, i - 1, 0, { line_hl_group = "LouiselmPhone" .. style })
+      api.nvim_buf_set_extmark(
+        buf,
+        ns,
+        i - 1,
+        0,
+        { hl_group = "LouiselmPhone" .. style, end_row = i, hl_eol = true, priority = 100 }
+      )
     end
     for _, word in ipairs(typeable) do
-      api.nvim_buf_set_extmark(buf, ns, word[1], word[2], { end_col = word[3], hl_group = "LouiselmPhoneKey" })
+      api.nvim_buf_set_extmark(
+        buf,
+        ns,
+        word[1],
+        word[2],
+        { end_col = word[3], hl_group = "LouiselmPhoneKey", priority = 200 }
+      )
     end
+    private_rows = {}
     for i, text in ipairs(secrets) do
-      api.nvim_buf_set_extmark(buf, ns, first + i - 1, 0, {
+      private_rows[first + i - 1] = {
+        ephemeral = true,
         virt_text = { { text, qr and "LouiselmPhoneQR" or "LouiselmPhoneCode" } },
         virt_text_win_col = math.floor((w - n.fn.strdisplaywidth(text)) / 2),
-      })
+      }
     end
     api.nvim_win_set_cursor(win, { selected, 0 })
   end
@@ -238,7 +277,8 @@ function M.open(disposed)
       if k == "<BS>" then
         typed = typed:sub(1, -2)
       elseif #typed < 10 then
-        typed = typed .. k
+        -- Count invalid keystrokes so that e.g. approve1 cannot become approve.
+        typed = typed .. (k:match("%d") and "*" or k)
       end
       paint()
     elseif k == "s" and page.start then

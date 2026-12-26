@@ -285,6 +285,18 @@ function M.register(command, agents)
       draw({
         title = message or "Cannot reach the receiver",
         note = "Check the capture service on this laptop.",
+        rows = not message and { "No phone status is available." } or nil,
+        footer = "`Enter`   Check status",
+        enter = home,
+      })
+    end
+    local function unconfirmed()
+      stop()
+      comparison = nil
+      draw({
+        title = "Approval not confirmed",
+        note = "Check the last approval on this laptop.",
+        rows = { paired(phone), "Do not start a second approval." },
         footer = "`Enter`   Check status",
         enter = home,
       })
@@ -349,7 +361,12 @@ function M.register(command, agents)
                     return failed("Forget not confirmed")
                   end
                 end
-                draw({ title = "Phone forgotten", enter = home })
+                draw({
+                  title = "Phone forgotten",
+                  note = "You will need a new QR code to pair again.",
+                  footer = "`Enter`   Back to phones",
+                  enter = home,
+                })
               end)
             else
               admin("inspect-grant", {}, function(_, absent)
@@ -410,7 +427,7 @@ function M.register(command, agents)
           or r.read_key ~= comparison.read_key
           or not n.deep_equal(r.scope, scope())
         then
-          return failed("Approval not confirmed")
+          return unconfirmed()
         end
         comparison = nil
         draw({
@@ -437,6 +454,8 @@ function M.register(command, agents)
             step = 3,
             title = "Approval refused",
             note = replacing and "The previous approval is still in place." or "The phone can still upload notes.",
+            rows = { paired(phone), "Check that you chose the right phone." },
+            footer = "`Enter`   Back to phones",
             enter = home,
           })
         end)
@@ -476,6 +495,7 @@ function M.register(command, agents)
         step = 3,
         title = "Time is up",
         note = "Start a new approval for this phone.",
+        rows = { paired(phone) },
         footer = "`s`   Start again",
         start = review,
       })
@@ -500,7 +520,7 @@ function M.register(command, agents)
           or r.expires_at_ms ~= offer.expires_at_ms
         then
           cancel(false)
-          return failed("Approval not confirmed")
+          return unconfirmed()
         end
         if
           keys(r)
@@ -528,10 +548,11 @@ function M.register(command, agents)
             note = "On the phone, tap Continue.",
             rows = { paired(phone), remaining(deadline), "Waiting for both public keys…" },
             footer = "`Esc`   Cancel approval",
+            hint = "Compare the codes when both keys arrive.",
           })
         else
           cancel(false)
-          return failed("Approval not confirmed")
+          return unconfirmed()
         end
         later(compare)
       end)
@@ -567,7 +588,7 @@ function M.register(command, agents)
           or not hex(r.enrollment_id, 32)
           or type(r.expires_at_ms) ~= "number"
         then
-          return failed("Approval not confirmed")
+          return unconfirmed()
         end
         local seconds, micros = n.uv.gettimeofday()
         local left = r.expires_at_ms - seconds * 1000 - micros / 1000

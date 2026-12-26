@@ -25,6 +25,9 @@ def values(name):
 
 with (folder / "calls").open("a") as out:
     print(command, file=out)
+if (folder / "fault").exists():
+    print("█▀▀▀█ 04713926", file=sys.stderr)
+    sys.exit(1)
 if command == "status":
     phones = [dict(device_id=device, device_name="Pocket", paired_at_ms=1735031100000,
                    last_delivery_at_ms=None)] if not (folder / "forgotten").exists() else []
@@ -76,7 +79,10 @@ if command == "inspect-grant":
 elif command in ("start", "inspect"):
     deadline = folder / "deadline"
     if command == "start":
-        deadline.write_text(str(int(time.time()*1000) + (0 if (folder / "expired").exists() else 120000)))
+        lifetime = 3000 if (folder / "short").exists() else 120000
+        if (folder / "expired").exists():
+            lifetime = 0
+        deadline.write_text(str(int(time.time()*1000) + lifetime))
     reply.update(type="enrollment_started" if command == "start" else "enrollment_inspection",
                  enrollment_id=offer, expires_at_ms=int(deadline.read_text()))
     if command == "inspect":

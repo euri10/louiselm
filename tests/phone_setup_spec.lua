@@ -68,6 +68,45 @@ local function compare()
   return dir
 end
 
+local function cell(needle)
+  n.cmd("redraw!")
+  for row = 1, n.o.lines do
+    local cells = {}
+    for col = 1, n.o.columns do
+      cells[col] = n.fn.screenstring(row, col)
+    end
+    local line = table.concat(cells)
+    local col = line:find(needle, 1, true)
+    if col then
+      return n.fn.screenattr(row, n.fn.strdisplaywidth(line:sub(1, col - 1)) + 1)
+    end
+  end
+  error("missing " .. needle)
+end
+
+T["approval keys stand out on the highlighted instruction"] = function()
+  compare()
+  local normal = cell("If the codes match")
+  assert(cell("approve and") ~= normal)
+  assert(cell("Enter.") ~= normal)
+end
+
+T["long folder choices show distinguishing suffixes and toggle separately"] = function()
+  local prefix = "/srv/" .. string.rep("a-folder/", 12)
+  open(nil, { { prefix .. "atlas", string.rep("ab", 16) }, { prefix .. "trails", string.rep("cd", 16) } })
+  see("Pocket")
+  press("j<CR>")
+  see("Review choices")
+  press("<CR>")
+  see("atlas")
+  cell("atlas")
+  cell("trails")
+  press("jj<Space><CR>jj<CR>")
+  see("Start approval now")
+  local review = text():gsub("\n%s*↳ ", "")
+  assert(review:find(prefix .. "trails", 1, true) and not review:find("atlas", 1, true))
+end
+
 T["exact approval, verified disable, and forget"] = function()
   local dir = compare()
   assert(not n.bo.swapfile and not n.bo.modifiable)
@@ -100,6 +139,7 @@ T["exact approval, verified disable, and forget"] = function()
   see("Review choices")
   press("jjjj<CR>forget<CR>")
   see("Phone forgotten")
+  cell("new QR code")
   assert(n.fn.filereadable(dir .. "/forgotten") == 1)
 end
 
@@ -136,6 +176,8 @@ T["an unchanged grant cannot confirm a failed replacement with the same keys"] =
   n.fn.writefile({}, dir .. "/reject")
   press("approve<CR>")
   see("Approval not confirmed")
+  cell("Pocket")
+  cell("Do not start a second approval")
   assert(n.fn.filereadable(dir .. "/grant") == 1)
 end
 
@@ -143,6 +185,8 @@ T["refusing a replacement preserves the previous grant"] = function()
   local dir = replace_approval()
   press("refuse<CR>")
   see("Approval refused")
+  cell("Pocket")
+  cell("previous approval is still in place")
   assert(n.fn.filereadable(dir .. "/grant") == 1)
   assert(n.fn.count(n.fn.readfile(dir .. "/calls"), "approve") == 1)
 end
@@ -272,6 +316,8 @@ T["refusal ends only this offer"] = function()
   local dir = compare()
   press("refuse<CR>")
   see("Approval refused")
+  cell("Pocket")
+  cell("Back to phones")
   assert(n.fn.filereadable(dir .. "/grant") == 0)
 end
 
@@ -291,6 +337,7 @@ end
 T["Esc cancels and late callbacks cannot restore the window"] = function()
   local dir = begin("waiting")
   see("Waiting for both")
+  assert(n.fn.count(text(), "Esc") == 1)
   local buf = api.nvim_get_current_buf()
   press("<Esc>")
   assert(n.wait(3000, function()
@@ -303,6 +350,8 @@ T["expired and foreign offers cannot be approved"] = function()
   for mode, label in pairs({ expired = "Time is up", foreign = "Approval not confirmed" }) do
     local dir = begin(mode)
     see(label)
+    cell("Pocket")
+    cell(mode == "expired" and "Start again" or "Do not start a second approval")
     press("approve<CR>")
     assert(not n.tbl_contains(n.fn.readfile(dir .. "/calls"), "approve"))
     local buf = api.nvim_get_current_buf()
