@@ -245,6 +245,18 @@ fn sign(fixture: &Value, key: &str, bytes: &[u8]) -> String {
 }
 
 fn unlock(client: &reqwest::blocking::Client, fixture: &Value, phone: &Phone) -> String {
+    let proof = unlock_proof(client, fixture, phone, false);
+    let result = post(client, &phone.credential, "unlock", &proof);
+    assert_eq!(result["type"], "unlocked");
+    result["period_id"].as_str().unwrap().to_owned()
+}
+
+fn unlock_proof(
+    client: &reqwest::blocking::Client,
+    fixture: &Value,
+    phone: &Phone,
+    read: bool,
+) -> Value {
     let challenge = post(
         client,
         &phone.credential,
@@ -254,8 +266,11 @@ fn unlock(client: &reqwest::blocking::Client, fixture: &Value, phone: &Phone) ->
         }),
     );
     let field = |name: &str| challenge[name].as_str().unwrap();
-    let enrolled_hash = fixture["proof"]["enrolled_key_hash"].as_str().unwrap();
+    let enrolled_hash = fixture[if read { "read_proof" } else { "proof" }]["enrolled_key_hash"]
+        .as_str()
+        .unwrap();
     let working = fixture["keys"]["working"]["sec1"].as_str().unwrap();
+    let key = if read { "read" } else { "enrolled" };
     let mut bytes = b"louiselm-phone-control\0\x01\x01".to_vec();
     bytes.extend(unhex(&phone.grant));
     bytes.extend(phone.revision.to_be_bytes());
@@ -268,14 +283,11 @@ fn unlock(client: &reqwest::blocking::Client, fixture: &Value, phone: &Phone) ->
     ] {
         bytes.extend(unhex(value));
     }
-    let proof = json!({"v":1,"type":"unlock","proof":{
+    json!({"v":1,"type":"unlock","proof":{
         "grant_id":phone.grant,"grant_revision":phone.revision,"enrolled_key_hash":enrolled_hash,
         "receiver_identity":phone.receiver,"challenge_id":field("challenge_id"),
-        "challenge":field("challenge"),"working_key":working,"signature":sign(fixture,"enrolled",&bytes)
-    }});
-    let result = post(client, &phone.credential, "unlock", &proof);
-    assert_eq!(result["type"], "unlocked");
-    result["period_id"].as_str().unwrap().to_owned()
+        "challenge":field("challenge"),"working_key":working,"signature":sign(fixture,key,&bytes)
+    }})
 }
 
 #[allow(
@@ -554,19 +566,12 @@ fn hold_commit(
     }
 }
 
-#[test]
-#[ignore = "requires private mount and network namespaces, isolated /run, loopback, strace and stable Neovim"]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one real receiver, owner, Forget and restart lifecycle"
-)]
-fn pending_commit_is_fenced_after_offline_forget_and_survives_restart() {
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+fn start_desktop(root: &Path) -> (Desktop, Process, reqwest::blocking::Client, Value) {
     let desktop = Desktop {
-        root: root.path().into(),
+        root: root.into(),
         project: fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).unwrap(),
     };
-    let mut receiver = desktop.start_receiver();
+    let receiver = desktop.start_receiver();
     let tls = desktop.root.join("louiselm/capture/tls");
     let certificate =
         reqwest::Certificate::from_pem(&fs::read(tls.join("receiver-cert.pem")).unwrap()).unwrap();
@@ -580,6 +585,164 @@ fn pending_commit_is_fenced_after_offline_forget_and_survives_restart() {
         "../../android/app/src/test/resources/phone-control-v1.json"
     ))
     .unwrap();
+    (desktop, receiver, client, fixture)
+}
+
+#[test]
+#[ignore = "requires private mount and network namespaces, isolated /run, loopback and stable Neovim"]
+fn restart_refuses_outstanding_proofs_and_requests_but_keeps_approval() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let (desktop, receiver, client, fixture) = start_desktop(root.path());
+    let phone = desktop.enroll(&client, &fixture);
+    let (editor, targets) = Editor::start(&desktop, &desktop.root.join("editor"));
+    let controller = targets["controller_id"].as_str().unwrap();
+    let subject = targets["subject_id"].as_str().unwrap();
+    let open_read = || {
+        let proof = unlock_proof(&client, &fixture, &phone, true);
+        post(&client, &phone.credential, "unlock", &proof)["period_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let read = open_read();
+    let act = unlock(&client, &fixture, &phone);
+    let mut page_payload = [0; 10];
+    page_payload[9] = 50;
+    let page = |period: &str, interaction, operation| {
+        request(
+            &fixture,
+            &phone,
+            period,
+            controller,
+            subject,
+            1,
+            &page_payload,
+            &format!("{operation:032x}"),
+            0,
+            interaction,
+        )
+    };
+    let mut history_payload = vec![0];
+    history_payload.extend(unhex(OPERATION));
+    let history = request(
+        &fixture,
+        &phone,
+        &read,
+        controller,
+        subject,
+        2,
+        &history_payload,
+        &format!("{:032x}", 4),
+        0,
+        0,
+    );
+    let initial = post(&client, &phone.credential, "request", &page(&read, 1, 1));
+    let revision = initial["revision"].as_u64().unwrap();
+    // Hold each signed body at the client until the replacement process is ready.
+    let pending = [
+        ("unlock", unlock_proof(&client, &fixture, &phone, false)),
+        ("request", page(&read, 1, 2)),
+        ("request", page(&read, 0, 3)),
+        ("request", history),
+        (
+            "request",
+            request(
+                &fixture,
+                &phone,
+                &act,
+                controller,
+                subject,
+                3,
+                &[&[1], TEXT.as_bytes()].concat(),
+                OPERATION,
+                revision,
+                1,
+            ),
+        ),
+    ];
+    drop(receiver);
+    let _restarted = desktop.start_receiver();
+    for (endpoint, body) in pending {
+        assert_unauthenticated(&client, &phone, endpoint, &body);
+    }
+    let fresh = open_read();
+    assert_ne!(fresh, read);
+    // The same editor reattaches with new controller and subject identities.
+    check_reconnected_sessions(&client, &fixture, &phone, &fresh, controller);
+    editor.finish();
+    assert_ne!(unlock(&client, &fixture, &phone), act);
+}
+
+fn assert_unauthenticated(
+    client: &reqwest::blocking::Client,
+    phone: &Phone,
+    endpoint: &str,
+    body: &Value,
+) {
+    let reply = client
+        .post(format!("{URL}/v1/phone-control/{endpoint}"))
+        .bearer_auth(&phone.credential)
+        .json(body)
+        .send()
+        .unwrap();
+    assert_eq!(reply.status(), 401);
+    assert_eq!(
+        reply.json::<Value>().unwrap(),
+        json!({"v":1,"type":"error","code":"unauthenticated"})
+    );
+}
+
+fn check_reconnected_sessions(
+    client: &reqwest::blocking::Client,
+    fixture: &Value,
+    phone: &Phone,
+    fresh: &str,
+    controller: &str,
+) {
+    let zero = "0".repeat(32);
+    let mut payload = [0; 17];
+    payload[16] = 50;
+    let discover = |controller: &str, action, operation| {
+        let list = request(
+            fixture,
+            phone,
+            fresh,
+            controller,
+            &zero,
+            action,
+            &payload,
+            &format!("{operation:032x}"),
+            0,
+            0,
+        );
+        post(client, &phone.credential, "request", &list)
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut operation = 5;
+    let attached = loop {
+        let list = discover(&zero, 48, operation);
+        operation += 1;
+        if let Some(id) = list["controllers"][0].as_str() {
+            break id.to_owned();
+        }
+        assert!(Instant::now() < deadline, "editor did not reconnect");
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_ne!(attached, controller);
+    let sessions = discover(&attached, 49, operation);
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[ignore = "requires private mount and network namespaces, isolated /run, loopback, strace and stable Neovim"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one real receiver, owner, Forget and restart lifecycle"
+)]
+fn pending_commit_is_fenced_after_offline_forget_and_survives_restart() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let (desktop, mut receiver, client, fixture) = start_desktop(root.path());
+    let tls = desktop.root.join("louiselm/capture/tls");
     let phone = desktop.enroll(&client, &fixture);
     let observer = desktop.enroll(&client, &fixture);
     let (editor, targets) = Editor::start(&desktop, &desktop.root.join("editor"));
