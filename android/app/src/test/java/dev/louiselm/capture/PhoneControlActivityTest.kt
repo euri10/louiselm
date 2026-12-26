@@ -6164,6 +6164,73 @@ class PhoneControlActivityTest {
         assertEquals(0, PhoneScreenFixture.queueCalls)
     }
 
+    private fun refreshWritingSession() {
+        PhoneScreenFixture.latest = listOf(PhoneControlEntry.Message(1, "assistant", "more output", false))
+        PhoneScreenFixture.revision++
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        repeat(6) { drainBackground() }
+        val page = requireNotNull(activity.sessionScreen.sessionPage)
+        assertEquals(PhoneScreenFixture.revision, page.revision)
+        assertEquals(PhoneScreenFixture.latest, page.entries)
+    }
+
+    @Test
+    fun stopSurvivesOutputBehindConfirmation() {
+        val store = openBusyFixture()
+        buttonText("Stop Session").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        refreshWritingSession()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        assertEquals(1, PhoneScreenFixture.stopCalls)
+        assertEquals(PhoneScreenFixture.stopTurnId, PhoneScreenFixture.stoppedTurnId)
+        assertEquals(1L, store.pending().single().expectedRevision)
+    }
+
+    @Test
+    fun stopRefusesANewTurnBehindConfirmation() {
+        val store = openBusyFixture()
+        buttonText("Stop Session").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        PhoneScreenFixture.stopTurnId = "ef".repeat(16)
+        refreshWritingSession()
+        submitTextAction { dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+        assertEquals(0, PhoneScreenFixture.stopCalls)
+        assertTrue(store.pendingForAdmission().isEmpty())
+    }
+
+    @Test
+    fun queueSurvivesOutputBehindConfirmation() = confirmWhileWriting("Add to queue", 3)
+
+    @Test
+    fun replacementSurvivesOutputBehindConfirmation() = confirmWhileWriting("Stop current work and do this next", 10)
+
+    private fun confirmWhileWriting(label: String, action: Int) {
+        val store = openBusyFixture()
+        replyInput().setText("reviewed while writing")
+        repeat(4) { drainBackground() }
+        val dialog = openBusySendReview()
+        refreshWritingSession()
+        submitTextAction { sendChoice(dialog, label).performClick() }
+        assertEquals(1, PhoneScreenFixture.sendCalls + PhoneScreenFixture.replacementCalls)
+        val pending = store.pending().single()
+        assertEquals(action, pending.action)
+        assertEquals(1L, pending.expectedRevision)
+    }
+
+    @Test
+    fun busyChoiceRefusesANewRequestBehindConfirmation() {
+        val store = openBusyFixture()
+        replyInput().setText("still a draft")
+        repeat(4) { drainBackground() }
+        val dialog = openBusySendReview()
+        PhoneScreenFixture.currentInteractions = PhoneCurrentInteractions(emptyList(), true)
+        refreshWritingSession()
+        submitTextAction { sendChoice(dialog, "Add to queue").performClick() }
+        assertTrue(hasText(R.string.phone_send_review_changed))
+        assertTrue(store.pendingForAdmission().isEmpty())
+        assertEquals(0, PhoneScreenFixture.prompts)
+    }
+
     @Test
     fun busyChoiceCannotRetargetAChangedTurnOrQueue() {
         val store = openBusyFixture()

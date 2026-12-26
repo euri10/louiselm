@@ -37,6 +37,15 @@ internal data class PhoneSendReview(
     val draft: PhoneDraft, val text: String, val mutation: Long, val destination: PhoneOfflineSource?,
     val detached: PhoneOfflineSource?, val choices: PhoneSendChoices,
 ) {
+    fun matchesPage(current: PhoneControlReply.SessionPage): Boolean {
+        if (current.status != page.status || current.stopTurnId != page.stopTurnId || current.queue != page.queue ||
+            current.currentPermission != page.currentPermission || current.currentInteractions != page.currentInteractions) return false
+        if (current.revision == page.revision) return true
+        // Keep signing the original revision so the owner can check actual request identities.
+        return choices.requiresChoice && current.revision > page.revision && page.stopTurnId != null &&
+            page.queue != null && page.currentPermission?.incomplete != true && page.currentInteractions?.incomplete != true
+    }
+
     // Recreation restores the target without the row. A detached draft can belong elsewhere.
     fun destinationName(placeholder: String): String? = listOfNotNull(destination, draft.source).firstOrNull {
         it.receiver == period.grant.receiverIdentity && it.target == target && it.name.isNotBlank() && it.name != placeholder
@@ -1491,8 +1500,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val page = sessionScreen.sessionPage
         if (activity.foreground && !activity.isDestroyed && !activity.isFinishing && activity.deviceUsable() && !activity.busy &&
             authority.period === review.period && sessionScreen.target == review.target &&
-            page?.revision == review.page.revision && page.status == review.page.status &&
-            page.stopTurnId == review.page.stopTurnId && page.queue == review.page.queue &&
+            page != null && review.matchesPage(page) &&
             sessionScreen.selectedSource == review.destination && destinationDraft == review.detached &&
             mutationEpoch == review.mutation && matchesSelectedDraft(review.draft) &&
             reviewedVersion(review.draft) === review.draft && sendChoices() == review.choices) return true
