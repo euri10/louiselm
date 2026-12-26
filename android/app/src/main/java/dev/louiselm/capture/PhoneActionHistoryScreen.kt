@@ -173,7 +173,7 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
                 showPreviousSend(focused, page, expanded, token)
             } else {
                 if (page.records.isEmpty()) addLine(activity.conversation, activity.getString(R.string.phone_no_actions))
-                for (record in page.records) addLine(activity.conversation, historyRow(record, historyState(record)))
+                for (record in page.records) addRecord(record)
             }
         }
     }
@@ -261,6 +261,41 @@ internal class PhoneActionHistoryScreen(private val activity: PhoneControlActivi
             setTextIsSelectable(!heading)
             parent.addView(this)
         }
+
+    private fun addRecord(record: PhoneActionRecord) {
+        val title = when (record.action) {
+            3 -> R.string.phone_send
+            4 -> R.string.phone_answer
+            5 -> R.string.phone_history_cancel
+            6 -> R.string.phone_history_move
+            7 -> R.string.phone_history_replace
+            8 -> R.string.phone_queue_continue
+            9 -> R.string.phone_stop
+            10 -> R.string.phone_previous_send_stop
+            11 -> R.string.phone_previous_send_dispatch
+            13 -> R.string.phone_setting_change
+            14 -> R.string.session_close
+            51 -> R.string.phone_selection_create
+            else -> R.string.phone_action_history
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            settingsRow()
+        }
+        activity.conversation.addView(card, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = card.dp(10) })
+        val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+        val time = date.format(java.util.Date(record.updatedAtMs))
+        addLine(card, activity.getString(R.string.phone_history_title, activity.getString(title), time), heading = true)
+            .label(18, true)
+        val state = historyState(record)
+        addLine(card, activity.getString(state)).apply {
+            label(16, ink = MUTED)
+            pad(0, 8)
+        }
+        addLine(activity.addDetails(card), historyRow(record, state))
+    }
 
     private fun historyState(record: PhoneActionRecord): Int = when (record.state) {
         PhoneActionState.INTERRUPTED -> R.string.phone_send_interrupted

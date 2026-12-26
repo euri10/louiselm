@@ -59,6 +59,10 @@
     <string name="phone_session_warning">Temporary warning</string>
     <string name="phone_session_read_only">Read only. Reply in Neovim.</string>
     <string name="phone_action_history">Action history</string>
+    <string name="phone_history_title">%1$s · %2$s</string>
+    <string name="phone_history_cancel">Cancel queued instruction</string>
+    <string name="phone_history_move">Move queued instruction</string>
+    <string name="phone_history_replace">Replace queued instruction</string>
     <string name="phone_previous_send">Previous send</string>
     <string name="phone_check_previous_send">Check previous send</string>
     <string name="phone_details">Details</string>

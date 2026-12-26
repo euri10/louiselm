@@ -2277,6 +2277,36 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h640dp-port-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun largeReviewChoicesWrapAndCancelDoesNothing() {
+        controller.close()
+        RuntimeEnvironment.setFontScale(2f)
+        create()
+        val review = AlertDialog.Builder(activity)
+            .setTitle(R.string.phone_stop)
+            .setMessage(R.string.phone_stop_review)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Stop current work and do this next") { _, _ -> error("acted") }
+            .create()
+        activity.showReview(review)
+        val stop = review.getButton(DialogInterface.BUTTON_POSITIVE)
+        val cancel = review.getButton(DialogInterface.BUTTON_NEGATIVE)
+        val root = requireNotNull(review.window).decorView
+        root.measure(View.MeasureSpec.makeMeasureSpec(root.dp(320), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(root.dp(600), View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        assertTrue("lines=${stop.lineCount} w=${stop.width} size=${stop.textSize}", stop.lineCount > 1)
+        assertTrue("clipped ${stop.layout.height} of ${stop.height}",
+            stop.layout.height <= stop.height - stop.compoundPaddingTop - stop.compoundPaddingBottom)
+        assertTrue("buttons must stack", stop.top >= cancel.bottom || cancel.top >= stop.bottom)
+        cancel.performClick()
+        drain()
+        assertFalse(review.isShowing)
+        assertEquals(0, PhoneScreenFixture.prompts)
+    }
+
+    @Test
     fun stopRequiresReviewAndLostReplyDoesNotResend() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.sendSupported = true
@@ -2292,7 +2322,16 @@ class PhoneControlActivityTest {
         openFixtureAccess(act = false)
         buttonText("Stop Session").performClick()
         assertEquals(0, PhoneScreenFixture.stopCalls)
-        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        val review = ShadowAlertDialog.getLatestAlertDialog()
+        val stop = review.getButton(DialogInterface.BUTTON_POSITIVE)
+        val cancel = review.getButton(DialogInterface.BUTTON_NEGATIVE)
+        assertTrue(requireNotNull(review.window).attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertTrue(stop.minHeight >= stop.dp(58))
+        assertTrue(cancel.minHeight >= cancel.dp(52))
+        assertTrue(stop.maxLines > 1 && cancel.maxLines > 1)
+        assertEquals(android.graphics.Color.WHITE, stop.currentTextColor)
+        assertEquals(android.graphics.Color.BLACK or INK, cancel.currentTextColor)
+        stop.performClick()
         repeat(4) { drainBackground() }
         assertEquals(1, PhoneScreenFixture.prompts)
         assertTrue(store.pendingForAdmission().isEmpty())
@@ -7750,11 +7789,20 @@ class PhoneControlActivityTest {
         drain()
         assertEquals(1, PhoneScreenFixture.actionHistoryReads)
         assertEquals(remaining, period.remainingMs(now))
+        assertTrue(visibleLabels(activity.conversation).any { it.startsWith("Send · ") })
+        assertTrue(visibleText(activity.getString(R.string.phone_action_unknown)))
+        assertFalse(visibleLabels(activity.conversation).any { it.contains("12".repeat(16)) })
+        shownButtonText("Details").performClick()
+        assertTrue(visibleLabels(activity.conversation).any { it.contains("12".repeat(16)) })
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains("12".repeat(16)) && it.text.toString().contains(activity.getString(R.string.phone_action_unknown)) })
         button(R.string.phone_more_actions).performClick()
         drain()
         assertEquals(listOf(null, "12".repeat(16)), PhoneScreenFixture.actionHistoryCursors)
+        assertFalse(visibleLabels(activity.conversation).any { it.contains("12".repeat(16)) })
+        assertFalse(visibleLabels(activity.conversation).any { it.contains("34".repeat(16)) })
+        shownButtonText("Details").performClick()
+        assertTrue(visibleLabels(activity.conversation).any { it.contains("34".repeat(16)) })
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("34".repeat(16)) })
         screenOff()
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>()
@@ -7772,6 +7820,10 @@ class PhoneControlActivityTest {
         drain()
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains(activity.getString(R.string.phone_replacement_cancel_acknowledged)) })
+        assertTrue(visibleLabels(activity.conversation).any { it.startsWith("Stop request · ") })
+        assertFalse(visibleLabels(activity.conversation).any { it.contains("9a".repeat(16)) })
+        shownButtonText("Details").performClick()
+        assertTrue(visibleLabels(activity.conversation).any { it.contains("9a".repeat(16)) })
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains("9a".repeat(16)) })
     }

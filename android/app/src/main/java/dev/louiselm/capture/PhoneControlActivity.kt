@@ -4,7 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -156,9 +155,26 @@ open class PhoneControlActivity : Activity() {
     }
 
     /** Protect the dialog's independent window before showing it on the main thread. */
-    internal fun showSecureDialog(dialog: Dialog) {
-        checkNotNull(dialog.window).addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    internal fun showSecureDialog(dialog: AlertDialog) {
+        val window = checkNotNull(dialog.window)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.setBackgroundDrawable(window.decorView.shape(PAPER, 24))
         dialog.show()
+        dialog.findViewById<TextView>(android.R.id.message)?.label(17)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE)) {
+            val button = dialog.getButton(which)?.takeIf { it.visibility == View.VISIBLE } ?: continue
+            button.isAllCaps = false
+            button.isSingleLine = false
+            button.pill(outline = which != AlertDialog.BUTTON_POSITIVE)
+            // The platform action bar can switch back to horizontal during measurement.
+            val bar = button.parent as? ViewGroup ?: continue
+            bar.removeView(button)
+            if (actions.parent == null) bar.addView(actions, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            actions.addView(button, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = button.dp(6) })
+        }
     }
 
     internal var waitingReview: PhoneSendReview? = null
