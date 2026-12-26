@@ -160,16 +160,22 @@ open class PhoneControlActivity : Activity() {
         dialog.show()
     }
 
-    internal fun showReview(dialog: AlertDialog) {
+    internal var waitingReview: PhoneSendReview? = null
+        private set
+        get() = field?.takeIf { sendReview?.isShowing == true }
+
+    internal fun showReview(dialog: AlertDialog, waitingFor: PhoneSendReview? = null) {
         sendReview?.dismiss()
         sendReview = dialog
-        dialog.setOnDismissListener { if (sendReview === dialog) sendReview = null }
+        waitingReview = waitingFor
+        dialog.setOnDismissListener { if (sendReview === dialog) dismissReview() }
         showSecureDialog(dialog)
     }
 
     internal fun dismissReview() {
         sendReview?.dismiss()
         sendReview = null
+        waitingReview = null
     }
 
     /** A disclosure keeps its contents next in the reading order when opened. */
@@ -1018,6 +1024,7 @@ open class PhoneControlActivity : Activity() {
     }
 
     internal fun showFailure(outcome: PhoneControlOutcome, ended: Boolean = false) {
+        if (waitingReview != null) dismissReview()
         if (sessionSelection.showingSelection) closeMenu()
         if (outcome in setOf(PhoneControlOutcome.EXPIRED, PhoneControlOutcome.REVOKED,
                 PhoneControlOutcome.UNAUTHENTICATED)) voiceArchive.clearVoiceReview()

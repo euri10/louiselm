@@ -1192,6 +1192,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 lockedHistory = null
                 activity.restoreScrollAfterLayout()
             }
+            if (!older) composer.refreshWaitingReview(page)
             onRead?.invoke(page)
             stopControls.maybeDispatchReplacement(page)
             scheduleRefresh()

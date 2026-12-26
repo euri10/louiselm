@@ -5283,12 +5283,16 @@ class PhoneControlActivityTest {
         input.setText("second")
         repeat(5) { drainBackground() }
         assertEquals(2805L, activity.sessionScreen.sessionPage?.revision)
+        assertFalse(shownButtonText("Stop").isEnabled)
+        assertTrue(visibleText("Send offers Add to queue or Stop current work."))
         val waiting = openBusySendReview()
         assertFalse(sendChoice(waiting, "Add to queue").isEnabled)
         assertFalse(sendChoice(waiting, "Stop current work and do this next").isEnabled)
+        repeat(5) { drainBackground() }
+        assertTrue("An unchanged page cannot end the review", waiting.isShowing)
+        assertEquals(1, PhoneScreenFixture.sendCalls)
         makeSessionBusy()
-        PhoneScreenFixture.revision++
-        repeat(6) { drainBackground() }
+        refreshWritingSession()
         val fresh = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(fresh.isShowing)
         assertTrue(sendChoice(fresh, "Add to queue").isEnabled)

@@ -664,6 +664,13 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         return related.any { it.action == 3 && it.payloadHash == digest && matchesSelectedSession(it) && deliveredBeforeThisText(it) }
     }
 
+    /** The signed revision predates this admission. It cannot identify the new turn. */
+    fun awaitingWorkPage(page: PhoneControlReply.SessionPage): Boolean =
+        page.status == "ready" && reconciliation.pendingActions.any {
+            it.action == 3 && matchesSelectedSession(it) && it.expectedRevision >= page.revision &&
+                reconciliation.evidence[it.operationId]?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.DISPATCHED)
+        }
+
     /** Shared composer guards, then independent ordinary and reserved admission choices. */
     private fun sendChoices(related: List<PendingPhoneAction> = relatedPendingActions(),
         evidenceBlock: Int? = previousSendBlockReason(related)): PhoneSendChoices {
@@ -696,11 +703,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val wrongTarget = draftTarget != null && destinationDraft != draftSource &&
             (draftTarget != sessionScreen.target || (onlineReceiver != null && draftReceiver != onlineReceiver))
         val working = page?.status in WORKING_SESSION_STATES
-        // The signed revision predates this admission. It cannot identify the new turn.
-        val awaitingPage = page?.status == "ready" && related.any {
-            it.action == 3 && matchesSelectedSession(it) && it.expectedRevision >= page.revision &&
-                reconciliation.evidence[it.operationId]?.state in setOf(PhoneActionState.ACCEPTED, PhoneActionState.DISPATCHED)
-        }
+        val awaitingPage = page != null && awaitingWorkPage(page)
         val busy = page != null && (working || awaitingPage || stopControls.replacementPending)
         val liveTarget = sessionScreen.target != null &&
             (page?.status == "ready" || working) &&
@@ -1483,19 +1486,23 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         }
         val waiting = AlertDialog.Builder(activity).setTitle(R.string.phone_send_busy_title)
             .setView(content).setNegativeButton(android.R.string.cancel, null).create()
-        activity.showReview(waiting)
-        sessionScreen.readTarget(interaction = false) { page ->
-            if (!waiting.isShowing) return@readTarget
-            waiting.dismiss()
-            if (page == null) return@readTarget
-            val choices = sendChoices()
-            if (page.revision > review.page.revision && choices.requiresChoice && !choices.awaitingPage) {
-                val fresh = review.copy(page = page, choices = choices)
-                if (checkSendReview(fresh)) showBusySendReview(fresh)
-            } else {
-                noteSendOutcome(R.string.phone_send_review_changed)
-                activity.render()
-            }
+        activity.showReview(waiting, waitingFor = review)
+        sessionScreen.readTarget(interaction = false)
+    }
+
+    /** The immediate read can still be stale. Let the normal Session poll finish the check. */
+    fun refreshWaitingReview(page: PhoneControlReply.SessionPage) {
+        val review = activity.waitingReview ?: return
+        val choices = sendChoices()
+        if (choices.awaitingPage && page.operateSessions && authority.period === review.period &&
+            sessionScreen.target == review.target && mutationEpoch == review.mutation) return
+        activity.dismissReview()
+        if (page.revision > review.page.revision && choices.requiresChoice && !choices.awaitingPage) {
+            val fresh = review.copy(page = page, choices = choices)
+            if (checkSendReview(fresh)) showBusySendReview(fresh)
+        } else {
+            noteSendOutcome(R.string.phone_send_review_changed)
+            activity.render()
         }
     }
 

@@ -134,7 +134,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         // Reserve the same width when work ends. A replacement veto stays in the menu.
         stop.visibility = when {
             !live -> View.GONE
-            page.stopTurnId != null || page.status in WORKING_SESSION_STATES -> View.VISIBLE
+            page.stopTurnId != null || page.status in WORKING_SESSION_STATES || composer.awaitingWorkPage(page) -> View.VISIBLE
             else -> View.INVISIBLE
         }
         val card = stopCard
