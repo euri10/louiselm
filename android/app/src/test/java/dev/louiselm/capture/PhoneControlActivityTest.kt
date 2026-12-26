@@ -4812,6 +4812,7 @@ class PhoneControlActivityTest {
 
         val restarted = restartTextDraftSession(intent)
         assertNull(activity.authority.actPeriod)
+        shownButtonText("Session menu").performClick()
         assertEquals("new unsent work", replyInput().text.toString())
         assertFalse(visibleText("Previous instruction"))
         assertBlockedPreviousSend(nonLive = true)
@@ -4854,6 +4855,7 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         card("Crash Session").performClick()
         repeat(6) { drainBackground() }
+        shownButtonText("Session menu").performClick()
         assertEquals("new unsent work", replyInput().text.toString())
         assertBlockedPreviousSend(nonLive = true)
         button(R.string.phone_sessions).performClick()
