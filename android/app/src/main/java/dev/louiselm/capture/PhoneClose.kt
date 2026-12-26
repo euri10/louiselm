@@ -4,10 +4,7 @@ import android.app.AlertDialog
 import android.content.DialogInterface
 import android.graphics.Color
 import android.os.SystemClock
-import android.view.View
 import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.core.view.ViewCompat
 
 /** Home owns the review. Only the encrypted action identity survives leaving the screen. */
@@ -15,7 +12,7 @@ internal class PhoneClose(private val activity: PhoneControlActivity) {
     private val authority get() = activity.authority
     private val reconciliation get() = activity.reconciliation
     private val screen get() = activity.sessionScreen
-    private var notice: TextView? = null
+    private val reported = mutableMapOf<String, Int>()
     private var confirmation: AlertDialog? = null
     private var lastTarget: PhoneControlTarget? = null
     private var lastLabel: String? = null
@@ -23,20 +20,9 @@ internal class PhoneClose(private val activity: PhoneControlActivity) {
     fun leave() {
         confirmation?.dismiss()
         confirmation = null
-        notice = null
+        reported.clear()
         lastTarget = null
         lastLabel = null
-    }
-
-    fun attach(panel: LinearLayout) {
-        notice = TextView(activity).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            label(17, bold = true)
-            pad(8, 12)
-            visibility = View.GONE
-            panel.addView(this)
-        }
-        update()
     }
 
     private fun label(row: PhoneSessionRow): String {
@@ -60,43 +46,36 @@ internal class PhoneClose(private val activity: PhoneControlActivity) {
 
     /** Report only exact evidence. An absent row never settles the operation. */
     fun update(submitting: PhoneControlTarget? = null) {
-        val view = notice ?: return
         val page = screen.browsePage ?: return
         if (!activity.foreground || !activity.deviceUsable() || page.state !in setOf(PhoneListState.CURRENT, PhoneListState.UNCHECKED)) {
-            view.visibility = View.GONE
             return
         }
         val closing = mutableSetOf<PhoneControlTarget>()
         if (submitting != null) closing.add(submitting)
-        val messages = pending().map { action ->
+        val actions = pending()
+        reported.keys.retainAll(actions.map { it.operationId }.toSet())
+        for (action in actions) {
             val target = PhoneControlTarget(action.controllerId, action.subjectId)
             val row = page.rows.firstOrNull { it.target == target }
             val name = row?.let(::label) ?: lastLabel?.takeIf { target == lastTarget && action.grantId == authority.period?.grant?.grantId &&
                 action.grantRevision == authority.period?.grant?.revision } ?: activity.getString(R.string.session_close_target)
             val record = reconciliation.evidence[action.operationId]
             if (record == null || record.state == PhoneActionState.ACCEPTED) closing.add(target)
-            when (record?.state) {
-                PhoneActionState.COMPLETED -> {
-                    reconciliation.markReviewed(action.operationId)
-                    activity.getString(R.string.session_close_done, name)
-                }
-                PhoneActionState.FENCED_NO_EFFECT -> {
-                    reconciliation.markReviewed(action.operationId)
-                    activity.getString(R.string.session_close_refused)
-                }
-                PhoneActionState.REJECTED -> activity.getString(R.string.session_close_refused)
-                PhoneActionState.UNKNOWN -> activity.getString(failure(record))
-                else -> activity.getString(R.string.session_close_check, name)
+            val result = when (record?.state) {
+                PhoneActionState.COMPLETED -> R.string.session_close_done
+                PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REJECTED -> R.string.session_close_refused
+                PhoneActionState.UNKNOWN -> failure(record)
+                else -> R.string.session_close_check
+            }
+            // Refreshes must not replay a dismissal, restart a timeout or repeat an announcement.
+            if (reported.put(action.operationId, result) == result) continue
+            val completed = record?.state == PhoneActionState.COMPLETED
+            screen.results.show(activity.getString(result, name), action.operationId, completed)
+            if (completed || record?.state == PhoneActionState.FENCED_NO_EFFECT) {
+                reconciliation.markReviewed(action.operationId)
             }
         }
         screen.showClosing(closing)
-        if (messages.isEmpty()) {
-            view.visibility = View.GONE
-            return
-        }
-        val text = messages.joinToString("\n")
-        view.visibility = View.VISIBLE
-        if (view.text != text) view.text = text
     }
 
     fun wrap(card: PhoneSessionCard, row: PhoneSessionRow, current: () -> Boolean): PhoneSwipeRow {

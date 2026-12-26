@@ -22,4 +22,5 @@
     <string name="session_close_unknown">Shutdown and waiting message removal are unconfirmed. Check Neovim.</string>
     <string name="session_close_target">the Session</string>
     <string name="session_close_changed">The Session changed. Review it again.</string>
+    <string name="session_dismiss_message">Dismiss message</string>
 </resources>

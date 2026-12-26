@@ -279,6 +279,7 @@ open class PhoneControlActivity : Activity() {
             addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(setup.panel, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(sendDock)
+            addView(sessionScreen.results.bar)
             addView(capture.footer)
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -709,7 +710,13 @@ open class PhoneControlActivity : Activity() {
                 val reflow = if (widthBeforeLayout != 0 && widthBeforeLayout != width &&
                     sessionScreen.sessionPage != null && !sessionScreen.replying) sessionScreen.readingPosition() else null
                 widthBeforeLayout = width
+                // Busy and Act status above the cards can change height during Close.
+                val previousTop = conversation.top
+                val y = scrollY
                 super.onLayout(changed, left, top, right, bottom)
+                if (y > 0 && sessionScreen.browsePage != null && conversation.top != previousTop) {
+                    scrollTo(0, y + conversation.top - previousTop)
+                }
                 if (reflow != null) sessionScreen.restorePosition(reflow)
                 composer.revealEditor(this, changed)
             }
@@ -961,7 +968,10 @@ open class PhoneControlActivity : Activity() {
     internal fun render(message: Int? = null, preserveStatus: Boolean = false) {
         if (deviceUsable()) composer.selectDraft()
         updateSessionBack?.invoke()
-        authority.renderAuthorityStatus(message, preserveStatus)
+        val onList = atHome() && sessionScreen.results.available()
+        if (onList && message != null) sessionScreen.results.show(getString(message))
+        else sessionScreen.results.render()
+        authority.renderAuthorityStatus(if (onList) null else message, preserveStatus)
         if (sessionSelection.showingSelection) statusView.visibility = View.GONE
         if (composer.showingDrafts && message == null && !preserveStatus && !busy &&
             statusView.text in listOf(getString(R.string.phone_unpaired), getString(R.string.phone_disabled))) {

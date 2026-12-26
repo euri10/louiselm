@@ -44,6 +44,7 @@ private const val REFRESH_INTERVAL_MS = 5_000L
 /** Owns Session browsing, selected target, conversation pages and passive refresh for one Activity. */
 internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     val close = PhoneClose(activity)
+    val results by lazy { PhoneSessionResults(activity) }
     private val actionHistory get() = activity.actionHistory
     private val answers get() = activity.answers
     private val authority get() = activity.authority
@@ -913,7 +914,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
         for (card in existing) if (card.target !in wanted) container.removeView(card.rowView())
         bindCards(current, page.rows, existing)
-        close.attach(panel)
+        close.update()
         hiddenNotice?.let { container.removeView(it) }
         val count = page.hiddenCount
         hiddenNotice = if (count != null && count > 0) TextView(activity).apply {
@@ -1034,6 +1035,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
 
     fun leaveList() {
         close.leave()
+        results.clear()
         if (busyScanToken == activity.generation.get()) activity.busy = false
         busyScanToken = null
         activeScan = null

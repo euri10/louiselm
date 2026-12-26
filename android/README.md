@@ -252,6 +252,12 @@ Agent. Tap the copy button beside the name or ID to copy the full value
 without opening the Session or reading its answer. A disabled button means
 that field is missing or incomplete. Tap elsewhere on the card to open it.
 
+With **Operate Sessions**, swipe a card right and tap **Close**. Review any
+work that would stop. The result appears above **Record a note** even at
+the bottom of a long list. A confirmed close clears automatically. Use
+**Dismiss message** to clear a refusal or an uncertain result. Dismissing
+the message leaves **Action history** intact and never sends Close again.
+
 The list refreshes while visible. Tap the circular arrow (**Refresh**) to check
 again. Use Back or the **Sessions** arrow to return from a Session. Refresh never extends an Act period.
 Open **Settings** for **Action history**. **Lock actions** stays
