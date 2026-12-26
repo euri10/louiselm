@@ -403,6 +403,31 @@ Inspect an unsent or uncertain replacement in `:LouiselmQueue`; it is never
 automatically replayed after restart. Headless callers can use
 `session:stop(turn_id)` and `session:stop_and_send(turn_id, prompt, callback)`.
 
+**Edit an earlier prompt.** In an idle chat with an empty queue, run
+`:LouiselmEditResend` and choose a prompt. Edit the text in the separate
+draft. In Normal mode, press **Ctrl-S** to review the cut, or **q** to
+discard the edit. Cancel returns to the edit. Your chat draft and Staged
+context stay in place.
+
+**Rewind and resend** removes the chosen prompt and everything after it in
+the same Session. Background work may stop, even work started earlier.
+File changes stay on disk. Historical Usage and logs remain. LouiseLM sends
+only the edited text, without reattaching context. If the replacement fails,
+copy the draft with `ggyG` before closing it. Check the conversation before
+submitting that text as a regular prompt. If the rewind result is uncertain,
+resume the Session first. LouiseLM never retries automatically.
+
+The command appears only for eligible ACP v1 rewind positions or to reopen
+an edit draft. A fork cursor alone is insufficient. Codex ACP 2.18.0 and
+Claude ACP 0.120.1 reserve standard rewind for ACP v2, so the command stays
+hidden on those builds.
+
+Headless clients can review `session:editable_prompts()` and pass an unchanged
+choice to `session:edit_resend(choice, text, callback)`. A stale review fails
+before dispatch. The `session_rewound` event identifies the first removed
+entry and prompt. Completion reports `sent`, `rejected`, `uncertain`, or
+`rewound` when the cut succeeded but the replacement did not finish.
+
 Close several attached Sessions with `:LouiselmSessionClose session-3 session-4`.
 Tab completes local Session IDs. Explicit IDs use one Close/Keep confirmation
 listing the group and flagging active work or queued prompts; Keep is the default.

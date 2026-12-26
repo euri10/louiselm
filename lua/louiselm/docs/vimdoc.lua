@@ -405,6 +405,23 @@ local SECTIONS = {
         ":LouiselmStopAndSend freezes the current draft and context in a separate replacement place and requests cancellation of the active turn. The replacement is sent only after that exact turn acknowledges cancellation. :LouiselmCancel before dispatch stops the replacement. When the replacement finishes normally, an empty queue with no uncertainty resumes. Waiting instructions still need Continue. Normal completion, a lost response or restart never authorizes a replay. Inspect unsent or uncertain replacements with :LouiselmQueue. Headless callers may use session:stop(turn_id) and session:stop_and_send(turn_id, prompt, callback).",
         context
       )
+      lines[#lines + 1] = ""
+      lines[#lines + 1] = "  Edit an earlier prompt                                 *:LouiselmEditResend*"
+      append_prose(
+        lines,
+        "In an idle chat with an empty queue, use :LouiselmEditResend to choose an earlier prompt. Edit the separate draft and press <C-s> in Normal mode to review. Cancel returns to the edit. Press q or <Esc> to discard it. Your chat draft and Staged context stay in place.",
+        context
+      )
+      append_prose(
+        lines,
+        "Rewind and resend removes that prompt and all later history from the same Session. Even earlier background work may stop. File changes, logs and historical Usage remain. Only the edited text is sent. If sending fails, copy the draft with ggyG before closing it. Check history before submitting the text as a normal prompt. Resume first if the rewind result is uncertain.",
+        context
+      )
+      append_prose(
+        lines,
+        "The command is local to chats with eligible ACP v1 rewind positions or an open edit draft. Fork alone does not qualify. Codex ACP 2.18.0 and Claude ACP 0.120.1 require ACP v2 for standard rewind.",
+        context
+      )
       append_prose(
         lines,
         "The Session picker uses vim.ui.select with kind louiselm_session and plain id/label items. Chunk-aware pickers such as Snacks color the status cell with the same group as the Session's window-bar entry, so an unseen response shows as a warning. With Snacks, the cursor starts on the current Session. You can use select.kinds to bind Ctrl-d to close marked Sessions, falling back to the cursor row only when nothing is marked. Enter still switches. See docs/tutorial.md for the configuration recipe; plain Neovim supports the same bulk-close command without a picker plugin.",
