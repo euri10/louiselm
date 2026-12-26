@@ -12,6 +12,7 @@ require("louiselm.dev.mock_agent").run({
     {
       id = "effort",
       name = "Effort",
+      category = "thought_level",
       type = "select",
       currentValue = "low",
       options = { { value = "low", name = "Low" }, { value = "max", name = "Max" } },
@@ -19,6 +20,7 @@ require("louiselm.dev.mock_agent").run({
     {
       id = "mode",
       name = "Access",
+      category = "mode",
       type = "select",
       currentValue = "default",
       options = { { value = "default", name = "Default" }, { value = "full", name = "Full access" } },

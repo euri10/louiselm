@@ -14,6 +14,7 @@
 ---@field auto? louiselm.ConfigAgentsValueAuto Opt in to submission-time Auto routing for this Agent with an explicit baseline pair. Omit to keep existing submission behavior.
 ---@field capabilities? string[] Capability tags this agent declares support for (e.g. "image-generation"), matched against `needs-capability:*` beads labels by the agent selecting work; louiselm does not read beads or route work itself.
 ---@field command string Executable to start.
+---@field delegation_defaults? louiselm.ConfigAgentsValueDelegationDefaults Child launch choices by declared task_phase. Explicit options win. Omitted choices inherit Agent settings.
 ---@field env? table<string, string> Environment variables passed to the process. LouiseLM reserves LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE for ACP launches.
 ---@field latest? louiselm.ConfigAgentsValueLatest Optional command that resolves the agent's latest available version, e.g. `npm view <pkg> version`; omission disables the staleness check.
 ---@field mcp_servers? string[] Ordered MCP server names replacing global defaults; omission inherits and an empty list disables LouiseLM-supplied MCP servers.
@@ -55,6 +56,44 @@
 ---@field model string Candidate advertised Model value.
 ---@field policy_revision string Exact approved comparison policy revision.
 ---@field require_traits? string[] Configured Agent capabilities required for this rule; they never establish Model quality.
+
+---@class louiselm.ConfigAgentsValueDelegationDefaults
+---@field design? louiselm.ConfigAgentsValueDelegationDefaultsDesign Defaults for delegated design tasks.
+---@field implementation? louiselm.ConfigAgentsValueDelegationDefaultsImplementation Defaults for delegated implementation tasks.
+---@field mechanical? louiselm.ConfigAgentsValueDelegationDefaultsMechanical Defaults for delegated mechanical tasks.
+---@field planning? louiselm.ConfigAgentsValueDelegationDefaultsPlanning Defaults for delegated planning tasks.
+---@field qa? louiselm.ConfigAgentsValueDelegationDefaultsQa Defaults for delegated qa tasks.
+---@field review? louiselm.ConfigAgentsValueDelegationDefaultsReview Defaults for delegated review tasks.
+
+---@class louiselm.ConfigAgentsValueDelegationDefaultsDesign
+---@field effort? string Advertised thought level for this Model.
+---@field mode? string Advertised Agent access mode. LouiseLM permission policy is unchanged.
+---@field model? string Advertised Model value, applied first.
+
+---@class louiselm.ConfigAgentsValueDelegationDefaultsImplementation
+---@field effort? string Advertised thought level for this Model.
+---@field mode? string Advertised Agent access mode. LouiseLM permission policy is unchanged.
+---@field model? string Advertised Model value, applied first.
+
+---@class louiselm.ConfigAgentsValueDelegationDefaultsMechanical
+---@field effort? string Advertised thought level for this Model.
+---@field mode? string Advertised Agent access mode. LouiseLM permission policy is unchanged.
+---@field model? string Advertised Model value, applied first.
+
+---@class louiselm.ConfigAgentsValueDelegationDefaultsPlanning
+---@field effort? string Advertised thought level for this Model.
+---@field mode? string Advertised Agent access mode. LouiseLM permission policy is unchanged.
+---@field model? string Advertised Model value, applied first.
+
+---@class louiselm.ConfigAgentsValueDelegationDefaultsQa
+---@field effort? string Advertised thought level for this Model.
+---@field mode? string Advertised Agent access mode. LouiseLM permission policy is unchanged.
+---@field model? string Advertised Model value, applied first.
+
+---@class louiselm.ConfigAgentsValueDelegationDefaultsReview
+---@field effort? string Advertised thought level for this Model.
+---@field mode? string Advertised Agent access mode. LouiseLM permission policy is unchanged.
+---@field model? string Advertised Model value, applied first.
 
 ---@class louiselm.ConfigAgentsValueLatest
 ---@field args? string[] Arguments passed after the executable.

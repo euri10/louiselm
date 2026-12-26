@@ -48,4 +48,23 @@ T["setup schema rejects transport-specific fields and reports all independent MC
   })
 end
 
+T["delegation validates every phase and field at both configuration boundaries"] = function()
+  local agent = require("louiselm.agent.config")
+  local definition = { command = "agent", provider = "test-service" }
+  local agents = { mock = definition }
+  local normalized = assert(agent.normalize(agents))
+  MiniTest.expect.equality(normalized.mock.delegation_defaults, nil)
+  definition.delegation_defaults = { implementation = { model = "sol", effort = "high" }, design = { mode = "full" } }
+  MiniTest.expect.equality(Schema.validate(Config.schema, { agents = agents }), {})
+  normalized = assert(agent.normalize(agents))
+  normalized.mock.delegation_defaults.design.mode = "edited"
+  MiniTest.expect.equality(definition.delegation_defaults.design.mode, "full")
+  definition.delegation_defaults =
+    { coding = {}, implementation = { model = " ", effort = false, mode = "a\nb", typo = true } }
+  MiniTest.expect.equality(#Schema.validate(Config.schema, { agents = agents }), 5)
+  local invalid, errors = agent.normalize(agents)
+  MiniTest.expect.equality(invalid, nil)
+  MiniTest.expect.equality(#errors, 5)
+end
+
 return T

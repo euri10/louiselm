@@ -317,6 +317,54 @@ T["one batch starts five real configured mock Sessions exactly once in the backg
   child.lua("require('louiselm.ui.chat.command').register()")
 end
 
+T["phase defaults reach real children, respect explicit choices and refuse unavailable values"] = function()
+  local child, directory = server(nil, function(editor)
+    editor.lua("require('louiselm.ui.chat.command').register()")
+  end)
+  child.lua(
+    [[
+    local root = ...
+    vim.opt.runtimepath:prepend(root)
+    assert(require("louiselm").setup({agents = { mock = {
+      provider = "test-service", command = vim.v.progpath,
+      args = { "--headless", "--noplugin", "-i", "NONE", "--cmd", "set runtimepath^=" .. vim.fn.fnameescape(root),
+        "-u", root .. "/tests/mock/init.lua", "-l", root .. "/tests/mock/session_control.lua" },
+      delegation_defaults = {
+        design = { model = "sol", effort = "max", mode = "full" },
+        implementation = { effort = "missing" },
+      },
+    }}}))
+  ]],
+    { root }
+  )
+  local discovery = records(run(directory, { "discover", "mock" }))[1]
+  assert(discovery.delegation_defaults)
+  local input = {
+    agent = "mock",
+    cwd = directory,
+    task_phase = "design",
+    options = { { id = "effort", value = "low" } },
+    tasks = { { id = "one", prompt = "test" } },
+  }
+  local function launch()
+    return records(run(directory, { "batch", "-" }, nvim.json.encode(input)))[1]
+  end
+  local row = launch()
+  MiniTest.expect.equality(row.options, { model = "sol", effort = "low", mode = "full" })
+  MiniTest.expect.equality(row.sources, { model = "phase", effort = "explicit", mode = "phase" })
+  MiniTest.expect.equality(launch().session_id, row.session_id)
+  assert(table.concat(child.api.nvim_buf_get_lines(row.buffer, 0, -1, false), " "):find("design", 1, true))
+  input.tasks[1].id, input.task_phase, input.options = "two", "implementation", nil
+  local failed = launch()
+  assert(failed.error:find("effort", 1, true) and not failed.admission)
+  input.tasks[1].id, input.task_phase = "three", "review"
+  local inherited = launch()
+  MiniTest.expect.equality(inherited.options, { model = "small", effort = "low", mode = "default" })
+  MiniTest.expect.equality(inherited.sources.model, "agent")
+  input.task_phase = "typo"
+  assert(launch().error:find("task_phase", 1, true))
+end
+
 T["batch resumes three editor-exit Sessions without replay or focus changes"] = function()
   local old, directory = server()
   old.lua(
@@ -904,6 +952,7 @@ T["one configured review binds the full batch and never replays any member"] = f
   local child, directory, inspect = progress_server()
   local parent = start_parent(directory, "mock")
   local input = assignments(directory, parent)
+  input.task_phase = "review"
   local function submit()
     return records(run(directory, { "batch", "-" }, nvim.json.encode(input)))
   end
@@ -921,6 +970,7 @@ T["one configured review binds the full batch and never replays any member"] = f
   input.tasks[2].prompt = "Report tests"
   MiniTest.expect.equality(count(), 1)
   local body = open_review(child)
+  assert(body:find("Task phase  review", 1, true), body)
   for _, task in ipairs(input.tasks) do
     for _, part in ipairs({ task.id, task.issue, task.scope, task.prompt }) do
       assert(body:find(part, 1, true), body)

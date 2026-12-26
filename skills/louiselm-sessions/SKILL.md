@@ -58,6 +58,20 @@ effects, deliverable and stopping condition. Default one-off delegation to
 one child and one initial turn. Reuse choices already given in the conversation.
 Ask only for missing details needed to launch.
 
+Run `"$control" discover` first. Only when it reports
+`delegation_defaults=true`, add `task_phase` to the start or shared batch
+object. Use `implementation` for coding, `design` for grills and design,
+or `planning`, `review`, `qa`, `mechanical` as applicable. Group by phase.
+Leave it out for unclear work. Put only explicit selections in `options`.
+The owner fills missing Model, effort and mode from that Agent's phase
+defaults, then its usual settings. Report confirmed values and `sources`
+from `inspect`. On unavailable choices stop and report the reason.
+
+On older installations without the capability omit `task_phase` and use
+the original requests below. Preserve explicit choices. If the user
+requires a preset, report it unavailable before dispatch. Never strip
+fields from a submitted request to retry.
+
 Create `request.json` with the file-edit tool, adapting this data:
 
 ```json

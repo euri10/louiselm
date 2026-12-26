@@ -373,6 +373,12 @@ function M.present_assignment(owner, id, done)
     "Requested options  " .. encode(shared.options or {}),
     "Timeout (ms)  " .. encode(shared.timeout_ms == nil and 300000 or shared.timeout_ms),
   }
+  if shared.task_phase then
+    lines[#lines + 1] = "Task phase  "
+      .. shared.task_phase
+      .. "  Defaults unless overridden  "
+      .. encode(review.defaults or {})
+  end
   if shared.parent_turn_id then
     lines[#lines + 1] = "Parent turn  " .. encode(shared.parent_turn_id)
   end

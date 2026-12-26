@@ -73,12 +73,13 @@ louiselm.SessionControlPhase:
 - `result: boolean?` -- Include the bounded assistant-text tail on inspect only.
 - `resume_mode: string?` -- Explicit Agent-advertised replacement permissions for resume; never inferred.
 - `target: string?` -- Original start operation for a follow-up. Never identifies the caller.
+- `task_phase: ("design"|"implementation"|"mechanical"|"planning"|"qa"...(+1))?` -- Declared child task type on start. Omit for the original ordered options alone.
 - `timeout_ms: (integer|false)?` -- Deadline from approval or immediate launch, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
 
 ### louiselm.SessionControlBatchRequest
 
 - `action: "batch"` -- Submit all assignments for one operator decision. Returns ordered per-operation receipts.
-- `manifest: { agent: string, cwd: string, coordination: { acp_session_id: string }, tasks: { id: string, issue: string, scope: string, prompt: string, name: string }[], options: { id: string, value: boolean|string }[]?, context: { name: string, text: string }[]?, timeout_ms: (integer|false)?, parent_turn_id: string?, branch: string? }` -- Coordinated helper manifest. Branch assertion runs in the helper.
+- `manifest: { agent: string, task_phase: ("design"|"implementation"|"mechanical"|"planning"|"qa"...(+1))?, cwd: string, coordination: { acp_session_id: string }, tasks: { id: string, issue: string, scope: string, prompt: string, name: string }[], options: { id: string, value: boolean|string }[]?, context: { name: string, text: string }[]?, timeout_ms: (integer|false)?, parent_turn_id: string?, branch: string? }` -- Coordinated helper manifest. Branch assertion runs in the helper.
 
 ### louiselm.SessionControlDiscoveryRequest
 
@@ -93,6 +94,7 @@ louiselm.SessionControlPhase:
 - `assignment_review: string` -- Editor command for pending initial assignments.
 - `availability: "available"|"select_session"|"unavailable"` -- Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
 - `coordination_control: string` -- Editor command for appointment changes and handback by launch ID.
+- `delegation_defaults: boolean` -- Supports task_phase on start and batch.
 - `followup_review: string` -- Editor command for one pending proposal ID.
 - `options: louiselm.session.ConfigOption[]?` -- Selected Session's current advertisement, with descriptions omitted; whole response at most 64 KiB.
 - `protection_blocker: string` -- Why protected delegation cannot use shared editor RPC.
@@ -134,8 +136,10 @@ louiselm.SessionControlPhase:
 - `review: { operator_command: string, coordinator_watch: string[] }?` -- Pending only. Tell the operator the editor command and receipt ID. Pass the watch arguments to session-control in this same turn. Only the operator can approve.
 - `revision: integer` -- Monotonic change counter for this operation's compact state.
 - `session_id: string?` -- Local child identity.
+- `sources: table<string, "agent"|"explicit"|"phase">?` -- Source by advertised option ID at launch.
 - `status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Child status observed by this operation through terminal cleanup.
 - `stop_reason: string?` -- Peer's completed-turn stop reason.
+- `task_phase: ("design"|"implementation"|"mechanical"|"planning"|"qa"...(+1))?` -- Declared task type, distinct from operation progress.
 - `turn_id: string?` -- Stable admission/turn identity; not proof of dispatch.
 
 ### louiselm.Module
@@ -1665,6 +1669,7 @@ louiselm.permission.Lifetime:
 - `auto: { model: string, effort: string?, default: boolean?, classifier: (louiselm.routing.ClassifierPolicy)?, rules: table<string, louiselm.routing.SelectionRule>? }?` -- Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 - `capabilities: string[]?` -- Declared Agent traits, matched against `needs-capability:*` beads labels by the Agent selecting work and explicit Auto rule constraints by LouiseLM. Never Model-quality evidence; LouiseLM does not read Beads or choose work.
 - `command: string` -- Executable to start.
+- `delegation_defaults: table<string, { model: string?, effort: string?, mode: string? }>?` -- Configured child launch choices by task phase.
 - `env: table<string, string>?` -- Environment variables for the process. ACP launches reserve LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE.
 - `latest: (louiselm.agent.CommandCheck)?` -- Optional command that resolves the latest available version.
 - `mcp_servers: string[]?` -- Ordered MCP catalog names; omission inherits global defaults and an empty list disables LouiseLM-supplied servers.

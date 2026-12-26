@@ -834,6 +834,163 @@ agents.<name>.command                    *louiselm-config-agents-name-command*
     Description: Executable to start.
 
 ------------------------------------------------------------------------------
+                             *louiselm-config-agents-name-delegation-defaults*
+agents.<name>.delegation_defaults
+    Type: table
+    Description: Child launch choices by declared task_phase. Explicit options
+    win. Omitted choices inherit Agent settings.
+
+------------------------------------------------------------------------------
+                      *louiselm-config-agents-name-delegation-defaults-design*
+agents.<name>.delegation_defaults.design
+    Type: table
+    Description: Defaults for delegated design tasks.
+
+------------------------------------------------------------------------------
+               *louiselm-config-agents-name-delegation-defaults-design-effort*
+agents.<name>.delegation_defaults.design.effort
+    Type: string
+    Description: Advertised thought level for this Model.
+
+------------------------------------------------------------------------------
+                 *louiselm-config-agents-name-delegation-defaults-design-mode*
+agents.<name>.delegation_defaults.design.mode
+    Type: string
+    Description: Advertised Agent access mode. LouiseLM permission policy is
+    unchanged.
+
+------------------------------------------------------------------------------
+                *louiselm-config-agents-name-delegation-defaults-design-model*
+agents.<name>.delegation_defaults.design.model
+    Type: string
+    Description: Advertised Model value, applied first.
+
+------------------------------------------------------------------------------
+              *louiselm-config-agents-name-delegation-defaults-implementation*
+agents.<name>.delegation_defaults.implementation
+    Type: table
+    Description: Defaults for delegated implementation tasks.
+
+------------------------------------------------------------------------------
+       *louiselm-config-agents-name-delegation-defaults-implementation-effort*
+agents.<name>.delegation_defaults.implementation.effort
+    Type: string
+    Description: Advertised thought level for this Model.
+
+------------------------------------------------------------------------------
+         *louiselm-config-agents-name-delegation-defaults-implementation-mode*
+agents.<name>.delegation_defaults.implementation.mode
+    Type: string
+    Description: Advertised Agent access mode. LouiseLM permission policy is
+    unchanged.
+
+------------------------------------------------------------------------------
+        *louiselm-config-agents-name-delegation-defaults-implementation-model*
+agents.<name>.delegation_defaults.implementation.model
+    Type: string
+    Description: Advertised Model value, applied first.
+
+------------------------------------------------------------------------------
+                  *louiselm-config-agents-name-delegation-defaults-mechanical*
+agents.<name>.delegation_defaults.mechanical
+    Type: table
+    Description: Defaults for delegated mechanical tasks.
+
+------------------------------------------------------------------------------
+           *louiselm-config-agents-name-delegation-defaults-mechanical-effort*
+agents.<name>.delegation_defaults.mechanical.effort
+    Type: string
+    Description: Advertised thought level for this Model.
+
+------------------------------------------------------------------------------
+             *louiselm-config-agents-name-delegation-defaults-mechanical-mode*
+agents.<name>.delegation_defaults.mechanical.mode
+    Type: string
+    Description: Advertised Agent access mode. LouiseLM permission policy is
+    unchanged.
+
+------------------------------------------------------------------------------
+            *louiselm-config-agents-name-delegation-defaults-mechanical-model*
+agents.<name>.delegation_defaults.mechanical.model
+    Type: string
+    Description: Advertised Model value, applied first.
+
+------------------------------------------------------------------------------
+                    *louiselm-config-agents-name-delegation-defaults-planning*
+agents.<name>.delegation_defaults.planning
+    Type: table
+    Description: Defaults for delegated planning tasks.
+
+------------------------------------------------------------------------------
+             *louiselm-config-agents-name-delegation-defaults-planning-effort*
+agents.<name>.delegation_defaults.planning.effort
+    Type: string
+    Description: Advertised thought level for this Model.
+
+------------------------------------------------------------------------------
+               *louiselm-config-agents-name-delegation-defaults-planning-mode*
+agents.<name>.delegation_defaults.planning.mode
+    Type: string
+    Description: Advertised Agent access mode. LouiseLM permission policy is
+    unchanged.
+
+------------------------------------------------------------------------------
+              *louiselm-config-agents-name-delegation-defaults-planning-model*
+agents.<name>.delegation_defaults.planning.model
+    Type: string
+    Description: Advertised Model value, applied first.
+
+------------------------------------------------------------------------------
+                          *louiselm-config-agents-name-delegation-defaults-qa*
+agents.<name>.delegation_defaults.qa
+    Type: table
+    Description: Defaults for delegated qa tasks.
+
+------------------------------------------------------------------------------
+                   *louiselm-config-agents-name-delegation-defaults-qa-effort*
+agents.<name>.delegation_defaults.qa.effort
+    Type: string
+    Description: Advertised thought level for this Model.
+
+------------------------------------------------------------------------------
+                     *louiselm-config-agents-name-delegation-defaults-qa-mode*
+agents.<name>.delegation_defaults.qa.mode
+    Type: string
+    Description: Advertised Agent access mode. LouiseLM permission policy is
+    unchanged.
+
+------------------------------------------------------------------------------
+                    *louiselm-config-agents-name-delegation-defaults-qa-model*
+agents.<name>.delegation_defaults.qa.model
+    Type: string
+    Description: Advertised Model value, applied first.
+
+------------------------------------------------------------------------------
+                      *louiselm-config-agents-name-delegation-defaults-review*
+agents.<name>.delegation_defaults.review
+    Type: table
+    Description: Defaults for delegated review tasks.
+
+------------------------------------------------------------------------------
+               *louiselm-config-agents-name-delegation-defaults-review-effort*
+agents.<name>.delegation_defaults.review.effort
+    Type: string
+    Description: Advertised thought level for this Model.
+
+------------------------------------------------------------------------------
+                 *louiselm-config-agents-name-delegation-defaults-review-mode*
+agents.<name>.delegation_defaults.review.mode
+    Type: string
+    Description: Advertised Agent access mode. LouiseLM permission policy is
+    unchanged.
+
+------------------------------------------------------------------------------
+                *louiselm-config-agents-name-delegation-defaults-review-model*
+agents.<name>.delegation_defaults.review.model
+    Type: string
+    Description: Advertised Model value, applied first.
+
+------------------------------------------------------------------------------
 agents.<name>.env                            *louiselm-config-agents-name-env*
     Type: string-keyed map of string
     Default: {}

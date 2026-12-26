@@ -24,6 +24,7 @@ local Mcp = require("louiselm.mcp")
 ---@field name? string Child display name, at most 256 bytes on one line.
 ---@field prompt? string Explicit non-empty task text; required for start and followup, at most 65536 bytes.
 ---@field context? {name: string, text: string}[] Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
+---@field task_phase? louiselm.routing.PhaseName Declared child task type on start. Omit for the original ordered options alone.
 ---@field options? {id: string, value: string|boolean}[] Up to 32 ordered advertised choices; Model before dependent effort.
 ---@field parent_turn_id? string Actual parent admission/turn identity; correlation does not grant authority.
 ---@field timeout_ms? integer|false Deadline from approval or immediate launch, default 300000, maximum 3600000; false explicitly disables it. Expiry disposes the still-owned child.
@@ -31,7 +32,7 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlBatchRequest
 ---@field action "batch" Submit all assignments for one operator decision. Returns ordered per-operation receipts.
----@field manifest {agent:string,cwd:string,coordination:{acp_session_id:string},tasks:{id:string,issue:string,scope:string,prompt:string,name?:string}[],options?:{id:string,value:string|boolean}[],context?:{name:string,text:string}[],timeout_ms?:integer|false,parent_turn_id?:string,branch?:string} Coordinated helper manifest. Branch assertion runs in the helper.
+---@field manifest {agent:string,task_phase?:louiselm.routing.PhaseName,cwd:string,coordination:{acp_session_id:string},tasks:{id:string,issue:string,scope:string,prompt:string,name?:string}[],options?:{id:string,value:string|boolean}[],context?:{name:string,text:string}[],timeout_ms?:integer|false,parent_turn_id?:string,branch?:string} Coordinated helper manifest. Branch assertion runs in the helper.
 
 ---@class louiselm.SessionControlDiscoveryRequest
 ---@field action "discover"
@@ -40,6 +41,7 @@ local Mcp = require("louiselm.mcp")
 ---@field option_id? string Return only this advertised option; requires session_id.
 
 ---@class louiselm.SessionControlDiscovery
+---@field delegation_defaults boolean Supports task_phase on start and batch.
 ---@field followup_review string Editor command for one pending proposal ID.
 ---@field coordination_control string Editor command for appointment changes and handback by launch ID.
 ---@field assignment_review string Editor command for pending initial assignments.
@@ -67,6 +69,8 @@ local Mcp = require("louiselm.mcp")
 ---@class louiselm.SessionControlSnapshot
 ---@field id string Operation key, not a Session identity.
 ---@field revision integer Monotonic change counter for this operation's compact state.
+---@field task_phase? louiselm.routing.PhaseName Declared task type, distinct from operation progress.
+---@field sources? table<string, "explicit"|"phase"|"agent"> Source by advertised option ID at launch.
 ---@field phase louiselm.SessionControlPhase
 ---@field review? {operator_command: string, coordinator_watch: string[]} Pending only. Tell the operator the editor command and receipt ID. Pass the watch arguments to session-control in this same turn. Only the operator can approve.
 ---@field session_id? string Local child identity.

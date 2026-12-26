@@ -1,7 +1,15 @@
 -- Manifest expansion only: the existing Session controller owns every child.
 local Control = require("louiselm.ui.session_control")
 local M = {}
-local SHARED = { agent = true, cwd = true, options = true, timeout_ms = true, context = true, parent_turn_id = true }
+local SHARED = {
+  task_phase = true,
+  agent = true,
+  cwd = true,
+  options = true,
+  timeout_ms = true,
+  context = true,
+  parent_turn_id = true,
+}
 local TASK = { id = true, name = true, prompt = true, issue = true, scope = true }
 
 local function fields(value, allowed)

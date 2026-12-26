@@ -166,6 +166,38 @@ for human follow-up. Later human turns do not reactivate that operation. If a
 different turn takes over a child, a delayed failure, cancellation or operation deadline
 leaves that turn alone and reports the child's current status.
 
+## Choose child defaults by task
+
+Inside one configured Agent in `setup()`, set any combination of advertised
+values. These examples use synthetic options. Omit a field to inherit the
+Agent's choice.
+
+```lua
+delegation_defaults = {
+  implementation = { model = "small", effort = "high" },
+  design = { model = "large", effort = "max", mode = "read-only" },
+},
+```
+
+Check for `delegation_defaults=true` in `discover`. To use these defaults,
+add `"task_phase":"implementation"` to a start or shared batch manifest.
+Use `design` for a grill. Other phases are `planning`, `review`, `qa` and
+`mechanical`. Omit the field for an unclassified task or an older owner.
+A resume or follow-up never reapplies launch defaults.
+
+Explicit `options` win individually by advertised ID. For example, an explicit
+effort overrides just the effort. The owner looks up categories `model`,
+`thought_level` and `mode` on the fresh child, applying Model before dependent
+choices. Missing or ambiguous categories, unavailable values or lost
+confirmation leave the brief unsent. An explicit or preset Model or effort
+pins the pair when Auto is enabled. Access mode controls the upstream Agent.
+It does not change LouiseLM's permission policy.
+
+Review shows phase defaults alongside explicit requests. After dispatch,
+check the child's Chat or `inspect` for `task_phase`, confirmed `options`
+and their `sources` by option ID (`explicit`, `phase` or `agent`). The
+operation's own `phase` still tracks progress.
+
 ## Sharing a Codex process
 
 Each Session starts its own Agent process by default. To try sharing, add
@@ -356,7 +388,7 @@ Create a manifest with shared settings and 1–16 selected task briefs:
 ```
 
 Supply the Agent's actual advertised options; the example's empty list preserves
-configured defaults. Shared fields are `agent`, `cwd`, `options`, `timeout_ms`,
+configured defaults. Shared fields are `agent`, `cwd`, `task_phase`, `options`, `timeout_ms`,
 `context` and `parent_turn_id`. Each task accepts `id`, `name`, `prompt` and an
 optional `issue` output label. All inputs validate before any RPC. Optional
 `branch` checks the current Git branch before launch; it never switches branches

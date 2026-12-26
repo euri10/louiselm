@@ -42,6 +42,7 @@ local MCP = require("louiselm.mcp")
 ---@field command string Executable to start.
 ---@field args string[] Arguments passed after the command.
 ---@field provider louiselm.agent.Provider Explicit access/quota service, exact option routes, or literal option prefixes; required before prompting.
+---@field delegation_defaults? table<string, louiselm.agent.DelegationDefaults> Configured child launch choices by task phase.
 ---@field reader? louiselm.session.ReaderPolicy
 ---@field auto? { model: string, effort?: string, default?: boolean, classifier?: louiselm.routing.ClassifierPolicy, rules?: table<string, louiselm.routing.SelectionRule> } Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 ---@field env? table<string, string> Environment variables for the process. ACP launches reserve LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE.
@@ -78,6 +79,7 @@ local M = {}
 local allowed_keys = {
   args = true,
   auto = true,
+  delegation_defaults = true,
   reader = true,
   capabilities = true,
   command = true,
@@ -465,6 +467,29 @@ function M.normalize(definitions, default_skills_policy)
         end
       end
 
+      local defaults
+      if definition.delegation_defaults ~= nil then
+        local problems = Schema.validate(require("louiselm.agent.delegation").schema, {
+          delegation_defaults = definition.delegation_defaults,
+        })
+        for _, problem in ipairs(problems) do
+          add_error(
+            errors,
+            child_path(path, problem.path),
+            provider_error_types[problem.type],
+            problem.message or "invalid delegation default",
+            problem.expected,
+            problem.got
+          )
+        end
+        if #problems == 0 then
+          defaults = {}
+          for phase, choices in pairs(definition.delegation_defaults) do
+            defaults[phase] = copy_options(choices)
+          end
+        end
+      end
+
       local reader
       if definition.reader ~= nil then
         local problems = Schema.validate(Reader.schema, { reader = definition.reader })
@@ -659,6 +684,7 @@ function M.normalize(definitions, default_skills_policy)
         command = process.command,
         provider = provider,
         auto = auto,
+        delegation_defaults = defaults,
         reader = reader,
         args = process.args,
         env = process.env,

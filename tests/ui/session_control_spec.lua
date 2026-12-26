@@ -181,6 +181,65 @@ local function acknowledge(child, index, replacement)
   end)
 end
 
+T["phase starts resolve dependent categories only after the explicit Model and refuse changed choices"] = function()
+  local control, children, _, ready = fixture()
+  control.agents.mock = { delegation_defaults = { design = { model = "a", effort = "high" } } }
+  local req = request("phase")
+  req.task_phase, req.options = "design", { { id = "engine", value = "b" } }
+  assert(control:request(req))
+  wait_for(function()
+    return #children == 1
+  end)
+  local child = children[1]
+  local before = options("a")
+  before[1].category, before[1].id = "model", "engine"
+  ready(1, { before[1] })
+  wait_for(function()
+    return #child.changes == 1
+  end)
+  MiniTest.expect.equality(child.changes[1].value, "b")
+  local replacement = nvim.deepcopy(before)
+  replacement[1].current_value = "b"
+  replacement[2].category, replacement[2].id = "thought_level", "depth"
+  acknowledge(child, 1, replacement)
+  wait_for(function()
+    return #child.changes == 2
+  end)
+  MiniTest.expect.equality({ child.changes[2].id, child.changes[2].value }, { "depth", "high" })
+  local changed = nvim.deepcopy(replacement)
+  changed[1].current_value, changed[2].current_value = "a", "high"
+  acknowledge(child, 2, changed)
+  wait_for(function()
+    return child.disposed
+  end)
+  assert(assert(control:request(req)).error:find("engine", 1, true))
+  MiniTest.expect.equality(#child.prompts, 0)
+end
+
+T["phase defaults refuse missing or ambiguous access without changing permissions"] = function()
+  local control, children, _, ready = fixture()
+  control.agents.mock = { delegation_defaults = { design = { mode = "full" } } }
+  for index, phrase in ipairs({ "does not advertise mode", "ambiguous advertised mode" }) do
+    local req = request(phrase)
+    req.task_phase = "design"
+    assert(control:request(req))
+    wait_for(function()
+      return #children == index
+    end)
+    local choices = options("a")
+    if index == 2 then
+      choices[1].category, choices[2].category = "mode", "mode"
+    end
+    ready(index, choices)
+    wait_for(function()
+      return children[index].disposed
+    end)
+    assert(assert(control:request(req)).error:find(phrase, 1, true))
+    MiniTest.expect.equality(#children[index].changes, 0)
+    MiniTest.expect.equality(#children[index].prompts, 0)
+  end
+end
+
 T["start is idempotent across async creation and preserves explicit assignments"] = function()
   local control, children, attached, ready = fixture()
   local first = request("first")

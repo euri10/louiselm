@@ -1,5 +1,7 @@
 local Catalog = require("louiselm.ui.context.catalog")
 local Coordination = require("louiselm.ui.coordination")
+local Delegation = require("louiselm.agent.delegation")
+local Phase = require("louiselm.routing.phase")
 local Draft = require("louiselm.ui.chat.draft")
 local ResumePermissions = require("louiselm.session.resume_permissions")
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns this controller.
@@ -17,6 +19,8 @@ local nvim = vim
 ---@field created_ns? number
 ---@field launch? louiselm.ui.SessionControlOperation
 ---@field request louiselm.SessionControlRequest Owned exact retry input.
+---@field defaults? louiselm.agent.DelegationDefaults
+---@field applied? louiselm.agent.LaunchChoice[]
 ---@field snapshot louiselm.SessionControlSnapshot
 ---@field session? louiselm.session.Session
 ---@field detach? fun() Release an untouched background view after disposing its Session.
@@ -41,6 +45,8 @@ local nvim = vim
 ---@field assign fun(self: louiselm.ui.SessionControl, rows: louiselm.SessionControlRequest[]): louiselm.SessionControlSnapshot[]?, string?
 ---@field review_assignment fun(self: louiselm.ui.SessionControl, id?: string): louiselm.ui.AssignmentReview?, string?
 ---@field review fun(self: louiselm.ui.SessionControl, id: string): louiselm.ui.FollowupReview?, string?
+---@field agents table Configured Agent settings.
+---@field show_launch? fun(snapshot: louiselm.SessionControlSnapshot)
 ---@field api louiselm.session.Api
 ---@field attach fun(session: louiselm.session.Session): integer?, string?, (fun())?
 ---@field operations table<string, louiselm.ui.SessionControlOperation>
@@ -73,6 +79,7 @@ local START_FIELDS = {
   prompt = true,
   context = true,
   options = true,
+  task_phase = true,
   parent_turn_id = true,
   timeout_ms = true,
 }
@@ -220,6 +227,9 @@ function M.validate(value)
       return "followup requires a distinct launch target and live revision"
     end
   elseif value.action == "start" then
+    if value.task_phase ~= nil and not Phase.is_canonical(value.task_phase) then
+      return "task_phase must be one of " .. table.concat(Phase.canonical(), ", ")
+    end
     local assignment = value.coordination
     if assignment ~= nil then
       err = fields(assignment, { acp_session_id = true, issue = true, scope = true }, "coordination")
@@ -331,6 +341,7 @@ function M.discover(api, definitions, request)
     return nil, "unknown configured Agent"
   end
   local result = {
+    delegation_defaults = true,
     agents = {},
     sessions = {},
     availability = "unavailable",
@@ -741,6 +752,9 @@ local function observe(self, op, event)
       update(op, { admission = event.data.result })
       if event.data.result == "dispatched" then
         update(op, { phase = "running" })
+        if op.request.task_phase and self.show_launch then
+          self.show_launch(op.snapshot)
+        end
       elseif event.data.result == "cancelled" then
         finish(op, "cancelled", nil, op.cancel_requested and before_dispatch(op) and "discard" or nil)
       elseif op.completion_error then
@@ -770,7 +784,7 @@ local function submit(self, op)
     return
   end
   local current = values(state.config_options)
-  for _, option in ipairs(op.request.options or {}) do
+  for _, option in ipairs(op.applied or {}) do
     if current[option.id] ~= option.value then
       finish(op, "failed", "child did not confirm requested option " .. option.id)
       return
@@ -792,17 +806,19 @@ local function submit(self, op)
       local blocker = Coordination.check(self, op.launch, op, child, turn_id)
       return blocker == nil, blocker
     end
-  elseif op.proof then
+  elseif op.proof or op.request.task_phase then
     veto = function()
-      if not Coordination.verified(self, op) then
+      if op.proof and not Coordination.verified(self, op) then
         return false, "verification lost"
       end
-      local _, child = live_child(self, op)
-      if child ~= session or session.state.current_turn ~= 1 then
-        return false, "child changed"
+      if op.proof then
+        local _, child = live_child(self, op)
+        if child ~= session or session.state.current_turn ~= 1 then
+          return false, "child changed"
+        end
       end
       local confirmed = values(session.state.config_options)
-      for _, option in ipairs(op.request.options or {}) do
+      for _, option in ipairs(op.applied or {}) do
         if confirmed[option.id] ~= option.value then
           return false, "reviewed options changed"
         end
@@ -837,7 +853,10 @@ local function submit(self, op)
       end
       finish(op, reason == "cancelled" and "cancelled" or "completed")
     end)
-  end, { parent_turn_id = op.request.parent_turn_id }, nil, veto)
+  end, {
+    parent_turn_id = op.request.parent_turn_id,
+    phase = op.request.task_phase and Phase.parse(op.request.task_phase) or nil,
+  }, nil, veto)
   if not turn then
     finish(op, "failed", err or "prompt admission failed")
     return
@@ -850,37 +869,59 @@ end
 
 ---@param self louiselm.ui.SessionControl
 ---@param op louiselm.ui.SessionControlOperation
----@param index integer
-local function configure(self, op, index)
+local function configure(self, op)
   if op.proof and not Coordination.verified(self, op) then
     finish(op, "failed", "verification lost")
-    return
-  end
-  local option = (op.request.options or {})[index]
-  if not option then
-    submit(self, op)
     return
   end
   local session = op.session
   if not session then
     return
   end
+  local applied = op.applied or {}
+  local advertised = session:inspect().config_options
+  local option, reason = Delegation.next_choice(op.defaults or {}, op.request.options or {}, applied, advertised)
+  if reason then
+    finish(op, "failed", reason)
+    return
+  end
+  if not option then
+    if op.request.task_phase then
+      local sources = {}
+      for _, item in ipairs(advertised) do
+        sources[item.id] = "agent"
+      end
+      for _, item in ipairs(applied) do
+        sources[item.id] = item.field and "phase" or "explicit"
+      end
+      update(op, { sources = sources })
+    end
+    submit(self, op)
+    return
+  end
+  if #applied >= 32 then
+    finish(op, "failed", "delegation defaults exceed the 32 option limit")
+    return
+  end
+  local prefix = op.request.task_phase and (option.id .. ": ") or ""
   update(op, { phase = "configuring" })
   local request_id, err = session:set_config_option(option.id, option.value, function(replacement, failure)
     scheduled(self, op, function()
       if not replacement then
-        finish(op, "failed", failure or "option change failed")
+        finish(op, "failed", prefix .. (failure or "option change failed"))
         return
       end
       if values(replacement)[option.id] ~= option.value then
         finish(op, "failed", "Agent did not confirm requested option " .. option.id)
         return
       end
-      configure(self, op, index + 1)
+      applied[#applied + 1] = option
+      op.applied = applied
+      configure(self, op)
     end)
   end)
   if not request_id then
-    finish(op, "failed", err or "option change refused")
+    finish(op, "failed", prefix .. (err or "option change refused"))
   end
 end
 
@@ -901,7 +942,7 @@ local function start(self, op)
         finish(op, "failed", failure or "child initialization failed")
         return
       end
-      configure(self, op, 1)
+      configure(self, op)
     end)
   end)
   if not session then
@@ -1015,13 +1056,17 @@ end
 ---@param attach fun(session: louiselm.session.Session): integer?, string?, (fun())? Attach without changing focus; return a view-release callback.
 ---@param skill_paths? string[] Skill roots for new inject-policy children.
 ---@param resumed? fun(acp_session_id: string) Publish successful Session recovery.
+---@param agents? table Configured Agent definitions.
+---@param show_launch? fun(snapshot: louiselm.SessionControlSnapshot) Present the confirmed choices in the child Chat.
 ---@return louiselm.ui.SessionControl controller Explicitly disposed by the command registration.
-function M.new(api, attach, skill_paths, resumed)
+function M.new(api, attach, skill_paths, resumed, agents, show_launch)
   return setmetatable({
     api = api,
     attach = attach,
     skill_paths = skill_paths or {},
     resumed = resumed,
+    agents = agents or {},
+    show_launch = show_launch,
     operations = {},
     count = 0,
     disposed = false,
@@ -1289,9 +1334,12 @@ local function begin(self, created)
 end
 
 local function reserve(self, request)
+  local agent = self.agents[request.agent]
+  local defaults = agent and agent.delegation_defaults
   local op = {
+    defaults = defaults and defaults[request.task_phase],
     request = nvim.deepcopy(request),
-    snapshot = { id = request.id, revision = 1, phase = "starting", options = {} },
+    snapshot = { id = request.id, revision = 1, phase = "starting", task_phase = request.task_phase, options = {} },
     terminal = false,
     sequence = 0,
     output = "",
@@ -1363,6 +1411,7 @@ end
 ---@class louiselm.ui.AssignmentReview
 ---@field coordinator string
 ---@field requests louiselm.SessionControlRequest[]
+---@field defaults? louiselm.agent.DelegationDefaults
 ---@field decide fun(action:"approve_once"|"reject"): boolean?, string?
 
 ---Open an exact pending assignment for the local decision surface only.
@@ -1399,6 +1448,7 @@ function Control:review_assignment(id)
   return {
     coordinator = proof.identity,
     requests = reviewed,
+    defaults = nvim.deepcopy(op.defaults),
     decide = function(action)
       if self.disposed or op.snapshot.phase ~= "pending" then
         return nil, "assignment already decided"

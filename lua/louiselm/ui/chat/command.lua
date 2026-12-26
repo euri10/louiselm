@@ -612,6 +612,24 @@ function M.register()
           if not current.disposed and current.attention ~= nil then
             current.attention:session_resumed(acp_session_id)
           end
+        end,
+        configured.agents,
+        function(snapshot)
+          local view = current.views[snapshot.session_id]
+          if view and snapshot.sources then
+            local choices = { "Launch " .. snapshot.task_phase }
+            local keys = nvim.tbl_keys(snapshot.sources)
+            table.sort(keys)
+            for _, key in ipairs(keys) do
+              choices[#choices + 1] = nvim.json.encode(key)
+                .. "="
+                .. nvim.json.encode(snapshot.options[key])
+                .. " ("
+                .. snapshot.sources[key]
+                .. ")"
+            end
+            view.renderer:append({ table.concat(choices, "  ") })
+          end
         end
       )
     end
