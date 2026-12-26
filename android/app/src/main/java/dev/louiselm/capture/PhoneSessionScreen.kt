@@ -894,9 +894,9 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 })
             }
         }
-        close.attach(panel)
         for (card in existing) if (card.target !in wanted) container.removeView(card.rowView())
         bindCards(current, page.rows, existing)
+        close.attach(panel)
         hiddenNotice?.let { container.removeView(it) }
         val count = page.hiddenCount
         hiddenNotice = if (count != null && count > 0) TextView(activity).apply {
@@ -918,6 +918,17 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             else -> null
         }
     }.toList()
+
+    fun showClosing(targets: Set<PhoneControlTarget>) {
+        val rows = browsePage?.rows ?: return
+        for (card in cards()) {
+            if (card.closing == (card.target in targets)) continue
+            val index = rows.indexOfFirst { it.target == card.target }
+            if (index < 0) continue
+            val row = rows[index]
+            card.bind(row, sessionState(row.summary.status), index + 1, rows.size, card.target in targets)
+        }
+    }
 
     private fun bindCards(current: PhoneControlPeriod, rows: List<PhoneSessionRow>, existing: List<PhoneSessionCard>) {
         val container = activity.conversation

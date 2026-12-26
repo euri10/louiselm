@@ -6195,6 +6195,30 @@ class PhoneControlActivityTest {
     // cp30n #8790–97: opened idle, desktop became busy before the first edit.
     // Recreation was not observed on Pixel. Exercise that path separately.
     @Test
+    fun freshSendChecksBrieflyThenBacksOffWithoutResending() {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        openTextDraftSession(textDraftIntent())
+        replyInput().setText("Check the trail")
+        repeat(4) { drainBackground() }
+        submitTextAction { button(R.string.phone_send).performClick() }
+        val first = PhoneScreenFixture.evidenceReads
+        fun tick() {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+            repeat(6) { drainBackground() }
+        }
+        tick()
+        assertTrue(PhoneScreenFixture.evidenceReads > first)
+        repeat(12) { tick() }
+        val afterWindow = PhoneScreenFixture.evidenceReads
+        repeat(4) { tick() }
+        assertEquals(afterWindow, PhoneScreenFixture.evidenceReads)
+        assertEquals(1, PhoneScreenFixture.sendCalls)
+        assertTrue(PhoneScreenFixture.evidenceRequests.all { it.second })
+    }
+
+    @Test
     @Config(sdk = [30, 34, 37])
     fun busySendNamesInitialSelectionAfterPassiveRefresh() {
         PhoneScreenFixture.sendSupported = true
@@ -6654,7 +6678,10 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.evidenceState = PhoneActionState.COMPLETED
         PhoneScreenFixture.sessionQueue = queue.copy(revision = 2, paused = true, active = null,
             stop = PhoneQueueStop(turn, "acknowledged"))
-        refreshWritingSession()
+        PhoneScreenFixture.revision++
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        repeat(8) { drainBackground() }
+        assertEquals(1, PhoneScreenFixture.stopCalls)
         assertFalse(visibleText("Stop"))
         val notice = shownText("The Agent stopped. Messages are waiting.")
         assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, notice.accessibilityLiveRegion)

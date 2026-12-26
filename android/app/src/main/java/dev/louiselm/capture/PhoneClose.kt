@@ -59,19 +59,22 @@ internal class PhoneClose(private val activity: PhoneControlActivity) {
     }
 
     /** Report only exact evidence. An absent row never settles the operation. */
-    fun update() {
+    fun update(submitting: PhoneControlTarget? = null) {
         val view = notice ?: return
         val page = screen.browsePage ?: return
         if (!activity.foreground || !activity.deviceUsable() || page.state !in setOf(PhoneListState.CURRENT, PhoneListState.UNCHECKED)) {
             view.visibility = View.GONE
             return
         }
+        val closing = mutableSetOf<PhoneControlTarget>()
+        if (submitting != null) closing.add(submitting)
         val messages = pending().map { action ->
             val target = PhoneControlTarget(action.controllerId, action.subjectId)
             val row = page.rows.firstOrNull { it.target == target }
             val name = row?.let(::label) ?: lastLabel?.takeIf { target == lastTarget && action.grantId == authority.period?.grant?.grantId &&
                 action.grantRevision == authority.period?.grant?.revision } ?: activity.getString(R.string.session_close_target)
             val record = reconciliation.evidence[action.operationId]
+            if (record == null || record.state == PhoneActionState.ACCEPTED) closing.add(target)
             when (record?.state) {
                 PhoneActionState.COMPLETED -> {
                     reconciliation.markReviewed(action.operationId)
@@ -81,11 +84,12 @@ internal class PhoneClose(private val activity: PhoneControlActivity) {
                     reconciliation.markReviewed(action.operationId)
                     activity.getString(R.string.session_close_refused)
                 }
-                PhoneActionState.UNKNOWN -> if (record.acceptedEvidence.isEmpty())
-                    activity.getString(R.string.session_close_check, name) else activity.getString(failure(record))
+                PhoneActionState.REJECTED -> activity.getString(R.string.session_close_refused)
+                PhoneActionState.UNKNOWN -> activity.getString(failure(record))
                 else -> activity.getString(R.string.session_close_check, name)
             }
         }
+        screen.showClosing(closing)
         if (messages.isEmpty()) {
             view.visibility = View.GONE
             return
@@ -184,9 +188,13 @@ internal class PhoneClose(private val activity: PhoneControlActivity) {
                 activity.foreground && allowed() && read.isActive(SystemClock.elapsedRealtime())
             }
         }, { outcome ->
+            update()
             activity.showFailure(outcome)
             reconciliation.scheduleReconciliation(0)
-        }, reviewCurrent = current, before = { reconciliation.invalidateAvailability() }) { attempt, _ ->
+        }, reviewCurrent = current, before = {
+            reconciliation.invalidateAvailability()
+            update(row.target)
+        }) { attempt, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== read) return@actTask
             reconciliation.rememberAttempt(attempt)

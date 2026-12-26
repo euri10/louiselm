@@ -84,6 +84,8 @@ internal class PhoneSessionCard(
     private val warning = label(14f).apply { setText(R.string.phone_truncated) }
     private val copyName = ImageButton(context)
     private val copyId = ImageButton(context)
+    var closing = false
+        private set
     private var bound: PhoneControlSessionSummary? = null
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
@@ -142,13 +144,15 @@ internal class PhoneSessionCard(
         else -> null
     }
 
-    fun bind(row: PhoneSessionRow, state: String, position: Int, count: Int) {
+    fun bind(row: PhoneSessionRow, state: String, position: Int, count: Int, closing: Boolean = false) {
         check(row.target == target)
+        this.closing = closing
         val summary = row.summary
         val title = summary.name.ifEmpty { context.getString(R.string.phone_voice_unnamed_session) }
         val displayId = summary.shownId(context)
         val (colour, icon, status) = row.priority.appearance(summary.failure)
-        val text = if (summary.failure == "usage_limit") usageLimitText(context, summary.failureResetsAt)
+        val text = if (closing) context.getString(R.string.phone_state_disposing)
+            else if (summary.failure == "usage_limit") usageLimitText(context, summary.failureResetsAt)
             else status?.let { context.getString(it) } ?: state
         val description = context.getString(R.string.phone_card_description, text, title, summary.project, displayId)
         val identified = context.getString(R.string.phone_card_position, description, position, count)

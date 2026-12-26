@@ -171,6 +171,13 @@ class PhoneActActivityTest {
                                 localId = if (closeFixture) "session-3" else null)), "", 1, false, 0, operate)
                         14 -> {
                             closePosts++
+                            if (acceptClose) {
+                                val item = pending.pending().single()
+                                val digest = "66".repeat(32)
+                                records[operation] = PhoneActionRecord(operation, grant.receiverIdentity, controller,
+                                    subject, 14, item.payloadHash, grant.grantId, grant.revision, period, 1, 1, 2,
+                                    PhoneActionState.ACCEPTED, digest, digest, "", "")
+                            }
                             assertEquals(1, request.getInt("interaction"))
                             assertEquals(subject, request.getString("subject_id"))
                             PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
@@ -192,9 +199,12 @@ class PhoneActActivityTest {
                                 answerSeq = 1L.takeIf { closeFixture && !holdingTurn },
                                 stopTurnId = turn.takeIf { holdingTurn }, operateSessions = operate)
                         }
-                        2 -> historyFailure?.let { PhoneControlReply.Failure(it) }
-                            ?: records[request.getString("payload").removePrefix("00")]?.let { PhoneControlReply.ActionHistory(operation, it) }
-                            ?: PhoneControlReply.ActionHistoryPage(operation, emptyList(), "")
+                        2 -> {
+                            historyReads++
+                            historyFailure?.let { PhoneControlReply.Failure(it) }
+                                ?: records[request.getString("payload").removePrefix("00")]?.let { PhoneControlReply.ActionHistory(operation, it) }
+                                ?: PhoneControlReply.ActionHistoryPage(operation, emptyList(), "")
+                        }
                         3 -> {
                             assertEquals((actOpens + 100).toString(16).padStart(32, '0'), period)
                             assertTrue(period !in endedPeriods)
@@ -238,6 +248,8 @@ class PhoneActActivityTest {
         open()
     }
 
+    private var historyReads = 0
+    private var acceptClose = false
     private var closePosts = 0
     private var closeFixture = false
     private var listedSubject = subject
@@ -267,6 +279,68 @@ class PhoneActActivityTest {
         val action = card.createAccessibilityNodeInfo().actionList.single { it.label == "Close session-3 (Act target)" }
         assertTrue(card.performAccessibilityAction(action.id, null))
         drain()
+    }
+
+    @Test
+    fun closeCompletesPromptly() = checkCloseDelay(false)
+
+    @Test
+    fun closeCompletesPromptlyAcrossBusyCheck() = checkCloseDelay(true)
+
+    private fun checkCloseDelay(busy: Boolean) {
+        acceptClose = true
+        talkBackClose(homeCard())
+        authenticate()
+        val accepted = records.values.single()
+        assertEquals(PhoneActionState.ACCEPTED, activity.reconciliation.evidence[accepted.operationId]?.state)
+        assertTrue(actCards().single().contentDescription.contains("Closing"))
+        fun tick() {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+            drain()
+        }
+        fun done() = visible(activity.conversation).filterIsInstance<TextView>().any {
+            it.text == "session-3 (Act target) closed."
+        }
+        listedSubject = "aa".repeat(16)
+        if (busy) {
+            activity.sessionScreen.sessionsChanged()
+            drain()
+            assertFalse(actCards().any { it.target.subjectId == subject })
+            assertFalse(done())
+        }
+        tick()
+        activity.busy = busy
+        tick()
+        activity.busy = false
+        records[accepted.operationId] = accepted.copy(state = PhoneActionState.COMPLETED, completedEvidence = accepted.evidence)
+        repeat(4) { tick() }
+        assertTrue("No completion within two seconds", done())
+        val settled = historyReads
+        tick()
+        assertEquals(settled, historyReads)
+        assertFalse(actCards().any { it.target.subjectId == subject })
+        assertEquals(1, closePosts)
+    }
+
+    @Test
+    fun closeChecksStopOnPause() = stopCloseChecks { screen.pause() }
+
+    @Test
+    fun closeChecksStopOnLock() = stopCloseChecks {
+        shadowOf(activity.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(true)
+    }
+
+    private fun stopCloseChecks(leave: () -> Unit) {
+        acceptClose = true
+        talkBackClose(homeCard())
+        authenticate()
+        val reads = historyReads
+        assertTrue(reads > 0)
+        leave()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        drain()
+        assertEquals(reads, historyReads)
+        assertEquals(1, closePosts)
     }
 
     @Test
@@ -320,6 +394,7 @@ class PhoneActActivityTest {
             assertTrue(visible(activity.conversation).filterIsInstance<TextView>().any {
                 it.text == activity.getString(message) && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
             })
+            assertFalse(card.contentDescription.contains("Closing"))
             talkBackClose(card)
             assertEquals(1, closePosts)
         }
@@ -336,6 +411,7 @@ class PhoneActActivityTest {
             PhoneActionState.FENCED_NO_EFFECT, "66".repeat(32), "", "", "")
         activity.reconciliation.scheduleReconciliation(0)
         drain()
+        assertFalse(actCards().single().contentDescription.contains("Closing"))
         assertTrue(visible(activity.conversation).filterIsInstance<TextView>().any {
             it.text == activity.getString(R.string.session_close_refused)
         })

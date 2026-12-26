@@ -14,7 +14,8 @@ private data class PhoneReconciliation(
 )
 
 private const val RECONCILE_INTERVAL_MS = 10_000L
-private const val SETTING_RECONCILE_INTERVAL_MS = 500L
+private const val FAST_RECONCILE_INTERVAL_MS = 500L
+private const val FAST_WINDOW_MS = 6_000L
 private const val RECONCILE_BATCH = 4
 
 /**
@@ -39,6 +40,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
     var answerStorageAvailable = false
         private set
     private var reconciliationCursor: String? = null
+    private val fastUntil = mutableMapOf<String, Long>()
     private val reconcilePoll = Runnable { reconcilePendingActions() }
 
     fun rememberPending(pending: PendingPhoneAction) {
@@ -52,13 +54,36 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
     fun rememberAttempt(attempt: PhoneActionAttempt) {
         rememberPending(attempt.pending)
         attempt.record?.let(::rememberRecord)
+        // Only a new submission opens a short window. History and busy ticks cannot renew it.
+        val action = attempt.pending
+        if (action.action == 3 || action.action == 9 || action.action == 14) {
+            fastUntil[action.operationId] = SystemClock.elapsedRealtime() + FAST_WINDOW_MS
+        }
     }
 
     fun markReviewed(operationId: String) {
         reviewedFences.add(operationId)
     }
 
+    private fun freshActions(): Set<String> {
+        if (fastUntil.isEmpty()) return emptySet()
+        val now = SystemClock.elapsedRealtime()
+        val fresh = pendingActions.filter { item ->
+            val until = fastUntil[item.operationId] ?: return@filter false
+            val visible = if (item.action == 14) sessionScreen.browsePage != null
+                else !offline.showingOffline && !composer.showingDrafts &&
+                    sessionScreen.target == PhoneControlTarget(item.controllerId, item.subjectId)
+            visible && now < until && when (actionEvidence[item.operationId]?.state) {
+                null, PhoneActionState.ACCEPTED, PhoneActionState.DISPATCHED -> true
+                else -> false
+            }
+        }.mapTo(mutableSetOf()) { it.operationId }
+        fastUntil.keys.retainAll(fresh)
+        return fresh
+    }
+
     fun cancelPoll() {
+        fastUntil.clear()
         activity.handler.removeCallbacks(reconcilePoll)
     }
 
@@ -69,17 +94,19 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
 
     fun scheduleReconciliation(delay: Long? = null) {
         activity.handler.removeCallbacks(reconcilePoll)
-        if (activity.foreground && authority.period?.isActive(SystemClock.elapsedRealtime()) == true) {
+        if (activity.foreground && activity.deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true) {
             val selected = sessionScreen.target
             val waitingForSetting = selected != null && settingControls.viewingSetting(selected) && settingControls.relatedSettings().any {
                 actionEvidence[it.operationId]?.state == PhoneActionState.ACCEPTED
             }
-            activity.handler.postDelayed(reconcilePoll, delay ?: if (waitingForSetting) SETTING_RECONCILE_INTERVAL_MS else RECONCILE_INTERVAL_MS)
+            val fast = waitingForSetting || freshActions().isNotEmpty()
+            activity.handler.postDelayed(reconcilePoll, delay ?: if (fast) FAST_RECONCILE_INTERVAL_MS else RECONCILE_INTERVAL_MS)
         }
     }
 
     fun resetReconciliation() {
         pendingActions = emptyList()
+        fastUntil.clear()
         actionEvidence.clear()
         reviewedFences.clear()
         reconciliationLoaded = false
@@ -90,7 +117,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
     /** Check a bounded rotating batch; it observes history and never transmits a Send. */
     private fun reconcilePendingActions() {
         val current = authority.period ?: return
-        if (!activity.foreground || !current.isActive(SystemClock.elapsedRealtime())) return
+        if (!activity.foreground || !activity.deviceUsable() || !current.isActive(SystemClock.elapsedRealtime())) return
         if (activity.busy || !hasReceiverNetworkAccess(activity)) {
             scheduleReconciliation()
             return
@@ -101,6 +128,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
         val prior = actionEvidence.toMap()
         val reviewed = reviewedFences.toSet()
         val cursor = reconciliationCursor
+        val fresh = freshActions()
         val checkingSend = composer.checkingOperation
         val selectedTarget = sessionScreen.target
         val viewedPage = sessionScreen.sessionPage.takeUnless { offline.showingOffline }
@@ -133,8 +161,8 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
             }
             val rotated = candidates.filter { cursor == null || it.operationId > cursor } +
                 candidates.filter { cursor != null && it.operationId <= cursor }
-            // Check the just-submitted instruction and displayed setting first. Rotate the rest.
-            val selected = rotated.sortedBy { it.operationId != checkingSend && it.operationId != waitingSetting }
+            // Check fresh actions and the displayed setting first. Rotate the rest.
+            val selected = rotated.sortedBy { it.operationId != checkingSend && it.operationId != waitingSetting && it.operationId !in fresh }
                 .take(RECONCILE_BATCH)
             val records = mutableListOf<PhoneActionRecord>()
             var failure: PhoneControlOutcome? = null
@@ -375,6 +403,10 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 // A passive evidence update must not erase the selected Session's read failure.
                 activity.render(preserveStatus = true)
                 if (confirmedSetting) sessionScreen.target?.let { settingControls.refreshConfirmedSetting(it) }
+                if (result.records.any { it.action == 9 && it.operationId in fresh && it.state == PhoneActionState.COMPLETED } &&
+                    selectedTarget == sessionScreen.target && !activity.busy) {
+                    sessionScreen.readTarget(interaction = false)
+                }
                 scheduleReconciliation()
             }
         }
