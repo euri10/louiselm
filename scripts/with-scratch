@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
 """Run a foreground build or test with private, disposable disk-backed output."""
 import argparse
-from contextlib import contextmanager
+import ctypes
 import fcntl
+import itertools
 import json
 import os
-from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
-
+import time
+from contextlib import contextmanager
+from pathlib import Path
 
 LIMIT = 4
+FINISHED = ".with-scratch-finished"
+SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 @contextmanager
-def directory(name, parent=None):
+def directory(name, parent=None, *, readable=False):
     # O_PATH pins even a directory with no read or search permission.
-    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    mode = os.O_RDONLY if readable else os.O_PATH
+    fd = os.open(name, mode | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         yield fd
     finally:
@@ -46,7 +53,7 @@ def empty_directory(fd, path, root, mount):
     names = os.listdir(pinned)
     if path == root:
         # Keep attribution until the rest is gone.
-        names.sort(key=lambda name: name == "owner.json")
+        names.sort(key=lambda name: name in ("owner.json", FINISHED))
 
     for name in names:
         child = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -58,20 +65,131 @@ def empty_directory(fd, path, root, mount):
             os.unlink(name, dir_fd=fd)
 
 
-def allocate(pool):
-    pool.mkdir(mode=0o700, parents=True, exist_ok=True)
+@contextmanager
+def locked_pool(pool, *, create=False):
+    if create:
+        pool.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = pool.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError(f"expected a private directory at {pool}")
-    # Serialize admission only. A crash leaves a counted, attributable root.
-    descriptor = os.open(pool, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    with directory(pool, readable=True) as descriptor:
+        if not os.path.samestat(info, os.fstat(descriptor)):
+            raise ValueError(f"scratch pool changed at {pool}")
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        if len(os.listdir(descriptor)) >= LIMIT:
-            raise ValueError(f"scratch limit ({LIMIT}) reached in {pool}; check owners or wait")
-        return Path(tempfile.mkdtemp(prefix="build-", dir=pool))
+        yield descriptor
+
+
+def metadata(fd, name):
+    # Pin before reading. Even opening a FIFO, device or mounted file is unsafe.
+    file = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        info = os.fstat(file)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_size > 4096 or mount_id(file) != mount_id(fd)):
+            raise ValueError("invalid scratch metadata")
+        with open(f"/proc/self/fd/{file}", "rb") as stream:
+            return stream.read(4097), info
     finally:
-        os.close(descriptor)
+        os.close(file)
+
+
+def owner(fd):
+    try:
+        raw, info = metadata(fd, "owner.json")
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            fields = data.get("issue"), data.get("session")
+            if all(isinstance(s, str) and 0 < len(s) <= 160 and s.isprintable() for s in fields):
+                return (*fields, info)
+    except (OSError, ValueError, RecursionError):
+        pass  # Damaged attribution never proves a slot idle.
+    return None
+
+
+def completion(fd, info):
+    return f"{os.fstat(fd).st_ino:x}-{info.st_ino:x}-{info.st_ctime_ns:x}".encode()
+
+
+def size(fd):
+    # Bound both metadata calls and time per slot. Never follow links or mounts.
+    deadline = time.monotonic() + 0.05
+    seen = set()
+    blocks = os.fstat(fd).st_blocks
+    remaining = 512
+    mount = mount_id(fd)
+
+    def visit(parent):
+        nonlocal blocks, remaining
+        with os.scandir(f"/proc/self/fd/{parent}") as entries:
+            for entry in entries:
+                if not remaining or time.monotonic() >= deadline:
+                    raise TimeoutError
+                remaining -= 1
+                info = entry.stat(follow_symlinks=False)
+                key = info.st_dev, info.st_ino
+                if key in seen:
+                    continue
+                seen.add(key)
+                if stat.S_ISDIR(info.st_mode):
+                    with directory(entry.name, parent) as nested:
+                        if mount_id(nested) != mount:
+                            raise ValueError
+                        visit(nested)
+                blocks += info.st_blocks
+
+    try:
+        visit(fd)
+        prefix = "="
+    except (OSError, ValueError):
+        prefix = ">="
+    return f"{prefix}{blocks // 2}KiB"
+
+
+def describe(name, fd, *, removing=False):
+    # A missing lock alone says nothing about a pre-lock build or a killed
+    # supervisor. Only the supervisor can attest that it reaped the whole tree.
+    try:
+        mode = fcntl.LOCK_EX if removing else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        state = "unknown"
+    except BlockingIOError:
+        state = "in use"
+    record = owner(fd)
+    issue = session = age = "unknown"
+    token = None
+    if record:
+        issue, session, info = record
+        seconds = max(0, int(time.time() - info.st_mtime))
+        for unit, period in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+            if seconds >= period or period == 1:
+                age = f"{seconds // period}{unit}"
+                break
+        if state == "unknown":
+            try:
+                done, _ = metadata(fd, FINISHED)
+            except (OSError, ValueError):
+                pass
+            else:
+                if done == completion(fd, info):
+                    state = "idle"
+                    root = os.fstat(fd)
+                    token = f"{root.st_ino:x}-{root.st_ctime_ns:x}-{info.st_ctime_ns:x}"
+    return (f"{name} {state} issue={issue} session={session} age={age} size{size(fd)}", token)
+
+
+def capacity(pool, names):
+    lines = [f"scratch limit ({LIMIT}) reached"]
+    for name in sorted(names):
+        try:
+            with directory(name, pool, readable=True) as fd:
+                if mount_id(fd) != mount_id(pool):
+                    raise ValueError
+                lines.append(describe(ascii(name), fd)[0])
+        except (OSError, ValueError):
+            lines.append(f"{name!a} unknown issue=unknown session=unknown age=unknown size=unknown")
+    lines.append("Wait for builds in use. Ask the maintainer about unknown or foreign slots.")
+    lines.append("Owner or maintainer: preview an idle slot with scripts/with-scratch --remove SLOT")
+    return "\n".join(lines)
 
 
 def check_root(pool, root, info, original_mount):
@@ -85,25 +203,62 @@ def check_root(pool, root, info, original_mount):
         raise ValueError(f"scratch directory changed; inspect {root}") from error
 
 
+def clean(pool, root, fd):
+    info = os.fstat(fd)
+    mount = mount_id(fd)
+    if mount != mount_id(pool):
+        raise ValueError(f"scratch mount changed; inspect {root}")
+    check_root(pool, root, info, mount)
+    empty_directory(fd, root, root, (info.st_dev, mount))
+    check_root(pool, root, info, mount)
+    os.rmdir(root.name, dir_fd=pool)
+
+
+def remove(pool, name, confirm):
+    if not re.fullmatch(r"build-[a-z0-9_]{8}", name):
+        raise ValueError("expected one build-xxxxxxxx slot name")
+    with locked_pool(pool) as parent, directory(name, parent, readable=True) as fd:
+        if mount_id(fd) != mount_id(parent):
+            raise ValueError("refusing scratch mount")
+        line, token = describe(name, fd, removing=True)
+        print(line, file=sys.stderr)
+        if not token:
+            raise ValueError("refusing removal; wait or ask the maintainer to review")
+        with os.scandir(fd) as entries:
+            names = [ascii(entry.name) for entry in itertools.islice(entries, 11)]
+        if len(names) > 10:
+            names[-1] = "..."
+        print("Contents:", *names, file=sys.stderr)
+        if confirm != token:
+            raise ValueError(f"to delete this slot: scripts/with-scratch --remove {name} --confirm {token}")
+        # A large deletion must not stall admission. Keep the slot lock.
+        fcntl.flock(parent, fcntl.LOCK_UN)
+        clean(parent, pool / name, fd)
+
+
 @contextmanager
-def scratch():
-    root = allocate(Path.home() / ".cache/louiselm-scratch")
-    # Pin the directory so even a remove/recreate cannot reuse its inode.
-    with directory(root.parent) as pool, directory(root.name, pool) as original:
-        try:
-            yield root
-        finally:
-            info = os.fstat(original)
-            mount = mount_id(original)
-            check_root(pool, root, info, mount)
-            empty_directory(original, root, root, (info.st_dev, mount))
-            check_root(pool, root, info, mount)
-            os.rmdir(root.name, dir_fd=pool)
+def scratch(pool):
+    # Publish the slot and take its lifetime lock under the admission lock.
+    with locked_pool(pool, create=True) as parent:
+        names = os.listdir(parent)
+        if len(names) >= LIMIT:
+            raise ValueError(capacity(parent, names))
+        root = Path(tempfile.mkdtemp(prefix="build-", dir=pool))
+        with directory(root.name, parent, readable=True) as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(parent, fcntl.LOCK_UN)
+            yield root, fd
+            clean(parent, root, fd)
 
 
-def run(args):
+def supervise(args, root, fd, interrupted):
+    # Linux reparents even detached grandchildren here if their parent exits.
+    # An inherited fd alone would miss commands using close_fds or close_range.
+    libc = ctypes.CDLL(None, use_errno=True)
+    PR_SET_CHILD_SUBREAPER = 36
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "cannot supervise scratch children")
     child = None
-    interrupted = None
 
     def forward(number, _frame):
         nonlocal interrupted
@@ -114,35 +269,89 @@ def run(args):
             except ProcessLookupError:
                 pass  # The foreground command already exited.
 
-    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    for number in SIGNALS:
         signal.signal(number, forward)
-    with scratch() as root:
+    env = dict(os.environ, LOUISELM_SCRATCH=str(root), TMPDIR=str(root / "tmp"),
+               XDG_CACHE_HOME=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
+               CARGO_BUILD_BUILD_DIR=str(root / "target"), CARGO_INCREMENTAL="0")
+    if interrupted:
+        return 128 + interrupted
+    # Open before launch: a command can make its root read-only.
+    proof = completion(fd, os.stat("owner.json", dir_fd=fd, follow_symlinks=False))
+    finished = os.open(FINISHED, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+    child = subprocess.Popen(args.command, env=env, start_new_session=True, pass_fds=(fd,))
+    if interrupted:
+        forward(interrupted, None)
+    code = child.wait()
+    child = None
+    while True:
+        try:
+            os.wait()
+        except ChildProcessError:
+            break
+    os.write(finished, proof)
+    os.close(finished)
+    return 128 - code if code < 0 else code
+
+
+def run(pool, args):
+    supervisor = None
+    interrupted = None
+
+    def forward(number, _frame):
+        nonlocal interrupted
+        interrupted = number
+        if supervisor:
+            try:
+                os.kill(supervisor, number)
+            except ProcessLookupError:
+                pass
+
+    for number in SIGNALS:
+        signal.signal(number, forward)
+    with scratch(pool) as (root, fd):
         owner = {"issue": args.issue, "session": args.session}
-        (root / "owner.json").write_text(json.dumps(owner) + "\n")
+        file = os.open("owner.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+        with os.fdopen(file, "w") as stream:
+            print(json.dumps(owner), file=stream)
         for name in ("tmp", "cache", "target"):
-            (root / name).mkdir(mode=0o700)
-        env = dict(os.environ, LOUISELM_SCRATCH=str(root), TMPDIR=str(root / "tmp"),
-                   XDG_CACHE_HOME=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
-                   CARGO_BUILD_BUILD_DIR=str(root / "target"), CARGO_INCREMENTAL="0")
-        if interrupted:
-            return 128 + interrupted
-        child = subprocess.Popen(args.command, env=env, start_new_session=True)
+            os.mkdir(name, mode=0o700, dir_fd=fd)
+        # Keep a lock holder alive even if the caller SIGKILLs the wrapper.
+        supervisor = os.fork()
+        if supervisor == 0:
+            try:
+                code = supervise(args, root, fd, interrupted)
+            except (OSError, ValueError) as error:
+                print(f"with-scratch: {error}", file=sys.stderr)
+                code = 1
+            os._exit(code)
         if interrupted:
             forward(interrupted, None)
-        code = child.wait()
-        child = None
-        return 128 - code if code < 0 else code
+        code = os.waitstatus_to_exitcode(os.waitpid(supervisor, 0)[1])
+        supervisor = None
+        if code < 0:
+            raise ValueError(f"supervisor killed; inspect {root}")
+        return code
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("issue")
-    parser.add_argument("session")
-    parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
-    if not args.command:
-        parser.error("expected a foreground command")
+    parser = argparse.ArgumentParser(
+        description=__doc__, allow_abbrev=False,
+        usage="%(prog)s ISSUE SESSION COMMAND ... | %(prog)s --remove SLOT [--confirm TOKEN]")
+    pool = Path.home() / ".cache/louiselm-scratch"
     try:
-        raise SystemExit(run(args))
+        if sys.argv[1:2] == ["--remove"]:
+            parser.add_argument("slot")
+            parser.add_argument("--confirm", metavar="TOKEN")
+            args = parser.parse_args(sys.argv[2:])
+            remove(pool, args.slot, args.confirm)
+        else:
+            parser.add_argument("issue")
+            parser.add_argument("session")
+            parser.add_argument("command", nargs=argparse.REMAINDER)
+            args = parser.parse_args()
+            if not args.command:
+                parser.error("expected a foreground command")
+            raise SystemExit(run(pool, args))
     except (OSError, ValueError) as error:
         parser.exit(1, f"with-scratch: {error}\n")

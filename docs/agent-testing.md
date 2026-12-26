@@ -30,13 +30,30 @@ Use foreground commands that wait for their children. Keep worktrees, mounts
 and evidence outside. Save only necessary, bounded logs or reports to a
 private evidence path before exit and cite that path in Beads.
 
-The wrapper removes only its fresh root when the command ends. At most four
-roots can occupy `~/.cache/louiselm-scratch` together, including leftovers
-after a hard kill. Disk usage within a command has no quota. At capacity wait
-or inspect `owner.json` for your own interrupted work. Never evict by age,
-name, issue status or size. Record uncertain ownership, ongoing use or failed
-cleanup on the issue with the exact path, size, owner and next step. Leave
-legacy roots and foreign evidence untouched pending maintainer review.
+The wrapper waits for the command and its descendants before cleaning its
+own fresh root. Four slots can occupy `~/.cache/louiselm-scratch`, including
+leftovers after a hard kill. There is no byte quota or automatic eviction.
+At capacity the refusal lists each slot, Bead, Session, age since `owner.json`
+was written and allocated size. A size prefixed with `>=` is a lower bound.
+The scan stops after 512 entries or 50 ms per slot.
+
+- **in use** — wait. The wrapper and its Linux child supervisor hold the
+  slot lock. A surviving command can keep it even after a hard kill.
+- **unknown** — leave it in place and ask the maintainer to review. Older
+  slots lack completion evidence. Missing or damaged records also prevent
+  removal. Never infer safety from age, name, issue status or size.
+- **idle** — the lock is free and the supervisor recorded that all children
+  exited. Only the owner or maintainer may decide to delete it.
+
+Preview one idle slot by copying its name from the refusal, for example
+`./scripts/with-scratch --remove build-abcdefgh`. This prints the owner,
+size, up to ten top-level names and a confirmation command, then stops
+with a nonzero exit. Verify ownership and check for evidence. Only if the
+whole slot is disposable, run the printed command with its `--confirm`
+token. It rechecks the slot and refuses a busy or uncertain one.
+
+Record uncertain ownership, ongoing use or failed cleanup on the issue with
+the exact path, size, owner and next step. Preserve foreign evidence.
 Run `python3 scripts/test-with-scratch.py` for the offline lifecycle gate.
 
 ## Site verification
