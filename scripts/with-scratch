@@ -251,6 +251,33 @@ def scratch(pool):
             clean(parent, root, fd)
 
 
+def reap_leftovers():
+    # Children the command left behind keep the slot. Say so once, or a daemon
+    # that idles for hours looks like a hung build. Never kill them here: another
+    # build may share them.
+    notice = time.monotonic() + float(os.environ.get("LOUISELM_SCRATCH_NOTICE_SECONDS", "10"))
+    flags = os.WNOHANG
+    while True:
+        try:
+            pid, _status = os.waitpid(-1, flags)
+        except ChildProcessError:
+            return
+        if pid or not flags:
+            continue
+        if time.monotonic() < notice:
+            time.sleep(0.05)
+            continue
+        names = []
+        try:
+            for child in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split():
+                names.append(f"{Path('/proc', child, 'comm').read_text().strip()} ({child})")
+        except OSError:
+            pass  # A child exited meanwhile. The notice must never fail the build.
+        print("with-scratch: the command ended; still waiting for", ", ".join(names) or "its children",
+              file=sys.stderr, flush=True)
+        flags = 0
+
+
 def supervise(args, root, fd, interrupted):
     # Linux reparents even detached grandchildren here if their parent exits.
     # An inherited fd alone would miss commands using close_fds or close_range.
@@ -273,7 +300,9 @@ def supervise(args, root, fd, interrupted):
         signal.signal(number, forward)
     env = dict(os.environ, LOUISELM_SCRATCH=str(root), TMPDIR=str(root / "tmp"),
                XDG_CACHE_HOME=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
-               CARGO_BUILD_BUILD_DIR=str(root / "target"), CARGO_INCREMENTAL="0")
+               CARGO_BUILD_BUILD_DIR=str(root / "target"), CARGO_INCREMENTAL="0",
+               # A Gradle daemon would hold this slot for hours after the build.
+               GRADLE_OPTS=f"{os.environ.get('GRADLE_OPTS', '')} -Dorg.gradle.daemon=false".strip())
     if interrupted:
         return 128 + interrupted
     # Open before launch: a command can make its root read-only.
@@ -284,11 +313,7 @@ def supervise(args, root, fd, interrupted):
         forward(interrupted, None)
     code = child.wait()
     child = None
-    while True:
-        try:
-            os.wait()
-        except ChildProcessError:
-            break
+    reap_leftovers()
     os.write(finished, proof)
     os.close(finished)
     return 128 - code if code < 0 else code

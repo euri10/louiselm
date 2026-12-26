@@ -31,7 +31,9 @@ and evidence outside. Save only necessary, bounded logs or reports to a
 private evidence path before exit and cite that path in Beads.
 
 The wrapper waits for the command and its descendants before cleaning its
-own fresh root. Four slots can occupy `~/.cache/louiselm-scratch`, including
+own fresh root. It turns the Gradle daemon off, since a daemon would hold the
+slot for hours, and after 10 seconds names any child it still waits for. Do
+not start other daemons in a slot. Four slots can occupy `~/.cache/louiselm-scratch`, including
 leftovers after a hard kill. There is no byte quota or automatic eviction.
 At capacity the refusal lists each slot, Bead, Session, age since `owner.json`
 was written and allocated size. A size prefixed with `>=` is a lower bound.

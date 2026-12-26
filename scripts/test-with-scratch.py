@@ -156,6 +156,24 @@ subprocess.Popen([sys.executable, "-c",
                 self.assertEqual(process.stdout.read(), "")
                 self.assertEqual(root.exists(), kill)
 
+    def test_names_children_it_still_waits_for(self):
+        # No output for hours looked like a hung build when a daemon stayed.
+        self.env["LOUISELM_SCRATCH_NOTICE_SECONDS"] = "0.2"
+        result = self.invoke("""
+import subprocess
+subprocess.Popen(["sleep", "1"], start_new_session=True)
+raise SystemExit(3)
+""")
+        self.assertEqual(result.returncode, 3)
+        self.assertRegex(result.stderr, r"still waiting for .*sleep \(\d+\)")
+        self.assertEqual(result.stderr.count("still waiting"), 1)
+        self.assertEqual(list(self.pool.iterdir()), [])
+
+    def test_gradle_starts_no_daemon_and_keeps_caller_options(self):
+        self.env["GRADLE_OPTS"] = "-Dfixture=1"
+        result = self.invoke('import os; print(os.environ["GRADLE_OPTS"])')
+        self.assertEqual(result.stdout.split(), ["-Dfixture=1", "-Dorg.gradle.daemon=false"])
+
     def test_remove_requires_exactly_one_selection(self):
         first, second = self.leftover(), self.leftover()
         token = self.confirmation(second)
