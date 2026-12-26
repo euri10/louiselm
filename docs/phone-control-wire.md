@@ -1134,6 +1134,16 @@ there is no remote error text or additional field. The closed code set is:
 Where multiple refusals apply, callers must not infer hidden protected state
 from the chosen code. Return no protected content before full validation.
 
+A receiver restart drops pending challenges and both working periods. A
+previously signed unlock or request can then return HTTP 401 with
+`unauthenticated`. Discard working authority and refresh with a fresh
+challenge. Never replay a write. This refusal alone does not revoke the
+saved approval or offline copies. For a suspected Forget, only an exact
+`unknown_pairing` response from the pinned `POST /v1/pairing-status` for the
+same pairing confirms it. Older receivers and failed checks leave approval
+intact. A confirmed Forget or grant revocation clears that approval and
+its offline Session copies. The phone retains its recordings.
+
 The shared test-only [fixture](../android/app/src/test/resources/phone-control-v1.json)
 contains fixed private keys, exact bytes, signatures and valid/negative
 contexts. **Never use those keys outside tests.** The proof vector was signed

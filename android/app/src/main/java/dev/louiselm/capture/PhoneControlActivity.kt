@@ -137,7 +137,11 @@ open class PhoneControlActivity : Activity() {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> resumeScreenIfReady()
                 SESSIONS_CHANGED -> sessionScreen.sessionsChanged()
                 PHONE_OFFLINE_REVOKED -> {
+                    // Revocation can arrive before the request callback that this lock cancels.
+                    authority.markDisabled()
                     lockWorkspace(preserveAct = false)
+                    sessionScreen.clearBrowseForReview()
+                    authority.checkDisabledPairing()
                     render(R.string.phone_revoked)
                 }
                 PHONE_OFFLINE_DENIED -> {
@@ -1029,11 +1033,18 @@ open class PhoneControlActivity : Activity() {
             authority.lockPeriod()
             reconciliation.resetReconciliation()
         }
-        if (outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED) {
+        if (outcome == PhoneControlOutcome.UNAUTHENTICATED) {
+            // A restarted receiver also assigns new controller and Session identities.
+            authority.clearAuthority(preserveAct = false)
+            reconciliation.resetReconciliation()
+            sessionScreen.clearBrowseForReview()
+        }
+        if (outcome == PhoneControlOutcome.REVOKED) {
             composer.clearDrafts()
             authority.lockPeriod()
             reconciliation.resetReconciliation()
             authority.markDisabled()
+            sessionScreen.clearBrowseForReview()
             authority.checkDisabledPairing()
             localData.openLocalData()
         }
@@ -1042,7 +1053,8 @@ open class PhoneControlActivity : Activity() {
             PhoneControlOutcome.REVOKED -> R.string.phone_revoked
             PhoneControlOutcome.OUT_OF_SCOPE -> R.string.phone_out_of_scope
             PhoneControlOutcome.UNSUPPORTED -> R.string.phone_unsupported
-            PhoneControlOutcome.UNAUTHENTICATED, PhoneControlOutcome.MALFORMED -> R.string.phone_invalid
+            PhoneControlOutcome.UNAUTHENTICATED -> R.string.phone_refresh_access
+            PhoneControlOutcome.MALFORMED -> R.string.phone_invalid
             PhoneControlOutcome.STALE_SUBJECT -> if (ended || notification.viewingOrigin()) R.string.notification_session_ended else R.string.phone_stale
             PhoneControlOutcome.UNAVAILABLE -> if (notification.waiting || notification.viewingOrigin()) R.string.notification_offline else R.string.phone_unavailable
         })

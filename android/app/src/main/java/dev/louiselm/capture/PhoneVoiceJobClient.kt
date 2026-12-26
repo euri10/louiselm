@@ -16,7 +16,7 @@ internal class PhoneVoiceJobClient(
     private val binding: () -> Pair<PairingConfig, PhoneControlGrant>?,
     private val transport: PhoneVoiceTransport,
     private val clock: () -> Long,
-    private val onRefusal: (PhoneControlOutcome) -> Unit = {},
+    private val onRefusal: (PhoneControlGrant, PhoneControlOutcome) -> PhoneControlOutcome,
 ) {
     constructor(context: Context, control: PhoneControlClient) : this(
         binding = {
@@ -28,13 +28,7 @@ internal class PhoneVoiceJobClient(
         },
         transport = PinnedHttps::phoneVoiceJob,
         clock = SystemClock::elapsedRealtime,
-        onRefusal = { outcome ->
-            if (outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED) {
-                val store = PhoneControlStore(context)
-                if (outcome == PhoneControlOutcome.REVOKED) store.grant()?.let { revokePhoneOffline(context, it.receiverIdentity) }
-                store.clear()
-            }
-        },
+        onRefusal = control::refusedGrant,
     )
 
     fun submit(period: PhoneControlPeriod, record: PhoneVoiceRecord, maySend: () -> Boolean): PhoneControlResult<String> = guarded {
@@ -76,9 +70,8 @@ internal class PhoneVoiceJobClient(
         val reply = transport(current.first, JSONObject().put("v", 1).put("type", "request").put("request", request.json(signature)), audio, allowed)
         if (!allowed()) return unavailable()
         if (binding()?.second != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (reply is PhoneVoiceJobResponse.Failure) onRefusal(reply.outcome)
         return when (reply) {
-            is PhoneVoiceJobResponse.Failure -> PhoneControlResult.Failure(reply.outcome)
+            is PhoneVoiceJobResponse.Failure -> PhoneControlResult.Failure(onRefusal(period.grant, reply.outcome))
             is PhoneVoiceJobResponse.Accepted -> if (reply.operation != operation || reply.id != record.id ||
                 (action == 84 && reply.state != "cancelled")) PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED)
                 else PhoneControlResult.Value(reply.state)

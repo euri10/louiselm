@@ -8827,7 +8827,7 @@ class PhoneControlActivityTest {
                 val instructions = views(area).filterIsInstance<TextView>().filter { it.isShown }
                     .joinToString(" ") { it.text }
                 var last = -1
-                for (line in listOf(":LouiselmPhone", "Choose this phone", "Folders, Agents and Access",
+                for (line in listOf(":LouiselmPhone", "Choose this phone", "Set up access again", "Folders, Agents and Access",
                     "Choose Continue", "Press s")) {
                     val next = instructions.indexOf(line)
                     assertTrue(line, next > last)

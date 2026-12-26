@@ -307,7 +307,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         openingToken = activity.generation.get() + 1L
         activity.handler.postDelayed(openingTimeout, 120_000L)
         task({ maySend -> activity.client.prepareUnlock { maySend() && actState.active(epoch) } },
-            { failOpening(R.string.phone_act_not_sent) }) { prepared, token ->
+            ::openingRefused) { prepared, token ->
             if (!actState.active(epoch) || prepared.grant != read.grant) {
                 failOpening(R.string.phone_act_not_sent)
                 return@task
@@ -346,6 +346,14 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         }
     }
 
+    private fun openingRefused(outcome: PhoneControlOutcome) {
+        if (outcome == PhoneControlOutcome.UNAUTHENTICATED || outcome == PhoneControlOutcome.REVOKED) {
+            activity.busy = false
+            cancelOpening()
+            activity.showFailure(outcome)
+        } else failOpening(R.string.phone_act_not_sent)
+    }
+
     private fun failOpening(message: Int) {
         activity.generation.incrementAndGet()
         cancelOpening()
@@ -372,7 +380,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             }
             prepared.discard()
-            deliverPeriod(token, result, { failOpening(R.string.phone_act_not_sent) }) { opened ->
+            deliverPeriod(token, result, ::openingRefused) { opened ->
                 openingAct = false
                 proofSubmitted = false
                 preparedUnlock = null

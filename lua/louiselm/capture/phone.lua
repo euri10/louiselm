@@ -125,7 +125,7 @@ function M.register(command, agents)
     end
     local live = true
     local timer, deadline
-    local phone, offer, comparison
+    local phone, offer, comparison, replacing
     local folders, allowed, operate
     local known, row = {}, 1
     local home, choose, prepare, review, manage, verify, start, compare
@@ -220,6 +220,13 @@ function M.register(command, agents)
         back = home,
       })
     end
+    local function suggest(scope)
+      folders = n.deepcopy(scope.projects)
+      allowed = n.tbl_filter(function(name)
+        return n.tbl_contains(agents, name)
+      end, scope.agents)
+      operate = n.tbl_contains(scope.groups, "operate_sessions")
+    end
     local function end_access(forget, previous)
       local action = forget and "forget" or "off"
       draw({
@@ -260,11 +267,7 @@ function M.register(command, agents)
               admin("inspect-grant", {}, function(_, absent)
                 if absent then
                   if previous then
-                    folders = previous.projects
-                    allowed = n.tbl_filter(function(name)
-                      return n.tbl_contains(agents, name)
-                    end, previous.agents)
-                    operate = n.tbl_contains(previous.groups, "operate_sessions")
+                    suggest(previous)
                   end
                   paired_again()
                 else
@@ -313,6 +316,8 @@ function M.register(command, agents)
         if
           not approved(r)
           or not comparison
+          -- A lost reply can leave an identical old scope and keys in place.
+          or (replacing and (r.grant_id == replacing.grant_id or r.grant_revision <= replacing.grant_revision))
           or r.enrolled_key ~= comparison.enrolled_key
           or r.read_key ~= comparison.read_key
           or not n.deep_equal(r.scope, scope())
@@ -340,7 +345,12 @@ function M.register(command, agents)
           if not ok then
             return failed("Refusal not confirmed")
           end
-          draw({ step = 3, title = "Approval refused", note = "The phone can still upload notes.", enter = home })
+          draw({
+            step = 3,
+            title = "Approval refused",
+            note = replacing and "The previous approval is still in place." or "The phone can still upload notes.",
+            enter = home,
+          })
         end)
       elseif text == "approve" then
         stop()
@@ -687,11 +697,17 @@ function M.register(command, agents)
           title = phone.device_name,
           note = "Confirm the pairing time on this laptop.",
           rows = summary(r.scope),
-          choices = { "Turn off Session access", "Forget phone" },
+          choices = { "Set up access again", "Turn off Session access", "Forget phone" },
           footer = "`Enter`   Review selected action",
           back = home,
           enter = function(i)
-            end_access(i == 2, r.scope)
+            if i == 1 then
+              replacing = r
+              suggest(r.scope)
+              prepare()
+            else
+              end_access(i == 3, r.scope)
+            end
           end,
         })
       end)
@@ -763,6 +779,7 @@ function M.register(command, agents)
             if i == 1 then
               return pair(r)
             end
+            replacing = nil
             phone = r.devices[i - 1]
             folders, allowed, operate = nil, n.deepcopy(agents), false
             manage()

@@ -9,6 +9,7 @@
     <string name="pair_receiver">Scan QR code</string>
     <string name="sync_now">Sync now</string>
     <string name="phone_disabled">Session access is off</string>
+    <string name="phone_refresh_access">Tap Refresh to read again. If it keeps failing, run :LouiselmPhone on your laptop. Turn off Session access for this phone. Tap Refresh again to set up access.</string>
     <string name="phone_locked">Reading paused.</string>
     <string name="phone_read_unlocked">Fingerprint needed to act.</string>
     <string name="phone_enable">Phone access</string>

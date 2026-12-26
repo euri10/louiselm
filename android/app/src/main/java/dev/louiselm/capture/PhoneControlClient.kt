@@ -185,7 +185,7 @@ internal class PhoneControlClient(
         if (readOnly && hash(keys.readPublicKey()) != grant.readKeyHash) return@guarded unavailable()
         val body = message("challenge").put("grant_id", grant.grantId).put("grant_revision", grant.revision)
         val reply = transport(config, "challenge", body, maySend)
-        if (reply !is PhoneControlReply.Challenge) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.Challenge) return@guarded refusal(reply, grant)
         if (reply.grantId != grant.grantId || reply.revision != grant.revision || reply.receiverIdentity != grant.receiverIdentity) {
             return@guarded malformed()
         }
@@ -224,7 +224,7 @@ internal class PhoneControlClient(
         val config = pairingStore.load() ?: return@guarded unavailable()
         if (currentGrant(config) != prepared.grant) return@guarded unavailable()
         val reply = transport(config, "unlock", message("unlock").put("proof", prepared.proof.json(signature)), maySend)
-        if (reply !is PhoneControlReply.Unlocked) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.Unlocked) return@guarded refusal(reply, prepared.grant)
         if (reply.grantId != prepared.grant.grantId || reply.revision != prepared.grant.revision) return@guarded malformed()
         val readOnly = prepared.proof.enrolledKeyHash == prepared.grant.readKeyHash
         if (readOnly && reply.sendSupported != false) return@guarded malformed()
@@ -283,7 +283,7 @@ internal class PhoneControlClient(
             if (reply is PhoneControlReply.Failure && reply.outcome == PhoneControlOutcome.OUT_OF_SCOPE) {
                 denyPhoneOffline(app, source)
             }
-            return@guarded refusal(reply)
+            return@guarded refusal(reply, period.grant)
         }
         if (reply.controllerId != target.controllerId || reply.subjectId != target.subjectId || reply.operationId != operationId) {
             return@guarded malformed()
@@ -312,7 +312,7 @@ internal class PhoneControlClient(
         val result = ownerRead(period, nowMs, page.subjectId, payload, page.revision, 89, false, maySend, page.controllerId)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.AnswerSeen) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.AnswerSeen) return@guarded refusal(reply, period.grant)
         if (reply.controllerId != page.controllerId || reply.subjectId != page.subjectId ||
             reply.operationId != operationId || reply.turnId != turn || reply.revision <= page.revision) return@guarded malformed()
         PhoneControlResult.Value(reply)
@@ -324,7 +324,7 @@ internal class PhoneControlClient(
         val result = discover(period, nowMs, "00".repeat(16), after, limit, 48, interaction, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.ControllerList) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.ControllerList) return@guarded refusal(reply, period.grant)
         if (reply.operationId != operationId || reply.controllers.size > limit ||
             reply.controllers.any { after != null && it <= after } ||
             (reply.nextAfter.isNotEmpty() && reply.controllers.size != limit)) return@guarded malformed()
@@ -337,7 +337,7 @@ internal class PhoneControlClient(
         val result = discover(period, nowMs, controllerId, after, limit, 49, interaction, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.SessionList) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.SessionList) return@guarded refusal(reply, period.grant)
         if (reply.controllerId != controllerId || reply.operationId != operationId || reply.sessions.size > limit ||
             reply.sessions.any { after != null && it.subjectId <= after } ||
             (reply.nextAfter.isNotEmpty() && reply.sessions.lastOrNull()?.subjectId != reply.nextAfter)) return@guarded malformed()
@@ -350,7 +350,7 @@ internal class PhoneControlClient(
         val result = discover(period, nowMs, controllerId, after, limit, 50, interaction, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.SelectionList) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.SelectionList) return@guarded refusal(reply, period.grant)
         if (reply.controllerId != controllerId || reply.operationId != operationId || reply.projects.size > limit ||
             reply.projects.any { after != null && it.id <= after } ||
             (reply.nextAfter.isNotEmpty() && reply.projects.size != limit)) return@guarded malformed()
@@ -380,7 +380,7 @@ internal class PhoneControlClient(
         val result = ownerRead(period, nowMs, "00".repeat(16), payload, generation, 90, true, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.NotificationTarget) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.NotificationTarget) return@guarded refusal(reply, period.grant)
         if (reply.requestId != operationId) return@guarded malformed()
         PhoneControlResult.Value(reply.target)
     }
@@ -394,7 +394,7 @@ internal class PhoneControlClient(
         val result = ownerRead(period, nowMs, "00".repeat(16), payload, 0, 90, false, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.NotificationCheck) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.NotificationCheck) return@guarded refusal(reply, period.grant)
         if (reply.requestId != operationId || reply.cleared.keys.any { it.reference !in references }) return@guarded malformed()
         PhoneControlResult.Value(reply.cleared)
     }
@@ -406,7 +406,7 @@ internal class PhoneControlClient(
             generation, 86, true, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, requestId) = result.value
-        if (reply !is PhoneControlReply.AttentionDismissed) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.AttentionDismissed) return@guarded refusal(reply, period.grant)
         if (reply.requestId != requestId || reply.generation < generation ||
             reply.dismissed == 0L && reply.generation != generation ||
             reply.dismissed > 0L && reply.generation <= generation ||
@@ -420,7 +420,7 @@ internal class PhoneControlClient(
         val result = ownerRead(period, nowMs, "00".repeat(16), byteArrayOf(1), generation, 87, true, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, requestId) = result.value
-        if (reply !is PhoneControlReply.AttentionRecorded) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.AttentionRecorded) return@guarded refusal(reply, period.grant)
         if (reply.requestId != requestId || reply.generation != generation) return@guarded malformed()
         PhoneControlResult.Value(reply)
     }
@@ -431,7 +431,7 @@ internal class PhoneControlClient(
         val result = ownerRead(period, nowMs, "00".repeat(16), phoneAttentionSeenPayload(items), generation, 88, true, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, requestId) = result.value
-        if (reply !is PhoneControlReply.AttentionSeen) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.AttentionSeen) return@guarded refusal(reply, period.grant)
         if (reply.requestId != requestId || reply.generation != generation + 1 || reply.cleared != items.size.toLong()) {
             return@guarded malformed()
         }
@@ -444,7 +444,7 @@ internal class PhoneControlClient(
         val result = ownerRead(period, nowMs, "00".repeat(16), phoneVoiceHistoryPayload(after, 20), 0, 81, interaction, maySend)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.VoiceHistory) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.VoiceHistory) return@guarded refusal(reply, period.grant)
         if (reply.requestId != operationId || reply.records.size > 20 ||
             reply.records.any { after != null && it.id <= after } ||
             (reply.nextAfter.isNotEmpty() && reply.records.size != 20)) return@guarded malformed()
@@ -488,7 +488,7 @@ internal class PhoneControlClient(
             0, 82, interaction, maySend, row.target.controllerId)
         if (result !is PhoneControlResult.Value) return result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.VoiceResult) return refusal(reply)
+        if (reply !is PhoneControlReply.VoiceResult) return refusal(reply, period.grant)
         if (reply.requestId != operationId || reply.id != row.id || reply.target != row.target ||
             reply.receiver != period.grant.receiverIdentity || reply.project != row.project || reply.agent != row.agent ||
             reply.offset != offset || expected != null && (expected.draft != reply.draft || expected.revision != reply.revision ||
@@ -606,7 +606,7 @@ internal class PhoneControlClient(
         val result = ownerRead(period, nowMs, target.subjectId, byteArrayOf(1), revision, 12, true, maySend, target.controllerId)
         if (result !is PhoneControlResult.Value) return@guarded result as PhoneControlResult.Failure
         val (reply, operationId) = result.value
-        if (reply !is PhoneControlReply.SessionSettings) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.SessionSettings) return@guarded refusal(reply, period.grant)
         if (reply.controllerId != target.controllerId || reply.subjectId != target.subjectId ||
             reply.operationId != operationId || reply.revision != revision) return@guarded malformed()
         PhoneControlResult.Value(reply)
@@ -691,7 +691,7 @@ internal class PhoneControlClient(
             if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
             val finalConfig = pairingStore.load() ?: return@guarded unavailable()
             if (currentGrant(finalConfig) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-            if (reply is PhoneControlReply.Failure) return@guarded refusal(reply)
+            if (reply is PhoneControlReply.Failure) return@guarded refusal(reply, period.grant)
             val record = (reply as? PhoneControlReply.ActionHistory)?.record
             if (reply !is PhoneControlReply.ActionHistory || reply.requestId != operationId || record == null ||
                 record.operationId != operationId || record.receiverIdentity != request.receiverIdentity ||
@@ -753,7 +753,7 @@ internal class PhoneControlClient(
                 reply.atMs, reply.atMs, PhoneActionState.FENCED_NO_EFFECT, reply.evidence, "", "", "",
             ))
         }
-        if (reply !is PhoneControlReply.ActionHistory) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.ActionHistory) return@guarded refusal(reply, period.grant)
         val record = reply.record
         if (reply.requestId != operationId || record.operationId != pending.operationId ||
             record.receiverIdentity != pending.receiverIdentity || record.controllerId != pending.controllerId ||
@@ -784,7 +784,7 @@ internal class PhoneControlClient(
         if (!maySend() || !period.isActive(SystemClock.elapsedRealtime())) return@guarded unavailable()
         val currentConfig = pairingStore.load() ?: return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
         if (currentGrant(currentConfig) != period.grant) return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (reply !is PhoneControlReply.ActionHistoryPage) return@guarded refusal(reply)
+        if (reply !is PhoneControlReply.ActionHistoryPage) return@guarded refusal(reply, period.grant)
         if (reply.requestId != operationId || reply.records.size > limit ||
             reply.records.any { it.receiverIdentity != period.grant.receiverIdentity || after != null && it.operationId <= after }) {
             return@guarded malformed()
@@ -813,14 +813,30 @@ internal class PhoneControlClient(
 
     private fun message(type: String) = JSONObject().put("v", 1).put("type", type)
 
-    private fun refusal(reply: PhoneControlReply): PhoneControlResult.Failure {
-        val outcome = (reply as? PhoneControlReply.Failure)?.outcome ?: PhoneControlOutcome.MALFORMED
-        if (outcome == PhoneControlOutcome.REVOKED) {
-            val receiver = store.grant()?.receiverIdentity ?: store.pending()?.receiverIdentity
-            if (receiver != null) revokePhoneOffline(app, receiver)
+    private fun refusal(reply: PhoneControlReply, grant: PhoneControlGrant? = null): PhoneControlResult.Failure {
+        if (reply !is PhoneControlReply.Failure) return malformed()
+        val outcome = if (grant != null) refusedGrant(grant, reply.outcome) else {
+            // A missing offer ends only the pending setup, never an approved grant.
+            if (reply.outcome in setOf(PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED) &&
+                store.grant() == null) store.clear()
+            reply.outcome
         }
-        if (outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED) store.clear()
-        return PhoneControlResult.Failure(outcome, (reply as? PhoneControlReply.Failure)?.transportFailure == true)
+        return PhoneControlResult.Failure(outcome, reply.transportFailure)
+    }
+
+    /** Resolve a control or voice refusal on the network worker, bound to the original grant. */
+    fun refusedGrant(grant: PhoneControlGrant, outcome: PhoneControlOutcome): PhoneControlOutcome {
+        if (outcome != PhoneControlOutcome.REVOKED && outcome != PhoneControlOutcome.UNAUTHENTICATED) return outcome
+        if (outcome == PhoneControlOutcome.UNAUTHENTICATED) {
+            // A restart loses challenges and periods. Only the pinned pairing check proves Forget.
+            val config = pairingStore.load() ?: return outcome
+            if (!matches(config, grant.receiverIdentity, grant.pairingBinding) ||
+                !PinnedHttps.forgotten(config) || pairingStore.load() != config) return outcome
+        }
+        if (store.grant() != grant) return PhoneControlOutcome.UNAVAILABLE
+        revokePhoneOffline(app, grant.receiverIdentity)
+        store.clear()
+        return PhoneControlOutcome.REVOKED
     }
 
     private fun unavailable() = PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)

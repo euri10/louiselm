@@ -61,6 +61,51 @@ class PhoneControlPairingFixture {
 @Config(sdk = [34], shadows = [PhoneControlPairingFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
 class PhoneControlClientTest {
     @Test
+    @Config(shadows = [PhoneControlPairingFixture::class, SetupReceiverFixture::class])
+    fun onlyRevocationOrConfirmedForgetClearsApprovalAndOfflineCopies() {
+        val app = RuntimeEnvironment.getApplication()
+        val receiver = "ab".repeat(32)
+        app.getSharedPreferences("control-pairing-fixture", Context.MODE_PRIVATE).edit()
+            .putString("receiver", receiver).putString("credential", "cd".repeat(32)).commit()
+        val enrolled = phoneControlWorkingKey()
+        val keys = object : TestPhoneControlKeyAccess() {
+            override fun enrollmentPublicKey() = publicKey()
+            override fun publicKey() = phoneControlPublicKey(enrolled.public)
+            override fun signingOperation(): Signature = error("No Act proof")
+        }
+        val config = requireNotNull(PairingStore(app).load())
+        val grant = PhoneControlGrant("11".repeat(16), 1, receiver, phoneControlPairingBinding(config),
+            phoneControlHex(MessageDigest.getInstance("SHA-256").digest(keys.publicKey())), TEST_PHONE_READ_KEY_HASH)
+        val store = PhoneControlStore(app)
+        val offline = PhoneOfflineStore(File(app.filesDir, "phone-offline-v1"))
+        val key = javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        val target = PhoneControlTarget("33".repeat(16), "44".repeat(16))
+        val source = PhoneOfflineSource(receiver, target, "saved", "agent", "/project")
+        val page = PhoneControlReply.SessionPage(target.controllerId, target.subjectId, "55".repeat(16),
+            4, "ready", listOf(PhoneControlEntry.Message(1, "assistant", "text", false)), 0, true,
+            PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+        for (forgotten in listOf(false, true)) {
+            store.saveGrant(grant)
+            offline.allowReceiver(receiver)
+            offline.save(source, sequenceOf(page), true, 1, 1, 1_000_000, key) { true }
+            var outcome = PhoneControlOutcome.UNAUTHENTICATED
+            val client = PhoneControlClient(app, keys) { _, _, _, _ -> PhoneControlReply.Failure(outcome) }
+            fun read() = java.util.concurrent.FutureTask {
+                client.openRead { true }
+            }.also { Thread(it).start() }.get()
+            SetupReceiverFixture.reply = "paired"
+            assertEquals(PhoneControlResult.Failure(outcome), read())
+            assertEquals(grant, store.grant())
+            assertEquals(page, offline.readPage(source, 0, key))
+            if (forgotten) SetupReceiverFixture.reply = "unknown_pairing" else outcome = PhoneControlOutcome.REVOKED
+            assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.REVOKED), read())
+            assertEquals(null, store.grant())
+            assertTrue(offline.listAll(key).copies.isEmpty())
+            assertTrue(PairingStore(app).load() == config)
+        }
+    }
+
+    @Test
     fun signedNotificationResolutionRejectsWrongOperationAndLockedPeriods() {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("phone-control-v1", Context.MODE_PRIVATE).edit().clear().commit()
