@@ -45,7 +45,7 @@ louiselm-usage schema calls
 louiselm-usage schema show call
 louiselm-usage schema stats turns
 louiselm-usage schema options turns --limit 5
-louiselm-usage stats commands --project-tree /home/lotso/code/louiselm --group-by family,model --limit 10
+louiselm-usage stats commands --project-tree /absolute/project --group-by family,model --limit 10
 louiselm-usage calls --family 'git status' --limit 3 --fields id,session_id,turn_id,provider,model,options,command_key
 louiselm-usage show call CALL_ID
 louiselm-usage stats turns --cohort fixed --group-by provider,model,option:OPTION_ID
@@ -159,7 +159,14 @@ parser change; aggregate counts from growing histories are not a paired sample.
 The database stores no raw prompts, tool results, patches, or command operands.
 Paths, metadata and settings remain sensitive. Source content is never executed
 or included in diagnostics. Evidence points to indexed line/row locations and
-source-generation digests; rotated history can invalidate a live pointer.
+source-generation digests. A pointer can outlive a rotated source.
+JSONL digests include parser and normalizer versioning. SQLite digests
+cover extracted facts. Neither verifies the original bytes. Use `show`
+to inspect indexed facts without exposing transcript content.
+
+**Withdrawal leaves the source rows intact.** The plugin filters withdrawn
+imports. This CLI still reads those turns and option events, even when
+building a fresh index. Counts can include both an old and corrected batch.
 
 ## Skill and scope
 
@@ -167,11 +174,9 @@ The maintainer's dotfiles catalog installs the skills from pinned copies of
 `skills/louiselm-usage/` and `skills/louiselm-recall/` in this repository.
 Both skills use prebuilt executables.
 
-The [design](../docs/session-usage-skill.md) includes the wider useful-statistics
-catalog. This first version deliberately leaves raw-content inspection, token
-estimators, percentiles/cost conversion and richer shell normalization for later.
-Hooks, command rewriting, remote collection, daemon/UI and automatic optimization
-are outside this feature. Use results to choose a bounded follow-up experiment.
+Use the rankings to choose a bounded investigation. The usage CLI does
+not expose raw content, estimate tokens, convert currencies, rewrite
+commands or optimize automatically.
 
 ## Verification
 
