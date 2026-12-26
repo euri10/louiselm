@@ -479,11 +479,7 @@ function M.check_stop(gate, session, turn_id)
     return false
   end
   gate.used = true
-  return gate.stop_turn_id ~= nil
-    and gate.stop_turn_id == turn_id
-    and gate.session == session
-    and rawget(gate.projection, "revision") == gate.expected_revision
-    and consume(gate)
+  return gate.stop_turn_id ~= nil and gate.stop_turn_id == turn_id and gate.session == session and consume(gate)
 end
 
 ---Consume a Close gate once, immediately before Session Disposal.

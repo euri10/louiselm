@@ -324,7 +324,23 @@ only the reviewed text. It includes no desktop draft, Staged context or
 skill selection. Set `interaction=1`. Use the nonzero page revision as
 `expected_revision` and the exact nonzero controller and subject IDs.
 The signed payload digest binds the action. It grants no authority.
-The owner rechecks revision, authority and readiness before admission.
+The owner rechecks authority and readiness before admission. Idle Send
+requires the exact page revision.
+
+For Send during an active turn and for Stop and send, the signed revision
+selects the review. Keep signing that original revision after a refresh.
+The owner remembers up to 64 distinct newest-page revisions per live subject
+with the same turn, status, permission, pending questions and plans, and
+queue revision and pause state. A new request with identical labels is
+still a different request. Discard these revisions when a newer review
+changes those facts or the controller detaches.
+
+When output advances the page, require a retained review and compare those
+facts again at gate use. Refuse missing or incomplete request details,
+other waiting permissions and unsettled or uncertain queue changes.
+The local gate checks the resulting current revision without yielding.
+The signature and both journals keep the original revision and text digest.
+Never switch a busy submission to a later turn or to idle Send.
 
 Native writes (3–11, 13, 14 and 51) return
 `{v:2,type:"action_history",request_id:hex16,record:ActionRecord}`.
@@ -416,7 +432,10 @@ the native ACP transport boundary; neither client silently skips that entry.
 Action `9`, `stop_turn`, requires `operate_sessions` and `interaction=1`. Use
 `01 | turn_id:hex16` for the exact displayed turn. Its signed nonzero page
 revision and one-use gate bind the current controller, Session, authority and
-target. The owner journals acceptance only after requesting Stop; acceptance is
+target. New output or a refresh does not invalidate Stop while that exact
+turn is active. A different turn must never be stopped. Vetoing an
+acknowledged replacement after cancellation requires the exact page revision.
+The owner journals acceptance only after requesting Stop; acceptance is
 not Agent acknowledgement. The shared queue pauses until the result arrives.
 A confirmed cancellation or normal completion releases an empty queue.
 Waiting instructions, including those added during Stop, still need Continue.
@@ -438,7 +457,8 @@ replacement's transport boundary. A lost reply is reconciled, never replayed.
 The second action reports dispatched only after the replacement reaches that
 boundary; this does not claim that the Agent completed it.
 Older waiting entries stay paused and a Stop can veto the replacement before
-dispatch. Both actions require `operate_sessions` and a current page revision.
+dispatch. Both actions require `operate_sessions`. Action 10 uses the
+[busy Send review](#send). Action 11 requires the exact current page revision.
 
 ### Session settings
 
@@ -1265,8 +1285,8 @@ before the fresh receiver round trip. Just before the native Session
 transition, the owner consumes the gate
 by writing `{v:2,type:"gate_use",controller_id:hex16,operation_id:hex16,gate_id:hex16}`
 on the registered socket. It checks the pinned receiver is alive, the clock is
-within the remaining bound, and the exact Session, revision and payload still
-match. A failed later check has no Session effect. A successful transition may
+within the remaining bound, and the exact Session, action-specific review
+and payload still match. A failed later check has no Session effect. A successful transition may
 be counted at the earlier gate check only under the conditions in
 louiselm-qbr.12.4.10.
 Cutoff shuts that same socket before durable invalidation, so a gate check that

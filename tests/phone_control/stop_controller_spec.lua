@@ -419,6 +419,21 @@ local function stop_and_send(with_waiting)
   veto.request.expected_revision = controller.subjects[subject].projection.revision
   veto.request.payload = "01" .. veto_target
   veto.request.payload_hash = nvim.fn.sha256(string.char(1) .. decode_hex(veto_target))
+  -- A delayed Stop from the original active turn cannot veto its successor.
+  local delayed = nvim.deepcopy(veto)
+  delayed.request.operation_id = string.rep("31", 16)
+  delayed.request.expected_revision = replace.request.expected_revision
+  MiniTest.expect.equality(read(delayed).type, "action_prepared")
+  local refused = read({
+    v = 2,
+    type = "action_commit",
+    controller_id = controller_id,
+    operation_id = delayed.request.operation_id,
+    gate_id = string.rep("32", 16),
+    remaining_ms = 5000,
+  })
+  MiniTest.expect.equality({ refused.state, refused.code }, { "fenced_no_effect", "stale_subject" })
+  MiniTest.expect.equality(assert(session:queue_inspect().replacement).status, "acknowledged")
   MiniTest.expect.equality(read(veto).type, "action_prepared")
   MiniTest.expect.equality(
     read({

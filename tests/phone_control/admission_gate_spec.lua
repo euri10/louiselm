@@ -141,20 +141,17 @@ T["an Answer gate binds the current question, offered index and signed bytes"] =
   MiniTest.expect.equality(Gate.registered(options), nil)
 end
 
-T["a Stop gate binds the exact Session turn and revision"] = function()
+T["a Stop gate binds the exact Session turn across output revisions"] = function()
   local options = fixture()
   local target = string.rep("ab", 16)
   options.payload_hash = nvim.fn.sha256(string.char(1) .. string.rep(string.char(0xab), 16))
   options.stop_turn_id = target
   local gate = assert(Gate.registered(options))
+  options.projection.revision = 2
   MiniTest.expect.equality(Gate.check_stop(gate, options.session, target), true)
   MiniTest.expect.equality(Gate.check_stop(gate, options.session, target), false)
-  for _, change in ipairs({ "target", "session", "revision" }) do
-    options.projection.revision = 1
+  for _, change in ipairs({ "target", "session" }) do
     gate = assert(Gate.registered(options))
-    if change == "revision" then
-      options.projection.revision = 2
-    end
     MiniTest.expect.equality(
       Gate.check_stop(
         gate,
