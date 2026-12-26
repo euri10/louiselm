@@ -516,6 +516,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
                 activity.getString(R.string.phone_send_paused_ready)
             sendNotice != null && sendNotice !in setOf(R.string.phone_send_pending, R.string.phone_send_unknown) ->
                 activity.getString(requireNotNull(sendNotice))
+            repeatsCompletedSend(related) -> activity.getString(R.string.phone_send_repeat)
             localMessage == null -> activity.getString(R.string.phone_send_ready)
             else -> ""
         }
@@ -637,6 +638,12 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val sent = action.draft ?: return false
         if (reconciliation.evidence[action.operationId]?.state != PhoneActionState.COMPLETED) return false
         return sent !in submissions && sent.id !in failedDraftCleanup && sent.revision !in loadedRevisions.values
+    }
+
+    /** An allowed repeat still says so, in case the operator missed the first result. */
+    private fun repeatsCompletedSend(related: List<PendingPhoneAction>): Boolean {
+        val digest = sendDigest() ?: return false
+        return related.any { it.action == 3 && it.payloadHash == digest && matchesSelectedSession(it) && deliveredBeforeThisText(it) }
     }
 
     /** Shared composer guards, then independent ordinary and reserved admission choices. */

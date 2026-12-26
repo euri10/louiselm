@@ -4485,6 +4485,12 @@ class PhoneControlActivityTest {
         check(PhoneActionState.COMPLETED)
         assertEquals("yes", input.text.toString())
         assertTrue("A second yes answers a new question", button(R.string.phone_send).isEnabled)
+        assertTrue(visibleText("You already sent these words. Send repeats them."))
+        input.setText("yes please")
+        repeat(4) { drainBackground() }
+        assertFalse(visibleText("You already sent these words. Send repeats them."))
+        input.setText("yes")
+        repeat(4) { drainBackground() }
         submitTextAction { button(R.string.phone_send).performClick() }
         assertEquals(2, PhoneScreenFixture.sendCalls)
         assertEquals("", input.text.toString())
@@ -6838,7 +6844,9 @@ class PhoneControlActivityTest {
         replyInput().setText("reviewed instruction")
         repeat(4) { drainBackground() }
         assertTrue(hasText(R.string.phone_action_completed))
-        assertFalse(button(R.string.phone_send).isEnabled)
+        // A completed instruction can be repeated on purpose, never by itself.
+        assertTrue(visibleText("You already sent these words. Send repeats them."))
+        assertTrue(button(R.string.phone_send).isEnabled)
         assertEquals(1, PhoneScreenFixture.sendCalls)
     }
 
