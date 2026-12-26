@@ -269,7 +269,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
         })
         detail(page.context?.let {
-            val text = activity.getString(R.string.phone_context, it.percent, it.used, it.size)
+            val text = activity.resources.getQuantityString(R.plurals.phone_context,
+                it.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), it.percent, it.used, it.size)
             if (it.stale) activity.getString(R.string.phone_stale_reading, text) else text
         } ?: activity.getString(R.string.phone_context_missing))
         detail(activity.getString(R.string.phone_limits, limitsText(page.limits)))

@@ -7623,6 +7623,11 @@ class PhoneControlActivityTest {
         PhoneScreenFixture.facts = page.copy(context = null, limits = PhoneAccountLimits("unknown", null))
         refresh()
         details("missing", "Context unavailable", "Account limits\nUnknown")
+        PhoneScreenFixture.facts = page.copy(context = PhoneContextUsage(1, 1, 100, false))
+        refresh()
+        shownButtonText("Session menu").performClick()
+        assertTrue(visibleText("Context used 100% · 1 of 1 token"))
+        activity.closeMenu()
         PhoneScreenFixture.revision++
         PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = null, incomplete = true)
         refresh()
