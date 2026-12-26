@@ -226,7 +226,10 @@ class PhoneQueueEndToEndTest {
             }
             assertEquals(PhoneActionState.ACCEPTED, requireNotNull(created.record).state)
             fun history(action: PendingPhoneAction): PhoneActionRecord = background {
-                (client.readActionHistory(period, action, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                when (val result = client.readActionHistory(period, action, SystemClock.elapsedRealtime()) { true }) {
+                    is PhoneControlResult.Value -> result.value
+                    is PhoneControlResult.Failure -> error("History for action ${action.action} failed: ${result.outcome}")
+                }
             }
             var creation = history(created.pending)
             var creationRetries = 0
@@ -300,15 +303,39 @@ class PhoneQueueEndToEndTest {
                 (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
             val targetTurn = requireNotNull(stopPage.stopTurnId)
+            // Lose the reply after the receiver has queued the Send. A transport
+            // failure cannot tell Android whether the owner accepted the work.
+            var waitingPosts = 0
+            var receipt: PhoneActionRecord? = null
+            val interruptedClient = PhoneControlClient(app, transport = { config, endpoint, body, maySend ->
+                waitingPosts++
+                val reply = transport(config, endpoint, body, maySend)
+                if (reply is PhoneControlReply.ActionHistory) {
+                    assertTrue(reply.requestId == reply.record.operationId)
+                    assertEquals(PhoneActionState.QUEUED, reply.record.state)
+                    receipt = reply.record
+                    PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE, transportFailure = true)
+                } else reply
+            })
             val keep = background {
-                (client.sendPrompt(actPeriod, stopTarget, stopPage.revision, "keep this waiting", store,
+                (interruptedClient.sendPrompt(actPeriod, stopTarget, stopPage.revision, "keep this waiting", store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
-            assertEquals(PhoneActionState.QUEUED, requireNotNull(keep.record).state)
+            assertEquals(1, waitingPosts)
+            assertEquals(PhoneControlOutcome.UNAVAILABLE, keep.outcome)
+            assertTrue(keep.record == null)
+            assertTrue(store.pending().single { it.action == 3 && it.subjectId == stopTarget.subjectId } == keep.pending)
+            assertEquals(stopPage.revision, keep.pending.expectedRevision)
+            // Read the original operation under current authority. Never resend.
+            val confirmed = history(keep.pending)
+            assertEquals(PhoneActionState.QUEUED, confirmed.state)
+            assertTrue(receipt == null || receipt == confirmed)
             val beforeStop = background {
                 (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
             }
-            val waiting = requireNotNull(beforeStop.queue).entries.single { it.text == "keep this waiting" }
+            assertEquals(targetTurn, beforeStop.stopTurnId)
+            val waiting = requireNotNull(beforeStop.queue).entries.single()
+            assertTrue(waiting.text == "keep this waiting")
             buttons(R.string.phone_sessions).single().performClick()
             settle()
             views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
