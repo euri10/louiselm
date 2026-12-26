@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val MAX_DRAFTS = 128
 private const val DRAFT_CONTEXT_PAGE_SIZE = 8
-private val WORKING_SESSION_STATES = setOf("admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling")
+internal val WORKING_SESSION_STATES = setOf("admitting", "preparing", "prompting", "running", "waiting_permission", "cancelling")
 private val ACCEPTED_SEND_STATES = setOf(PhoneActionState.ACCEPTED, PhoneActionState.QUEUED, PhoneActionState.DISPATCHED, PhoneActionState.COMPLETED)
 private val KNOWN_SEND_STATES = ACCEPTED_SEND_STATES + setOf(PhoneActionState.FENCED_NO_EFFECT, PhoneActionState.REMOVED, PhoneActionState.INTERRUPTED)
 
@@ -280,10 +280,15 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftContextView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         add(draftContextView)
         draftDestinationButton = Button(activity).apply {
-            setText(R.string.phone_draft_destination)
-            setOnClickListener { selectedDraft?.let { source -> activity.withNetwork { sessionScreen.showSessions(source) } } }
+            setText(R.string.saved_other)
+            label(17, ink = 0x004BD0)
+            background = null
+            gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+            isAllCaps = false
+            pad(0, 4)
+            minHeight = dp(48)
+            setOnClickListener { selectedDraft?.let { source -> activity.withNetwork { activity.saved.leave(); sessionScreen.showSessions(source) } } }
         }
-        add(draftDestinationButton)
         sendInput = EditText(activity).apply {
             hint = activity.getString(R.string.phone_send_hint)
             isSaveEnabled = false
@@ -309,6 +314,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         draftStatus.label(16, ink = MUTED)
         draftStatus.pad(0, 8)
         add(draftStatus)
+        add(draftDestinationButton)
         checkPreviousSendButton = Button(activity).apply {
             setText(R.string.phone_check_previous_send)
             isAllCaps = false
@@ -507,6 +513,18 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         sendStatus.visibility = if ((showComposer || reading && recovery) && blockText.isNotEmpty()) View.VISIBLE else View.GONE
         if (sendStatus.text.toString() != blockText) sendStatus.text = blockText
         sendButton.isEnabled = showComposer && choices.enabled
+        if (showingDrafts && selectedDraft != null) {
+            sendButton.visibility = View.GONE
+            draftDiscardButton.visibility = View.GONE
+            composerHeading.visibility = View.GONE
+            sendButton.isEnabled = false
+            if (!recovery && submittedViews.isEmpty()) sendStatus.visibility = View.GONE
+            if (saved && draftSaveNotice == null) {
+                draftStatus.setText(R.string.phone_next_draft_saved)
+                draftStatus.visibility = View.VISIBLE
+            }
+            draftDestinationButton.visibility = View.VISIBLE
+        }
         return showComposer
     }
 
@@ -1044,13 +1062,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         val source = position.identity?.let { draftSources[it] ?: submissions.values.firstOrNull { draft ->
             draft.source.receiver to draft.source.target == it
         }?.source }
-        if (source != null) {
-            openDetachedDraft(source)
-            activity.conversation.removeAllViews()
-            activity.conversation.visibility = View.VISIBLE
-            activity.render()
-            activity.restoreScrollAfterLayout()
-        } else activity.saved.show(restoring = true)
+        activity.saved.show(restoring = true, reopen = source)
     }
 
     fun openDraftList() {
@@ -1059,28 +1071,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         selectedDraft = null
     }
 
-    fun addDraftRows(add: (PhoneOfflineSource, View) -> Unit) {
-        if (draftsDamaged) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_draft_damaged) })
-        val sources = draftSources + submissions.values.associate { it.source.receiver to it.source.target to it.source }
-        for (source in sources.values) {
-            add(source, Button(activity).apply {
-                setText(R.string.home_draft)
-                contentDescription = activity.getString(R.string.phone_draft_row, source.name, source.agent, source.project,
-                    source.receiver, source.target.controllerId, source.target.subjectId)
-                setOnClickListener {
-                    if (!activity.saved.canOpen(this) || draftKey?.isAvailable() != true) return@setOnClickListener
-                    voice.stopVoicePlayback()
-                    openDetachedDraft(source)
-                    activity.conversation.removeAllViews()
-                    activity.render()
-                }
-            })
-        }
-        activity.textDrafts.addRows(add)
-    }
-
     fun refreshDraftRows() {
-        if (showingSaved && !activity.busy) activity.saved.show()
+        activity.saved.refreshList()
     }
 
     fun addDraftContext(source: PhoneOfflineSource, page: PhoneControlReply.SessionPage, entry: PhoneControlEntry) {
@@ -1119,8 +1111,8 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         if (displayedContext == context) return
         displayedContext = context
         draftContextView.removeAllViews()
-        if (detached) draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_detached) })
-        if (detached || selections.isNotEmpty()) draftContextView.addView(TextView(activity).apply { setText(R.string.phone_offline_copy_notice) })
+        if (detached && (!showingDrafts || selections.isNotEmpty())) draftContextView.addView(TextView(activity).apply { text = activity.getString(R.string.phone_draft_detached) })
+        if (detached && !showingDrafts || selections.isNotEmpty()) draftContextView.addView(TextView(activity).apply { setText(R.string.phone_offline_copy_notice) })
         val end = minOf(draftContextOffset + DRAFT_CONTEXT_PAGE_SIZE, selections.size)
         if (selections.isNotEmpty()) draftContextView.addView(TextView(activity).apply {
             text = activity.getString(R.string.phone_draft_context_range, draftContextOffset + 1, end, selections.size)

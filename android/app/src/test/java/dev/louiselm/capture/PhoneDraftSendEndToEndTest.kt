@@ -229,8 +229,8 @@ class PhoneDraftSendEndToEndTest {
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_tools_more) }.performClick()
             controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_saved) }.performClick()
             drain2()
-            controls2().filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains("Phone Send target") }.performClick()
-            controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.phone_draft_destination) }.performClick()
+            controls2().filterIsInstance<PhoneSavedRow>().single { it.contentDescription?.toString().orEmpty().contains("Phone Send target") }.performClick()
+            controls2().filterIsInstance<Button>().single { it.text == activity2.getString(R.string.saved_other) }.performClick()
             drain2()
             val row = controls2().filterIsInstance<PhoneSessionCard>().single { views(it).showsSessionName("Phone Send target") }
             chosenRow = row.target
@@ -284,13 +284,15 @@ class PhoneDraftSendEndToEndTest {
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_tools_more) }.performClick()
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_saved) }.performClick()
             drain3()
-            controls3().filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains("Phone Send target") }.performClick()
+            controls3().filterIsInstance<PhoneSavedRow>().single { it.contentDescription?.toString().orEmpty().contains("Phone Send target") }.performClick()
             drain3()
             assertEquals("", controls3().filterIsInstance<EditText>().single().text.toString())
             assertTrue(controls3().filterIsInstance<TextView>().any {
                 it !is EditText && it.text.toString() == "Newer edit after the uncertain Send"
             })
-            assertFalse(controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_send) }.isEnabled)
+            assertFalse(controls3().filterIsInstance<Button>().any { it.text == activity3.getString(R.string.phone_send) })
+            assertFalse(views(activity3.window.decorView).filterIsInstance<Button>()
+                .single { it.text == activity3.getString(R.string.phone_send) }.isEnabled)
             assertEquals(3, posts)
             controls3().filterIsInstance<Button>().single { it.text == activity3.getString(R.string.phone_submission_discard) }.performClick()
             ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()

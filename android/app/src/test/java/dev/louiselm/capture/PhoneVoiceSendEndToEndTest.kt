@@ -207,10 +207,10 @@ class PhoneVoiceSendEndToEndTest {
             nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_saved).performClick()
             drainNext()
-            val savedRow = visible().filterIsInstance<Button>().singleOrNull { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains("Phone Send target") }
+            val savedRow = visible().filterIsInstance<PhoneSavedRow>().singleOrNull { it.contentDescription?.toString().orEmpty().contains("Phone Send target") }
                 ?: error("Missing saved draft; buttons=${visible().filterIsInstance<Button>().map { it.text }.toList()}")
             savedRow.performClick()
-            nextButton(R.string.phone_draft_destination).performClick()
+            nextButton(R.string.saved_other).performClick()
             drainNext()
             val destination = visible().filterIsInstance<PhoneSessionCard>().singleOrNull { it.target.subjectId == subject }
                 ?: error("Missing destination $subject; buttons=${visible().filterIsInstance<Button>().map { it.text }.toList()}")
@@ -259,7 +259,8 @@ class PhoneVoiceSendEndToEndTest {
             nextButton(R.string.phone_tools_more).performClick()
             nextButton(R.string.phone_saved).performClick()
             drainNext()
-            nextButton(R.string.phone_voice_archive).performClick()
+            nextButton(R.string.saved_menu).performClick()
+            nextButton(R.string.saved_history).performClick()
             drainNext()
             checkpoint("other-before")
             val otherTarget = JSONObject(Files.readString(directory.resolve("target.json")))
@@ -279,7 +280,8 @@ class PhoneVoiceSendEndToEndTest {
             assertEquals("Later phone edit", store.list(secret).drafts.single { it.source == originalSource }.text)
             assertEquals("synthetic voice transcript", store.list(secret).drafts.single { it.source.target.subjectId == subject }.text)
             nextButton(R.string.phone_voice_archive_open).performClick()
-            nextButton(R.string.phone_draft_destination).performClick()
+            drainNext()
+            nextButton(R.string.saved_other).performClick()
             drainNext()
             visible().filterIsInstance<PhoneSessionCard>().single { it.target.subjectId == subject }.performClick()
             drainNext()

@@ -1,0 +1,53 @@
+<resources>
+    <string name="saved_drafts">Drafts %1$d</string>
+    <string name="saved_offline">Offline %1$d</string>
+    <string name="saved_voice">Voice %1$d</string>
+    <string name="saved_no_drafts">Your unsent instructions, answers and edits will appear here.</string>
+    <string name="saved_no_offline">Open a Session to keep a copy on this phone.</string>
+    <string name="saved_no_voice">Recordings you make in a Session will appear here.</string>
+    <plurals name="saved_selected">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <string name="saved_select">Select</string>
+    <string name="saved_delete">Delete</string>
+    <string name="saved_cancel">Cancel selection</string>
+    <string name="saved_delete_count">Delete %1$d</string>
+    <plurals name="saved_removed">
+        <item quantity="one">%1$d deleted</item>
+        <item quantity="other">%1$d deleted</item>
+    </plurals>
+    <string name="saved_draft_removed">Draft deleted</string>
+    <string name="saved_copy_removed">Offline copy deleted</string>
+    <string name="saved_undo">Undo</string>
+    <string name="saved_failed">Saved items changed or are unavailable. Check the list and try again.</string>
+    <string name="saved_voice_confirm">Delete from this phone?</string>
+    <string name="saved_voice_warning">This phone may hold the only copy. You cannot undo this. Nothing on the laptop will be deleted.</string>
+    <string name="saved_voice_recovery">Delete is off until the recording is safe to open.</string>
+    <string name="saved_voice_busy">Wait until recording, saving, upload or transcription finishes.</string>
+    <string name="saved_pending">Still checking this action. You can delete the draft after that.</string>
+    <string name="saved_submitted">Submitted copy. Open it to check the action.</string>
+    <string name="saved_unavailable">Cannot check pending actions. Try again later.</string>
+    <string name="saved_open">Open Session</string>
+    <string name="saved_choose">Choose Session</string>
+    <string name="saved_other">Use in another Session</string>
+    <string name="saved_space">%1$s of %2$d MiB used</string>
+    <string name="saved_expiry">Copies without a bookmark are removed after 30 days.</string>
+    <string name="saved_bookmark">Keep offline</string>
+    <string name="saved_unbookmark">Remove bookmark</string>
+    <string name="saved_menu">Saved options</string>
+    <string name="saved_history">Laptop voice history</string>
+    <string name="saved_history_offline">Connect to the laptop to see voice history.</string>
+    <string name="saved_no_text">No text yet</string>
+    <string name="saved_context">Saved context</string>
+    <string name="saved_voice_local">Not turned into text yet</string>
+    <string name="saved_voice_pending">Waiting for transcription</string>
+    <string name="saved_voice_ready">Transcript ready</string>
+    <string name="saved_voice_stopped">Transcription stopped</string>
+    <plurals name="saved_delete_drafts">
+        <item quantity="one">Delete %1$d draft</item>
+        <item quantity="other">Delete %1$d drafts</item>
+    </plurals>
+    <string name="saved_metadata_separator">\u0020·\u0020</string>
+    <string name="saved_conflict">This Session already has an instruction. Your original text is safe.</string>
+</resources>

@@ -1,5 +1,4 @@
 <resources>
-    <string name="phone_voice_archive">Desktop voice history</string>
     <string name="phone_voice_archive_empty">No authorized archived voice recordings.</string>
     <string name="phone_voice_archive_row">Original Session: %1$s · %2$s\nController %3$s · Session %4$s\nRecording %5$s</string>
     <string name="phone_voice_archive_pending">Transcript is not available.</string>

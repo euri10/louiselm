@@ -224,8 +224,7 @@ class PhoneControlEndToEndTest {
             views(phoneActivity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == phoneActivity.getString(R.string.phone_saved) }.performClick()
             repeat(2) { drain(phoneExecutor) }
-            views(phoneActivity.window.decorView).filterIsInstance<Button>()
-                .single { it.text.toString().contains("Saved:") }.performClick()
+            phoneActivity.savedRows("Offline").single().performClick()
             repeat(2) { drain(phoneExecutor) }
             assertTrue(views(phoneActivity.window.decorView).filterIsInstance<TextView>()
                 .any { it.text.toString().contains("fixture request") })
@@ -266,8 +265,9 @@ internal fun PhoneControlActivity.returnHomeIfNeeded(drain: () -> Unit) {
         }
         return null
     }
-    find(window.decorView)?.let {
-        it.performClick()
+    repeat(3) {
+        val back = find(window.decorView) ?: return
+        back.performClick()
         drain()
     }
 }

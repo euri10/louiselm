@@ -8,7 +8,6 @@ import android.os.SystemClock
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -104,7 +103,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
     fun renderVoiceControls(showComposer: Boolean) {
         voicePlaybackStop.visibility = if (activity.foreground && composer.showingSaved && voicePlayer != null) View.VISIBLE else View.GONE
         val eligibleVoice = voiceEligible()
-        val showVoiceControls = activity.foreground && (showComposer || voiceRecorder != null)
+        val showVoiceControls = activity.foreground && (showComposer && !composer.showingDrafts || voiceRecorder != null)
         voicePanel.visibility = if (showVoiceControls) View.VISIBLE else View.GONE
         val inline = showComposer && composer.inlineVoice && !recording
         voiceHeading.visibility = if (inline) View.GONE else View.VISIBLE
@@ -330,7 +329,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                                         if (saved == PhoneDraftSave.CANCELLED) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
                                         if (saved == PhoneDraftSave.SAVED) filled.add(previous.copy(text = text))
                                     }
-                                    if (!activity.voiceStore.markReady(record.id, permitted)) pending = true
+                                    if (!activity.voiceStore.markReady(record.id, text ?: transcript.firstPage.text, permitted)) pending = true
                                 }
                             }
                             continue
@@ -381,7 +380,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                     voiceJobsAgain = false
                     activity.handler.post(voiceRetry)
                 } else if (result !is PhoneControlResult.Value || result.value.pending) activity.handler.postDelayed(voiceRetry, 10_000)
-                if (activity.active(token) && composer.showingSaved && !activity.busy) activity.saved.show()
+                if (activity.active(token)) activity.saved.refreshList()
             }
         }
     }
@@ -410,7 +409,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         }
         row.addView(TextView(activity).apply {
             text = sessionName
-            textSize = 18f
+            label(20, true)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             isAccessibilityHeading = true
@@ -421,19 +420,27 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
                 DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(audio.recordedAtMs)),
                 DateUtils.formatElapsedTime(audio.durationMs / 1000))
         })
-        row.addView(TextView(activity).apply { setText(status) })
+        row.addView(TextView(activity).apply {
+            setText(status)
+            label(16, ink = MUTED)
+            pad(0, 12)
+        })
 
         fun action(label: Int, click: () -> Unit) = Button(activity).apply {
             isAllCaps = false
+            pill(outline = true)
             setText(label)
             contentDescription = activity.getString(R.string.phone_voice_row_action, text, sessionName, shortId)
             setOnClickListener {
-                if (activity.saved.canOpen(row)) click()
+                if (row.isShown && composer.showingSaved && !activity.busy && activity.deviceUsable()) {
+                    activity.closeMenu()
+                    click()
+                }
             }
         }
-        val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val bar = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         fun addToBar(button: Button) {
-            bar.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            bar.addView(button, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = bar.dp(8) })
         }
         if (audio != null) addToBar(action(R.string.phone_voice_play) { playVoice(recording.id) })
         addToBar(action(R.string.phone_voice_details) { showRecordingDetails(recording) })
@@ -472,7 +479,7 @@ internal class PhoneVoiceControls(private val activity: PhoneControlActivity) {
         }
     }
 
-    private fun playVoice(id: String) {
+    fun playVoice(id: String) {
         stopVoicePlayback()
         val playbackEpoch = voicePlaybackEpoch
         voicePlaybackPreparing = true
