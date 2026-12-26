@@ -79,7 +79,7 @@ end
 ---@return louiselm.profile.Result result Includes any refusal and affected path.
 function M.check(uv, agent, source, create)
   local path, reason, override = location(agent)
-  if not path then
+  if reason then
     return failed(nil, reason)
   end
   if not source then

@@ -173,6 +173,7 @@ louiselm-config-mcp-servers-name-type	louiselm.txt	/*louiselm-config-mcp-servers
 louiselm-config-mcp-servers-name-url	louiselm.txt	/*louiselm-config-mcp-servers-name-url*
 louiselm-config-phone-control	louiselm.txt	/*louiselm-config-phone-control*
 louiselm-config-phone-control-enabled	louiselm.txt	/*louiselm-config-phone-control-enabled*
+louiselm-config-profile-file	louiselm.txt	/*louiselm-config-profile-file*
 louiselm-config-skills	louiselm.txt	/*louiselm-config-skills*
 louiselm-config-skills-paths	louiselm.txt	/*louiselm-config-skills-paths*
 louiselm-config-skills-policy	louiselm.txt	/*louiselm-config-skills-policy*

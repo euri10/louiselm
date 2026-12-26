@@ -204,6 +204,21 @@ function M.setup(config)
   Command.surface_abandonment()
   Command.register()
   CaptureCommand.register()
+  if config and config.profile_file then
+    ---@diagnostic disable-next-line: undefined-global -- Neovim runtime.
+    local editor = vim
+    local profile = require("louiselm.profile")
+    for name, agent in editor.spairs(config.agents or {}) do
+      local result = profile.check(editor.uv, agent, config.profile_file, true)
+      if result.status ~= "delivered" then
+        local path = result.path and " at " .. result.path or ""
+        notify(
+          "louiselm: " .. name .. " profile: " .. result.status .. path .. ". " .. result.reason,
+          editor.log.levels.WARN
+        )
+      end
+    end
+  end
   return true
 end
 

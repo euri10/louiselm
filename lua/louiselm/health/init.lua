@@ -448,6 +448,29 @@ local function check_optional(config)
   end
 end
 
+local function check_profiles(config)
+  local editor = nvim()
+  local profile = require("louiselm.profile")
+  local source = type(config) == "table" and config.profile_file or nil
+  for name, agent in editor.spairs(configured_agents(config) or {}) do
+    local result = profile.check(editor.uv, agent, source, false)
+    local message = name .. " profile: " .. result.status
+    if result.path then
+      message = message .. " at " .. result.path
+    end
+    if result.reason then
+      message = message .. ". " .. result.reason
+    end
+    if not source then
+      editor.health.info(message)
+    elseif result.status == "delivered" then
+      editor.health.ok(message)
+    else
+      editor.health.warn(message)
+    end
+  end
+end
+
 ---Register the configuration that `:checkhealth louiselm` should inspect.
 ---@param config unknown Validated user configuration. The table is only read.
 ---@param schema louiselm.schema.Schema Normalized schema used for validation.
@@ -456,6 +479,13 @@ end
 function M.configure(config, schema)
   if type(schema) ~= "table" or schema.type ~= "table" or type(schema.fields) ~= "table" then
     return false, "health configuration requires a normalized schema"
+  end
+  local previous = configuration and configuration.config
+  if type(previous) == "table" and previous.profile_file and not (type(config) == "table" and config.profile_file) then
+    nvim().notify(
+      "louiselm: profile_file is off. Native links remain active. Use :checkhealth louiselm to review paths and unlink only verified profile links.",
+      nvim().log.levels.WARN
+    )
   end
   M.reset()
   configuration = { config = nvim().deepcopy(config), schema = schema }
@@ -488,6 +518,7 @@ function M.check()
   check_capture(configuration)
   check_phone_helper(configuration)
   check_optional(configuration)
+  check_profiles(configuration.config)
   health.info(require("louiselm.ui.session_control").PROTECTION_BLOCKER)
   report(
     "turn recording requires sqlite3 >= 3.38 with JSON support on PATH (features verified at each write)",

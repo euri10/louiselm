@@ -176,6 +176,14 @@ M.schema = assert(Schema.define({
     },
   },
   mcp = MCP.schema.fields.mcp,
+  profile_file = {
+    type = "string",
+    optional = true,
+    description = "Absolute path to one private Markdown file of personal rules. Setup links it at supported Agents' native instruction paths. Omit to disable link creation. Existing links remain in effect.",
+    validator = function(value)
+      return value:match("^/.") ~= nil and not value:find("%c"), "use an absolute file path without control characters"
+    end,
+  },
   skills = {
     type = "table",
     default = {},

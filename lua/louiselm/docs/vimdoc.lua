@@ -537,6 +537,21 @@ local SECTIONS = {
     emit = function(lines, context)
       append_prose(
         lines,
+        "To share personal rules, put profile_file = vim.env.HOME .. '/.private/profile.md' in setup(). First create and review a nonempty Markdown file you own (mode 600) outside repositories, skill directories and exports. Keep project instructions in the project. Agents may send rules to their Providers and retain them in native histories. Leave out secrets.",
+        context
+      )
+      append_prose(
+        lines,
+        "Setup creates only symbolic links in existing Agent directories. Default paths are ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.config/opencode/AGENTS.md, ~/.copilot/copilot-instructions.md and ~/.grok/AGENTS.md. These also apply outside LouiseLM. Review existing files yourself before retrying setup. A Codex AGENTS.override.md can take priority.",
+        context
+      )
+      append_prose(
+        lines,
+        "Run :checkhealth louiselm to inspect each Agent. Delivered means the link resolves to the private file. Changed by hand means another entry occupies that path. Unknown launches and missing targets show as not delivered. Edit the one file and try a fresh Session to verify uptake. To disable, omit profile_file, check each remaining link with readlink and use unlink on the verified link path only. LouiseLM never removes links.",
+        context
+      )
+      append_prose(
+        lines,
         "Context commands stage items until you submit a prompt. :LouiselmMentionBuffer queues the current buffer path and :LouiselmDiagnostics queues its errors and warnings. :LouiselmPickFile queues a path in the Session that opened the picker, even if you switch Sessions.",
         context
       )

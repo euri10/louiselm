@@ -182,4 +182,83 @@ for _, kind in ipairs({ "file", "directory", "foreign link", "dangling link", "c
   end
 end
 
+local function messages()
+  return nvim.api.nvim_exec2("messages", { output = true }).output
+end
+
+local function health()
+  nvim.cmd("silent checkhealth louiselm")
+  local buf = nvim.api.nvim_get_current_buf()
+  assert(nvim.wait(2000, function()
+    return nvim.bo[buf].filetype == "checkhealth"
+  end))
+  local output = table.concat(nvim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+  nvim.api.nvim_buf_delete(buf, { force = true })
+  return output
+end
+
+local function configured()
+  local agents = {
+    writer = agent(home .. "/claude-agent-acp"),
+    reviewer = agent(home .. "/codex-acp"),
+    codex = agent(home .. "/unverified"),
+  }
+  for _, definition in pairs(agents) do
+    definition.provider = "test"
+  end
+  assert(uv.fs_mkdir(home .. "/.claude", 448))
+  assert(uv.fs_mkdir(home .. "/.codex", 448))
+  MiniTest.finally(function()
+    require("louiselm.health").reset()
+  end)
+  return { agents = agents, phone_control = { enabled = false } }
+end
+
+T["unset or invalid setup cannot install links"] = function()
+  local config = configured()
+  local setup = require("louiselm").setup
+  assert(setup(config))
+  eq(uv.fs_lstat(home .. "/.codex/AGENTS.md"), nil)
+  for _, value in ipairs({ false, "", "relative.md", "/tmp/file\0suffix" }) do
+    config.profile_file = value
+    local ok, report = setup(config)
+    eq(ok, false)
+    assert(report)
+    assert(report.text:find("profile_file", 1, true))
+    eq(report.errors[1].type, value == false and "wrong_type" or "validation_failed")
+    eq(uv.fs_lstat(home .. "/.codex/AGENTS.md"), nil)
+  end
+  config.profile_file = source
+  config.unknown = true
+  eq(setup(config), false)
+  eq(uv.fs_lstat(home .. "/.codex/AGENTS.md"), nil)
+end
+
+T["setup warns by path, health rechecks all Agents and explains remaining links when disabled"] = function()
+  local config = configured()
+  local setup = require("louiselm").setup
+  local claude, codex = home .. "/.claude/CLAUDE.md", home .. "/.codex/AGENTS.md"
+  assert(nvim.fn.writefile({ "synthetic conflict" }, claude) == 0)
+  config.profile_file = source
+  assert(setup(config))
+  eq(uv.fs_readlink(codex), source)
+  eq(nvim.fn.readfile(claude), { "synthetic conflict" })
+  assert(messages():find(claude, 1, true))
+  local output = health()
+  assert(output:find("writer profile: changed by hand", 1, true), output)
+  assert(output:find("reviewer profile: delivered", 1, true))
+  assert(output:find("codex profile: not delivered", 1, true))
+  assert(uv.fs_unlink(codex))
+  assert(health():find("reviewer profile: not delivered", 1, true))
+  eq(uv.fs_lstat(codex), nil)
+  assert(setup(config))
+  config.profile_file = nil
+  assert(setup(config))
+  eq(uv.fs_readlink(codex), source)
+  local disabled = health()
+  assert(disabled:find(codex, 1, true))
+  assert(disabled:find("unlink", 1, true))
+  assert(not (output .. disabled .. messages()):find("synthetic", 1, true))
+end
+
 return T
