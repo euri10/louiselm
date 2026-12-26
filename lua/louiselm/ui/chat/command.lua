@@ -618,6 +618,14 @@ function M.register()
           local view = current.views[snapshot.session_id]
           if view and snapshot.sources then
             local choices = { "Launch " .. snapshot.task_phase }
+            local trial = snapshot.comparison
+            if trial then
+              choices[#choices + 1] = "Comparison "
+                .. trial.arm
+                .. (trial.retry_of and " rescue" or "")
+                .. " • check "
+                .. trial.check
+            end
             local keys = nvim.tbl_keys(snapshot.sources)
             table.sort(keys)
             for _, key in ipairs(keys) do

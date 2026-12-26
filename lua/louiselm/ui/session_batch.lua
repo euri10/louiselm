@@ -10,7 +10,7 @@ local SHARED = {
   context = true,
   parent_turn_id = true,
 }
-local TASK = { id = true, name = true, prompt = true, issue = true, scope = true }
+local TASK = { comparison = true, id = true, name = true, prompt = true, issue = true, scope = true }
 
 local function fields(value, allowed)
   if type(value) ~= "table" then
@@ -83,7 +83,8 @@ function M.expand(manifest)
     then
       return nil, "task " .. index .. ": issue must be a non-empty single line of at most 128 bytes"
     end
-    local request = { action = "start", id = task.id, name = task.name, prompt = task.prompt }
+    local request =
+      { action = "start", comparison = task.comparison, id = task.id, name = task.name, prompt = task.prompt }
     if coordination then
       request.coordination = { acp_session_id = coordination.acp_session_id, issue = task.issue, scope = task.scope }
     elseif task.scope ~= nil then

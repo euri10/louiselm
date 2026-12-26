@@ -297,6 +297,52 @@ local function summary_sql(candidate)
     .. [[ AND kind='cost' ORDER BY name)))]]
 end
 
+-- Assign descendants to the nearest enrolled operation. Rescue turns use their
+-- original arm even though their actual Model is the baseline. Mixed turns cost
+-- resources too, so count them and flag them outside any fixed-tuple claim.
+M.coding_report = [[
+CREATE TEMP TABLE roots AS SELECT * FROM coding_trials WHERE arm IN ('baseline','candidate');
+CREATE TEMP TABLE linked AS
+WITH RECURSIVE tree(root,id) AS (
+ SELECT id,turn_id FROM roots WHERE turn_id IS NOT NULL
+ UNION
+ SELECT tree.root,e.turn_id FROM tree JOIN admission_events e
+ ON e.phase='decision' AND json_extract(e.data,'$.parent_turn_id')=tree.id
+ WHERE NOT EXISTS(SELECT 1 FROM coding_trials c WHERE c.turn_id=e.turn_id)
+)
+SELECT * FROM tree;
+CREATE TEMP TABLE cohort_turns AS
+ SELECT r.arm AS candidate,t.*,o.data AS outcome_data,
+ EXISTS(SELECT 1 FROM active_options x WHERE x.turn_id=t.id) AS mixed
+ FROM roots r JOIN linked l ON l.root=r.id JOIN usage_turns t ON t.id=l.id
+ LEFT JOIN turn_events o ON o.turn_id=t.id AND o.kind='outcome'
+ WHERE EXISTS(SELECT 1 FROM turn_events d WHERE d.turn_id=t.id AND d.kind='dispatch');
+]] .. M.metrics .. [[
+WITH arms(arm) AS (VALUES('baseline'),('candidate'))
+SELECT arm,
+ (SELECT count(*) FROM roots r WHERE r.arm=a.arm AND retry_of IS NULL) AS tasks,
+ (SELECT count(*) FROM roots r WHERE r.arm=a.arm AND retry_of IS NOT NULL) AS retries,
+ (SELECT count(DISTINCT task) FROM roots r WHERE r.arm=a.arm AND grade='pass') AS accepted_tasks,
+ (SELECT count(*) FROM roots r WHERE r.arm=a.arm AND grade='pass' AND retry_of IS NULL) AS first_passes,
+ (SELECT count(DISTINCT t.options) FROM roots r JOIN cohort_turns t ON r.turn_id=t.id
+    WHERE r.arm=a.arm AND retry_of IS NULL) AS initial_tuples,
+ (SELECT count(*) FROM roots r JOIN cohort_turns t ON r.turn_id=t.id
+    WHERE r.arm=a.arm AND (t.agent<>r.agent OR t.provider<>r.provider OR json_extract(t.model,'$') IS NOT
+      CASE WHEN r.arm='candidate' AND retry_of IS NULL THEN cheaper ELSE normal END)) AS mismatches,
+ (SELECT count(*) FROM roots r WHERE r.arm=a.arm AND grade='fail') AS failures,
+ (SELECT count(*) FROM roots r WHERE r.arm=a.arm AND grade='pass') AS passes,
+ (SELECT count(*) FROM roots r WHERE r.arm=a.arm AND grade IS NULL) AS pending,
+ (SELECT count(*) FROM cohort_turns WHERE candidate=a.arm AND mixed) AS mixed,
+ (SELECT count(*) FROM roots r LEFT JOIN linked l ON l.root=r.id
+ LEFT JOIN cohort_turns t ON t.id=l.id WHERE r.arm=a.arm AND t.id IS NULL) AS unobserved,
+ (SELECT json_group_array(json_object('id',r.id,'task',r.task,'check',r.check_id,'grade',coalesce(r.grade,'pending'),
+  'retry_of',r.retry_of,'turn_id',r.turn_id,'agent',r.agent,'provider',r.provider,'normal',r.normal,'cheaper',r.cheaper,
+  'model',json(t.model),'options',json(t.options),'mixed',t.mixed,'started',r.started,'graded',r.graded,
+  'elapsed_ms',round((julianday(r.graded)-julianday(r.started))*86400000)))
+  FROM roots r LEFT JOIN cohort_turns t ON t.id=r.turn_id WHERE r.arm=a.arm) AS attempts,
+ ]] .. summary_sql("a.arm") .. [[ AS usage FROM arms a;
+]]
+
 ---Build the explorer's read-only SQL, or return nil for a closed-schema validation failure.
 ---The supplied encoder is the recorder's existing safe SQL text boundary.
 ---@param query louiselm.session.UsageQuery

@@ -891,6 +891,13 @@ agents.<name>.delegation_defaults.implementation.model
     Description: Advertised Model value, applied first.
 
 ------------------------------------------------------------------------------
+  *louiselm-config-agents-name-delegation-defaults-implementation-trial-model*
+agents.<name>.delegation_defaults.implementation.trial_model
+    Type: string
+    Description: Opt in to the bounded live coding comparison with this
+    cheaper Model. Requires a distinct implementation Model. Omit to disable.
+
+------------------------------------------------------------------------------
                   *louiselm-config-agents-name-delegation-defaults-mechanical*
 agents.<name>.delegation_defaults.mechanical
     Type: table

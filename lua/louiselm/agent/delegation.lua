@@ -29,6 +29,14 @@ for _, name in ipairs(Phase.canonical()) do
   }
 end
 
+phases.implementation.fields.trial_model = field(
+  "Opt in to the bounded live coding comparison with this cheaper Model. Requires a distinct implementation Model. Omit to disable."
+)
+phases.implementation.validator = function(value)
+  return value.trial_model == nil or (value.model ~= nil and value.model ~= value.trial_model),
+    "trial_model requires a distinct normal implementation model"
+end
+
 M.schema = assert(Schema.define({
   delegation_defaults = {
     type = "table",
@@ -53,7 +61,7 @@ local function advertised(options, name)
   return found, "Agent does not advertise " .. name
 end
 
----@alias louiselm.agent.DelegationDefaults {model: string?, effort: string?, mode: string?}
+---@alias louiselm.agent.DelegationDefaults {model: string?, effort: string?, mode: string?, trial_model: string?}
 ---@alias louiselm.agent.LaunchChoice {id:string, value:string|boolean, field?:string}
 
 ---Resolve the remaining choices in launch order against a fresh child.

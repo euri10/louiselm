@@ -74,6 +74,7 @@
 ---@field effort? string Advertised thought level for this Model.
 ---@field mode? string Advertised Agent access mode. LouiseLM permission policy is unchanged.
 ---@field model? string Advertised Model value, applied first.
+---@field trial_model? string Opt in to the bounded live coding comparison with this cheaper Model. Requires a distinct implementation Model. Omit to disable.
 
 ---@class louiselm.ConfigAgentsValueDelegationDefaultsMechanical
 ---@field effort? string Advertised thought level for this Model.

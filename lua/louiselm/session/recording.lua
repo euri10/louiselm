@@ -1,6 +1,7 @@
 ---@diagnostic disable-next-line: undefined-global -- Neovim owns process and filesystem effects.
 local nvim = vim
 local Validation = require("louiselm.session.validation")
+local Comparison = require("louiselm.routing.comparison")
 local UsageQuery = require("louiselm.session.usage_query")
 
 ---@alias louiselm.session.RecordingErrorCode "invalid"|"unavailable"|"permissions"|"locked"|"corrupt"|"conflict"|"storage"|"attribution"
@@ -80,6 +81,10 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@field usage_query fun(self: louiselm.session.RecordingStore, query: louiselm.session.UsageQuery, callback: louiselm.session.UsageQueryCallback): fun()
 ---@field apply_import fun(self: louiselm.session.RecordingStore, selection: louiselm.session.ImportSelection, declaration: louiselm.session.ImportDeclaration, callback: louiselm.session.ImportApplyCallback): fun()
 ---@field withdraw_import fun(self: louiselm.session.RecordingStore, batch_id: string, audit: louiselm.session.ImportWithdrawal, callback: louiselm.session.ImportWithdrawalCallback)
+---@field grade_comparison fun(self: louiselm.session.RecordingStore, id:string, grade:string, callback:louiselm.routing.TrialCallback)
+---@field comparison_report fun(self: louiselm.session.RecordingStore, callback:louiselm.routing.TrialCallback)
+---@field reserve_comparison fun(self: louiselm.session.RecordingStore, item: louiselm.routing.ComparisonReservation, callback: louiselm.routing.TrialCallback)
+---@field bind_comparison fun(self: louiselm.session.RecordingStore, id:string, turn_id:string)
 ---@field save_routing_preference fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, preference: louiselm.session.RoutingPreference, callback: louiselm.session.RecordingCallback)
 ---@field routing_preference fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, callback: louiselm.session.RoutingPreferenceCallback): fun()
 ---@field save_session_name fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, name: string, callback?: louiselm.session.RecordingCallback)
@@ -1661,7 +1666,7 @@ local function matches_bindings(selection, declaration)
   return nvim.tbl_count(declaration.bindings) == count
 end
 
-local function import_transaction(self, sql, create, callback)
+local function transaction(self, sql, create, callback)
   if nvim.fn.executable("sqlite3") ~= 1 then
     callback(nil, failure("unavailable"))
     return
@@ -1702,6 +1707,141 @@ local function import_transaction(self, sql, create, callback)
   end
 end
 
+---@alias louiselm.routing.TrialCallback fun(result:table?, error?:louiselm.session.RecordingError)
+
+local function trial_write(self, query, callback)
+  local sql = write_header()
+  table.insert(sql, 1, ".output /dev/null")
+  sql[#sql + 1] = ".output stdout"
+  sql[#sql + 1] = query
+  sql[#sql + 1] = "COMMIT;"
+  nvim.schedule(function()
+    transaction(self, sql, true, function(rows, err)
+      if not rows then
+        callback(nil, err)
+      elseif #rows ~= 1 or rows[1].arm == "conflict" then
+        callback(nil, failure("conflict"))
+      else
+        callback(rows[1])
+      end
+    end)
+  end)
+end
+
+---Reserve a coding task once across editors. Conflicts never choose a fresh arm.
+---@param item louiselm.routing.ComparisonReservation Validated launch metadata.
+---@param callback louiselm.routing.TrialCallback Main-loop assignment or storage error.
+function Store:reserve_comparison(item, callback)
+  trial_write(self, Comparison.assignment(item, sql_text), callback)
+end
+
+---Bind an owned attempt to its exact admitted turn. Failures fence the regular writer.
+---@param id string Reserved operation.
+---@param turn_id string Durable turn identity.
+function Store:bind_comparison(id, turn_id)
+  save_mutable(
+    self,
+    "UPDATE coding_trials SET turn_id="
+      .. sql_text(turn_id)
+      .. " WHERE id="
+      .. sql_text(id)
+      .. " AND turn_id IS NULL; INSERT INTO recording_guard SELECT changes()=1;"
+  )
+end
+
+---Record one externally verified test verdict. An uncertain or cancelled turn cannot authorize rescue.
+---@param id string Original operation key.
+---@param grade "pass"|"fail" Coordinator's check result, never inferred from completion.
+---@param callback louiselm.routing.TrialCallback Main-loop acknowledgment or refusal.
+function Store:grade_comparison(id, grade, callback)
+  if not nonempty(id) or #id > 128 or (grade ~= "pass" and grade ~= "fail") then
+    nvim.schedule(function()
+      callback(nil, failure("invalid"))
+    end)
+    return
+  end
+  local key, value = sql_text(id), sql_text(grade)
+  trial_write(self, Comparison.schema .. [[
+UPDATE coding_trials SET graded=strftime('%Y-%m-%dT%H:%M:%fZ','now'),grade=]] .. value .. [[
+ WHERE id=]] .. key .. [[ AND grade IS NULL AND arm IN ('baseline','candidate')
+ AND EXISTS(SELECT 1 FROM turn_events e WHERE e.turn_id=coding_trials.turn_id AND e.kind='outcome'
+ AND json_extract(e.data,'$.peer_response')=1 AND (json_extract(e.data,'$.outcome')='completed'
+ OR (json_extract(e.data,'$.outcome')='failed' AND ]] .. value .. [[='fail')));
+SELECT id,arm,grade,task,check_id FROM coding_trials WHERE id=]] .. key .. " AND grade=" .. value .. ";", callback)
+end
+
+---Read measured costs and coverage by original task assignment, including retries.
+---@param callback louiselm.routing.TrialCallback Main-loop report or sanitized storage error.
+function Store:comparison_report(callback)
+  read(self, "SELECT name FROM sqlite_schema WHERE type='table' AND name='coding_trials';", function(tables, err)
+    if not tables then
+      callback(nil, err)
+      return
+    end
+    local report = {
+      result = "no clear result",
+      quota = "unknown",
+      unlinked_overhead = "unknown",
+      promotion = "requires operator approval",
+    }
+    if #tables == 0 then
+      report.status = "no enrollment"
+      callback(report)
+      return
+    end
+    read_usage(self, UsageQuery.coding_report, function(rows, reason)
+      if not rows then
+        callback(nil, reason)
+        return
+      end
+      for _, row in ipairs(rows) do
+        for _, name in ipairs({ "attempts", "usage" }) do
+          local ok, data = pcall(nvim.json.decode, row[name], { luanil = { object = true } })
+          if not ok or type(data) ~= "table" then
+            callback(nil, failure("corrupt"))
+            return
+          end
+          row[name] = data
+        end
+        row.unknown_cost = row.unobserved + row.usage.turns
+        for _, cost in ipairs(row.usage.costs) do
+          row.unknown_cost = row.unknown_cost - cost.samples
+        end
+        if
+          row.unknown_cost == 0
+          and row.accepted_tasks == row.tasks
+          and row.tasks > 0
+          and row.mixed == 0
+          and row.initial_tuples == 1
+          and row.mismatches == 0
+          and #row.usage.costs == 1
+        then
+          local cost = row.usage.costs[1]
+          row.cost_per_accepted_task = { currency = cost.currency, amount = cost.total / row.tasks }
+        end
+        report[row.arm] = row
+      end
+      if not report.baseline or not report.candidate then
+        callback(nil, failure("corrupt"))
+        return
+      end
+      local baseline, candidate = report.baseline.cost_per_accepted_task, report.candidate.cost_per_accepted_task
+      if
+        report.baseline.tasks == 20
+        and report.candidate.tasks == 20
+        and baseline
+        and candidate
+        and baseline.currency == candidate.currency
+        and baseline.amount ~= candidate.amount
+      then
+        report.result = "lower observed API cost per accepted task on "
+          .. (baseline.amount < candidate.amount and "baseline" or "candidate")
+      end
+      callback(report)
+    end)
+  end)
+end
+
 ---Record the first withdrawal atomically. Invalid requests and failed writes
 ---return a sanitized error and are never queued for automatic retry.
 ---@param batch_id string Confirmed import identity.
@@ -1736,7 +1876,7 @@ function Store:withdraw_import(batch_id, audit, callback)
   sql[#sql + 1] = "SELECT batch_id,actor,withdrawn_at,reference FROM import_withdrawals WHERE batch_id=" .. id .. ";"
   sql[#sql + 1] = "COMMIT;"
   nvim.schedule(function()
-    import_transaction(self, sql, false, function(rows, err)
+    transaction(self, sql, false, function(rows, err)
       if not rows then
         callback(nil, err)
       elseif #rows ~= 1 then
@@ -1749,7 +1889,7 @@ function Store:withdraw_import(batch_id, audit, callback)
 end
 
 local function run_import(self, report, sql, entries, batch_id, transition_entries, callback)
-  import_transaction(self, sql, true, function(decisions, err)
+  transaction(self, sql, true, function(decisions, err)
     if not decisions then
       callback(nil, err)
       return

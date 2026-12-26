@@ -10,6 +10,8 @@ local Mcp = require("louiselm.mcp")
 ---@alias louiselm.FollowupDelivery "pending"|"preparing"|"unconfirmed"|"not_sent"|"rejected"|"withdrawn"|"sent"|"uncertain"
 ---@alias louiselm.SessionControlPhase "pending"|"starting"|"configuring"|"admitting"|"running"|"cancelling"|"completed"|"failed"|"cancelled"|"timed_out"
 
+---@alias louiselm.CodingComparison {kind:"tested_coding", task:string, check:string, retry_of:string?}
+
 ---@class louiselm.SessionControlRequest
 ---@field action louiselm.SessionControlAction
 ---@field coordination? {acp_session_id: string, issue: string, scope: string} Request initial assignment review with the caller's own live ACP ID. Omit for an immediate ordinary start.
@@ -24,6 +26,7 @@ local Mcp = require("louiselm.mcp")
 ---@field name? string Child display name, at most 256 bytes on one line.
 ---@field prompt? string Explicit non-empty task text; required for start and followup, at most 65536 bytes.
 ---@field context? {name: string, text: string}[] Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
+---@field comparison? louiselm.CodingComparison Eligible ordinary coding task and acceptance check IDs. retry_of names the failed attempt for a normal-Model rescue.
 ---@field task_phase? louiselm.routing.PhaseName Declared child task type on start. Omit for the original ordered options alone.
 ---@field options? {id: string, value: string|boolean}[] Up to 32 ordered advertised choices; Model before dependent effort.
 ---@field parent_turn_id? string Actual parent admission/turn identity; correlation does not grant authority.
@@ -32,7 +35,7 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlBatchRequest
 ---@field action "batch" Submit all assignments for one operator decision. Returns ordered per-operation receipts.
----@field manifest {agent:string,task_phase?:louiselm.routing.PhaseName,cwd:string,coordination:{acp_session_id:string},tasks:{id:string,issue:string,scope:string,prompt:string,name?:string}[],options?:{id:string,value:string|boolean}[],context?:{name:string,text:string}[],timeout_ms?:integer|false,parent_turn_id?:string,branch?:string} Coordinated helper manifest. Branch assertion runs in the helper.
+---@field manifest {agent:string,task_phase?:louiselm.routing.PhaseName,cwd:string,coordination:{acp_session_id:string},tasks:{id:string,issue:string,scope:string,prompt:string,name?:string,comparison?:louiselm.CodingComparison}[],options?:{id:string,value:string|boolean}[],context?:{name:string,text:string}[],timeout_ms?:integer|false,parent_turn_id?:string,branch?:string} Coordinated helper manifest. Branch assertion runs in the helper.
 
 ---@class louiselm.SessionControlDiscoveryRequest
 ---@field action "discover"
@@ -41,6 +44,7 @@ local Mcp = require("louiselm.mcp")
 ---@field option_id? string Return only this advertised option; requires session_id.
 
 ---@class louiselm.SessionControlDiscovery
+---@field coding_comparison boolean Support for declared tested coding tasks.
 ---@field delegation_defaults boolean Supports task_phase on start and batch.
 ---@field followup_review string Editor command for one pending proposal ID.
 ---@field coordination_control string Editor command for appointment changes and handback by launch ID.
@@ -70,7 +74,8 @@ local Mcp = require("louiselm.mcp")
 ---@field id string Operation key, not a Session identity.
 ---@field revision integer Monotonic change counter for this operation's compact state.
 ---@field task_phase? louiselm.routing.PhaseName Declared task type, distinct from operation progress.
----@field sources? table<string, "explicit"|"phase"|"agent"> Source by advertised option ID at launch.
+---@field comparison? {arm: "baseline"|"candidate", model: string, task: string, check: string, retry_of?: string} Test assignment at launch. Check results are recorded separately.
+---@field sources? table<string, "explicit"|"phase"|"agent"|"comparison"> Source by advertised option ID at launch.
 ---@field phase louiselm.SessionControlPhase
 ---@field review? {operator_command: string, coordinator_watch: string[]} Pending only. Tell the operator the editor command and receipt ID. Pass the watch arguments to session-control in this same turn. Only the operator can approve.
 ---@field session_id? string Local child identity.

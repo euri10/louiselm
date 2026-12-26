@@ -9,7 +9,7 @@ local RPC_TIMEOUT_MS = 5000
 local BUSY = "editor did not answer in time; its main loop is busy (an open prompt or long command blocks it)"
 local RESEND = "inspect this original ID, or resend the identical request, which never launches twice"
 local USAGE =
-  "usage: session-control start FILE|- | followup FILE|- | withdraw ID ACP_SESSION_ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N] | wait ID [ID...] [--timeout-ms N | --unlimited] [--result]"
+  "usage: session-control comparison | grade ID pass|fail | start FILE|- | followup FILE|- | withdraw ID ACP_SESSION_ID | resume FILE|- | batch|resume-batch FILE|- [--timeout-ms N] | discover [AGENT [SESSION [OPTION]]] | inspect ID [--result] | cancel ID | watch ID [--timeout-ms N] | wait ID [ID...] [--timeout-ms N | --unlimited] [--result]"
 
 ---@param value table
 local function emit(value)
@@ -74,6 +74,33 @@ if rpc_worker then
   table.remove(arguments, 1)
 end
 local action, target = arguments[1], arguments[2]
+if (action == "comparison" and #arguments == 1) or (action == "grade" and #arguments == 3) then
+  nvim.opt.runtimepath:prepend(nvim.fs.dirname(nvim.fs.dirname(nvim.fs.abspath(arg[0]))))
+  local path = nvim.fs.joinpath(require("louiselm.paths").state(), "usage")
+  local store, err = require("louiselm.session.recording").new(path, function() end)
+  if not store then
+    return fail(err and err.message or "comparison store unavailable")
+  end
+  local done = false
+  local function result(row, failure)
+    if not row then
+      return fail(failure.message)
+    end
+    emit(row)
+    done = true
+  end
+  if action == "grade" then
+    store:grade_comparison(target, arguments[3], result)
+  else
+    store:comparison_report(result)
+  end
+  if not nvim.wait(15000, function()
+    return done
+  end) then
+    fail("comparison result unknown; inspect the report before retrying")
+  end
+  return
+end
 if action ~= "discover" and (target == nil or target == "") then
   return fail(USAGE)
 end
@@ -414,6 +441,7 @@ local function wait_row(id)
   return {
     id = id,
     phase = state.phase,
+    comparison = state.comparison,
     session_id = state.session_id,
     acp_session_id = state.acp_session_id,
     turn_id = state.turn_id,

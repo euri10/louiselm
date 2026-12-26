@@ -55,11 +55,18 @@ louiselm.SessionControlPhase:
     | "timed_out"
 ```
 
+### louiselm.CodingComparison
+
+```lua
+{ kind: "tested_coding", task: string, check: string, retry_of: string? }
+```
+
 ### louiselm.SessionControlRequest
 
 - `acp_session_id: string?` -- Raw ACP ID of the caller for followup and withdraw, or of the conversation to resume for resume.
 - `action: "cancel"|"followup"|"inspect"|"resume"|"start"...(+1)`
 - `agent: string?` -- Configured Agent; required for start and resume.
+- `comparison: { kind: "tested_coding", task: string, check: string, retry_of: string? }?` -- Eligible ordinary coding task and acceptance check IDs. retry_of names the failed attempt for a normal-Model rescue.
 - `context: { name: string, text: string }[]?` -- Up to 16 explicit text snapshots; prompt and context together at most 262144 bytes. Never consumes Chat drafts.
 - `coordination: { acp_session_id: string, issue: string, scope: string }?` -- Request initial assignment review with the caller's own live ACP ID. Omit for an immediate ordinary start.
 - `cwd: string?` -- Absolute working directory; required for start.
@@ -79,7 +86,7 @@ louiselm.SessionControlPhase:
 ### louiselm.SessionControlBatchRequest
 
 - `action: "batch"` -- Submit all assignments for one operator decision. Returns ordered per-operation receipts.
-- `manifest: { agent: string, task_phase: ("design"|"implementation"|"mechanical"|"planning"|"qa"...(+1))?, cwd: string, coordination: { acp_session_id: string }, tasks: { id: string, issue: string, scope: string, prompt: string, name: string }[], options: { id: string, value: boolean|string }[]?, context: { name: string, text: string }[]?, timeout_ms: (integer|false)?, parent_turn_id: string?, branch: string? }` -- Coordinated helper manifest. Branch assertion runs in the helper.
+- `manifest: { agent: string, task_phase: ("design"|"implementation"|"mechanical"|"planning"|"qa"...(+1))?, cwd: string, coordination: { acp_session_id: string }, tasks: { id: string, issue: string, scope: string, prompt: string, name: string, comparison: { kind: "tested_coding", task: string, check: string, retry_of: string? } }[], options: { id: string, value: boolean|string }[]?, context: { name: string, text: string }[]?, timeout_ms: (integer|false)?, parent_turn_id: string?, branch: string? }` -- Coordinated helper manifest. Branch assertion runs in the helper.
 
 ### louiselm.SessionControlDiscoveryRequest
 
@@ -93,6 +100,7 @@ louiselm.SessionControlPhase:
 - `agents: string[]` -- Sorted configured names, at most 128; no commands, environments or credentials.
 - `assignment_review: string` -- Editor command for pending initial assignments.
 - `availability: "available"|"select_session"|"unavailable"` -- Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
+- `coding_comparison: boolean` -- Support for declared tested coding tasks.
 - `coordination_control: string` -- Editor command for appointment changes and handback by launch ID.
 - `delegation_defaults: boolean` -- Supports task_phase on start and batch.
 - `followup_review: string` -- Editor command for one pending proposal ID.
@@ -123,6 +131,7 @@ louiselm.SessionControlPhase:
 - `admission: string?` -- Admission settlement, including explicit uncertainty.
 - `buffer: integer?` -- Child transcript buffer; an untouched background view may be removed after pre-dispatch cleanup.
 - `code: ("already_live"|"needs_resume_mode")?` -- Structured resume refusal.
+- `comparison: { arm: "baseline"|"candidate", model: string, task: string, check: string, retry_of: string? }?` -- Test assignment at launch. Check results are recorded separately.
 - `current_turn: integer?` -- Latest observed local attempt ordinal.
 - `delivery: ("not_sent"|"pending"|"preparing"|"rejected"|"sent"...(+3))?` -- Coordinated launch or follow-up delivery. An unconfirmed follow-up was written and awaits a reply. Never automatically replay an uncertain send.
 - `error: string?` -- Failure description, at most 1024 bytes.
@@ -136,7 +145,7 @@ louiselm.SessionControlPhase:
 - `review: { operator_command: string, coordinator_watch: string[] }?` -- Pending only. Tell the operator the editor command and receipt ID. Pass the watch arguments to session-control in this same turn. Only the operator can approve.
 - `revision: integer` -- Monotonic change counter for this operation's compact state.
 - `session_id: string?` -- Local child identity.
-- `sources: table<string, "agent"|"explicit"|"phase">?` -- Source by advertised option ID at launch.
+- `sources: table<string, "agent"|"comparison"|"explicit"|"phase">?` -- Source by advertised option ID at launch.
 - `status: ("admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7))?` -- Child status observed by this operation through terminal cleanup.
 - `stop_reason: string?` -- Peer's completed-turn stop reason.
 - `task_phase: ("design"|"implementation"|"mechanical"|"planning"|"qa"...(+1))?` -- Declared task type, distinct from operation progress.
@@ -1669,7 +1678,7 @@ louiselm.permission.Lifetime:
 - `auto: { model: string, effort: string?, default: boolean?, classifier: (louiselm.routing.ClassifierPolicy)?, rules: table<string, louiselm.routing.SelectionRule>? }?` -- Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 - `capabilities: string[]?` -- Declared Agent traits, matched against `needs-capability:*` beads labels by the Agent selecting work and explicit Auto rule constraints by LouiseLM. Never Model-quality evidence; LouiseLM does not read Beads or choose work.
 - `command: string` -- Executable to start.
-- `delegation_defaults: table<string, { model: string?, effort: string?, mode: string? }>?` -- Configured child launch choices by task phase.
+- `delegation_defaults: table<string, { model: string?, effort: string?, mode: string?, trial_model: string? }>?` -- Configured child launch choices by task phase.
 - `env: table<string, string>?` -- Environment variables for the process. ACP launches reserve LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE.
 - `latest: (louiselm.agent.CommandCheck)?` -- Optional command that resolves the latest available version.
 - `mcp_servers: string[]?` -- Ordered MCP catalog names; omission inherits global defaults and an empty list disables LouiseLM-supplied servers.

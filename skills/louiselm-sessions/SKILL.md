@@ -124,6 +124,32 @@ uses `"timeout_ms": false`, not omission. On an older installation that rejects
 this capability, report the boundary; never silently choose a finite deadline
 or bypass the helper through UI or direct Session calls.
 
+### Optional coding comparison
+
+Only with `coding_comparison=true` in discovery, identify eligible ordinary
+coding work with a stable task ID and clear acceptance tests. Add
+`"comparison":{"kind":"tested_coding","task":"issue-42","check":"parser-suite"}`
+to a start or to the individual batch task. Use compact IDs, never text or
+commands. Exclude releases, deployments, security work, design, uncertain
+scope and explicit selections. Only the operator sets `trial_model`.
+Without that opt-in the owner runs the usual Model.
+
+When a receipt has `comparison`, report its arm, actual Model and check ID.
+Keep the same state directory. After verifying the tests and terminal reply,
+record evidence with the task and run `"$control" grade OPERATION pass` or
+`"$control" grade OPERATION fail`. Leave unknown results pending.
+Review `"$control" comparison` for retries, costs and missing observations.
+
+On a confirmed failed candidate, reconcile effects, claim release, budget
+and remaining authority. If safe and authorized, start the remaining work
+with a new operation ID, same phase, task and check, empty options and
+`"retry_of":"FAILED_OPERATION"` inside `comparison`. Verify the normal
+Model, grade the rescue and keep every retry linked the same way. Stop on
+uncertainty or refusal. Never replay effects, switch defaults or infer
+spending or quota from tokens.
+
+### Recovery
+
 To recover after editor exit, first use `"$control" discover` to exclude live
 Sessions. An existing history index can list candidates:
 

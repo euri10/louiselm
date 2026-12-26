@@ -198,6 +198,73 @@ check the child's Chat or `inspect` for `task_phase`, confirmed `options`
 and their `sources` by option ID (`explicit`, `phase` or `agent`). The
 operation's own `phase` still tracks progress.
 
+## Optional live coding comparison
+
+This uses real delegated work. It is off by default. Only the operator
+should opt in after choosing a cheaper advertised Model, an approved
+workload and a spending allowance. Add `trial_model` alongside `model`
+in one Agent's `delegation_defaults.implementation`. For example, with
+synthetic values, use `implementation = { model = "large", effort = "high",
+trial_model = "small" }`. Both Models must support the same requested
+settings. Use a single fixed Provider. Remove `trial_model` to stop new
+enrollment. Reconfiguring requires a fresh owner. Nothing changes Auto or
+promotes a Model.
+
+For an eligible `task_phase="implementation"` start, add this object to the
+request. On a batch put it on each eligible task individually.
+
+```json
+{"comparison":{"kind":"tested_coding","task":"issue-42","check":"parser-suite"}}
+```
+
+These are stable, payload-free IDs of at most 128 bytes using letters,
+digits or `_.:/-`. Record the exact tests and evidence with the task.
+The coordinator must affirm ordinary coding with clear tests. Never declare
+releases, deployments, security work, design, unclear or mixed work.
+The helper trusts that declaration and does not read the prompt to classify
+it. Any explicit option skips enrollment, including a manual Model.
+A pending assignment shows both the request and possible defaults before
+review. Check `comparison.arm`, `model` and `check` in the launch receipt
+and Chat. Absence of `comparison` means ordinary work.
+
+The private usage database serializes one study, including across editors.
+Keep the Agent, Provider and Model pair fixed. Each eligible launch gets
+a random draw. A candidate needs a winning one-in-four draw and three
+previously dispatched normal tasks since the last candidate reservation.
+The first 20 normal assignments are the baseline. Further normal work only
+counts toward spacing. Reservations include incomplete work, so neither
+arm can exceed 20 tasks. New enrollment ends at both caps or at the start
+of 28 February 2027 UTC. A failed launch can leave a pending observation.
+Never allocate a second ID to recover uncertain delivery.
+
+In the same state directory, after confirming the actual tests, run
+`scripts/session-control grade OPERATION pass` or replace `pass` with
+`fail`. This is a coordinator declaration. The recorder requires a matching
+terminal peer reply and refuses contradictory grades. A failed candidate
+needs a normal-Model rescue. After verifying the prior effects, claim
+handoff and remaining authority, submit a fresh start for the same task
+and check with `"retry_of":"FAILED_OPERATION"` inside `comparison`. Describe
+the remaining work. Leave `options` empty. The helper requires a recorded
+failure, pins the normal Model and permits only one successor per attempt.
+Keep the comparison config until rescues finish. A linked rescue can finish
+after the enrollment deadline. Never automatically replay a tool-using turn.
+
+Run `scripts/session-control comparison` with the same `XDG_STATE_HOME`
+for the JSON report. It reads recorded turns without starting a Session.
+For each arm check first attempts, subsequent attempts, grades, time from
+reservation to grading, actual option tuples, mixed turns, outcomes, linked
+descendants and sample counts. Retry and rescue costs stay with the
+original assignment. Costs are observed deltas by currency. Missing metrics
+are unknown. Tokens, including cache readings, cannot measure money or
+quota. Mixed configurations contribute spend only. Unlinked verification
+and coordinator overhead remain unknown. `first_passes` excludes rescues,
+while `accepted_tasks` includes them. With 20 accepted tasks on both sides,
+one initial tuple per side, complete costs in the same currency and no
+mixed or mismatched turns, the report can identify a lower observed API
+cost per accepted task. Otherwise it returns **no clear result**. Different
+real tasks cannot establish causal savings. The operator decides on defaults
+and separately on the existing routing engine.
+
 ## Sharing a Codex process
 
 Each Session starts its own Agent process by default. To try sharing, add

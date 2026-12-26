@@ -394,6 +394,9 @@ function M.present_assignment(owner, id, done)
       "Permitted work  " .. encode(assignment.scope),
       "Exact instruction  " .. encode(request.prompt),
     })
+    if request.comparison then
+      lines[#lines + 1] = "Coding comparison request  " .. encode(request.comparison)
+    end
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "Context for every worker  " .. #(shared.context or {})

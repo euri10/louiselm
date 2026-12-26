@@ -1,4 +1,5 @@
 local Catalog = require("louiselm.ui.context.catalog")
+local Comparison = require("louiselm.routing.comparison")
 local Coordination = require("louiselm.ui.coordination")
 local Delegation = require("louiselm.agent.delegation")
 local Phase = require("louiselm.routing.phase")
@@ -19,6 +20,7 @@ local nvim = vim
 ---@field created_ns? number
 ---@field launch? louiselm.ui.SessionControlOperation
 ---@field request louiselm.SessionControlRequest Owned exact retry input.
+---@field enrolled? boolean Count this reservation toward the spacing limit.
 ---@field defaults? louiselm.agent.DelegationDefaults
 ---@field applied? louiselm.agent.LaunchChoice[]
 ---@field snapshot louiselm.SessionControlSnapshot
@@ -80,6 +82,7 @@ local START_FIELDS = {
   context = true,
   options = true,
   task_phase = true,
+  comparison = true,
   parent_turn_id = true,
   timeout_ms = true,
 }
@@ -230,6 +233,24 @@ function M.validate(value)
     if value.task_phase ~= nil and not Phase.is_canonical(value.task_phase) then
       return "task_phase must be one of " .. table.concat(Phase.canonical(), ", ")
     end
+    if value.comparison ~= nil then
+      local test = value.comparison
+      err = fields(test, { task = true, check = true, kind = true, retry_of = true }, "comparison")
+      if err then
+        return err
+      end
+      if value.task_phase ~= "implementation" or test.kind ~= "tested_coding" then
+        return "comparison requires implementation and tested_coding"
+      end
+      for _, key in ipairs({ "task", "check" }) do
+        if not text(test[key], 128) or not test[key]:match("^[%w_.:/%-]+$") then
+          return "comparison requires a compact " .. key .. " ID"
+        end
+      end
+      if test.retry_of ~= nil and (not text(test.retry_of, 128) or test.retry_of == value.id) then
+        return "comparison retry_of requires a distinct failed operation ID"
+      end
+    end
     local assignment = value.coordination
     if assignment ~= nil then
       err = fields(assignment, { acp_session_id = true, issue = true, scope = true }, "coordination")
@@ -342,6 +363,7 @@ function M.discover(api, definitions, request)
   end
   local result = {
     delegation_defaults = true,
+    coding_comparison = true,
     agents = {},
     sessions = {},
     availability = "unavailable",
@@ -861,6 +883,9 @@ local function submit(self, op)
     finish(op, "failed", err or "prompt admission failed")
     return
   end
+  if op.enrolled then
+    session.owner.recording:bind_comparison(op.request.id, turn)
+  end
   if op.appointment then
     op.appointment.turn = turn
   end
@@ -893,6 +918,9 @@ local function configure(self, op)
       end
       for _, item in ipairs(applied) do
         sources[item.id] = item.field and "phase" or "explicit"
+        if item.field == "model" and op.snapshot.comparison then
+          sources[item.id] = "comparison"
+        end
       end
       update(op, { sources = sources })
     end
@@ -927,6 +955,70 @@ end
 
 ---@param self louiselm.ui.SessionControl
 ---@param op louiselm.ui.SessionControlOperation
+local function choose_model(self, op)
+  local request, defaults, session = op.request, op.defaults, op.session
+  local test = request.comparison
+  if not session then
+    return
+  end
+  if not test or not defaults or not Comparison.eligible(request, defaults) then
+    if test and test.retry_of then
+      finish(op, "failed", "a comparison retry requires the enabled study without overrides")
+      return
+    end
+    configure(self, op)
+    return
+  end
+  -- Routing across services would need separate disclosure and spend approval.
+  local provider = session.definition.provider
+  if type(provider) ~= "string" then
+    finish(op, "failed", "coding comparison requires a single fixed Provider")
+    return
+  end
+  local random, random_error = nvim.uv.random(1)
+  if not random then
+    finish(op, "failed", "could not draw comparison assignment: " .. tostring(random_error))
+    return
+  end
+  local day = os.date("!%Y-%m-%d")
+  ---@cast day string The UTC format requests text, never the *t date table.
+  session.owner.recording:reserve_comparison({
+    id = request.id,
+    agent = request.agent,
+    provider = provider,
+    normal = defaults.model,
+    cheaper = defaults.trial_model,
+    task = test.task,
+    check = test.check,
+    retry_of = test.retry_of,
+    day = day,
+    draw = random:byte() % 4,
+  }, function(row, err)
+    scheduled(self, op, function()
+      if not row then
+        finish(op, "failed", "comparison reservation failed: " .. (err and err.message or "unknown assignment"))
+        return
+      end
+      op.enrolled = row.arm ~= "ended"
+      if row.arm == "candidate" or row.arm == "baseline" then
+        op.defaults = nvim.tbl_extend("force", defaults, { model = row.model })
+        update(op, {
+          comparison = {
+            arm = row.arm,
+            model = row.model,
+            task = test.task,
+            check = test.check,
+            retry_of = test.retry_of,
+          },
+        })
+      end
+      configure(self, op)
+    end)
+  end)
+end
+
+---@param self louiselm.ui.SessionControl
+---@param op louiselm.ui.SessionControlOperation
 local function start(self, op)
   if op.proof and not Coordination.verified(self, op) then
     finish(op, "failed", "verification lost")
@@ -942,7 +1034,7 @@ local function start(self, op)
         finish(op, "failed", failure or "child initialization failed")
         return
       end
-      configure(self, op)
+      choose_model(self, op)
     end)
   end)
   if not session then

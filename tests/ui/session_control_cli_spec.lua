@@ -365,6 +365,67 @@ T["phase defaults reach real children, respect explicit choices and refuse unava
   assert(launch().error:find("task_phase", 1, true))
 end
 
+T["coding comparison is visible, durable and never silently reassigns a failure"] = function()
+  local child, directory = server(nil, function(editor)
+    editor.lua("require('louiselm.ui.chat.command').register()")
+  end)
+  child.lua(
+    [[
+    local root, state = ...
+    vim.opt.runtimepath:prepend(root)
+    vim.env.XDG_STATE_HOME = state
+    assert(require("louiselm").setup({agents = { mock = {
+      provider = "test-service", command = vim.v.progpath,
+      args = { "--headless", "--noplugin", "-i", "NONE", "--cmd", "set runtimepath^=" .. vim.fn.fnameescape(root),
+        "-u", root .. "/tests/mock/init.lua", "-l", root .. "/tests/mock/session_control.lua" },
+      delegation_defaults = {implementation = {model="sol",effort="low",trial_model="small"}},
+    }}}))
+  ]],
+    { root, directory }
+  )
+  local function local_call(...)
+    local command = { root .. "/scripts/session-control", ... }
+    return records(nvim.system(command, { text = true, env = { XDG_STATE_HOME = directory } }):wait(10000))[1]
+  end
+  local task =
+    { id = "trial", prompt = "private task", comparison = { task = "issue", check = "suite", kind = "tested_coding" } }
+  local input = { agent = "mock", cwd = directory, task_phase = "implementation", tasks = { task } }
+  local function launch()
+    return records(run(directory, { "batch", "-" }, nvim.json.encode(input)))[1]
+  end
+  local row = launch()
+  assert(row.admission == "dispatched", nvim.inspect(row))
+  if os.date("!%Y-%m-%d") >= "2027-02-28" then
+    MiniTest.expect.equality(row.comparison, nil)
+    return
+  end
+  MiniTest.expect.equality(row.comparison.arm, "baseline")
+  assert(table.concat(child.api.nvim_buf_get_lines(row.buffer, 0, -1, false), " "):find("baseline", 1, true))
+  MiniTest.expect.equality(launch().session_id, row.session_id)
+  assert(run(directory, { "wait", "trial", "--timeout-ms", "3000" }).code == 0)
+  assert(nvim.wait(5000, function()
+    return local_call("grade", "trial", "fail").grade == "fail"
+  end, 100))
+  task.id, task.comparison.retry_of = "rescue", "trial"
+  local rescue = launch()
+  MiniTest.expect.equality(rescue.comparison.model, "sol")
+  assert(run(directory, { "wait", "rescue", "--timeout-ms", "3000" }).code == 0)
+  assert(nvim.wait(5000, function()
+    return local_call("grade", "rescue", "pass").grade == "pass"
+  end, 100))
+  task.id = "duplicate"
+  assert(launch().error:find("conflict", 1, true))
+  local report = local_call("comparison")
+  MiniTest.expect.equality(report.baseline.retries, 1)
+  MiniTest.expect.equality(report.baseline.tasks, 1)
+  assert(not nvim.inspect(report):find("private task", 1, true))
+  task.id, task.comparison.retry_of = "chosen", nil
+  input.options = { { id = "model", value = "small" } }
+  local manual = launch()
+  MiniTest.expect.equality(manual.comparison, nil)
+  MiniTest.expect.equality(manual.options.model, "small")
+end
+
 T["batch resumes three editor-exit Sessions without replay or focus changes"] = function()
   local old, directory = server()
   old.lua(
