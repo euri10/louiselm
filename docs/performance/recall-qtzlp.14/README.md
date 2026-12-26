@@ -75,8 +75,7 @@ and locked all-feature tests passed on the unchanged CLI (84 tests).
 
 Install the model against a new private path with `models install`, then
 run `bench --all --repeat 4` on that path with an absent `--usage-db`.
-See bench.json and the 60 s samples in progress.csv (monotonic elapsed
-seconds, SQLite and flat shard sizes). Warm timings exclude model and map
+See bench.json for final sizes and catchup.csv for backfill time. Warm timings exclude model and map
 setup. Only aggregates were retained. No warmup or explicit cache flush.
 Sources were live, so this is not the earlier operator snapshot.
 
