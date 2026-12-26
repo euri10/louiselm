@@ -5,6 +5,19 @@ Each `louiselm-*` directory holds one skill and its supporting files.
 Skills here are generic: no home paths, private hosts or accounts.
 `scripts/check-public-skills` enforces this in CI.
 
+## Check the installed skills
+
+Before recovery, compare the shared installation with the maintainer's
+catalog and pinned sources. This command only reports differences.
+
+```sh
+python3 -B "$HOME/.config/agentskills/scripts/build_installation.py" --check
+```
+
+An exit status of 1 means a difference or an incomplete check. Review the
+paths before rebuilding. Codex refreshes its own `.system/` bundle at startup,
+so differences there appear separately from the managed skills.
+
 ## Recover installed helpers
 
 The maintainer's agentskills catalog copies each `SKILL.md` and links bundled
