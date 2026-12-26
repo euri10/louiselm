@@ -115,6 +115,8 @@ class PhoneSendUpgradeEndToEndTest {
             ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
             val executor = PausedExecutorService()
             ReflectionHelpers.setField(activity, "networkExecutor", executor)
+            activity.removalExecutor.shutdown()
+            ReflectionHelpers.setField(activity, "removalExecutor", executor)
             val drain = { repeat(12) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }; Unit }
             val controls = { views(activity.window.decorView).filter { it.isShown } }
             try {
