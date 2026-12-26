@@ -8,7 +8,6 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.TextView
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -166,10 +165,8 @@ class PhoneCleanupEndToEndTest {
                 button(R.string.phone_tools_more).performClick()
                 button(R.string.home_settings).performClick()
                 button(R.string.phone_action_history).performClick(); drain()
-                assertTrue(controls().filterIsInstance<TextView>().any {
-                    it.text.toString().contains(attempt.pending.operationId) &&
-                        it.text.toString().contains(activity.getString(R.string.phone_action_removed))
-                })
+                assertHistoryOperationBehindDetails(activity.window.decorView, attempt.pending.operationId,
+                    activity.getString(R.string.phone_action_removed))
                 if (fenced) {
                     assertEquals("Later unsent draft", background { drafts.list(key).drafts.single().text })
                     assertEquals(attempt.pending, background { pendingStore.pending().single() })

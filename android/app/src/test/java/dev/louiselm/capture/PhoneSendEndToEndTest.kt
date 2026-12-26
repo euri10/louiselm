@@ -226,10 +226,8 @@ class PhoneSendEndToEndTest {
                     assertEquals(historyProof.getString("dispatched"), record.dispatchedEvidence)
                     assertEquals(historyProof.getString("completed"), record.completedEvidence)
                     assertEquals(record.completedEvidence, record.evidence)
-                    assertTrue(controls().filterIsInstance<TextView>().any {
-                        it.text.toString().contains(record.operationId) &&
-                            it.text.toString().contains(activity.getString(R.string.phone_action_completed))
-                    })
+                    assertHistoryOperationBehindDetails(activity.window.decorView, record.operationId,
+                        activity.getString(R.string.phone_action_completed))
                     return
                 }
                 if (oldTarget) {
