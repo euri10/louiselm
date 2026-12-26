@@ -163,7 +163,7 @@ impl StoredGrant {
             "operate_sessions"
         };
         if !self.scope.groups.iter().any(|value| value == group)
-            || (action == 13 && !self.scope.groups.iter().any(|value| value == "read"))
+            || (matches!(action, 13 | 14) && !self.scope.groups.iter().any(|value| value == "read"))
         {
             return Err(Refusal::OutOfScope);
         }
@@ -304,7 +304,8 @@ fn verify_enrolled_send(path: &Path, frame: &Frame, receiver: &str) -> Result<()
             .groups
             .iter()
             .any(|group| group == "operate_sessions")
-        || (frame.request.action == 13 && !grant.scope.groups.iter().any(|group| group == "read"))
+        || (matches!(frame.request.action, 13 | 14)
+            && !grant.scope.groups.iter().any(|group| group == "read"))
     {
         return Err(Refusal::Unauthenticated);
     }
@@ -332,6 +333,7 @@ pub(crate) fn verify_native_frame(
             | "stop_and_send"
             | "dispatch_replacement"
             | "set_setting"
+            | "close_session"
             | "create_session"
     ) {
         verify_enrolled_send(enrollment_path, &frame, receiver).map_err(
@@ -1138,6 +1140,7 @@ impl Authority {
                 11 => "dispatch_replacement",
                 12 => "read_settings",
                 13 => "set_setting",
+                14 => "close_session",
                 48 => "list_controllers",
                 49 => "list_sessions",
                 50 => "list_selection",
@@ -2073,7 +2076,7 @@ mod tests {
             5 | 9 | 89 => format!("01{}", "44".repeat(16)),
             6 => format!("01{}0001", "44".repeat(16)),
             7 | 10 => format!("01{}68656c6c6f", "44".repeat(16)),
-            8 => "01".into(),
+            8 | 14 => "01".into(),
             11 => format!(
                 "01{}{}{}",
                 "44".repeat(16),
@@ -2141,13 +2144,13 @@ mod tests {
 
     #[test]
     fn native_session_writes_check_local_enrollment_even_for_self_consistent_signed_frames() {
-        for action in [3, 4, 9, 10, 11, 13] {
+        for action in [3, 4, 9, 10, 11, 13, 14] {
             check_native_session_write_enrollment(action);
         }
     }
 
     fn write_groups(action: u8) -> Vec<String> {
-        if action == 13 {
+        if matches!(action, 13 | 14) {
             vec!["read".into(), "operate_sessions".into()]
         } else {
             vec!["operate_sessions".into()]
@@ -2178,6 +2181,7 @@ mod tests {
                 10 => "stop_and_send",
                 11 => "dispatch_replacement",
                 13 => "set_setting",
+                14 => "close_session",
                 _ => "answer_question",
             }
             .into(),
@@ -3111,7 +3115,7 @@ mod tests {
         );
         let read = authority.unlock("phone", &proof, later, 11_000).unwrap();
 
-        for action in (3..=11).chain([13, 51]) {
+        for action in (3..=11).chain([13, 14, 51]) {
             assert_eq!(
                 authority
                     .begin_read(
@@ -3876,6 +3880,10 @@ mod tests {
         );
         let permit = authority.begin_read("phone", &request, now).unwrap();
         assert_eq!(
+            authority.begin_read("phone", &signed_session_request(&grant, &lease, 14), now),
+            Err(Refusal::OutOfScope)
+        );
+        assert_eq!(
             authority.begin_read("phone", &signed_session_request(&grant, &lease, 13), now),
             Err(Refusal::OutOfScope)
         );
@@ -3957,6 +3965,10 @@ mod tests {
         );
         assert_eq!(
             authority.begin_read("phone", &request, now),
+            Err(Refusal::OutOfScope)
+        );
+        assert_eq!(
+            authority.begin_read("phone", &signed_session_request(&grant, &lease, 14), now),
             Err(Refusal::OutOfScope)
         );
         assert_eq!(

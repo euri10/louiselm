@@ -195,3 +195,44 @@ fn verifies_the_exact_phone_answer_and_rejects_tampering() {
         assert_eq!(verify(&bad, &receiver), Err(expected), "{path}");
     }
 }
+
+#[test]
+fn close_binds_review_and_requires_explicit_interaction() {
+    let (mut good, receiver) = frame();
+    let close: Value = serde_json::from_str(include_str!(
+        "../../android/app/src/test/resources/phone-control-close-v1.json"
+    ))
+    .unwrap();
+    good["type"] = json!("close_session");
+    good["grant"]["groups"] = json!(["read", "operate_sessions"]);
+    good["request"]["action"] = json!(14);
+    for field in ["payload", "payload_hash"] {
+        good["request"][field] = close[field].clone();
+    }
+    good["request"]["signature"] = close["signature_der"].clone();
+    assert_eq!(verify(&good, &receiver), Ok(()));
+    for (field, value, error) in [
+        ("payload", json!("0101"), PhoneControlError::Malformed),
+        ("interaction", json!(0), PhoneControlError::Malformed),
+        ("expected_revision", json!(0), PhoneControlError::Malformed),
+        (
+            "operation_id",
+            json!("00".repeat(16)),
+            PhoneControlError::Malformed,
+        ),
+        (
+            "expected_revision",
+            json!(2),
+            PhoneControlError::Unauthenticated,
+        ),
+        (
+            "subject_id",
+            json!("ff".repeat(16)),
+            PhoneControlError::Unauthenticated,
+        ),
+    ] {
+        let mut bad = good.clone();
+        bad["request"][field] = value;
+        assert_eq!(verify(&bad, &receiver), Err(error), "{field}");
+    }
+}

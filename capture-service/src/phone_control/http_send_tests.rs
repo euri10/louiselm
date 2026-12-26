@@ -1394,7 +1394,7 @@ async fn history_imports_durable_native_phases_for_the_original_action() {
         recorded_at_ms: crate::time::now_ms(),
     };
     let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
-    for action in (3..=11).chain([13, 51]) {
+    for action in (3..=11).chain([13, 14, 51]) {
         let mut orphan = identity.clone();
         orphan.operation_id = format!("{action:02x}").repeat(16);
         orphan.action = action;

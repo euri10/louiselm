@@ -744,7 +744,7 @@ impl ActionEvidenceStore {
         independent: &[String],
         replacement: Option<&ReplacementLink>,
     ) -> Result<ActionReservation, ActionEvidenceError> {
-        if !matches!(identity.action, 3..=11 | 13) {
+        if !matches!(identity.action, 3..=11 | 13 | 14) {
             return Err(ActionEvidenceError::Malformed);
         }
         for operation in independent {
@@ -1620,7 +1620,7 @@ fn removable_action(action: u8) -> bool {
 
 fn blocks_prompt(record: &ActionEvidence) -> bool {
     record.outcome == ActionOutcome::Unknown
-        || (matches!(record.identity.action, 3 | 13)
+        || (matches!(record.identity.action, 3 | 13 | 14)
             && matches!(
                 record.outcome,
                 ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }
@@ -1634,7 +1634,7 @@ fn blocks_session_action(record: &ActionEvidence, identity: &ActionIdentity) -> 
             && record.identity.subject_id == identity.subject_id;
     }
     record.outcome == ActionOutcome::Unknown
-        || (record.identity.action == 13
+        || (matches!(record.identity.action, 13 | 14)
             && matches!(
                 record.outcome,
                 ActionOutcome::Accepted { .. } | ActionOutcome::Dispatched { .. }

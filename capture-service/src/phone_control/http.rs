@@ -303,7 +303,7 @@ async fn process_http(
             let success = response.is_ok();
             let controllers = state.controllers.clone();
             let controller_id = request.controller_id.clone();
-            let session_page = request.action == 1;
+            let session_page = matches!(request.action, 1 | 49);
             let checked = tokio::task::spawn_blocking(move || {
                 // Read authority never depends on write readiness. Advertise only
                 // this controller and grant, even when another editor can act.
@@ -324,6 +324,7 @@ async fn process_http(
             .unwrap_or(Err(Refusal::Unavailable));
             match (checked, response) {
                 (Ok(operate), Ok(mut page)) if session_page => {
+                    page["v"] = json!(4);
                     page["operate_sessions"] = json!(operate);
                     if serde_json::to_vec(&page)
                         .map_err(|_| Refusal::Unavailable)?
@@ -517,7 +518,7 @@ fn begin_http(
     }
     if path == "/v1/phone-control/request" {
         let signed: SignedRequest = decode(body, "request")?;
-        if matches!(signed.request.action, 3..=11 | 13 | 51) {
+        if matches!(signed.request.action, 3..=11 | 13 | 14 | 51) {
             let permit = state
                 .authority
                 .begin_read(&device, &signed.request, Instant::now())?;
@@ -2300,6 +2301,8 @@ mod tests {
             .await
             .unwrap();
         let (_, result) = pending.await.unwrap();
+        response["v"] = json!(4);
+        response["operate_sessions"] = json!(false);
         assert_eq!(result, response);
 
         let request = signed_discovery(&fixture, &grant, &period, &controller, 49, 4);
