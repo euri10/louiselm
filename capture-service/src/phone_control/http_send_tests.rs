@@ -1590,14 +1590,14 @@ async fn lost_prior_editor_recovers_before_independence() {
     send_scenarios(&["orphan", "old_begun"]).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lost_prepare_timeout_excludes_late_begin() {
     send_scenarios(&["prepare_timeout"]).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lost_prepare_gate_failure_excludes_late_begin() {
-    send_scenarios(&["gate_failure"]).await;
+    send_scenarios(&["gate_failure", "prepare_timeout_after_end"]).await;
 }
 
 #[expect(
@@ -2103,7 +2103,10 @@ async fn send_scenarios(scenarios: &[&str]) {
         let owner_path = root.path().join("louiselm/workflow/phone-action-owner");
         let prepared = json!({"v":1,"type":"action_prepared","controller_id":controller,
             "subject_id":subject,"operation_id":request.operation_id});
-        if matches!(scenario, "prepare_timeout" | "gate_failure") {
+        if matches!(
+            scenario,
+            "prepare_timeout" | "gate_failure" | "prepare_timeout_after_end"
+        ) {
             let lookup = signed_history(&fixture, &grant, &period, &reserved.identity, 124);
             let (_, history) = post(
                 app.clone(),
@@ -2113,7 +2116,7 @@ async fn send_scenarios(scenarios: &[&str]) {
             )
             .await;
             assert_eq!(history["record"]["state"], "unknown");
-            if scenario == "gate_failure" {
+            if scenario != "prepare_timeout" {
                 service
                     .authority
                     .end_act_period(
@@ -2123,17 +2126,29 @@ async fn send_scenarios(scenarios: &[&str]) {
                         &period,
                     )
                     .unwrap();
+            }
+            if scenario == "gate_failure" {
                 reader
                     .get_mut()
                     .write_all(format!("{prepared}\n").as_bytes())
                     .await
                     .unwrap();
             }
-            let (_, denied) = tokio::time::timeout(std::time::Duration::from_secs(15), pending)
+            // Paused Tokio time advances through the service deadlines on idle.
+            // Keep an independent bound in case the controller never times out.
+            let (_, denied) = tokio::time::timeout(std::time::Duration::from_secs(11), pending)
                 .await
-                .unwrap()
+                .expect("prepare did not settle within the dispatch bound")
                 .unwrap();
-            assert_ne!(denied["type"], "action_history");
+            assert_eq!(denied["type"], "error");
+            assert_eq!(
+                denied["code"],
+                if scenario == "gate_failure" {
+                    "revoked"
+                } else {
+                    "unavailable"
+                }
+            );
             line.clear();
             assert_eq!(reader.read_line(&mut line).await.unwrap(), 0, "no commit");
             assert!(
@@ -2143,7 +2158,7 @@ async fn send_scenarios(scenarios: &[&str]) {
                 ),
                 "{scenario}: archive stayed unknown"
             );
-            if scenario == "prepare_timeout" {
+            if scenario != "gate_failure" {
                 assert!(
                     reader
                         .get_mut()
