@@ -17,19 +17,6 @@ local function paste_owner()
   return owner
 end
 
-local function connected_run_client()
-  return {
-    pipe = {
-      is_closing = function()
-        return false
-      end,
-    },
-    dispose = function()
-      return true
-    end,
-  }
-end
-
 local function fake_session(id, agent)
   local listeners = {}
   local session = {

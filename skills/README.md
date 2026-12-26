@@ -14,9 +14,12 @@ catalog and pinned sources. This command only reports differences.
 python3 -B "$HOME/.config/agentskills/scripts/build_installation.py" --check
 ```
 
-An exit status of 1 means a difference or an incomplete check. Review the
-paths before rebuilding. Codex refreshes its own `.system/` bundle at startup,
-so differences there appear separately from the managed skills.
+The check exits with status 1 if managed skills differ or the check cannot
+finish. Review the reported paths before rebuilding.
+
+If only `.system/` differs, the check lists those paths and exits with status
+0. Keep the refreshed bundle. A rebuild restores the catalog snapshots only
+until Codex refreshes them at startup.
 
 ## Recover installed helpers
 

@@ -259,10 +259,10 @@ available while an Act period is open.
 
 **No open Sessions** means the running editors have no live Sessions in your
 scope. A separate message tells you when Neovim has stopped, the laptop is
-unreachable or the list is out of date. If an editor cannot check a project
-folder, the phone warns you and shows the other verified Sessions. Try
-**Refresh** after restoring the folder. A disconnected editor or ended
-Session never redirects you to a replacement.
+unreachable or the list is out of date. If an editor cannot check a Session's
+project folder, the phone warns you and omits that Session. Other Sessions
+in scope remain visible. Try **Refresh** after restoring the folder. A
+disconnected editor or ended Session never redirects you to a replacement.
 
 Open a row or tap its notification to read the current request or newest
 answer. Back or **Sessions** returns to the list without answering. A

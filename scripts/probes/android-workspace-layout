@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Replay the two-Session observation on the signed QA build's source.
+# Replay the archived QA layout at 7ff19e89, before the Runs buttons were removed.
 # Run from the repository with ANDROID_HOME and the existing Android test dependencies.
 set -euo pipefail
 
