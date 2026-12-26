@@ -6,6 +6,10 @@ local directory = assert(nvim.env.LOUISELM_QUEUE_TEST_DIR)
 nvim.fn.mkdir(directory, "p", 448)
 local settled_mode = nvim.env.LOUISELM_QUEUE_TEST_SETTLED == "1"
 local replacement_phase = nvim.env.LOUISELM_QUEUE_TEST_REPLACEMENT
+-- Synthetic order using the sessionActivity shape in tests/session/api_spec.lua
+-- (claude/f995461f-3871-4cd4-81d9-330b5a697424). Leave background activity
+-- running across an acknowledged cancellation of a client prompt.
+local background = replacement_phase == "background" or replacement_phase == "overlap"
 local api = assert(require("louiselm.session").new({
   mock = {
     provider = "test",
@@ -16,7 +20,9 @@ local api = assert(require("louiselm.session").new({
       "-u",
       root .. "/tests/mock/init.lua",
       "-c",
-      "lua require('louiselm.dev.mock_agent').run()",
+      background
+          and [[lua require('louiselm.dev.mock_agent').run({prompt_updates={{sessionUpdate="session_info_update",_meta={["io.github.euri10.louiselm.sessionActivity"]={version=1,state="running"}}}}})]]
+        or "lua require('louiselm.dev.mock_agent').run()",
     },
     env = {
       LOUISELM_MOCK_MODE = replacement_phase == "drained" and "echo"
@@ -26,7 +32,11 @@ local api = assert(require("louiselm.session").new({
 }, nil, { usage_directory = directory }))
 local session = assert(api:create_session("mock", { cwd = root }, function(value, err)
   assert(value, err)
-  if replacement_phase == "drained" then
+  if background then
+    assert(value:enqueue("interrupt before exit", function(id, enqueue_error)
+      assert(id, enqueue_error)
+    end))
+  elseif replacement_phase == "drained" then
     assert(value:enqueue("finished before exit", function(id, enqueue_error)
       assert(id, enqueue_error)
     end))
@@ -60,6 +70,11 @@ local function publish_ready()
     nvim.fn.writefile({ session:inspect().acp_session_id }, directory .. "/ready")
     if nvim.env.LOUISELM_QUEUE_TEST_GRACEFUL == "1" then
       nvim.schedule(function()
+        if replacement_phase == "overlap" then
+          assert(nvim.wait(15000, function()
+            return nvim.uv.fs_stat(directory .. "/quit") ~= nil
+          end))
+        end
         nvim.cmd("qa!")
       end)
     end
@@ -90,6 +105,22 @@ INSERT INTO phone_outbox(payload) VALUES(hex(zeroblob(131072)));
 end
 
 session:on(function(event)
+  if background then
+    if event.type == "prompt_dispatched" then
+      nvim.schedule(function()
+        assert(session:cancel())
+      end)
+    elseif
+      event.type == "queue_changed"
+      and event.data.stop
+      and event.data.stop.status == "acknowledged"
+      and not event.data.pending
+      and session:inspect().status == "running"
+    then
+      publish_ready()
+    end
+    return
+  end
   if
     replacement_phase == "drained"
     and event.type == "queue_changed"

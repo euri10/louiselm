@@ -51,6 +51,9 @@ local PhoneAdmissionGate = require("louiselm.phone_control.admission_gate")
 ---@field stopped boolean
 ---@field pause_requested boolean
 ---@field recovered? boolean A saved queue awaits identity and outcome reconciliation.
+---@field waiting_owner? boolean Resume found another live owner. Recheck on Send.
+---@field fencing? boolean The saved owner may already be this process before the write reply.
+---@field checking_owner? boolean Hold admissions until the saved revision is fenced.
 ---@field cancel_reconciliation? fun() Cancel the pending evidence read on Disposal.
 ---@field detached? boolean Local work was stopped without fencing the saved queue.
 ---@field current_turn_id? string Active queued admission in this live Session.
@@ -277,22 +280,7 @@ function M.new(session, store)
   return queue
 end
 
----Restore a saved queue for review only. ACP load alone cannot prove whether
----the former owner delivered an in-flight instruction or was disposed.
----@param session louiselm.session.Session
----@param store louiselm.session.QueueStore
----@param records table[]?
----@param error_message? string
----@return louiselm.session.Queue? queue
----@return string? error_message
-function M.restore(session, store, records, error_message)
-  if error_message == nil and records ~= nil and #records == 0 then
-    return nil
-  end
-  local queue, err = M.new(session, store)
-  if queue == nil then
-    return nil, err
-  end
+local function restore_saved(queue, records, error_message)
   queue.recovered = true
   if error_message == nil and records ~= nil and #records == 1 then
     local saved = records[1]
@@ -416,7 +404,26 @@ function M.restore(session, store, records, error_message)
   queue.state.uncertain = true
   queue.state.reason = error_message or "saved queue requires Session and outcome reconciliation"
   queue.pause_requested = true
-  return queue, error_message
+  return error_message
+end
+
+---Restore a saved queue for review only. ACP load alone cannot prove whether
+---the former owner delivered an in-flight instruction or was disposed.
+---@param session louiselm.session.Session
+---@param store louiselm.session.QueueStore
+---@param records table[]?
+---@param error_message? string
+---@return louiselm.session.Queue? queue
+---@return string? error_message
+function M.restore(session, store, records, error_message)
+  if error_message == nil and records ~= nil and #records == 0 then
+    return nil
+  end
+  local queue, err = M.new(session, store)
+  if queue == nil then
+    return nil, err
+  end
+  return queue, restore_saved(queue, records, error_message)
 end
 
 ---@param self louiselm.session.Queue
@@ -444,14 +451,34 @@ local function publish(self)
   self.session.emitter:emit({ type = "queue_changed", session_id = self.session.state.id, data = self:inspect() })
 end
 
+local function settled_stop(status)
+  return status == "acknowledged" or status == "completed" or status == "not_sent"
+end
+
+local function empty_and_certain(state)
+  return #state.entries == 0 and state.active == nil and state.replacement == nil and not state.uncertain
+end
+
 ---Fence the dead former owner and reconcile recorded turn outcomes. Failure
 ---leaves the saved payload visible and execution unavailable.
 ---@param self louiselm.session.Queue
 ---@param snapshot table
 ---@param callback fun()
 function Queue:reconcile(snapshot, callback)
-  self.store:owner_dead(snapshot.owner, function(dead)
-    if not dead or self.stopped then
+  self.store:owner_dead(snapshot.owner, function(dead, live)
+    if self.stopped then
+      callback()
+      return
+    end
+    self.waiting_owner = live
+    if not dead then
+      if not live then
+        self.state.reason = "Could not verify the old Neovim. Check that it has closed."
+      elseif snapshot.owner.pid == nvim.uv.os_getpid() then
+        self.state.reason = "This Session is already open here. Send from the original Session."
+      else
+        self.state.reason = "This Session is open in another Neovim. Close it and send again."
+      end
       callback()
       return
     end
@@ -471,7 +498,11 @@ function Queue:reconcile(snapshot, callback)
         callback()
       end)
     end
-    if type(snapshot.agent_running) ~= "boolean" or snapshot.agent_running then
+    -- Background activity belonged to the exited editor. It cannot settle
+    -- any saved instruction or replace the recorded outcome check below.
+    local saved = snapshot.state
+    local empty = empty_and_certain(saved) and (saved.stop == nil or settled_stop(saved.stop.status))
+    if type(snapshot.agent_running) ~= "boolean" or (snapshot.agent_running and not empty) then
       uncertain("former Agent activity has no settled outcome")
       return
     end
@@ -564,12 +595,13 @@ function Queue:reconcile(snapshot, callback)
         end
         -- Only saved work needs review; a settled, empty queue resumes
         -- draining so the next Send is not held behind Continue (louiselm-pdwh1).
-        state.paused = review or #state.entries > 0 or state.active ~= nil or state.replacement ~= nil
         state.uncertain = review
+        state.paused = not empty_and_certain(state)
         state.recovery_review = review or nil
         state.reason = review and "interrupted instruction requires a drop or resend decision"
           or (state.paused and "restored queue requires review and Continue" or nil)
         state.revision = state.revision + 1
+        self.fencing = true
         self.store:save(self.id, self.state.revision, {
           queue_id = self.id,
           agent = session.agent,
@@ -580,6 +612,7 @@ function Queue:reconcile(snapshot, callback)
           state = state,
           phone_reports = { report },
         }, function(save_error)
+          self.fencing = nil
           if save_error == nil and not self.stopped then
             self.state = state
             self.recovered = false
@@ -617,7 +650,7 @@ local function mark_uncertain(self, state, err)
 end
 
 local function next_operation(self)
-  if self.busy or self.stopped then
+  if self.busy or self.stopped or self.checking_owner then
     return
   end
   local operation = table.remove(self.operations, 1)
@@ -790,6 +823,7 @@ function Queue:record_stop(target, status)
   elseif self.stop_target ~= target then
     return
   end
+  local stopping_replacement = self.replacement_turn_id == target
   self.stop_pending = status == "requesting" or status == "requested"
   self.pause_requested = true
   enqueue_operation(self, function()
@@ -808,7 +842,13 @@ function Queue:record_stop(target, status)
       return
     end
     state.stop = { target_turn_id = target, status = status }
-    state.paused = true
+    -- The turn callback and earlier admissions precede this operation.
+    -- A replacement still needs review even if its callback just removed it.
+    state.paused = stopping_replacement or not settled_stop(status) or not empty_and_certain(state)
+    if not state.paused then
+      state.reason = nil
+      self.pause_requested = false
+    end
     state.revision = state.revision + 1
     commit(self, state)
   end)
@@ -822,6 +862,32 @@ local function valid_entry(prompt, metadata, display_text, contexts)
     and type(contexts) == "table"
     and nvim.islist(contexts)
     and Routing.valid_metadata(metadata)
+end
+
+-- The old editor may have saved more work since Resume. Reload the exact
+-- queue and let reconcile compete for that revision before admitting Send.
+local function recheck_owner(self)
+  self.checking_owner = true
+  local session = self.session:inspect()
+  local function finish()
+    self.checking_owner = nil
+    next_operation(self)
+  end
+  self.store:load(session.agent, session.acp_session_id, session.working_dir, function(records, err)
+    if self.stopped then
+      return
+    end
+    if err or records == nil or #records ~= 1 or records[1].queue_id ~= self.id then
+      self.state.reason = err or "The saved queue changed. Resume the Session again."
+      finish()
+      return
+    end
+    if restore_saved(self, records) ~= nil then
+      finish()
+      return
+    end
+    self:reconcile(records[1], finish)
+  end)
 end
 
 ---Admit one frozen instruction asynchronously. Its callback reports the committed
@@ -838,7 +904,12 @@ function Queue:enqueue(prompt, metadata, display_text, contexts, callback, phone
   if self.stopped or self.session.state.status == "disposed" then
     return false, "Session is disposed"
   end
-  if self.state.uncertain then
+  if self.checking_owner then
+    return false, "Checking the saved queue. Wait for Send to finish."
+  end
+  -- A phone action is bound to the reviewed revision. It cannot authorize
+  -- a different queue state loaded while checking the old owner.
+  if self.state.uncertain and (not self.waiting_owner or phone_origin ~= nil) then
     return false, self.state.reason or "queue outcome is uncertain"
   end
   if
@@ -863,6 +934,7 @@ function Queue:enqueue(prompt, metadata, display_text, contexts, callback, phone
   enqueue_operation(self, function()
     if self.state.uncertain then
       callback(nil, self.state.reason)
+      next_operation(self)
       return
     end
     if #self.state.entries >= 20 then
@@ -879,6 +951,9 @@ function Queue:enqueue(prompt, metadata, display_text, contexts, callback, phone
   end, function(error_message)
     callback(nil, error_message)
   end)
+  if self.waiting_owner then
+    recheck_owner(self)
+  end
   return true
 end
 

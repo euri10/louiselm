@@ -352,7 +352,9 @@ Each Chat Session has its own ordered queue. Sending while the Agent is busy
 freezes the instruction and its selected context; the next draft stays separate.
 Use `:LouiselmQueue` to inspect, cancel, replace or reorder waiting instructions
 and to continue a paused queue. There can be 20 waiting instructions per Session.
-Stop and failures pause the queue for review. Saved instructions return paused
+Stop pauses the queue. Once the turn stops or finishes normally, an empty
+queue resumes on its own. Instructions added before Stop settles still wait
+for Continue. Failures still need review. Saved instructions return paused
 only when the same Agent Session can be recovered and its earlier outcome and
 owner can be reconciled; uncertain work never runs automatically. If an active
 instruction was interrupted by editor exit or a reboot, open `:LouiselmQueue`

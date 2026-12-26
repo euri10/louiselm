@@ -109,8 +109,11 @@ the visible text and selected context in the Session queue; after durable queue
 admission, the next draft is separate. Each Session accepts up to 20 waiting
 instructions. `:LouiselmQueue` reviews, cancels, replaces or reorders waiting
 entries and continues a paused queue. Replacement from that picker is text only
-and gives the replacement a new identity. Stop, failure and uncertainty pause
-for review. Unsent, dispatched and uncertain work remain distinct; neither an
+and gives the replacement a new identity. Stop pauses waiting work, including
+instructions added before the result arrives. An empty queue resumes after
+a confirmed cancellation, normal completion or a known local stop before
+dispatch. Failures, uncertainty and replacements still need review.
+Unsent, dispatched and uncertain work remain distinct; neither an
 unknown write nor an interrupted turn is automatically retried.
 
 `:LouiselmStopAndSend` reserves one frozen replacement outside those 20 places.
@@ -134,7 +137,15 @@ the callback reports failure and may offer a `release_unfenced` function to
 release the local Session without claiming the saved queue was disposed. Chat
 uses it to close the local view and warns that queue disposal is unconfirmed;
 the fallback does not modify or retry the saved queue. Exiting the editor
-retains saved work for review. The headless `session:prompt` contract above
+retains saved work for review.
+
+If you resume before the old Neovim exits, close it and send again in the
+new editor. Send reloads the queue and checks who owns it. Only one editor
+can take over the saved revision. A refused Send leaves your draft in place.
+An exited editor's background activity alone does not block a settled empty
+queue. Missing turn results still block it.
+
+The headless `session:prompt` contract above
 remains immediate; owners that want queued admission use `session:enqueue` and
 its asynchronous callback.
 
