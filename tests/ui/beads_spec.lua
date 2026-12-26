@@ -54,10 +54,13 @@ end
 ---@return table[] calls
 local function fake_system()
   local calls = {}
-  nvim.fn.executable = function()
-    return 1
+  nvim.fn.executable = function(program)
+    return program == "br" and 1 or original_executable(program)
   end
   rawset(nvim, "system", function(command, options, on_exit)
+    if command[1] ~= "br" then
+      return original_system(command, options, on_exit)
+    end
     calls[#calls + 1] = { command = command, options = options, on_exit = on_exit }
     return {}
   end)
@@ -233,7 +236,14 @@ T["beads"]["renders ownership, related issues and multiline comments from the fe
       },
     },
   })
+  -- The main loop may also dispatch unrelated SQLite work during finish().
+  local query
   local finish = complete_in_fast_event(function()
+    nvim.schedule(function()
+      nvim.system({ "sqlite3", "-init", "/dev/null", ":memory:", "SELECT 1;" }, { text = true }, function(result)
+        query = result
+      end)
+    end)
     calls[2].on_exit({ code = 0, signal = 0, stdout = payload, stderr = "" })
   end)
   MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), buffer)
@@ -245,6 +255,10 @@ T["beads"]["renders ownership, related issues and multiline comments from the fe
     { "br", "where", "--json" },
     { "br", "show", "louiselm-atrv", "--json" },
   })
+  assert(nvim.wait(1000, function()
+    return query ~= nil
+  end))
+  MiniTest.expect.equality({ query.code, query.stdout }, { 0, "1\n" })
   local popup = assert(find_buffer("louiselm://beads/louiselm-atrv"))
   MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(popup, 0, -1, false), {
     "# Issue details",
