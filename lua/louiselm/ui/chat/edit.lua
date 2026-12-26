@@ -48,7 +48,9 @@ local function review(chat, view, choice)
   local function hint(message, warning)
     api.nvim_buf_clear_namespace(buffer, ns, 0, -1)
     local lines = { { { message, "Title" } } }
-    if warning then
+    if finished then
+      lines[#lines + 1] = { { "Copy draft with ggyG.  q  Close", "Comment" } }
+    elseif warning then
       lines[#lines + 1] =
         { { "Replaces " .. range .. " and removes all replies and tools after the cut.", "WarningMsg" } }
       lines[#lines + 1] = { { "Background work may stop. File changes stay on disk.", "WarningMsg" } }
@@ -85,8 +87,10 @@ local function review(chat, view, choice)
         and "History rewound. Replacement did not finish. Check history before sending again."
       or outcome == "rejected" and "Agent rejected rewind. No replacement sent."
       or "Rewind uncertain. Resume and check history before sending."
-    hint(message .. "  Copy draft with ggyG.  q  Close")
-    nvim.notify("louiselm: " .. message .. " Your edit is still in the draft.", nvim.log.levels.WARN)
+    hint(message)
+    if api.nvim_get_current_buf() ~= buffer then
+      nvim.notify("louiselm: " .. message .. " Reopen the draft with :LouiselmEditResend.", nvim.log.levels.WARN)
+    end
   end
   local function submit()
     if pending or finished or not current(chat, view) then

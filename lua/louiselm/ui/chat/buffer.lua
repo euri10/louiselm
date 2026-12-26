@@ -40,6 +40,7 @@ local nvim = vim
 ---@field tool_success table<string, boolean> Plain completions eligible for compact display and folding.
 ---@field package tool_titles table<string, string> Tool titles by ID.
 ---@field package context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
+---@field package rewind_lines table<integer, integer> First stale manual fold row per window.
 ---@field package fold_counts table<integer, integer> Number of context folds installed in each window.
 ---@field tool_folds louiselm.ui.ToolFold[] Completed tool-call fold ranges in this live buffer.
 ---@field package tool_fold_counts table<integer, integer> Number of tool folds installed in each window.
@@ -1153,6 +1154,29 @@ function Buffer:render(event, replay_active, continuing_prompt)
   end
 end
 
+-- Neovim keeps manual folds for hidden buffers. A removed tool fold can
+-- reappear over the draft when the review closes. Retire only the cut suffix.
+local function restore_folds(view, win)
+  local first = view.rewind_lines[win]
+  if not first then
+    return
+  end
+  view.rewind_lines[win] = nil
+  nvim.api.nvim_win_call(win, function()
+    local saved = nvim.fn.winsaveview()
+    for line = first + 1, nvim.api.nvim_buf_line_count(view.buffer) do
+      if nvim.fn.foldlevel(line) > 0 then
+        nvim.api.nvim_win_set_cursor(win, { line, 0 })
+        nvim.cmd("normal! zD")
+      end
+    end
+    nvim.fn.winrestview(saved)
+  end)
+  apply_incremental_folds(view, win, view.context_folds, view.fold_counts)
+  apply_incremental_folds(view, win, view.tool_folds, view.tool_fold_counts)
+  apply_thought_folds(view, win)
+end
+
 ---Drop the rewound suffix at trusted prompt marks, including submitted context.
 ---A late attachment may only have rendered the end of the conversation.
 ---@param self louiselm.ui.ChatBuffer
@@ -1178,6 +1202,7 @@ function Buffer:rewind(count)
   end
   for win, n in pairs(self.tool_fold_counts) do
     self.tool_fold_counts[win] = math.min(n, #self.tool_folds)
+    self.rewind_lines[win] = math.min(first, self.rewind_lines[win] or first)
   end
   for id, line in pairs(self.tool_lines) do
     if line >= first then
@@ -1191,6 +1216,9 @@ function Buffer:rewind(count)
   nvim.api.nvim_buf_set_lines(self.buffer, first, self.prompt_line, false, {})
   self:reconcile()
   self:reset_response()
+  for _, win in ipairs(nvim.fn.win_findbuf(self.buffer)) do
+    restore_folds(self, win)
+  end
 end
 
 ---Close folds and flush the retained terminal completion at the turn boundary.
@@ -1342,6 +1370,7 @@ function M.new(state, options)
     tool_titles = {},
     context_folds = {},
     fold_counts = {},
+    rewind_lines = {},
     tool_folds = {},
     tool_fold_counts = {},
     tool_fold_run = nil,
@@ -1418,6 +1447,12 @@ function M.new(state, options)
     -- Insert mode permits the position just past an empty prompt's prefix.
     nvim.api.nvim_win_set_cursor(view.window, { prompt_line + 1, 2 + #options.prompt_prefix() })
   end, { buffer = buffer, silent = true, desc = "Jump to the louiselm prompt" })
+  nvim.api.nvim_create_autocmd("BufWinEnter", {
+    buffer = buffer,
+    callback = function()
+      restore_folds(view, nvim.api.nvim_get_current_win())
+    end,
+  })
   nvim.api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, {
     buffer = buffer,
     callback = options.on_enter,
