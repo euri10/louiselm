@@ -181,6 +181,36 @@ internal object PinnedHttps {
         }
     }
 
+    /** Only an exact, pinned answer can change the setup step. Older receivers and
+     * transport failures leave the local status alone. Called on the network worker. */
+    fun forgotten(config: PairingConfig): Boolean {
+        if (!config.credential.matches(Regex("[a-f0-9]{64}"))) return false
+        return try {
+            val body = JSONObject().put("v", 1).put("device_id", config.deviceId).toString().toByteArray()
+            val connection = connection("${config.receiverUrl}/v1/pairing-status", config.receiverIdentitySha256)
+            try {
+                connection.readTimeout = CONNECT_TIMEOUT_MS
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.useCaches = false
+                connection.setRequestProperty("Authorization", "Bearer ${config.credential}")
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.outputStream.use { it.write(body) }
+                connection.responseCode == 200 &&
+                    readBoundedBytes(connection.inputStream, 64).contentEquals("unknown_pairing".toByteArray())
+            } finally {
+                connection.disconnect()
+            }
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     fun verifyEndpoint(receiverUrl: String, receiverIdentitySha256: String) {
         val connection = connection("${receiverUrl.trimEnd('/')}/v1/health", receiverIdentitySha256).apply {
             requestMethod = "GET"

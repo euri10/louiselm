@@ -422,6 +422,30 @@ impl PairingRegistry {
         })
     }
 
+    // A damaged hash for an existing phone is not evidence of Forget.
+    // Check both identifiers in one snapshot, including the negative case.
+    pub(crate) fn check_pairing(&self, id: &str, credential: &str) -> Result<bool, PairingError> {
+        self.with_state(false, |state| {
+            let digest = hash(credential);
+            let mut paired = false;
+            for device in &state.devices {
+                let stored = &device.credential_sha256;
+                let same_id = device.status.device_id == id;
+                let same_key = bool::from(stored.as_bytes().ct_eq(digest.as_bytes()));
+                if same_id != same_key
+                    || (paired && same_id)
+                    || Uuid::parse_str(&device.status.device_id).is_err()
+                    || stored.len() != 64
+                    || !stored.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(PairingError::Rejected("inconsistent pairing".into()));
+                }
+                paired |= same_id;
+            }
+            Ok(paired)
+        })
+    }
+
     /// Authenticate a bearer and return its public device identifier.
     ///
     /// # Errors

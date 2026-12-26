@@ -385,13 +385,16 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     }
 
     private fun pair(payload: String) {
+        val forgotten = activity.authority.currentStatus as? PhoneControlStatus.Forgotten
         setPairingBusy(true)
         statusView.text = activity.getString(R.string.pairing_in_progress)
         worker.execute {
             val result = runCatching {
                 val offer = PairingOffer.parse(payload)
                 val existing = pairingStore.load()
-                val transition = pairingTransition(existing?.receiverIdentitySha256, offer.receiverIdentitySha256)
+                val change = pairingTransition(existing?.receiverIdentitySha256, offer.receiverIdentitySha256)
+                val transition = if (change == PairingTransition.ENDPOINT_UPDATE && existing != null &&
+                    forgotten?.binding == phoneControlPairingBinding(existing)) PairingTransition.CREDENTIAL_RENEWAL else change
                 val count = when (transition) {
                     PairingTransition.FIRST_PAIR -> captureStore.unownedPendingCount()
                     PairingTransition.ENDPOINT_UPDATE, PairingTransition.CREDENTIAL_RENEWAL -> 0

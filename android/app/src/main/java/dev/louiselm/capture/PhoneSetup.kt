@@ -140,7 +140,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     fun refresh(unlocked: Boolean) {
         if (!visible) return
-        val paired = status != PhoneControlStatus.Unpaired
+        val paired = status != PhoneControlStatus.Unpaired && status !is PhoneControlStatus.Forgotten
         history.visibility = View.VISIBLE
         history.isEnabled = unlocked && !activity.busy
         val states = mapOf(
@@ -254,7 +254,12 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         reset(R.string.home_settings)
     }
 
+    fun forgotten() {
+        if (visible && (page in setOf(R.string.setup_start, R.string.setup_pairing, R.string.setup_unknown, R.string.phone_revoked)) && confirm == null) scan()
+    }
+
     private fun pairing() {
+        if (status is PhoneControlStatus.Forgotten) return scan()
         reset(R.string.setup_pairing)
         val address = capture.address
         if (address != null) {
@@ -385,13 +390,16 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         this.fromHome = fromHome
         if (authority.period?.isActive(SystemClock.elapsedRealtime()) == true) accessDetails()
         else if (status is PhoneControlStatus.Ended) start()
-        else resumed()
+        else {
+            resumed()
+            authority.checkDisabledPairing()
+        }
     }
 
     fun resumed() {
         if (!visible || confirm != null || page == R.string.setup_qr_busy && details.isNotEmpty()) return
         when (val current = status) {
-            PhoneControlStatus.Unpaired -> scan()
+            PhoneControlStatus.Unpaired, is PhoneControlStatus.Forgotten -> scan()
             PhoneControlStatus.Disabled -> start()
             is PhoneControlStatus.Pending -> {
                 reset(R.string.setup_checking, 3)
@@ -405,6 +413,9 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun scan() {
         reset(R.string.setup_pair, 1)
+        if (status is PhoneControlStatus.Forgotten) {
+            details.label(text(R.string.setup_forgotten), 18, true, true)
+        }
         hero(R.drawable.ic_scan, R.string.setup_pair, R.string.setup_scan, text(R.string.setup_command))
         attach(actions, capture.pairButton)
     }
@@ -472,7 +483,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
                 details.label(text(R.string.setup_original), 16)
             }
             PairingTransition.CREDENTIAL_RENEWAL -> {
-                reset(R.string.setup_pairing)
+                reset(R.string.setup_pairing, 1)
                 hero(R.drawable.ic_session_key, R.string.setup_renew, R.string.setup_renew_note, address, text(R.string.setup_reapprove))
                 action(text(R.string.renew_pairing)) { finish(transition) }
             }
@@ -491,10 +502,12 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun start(waiting: Boolean = false) {
         reset(R.string.setup_start, 2)
-        hero(if (waiting) R.drawable.ic_clock else R.drawable.ic_session_key,
-            if (waiting) R.string.setup_wait_offer else R.string.setup_start,
-            if (compact) R.string.setup_compact_start else R.string.setup_start_note, text(R.string.setup_command),
-            if (waiting) null else text(if (compact) R.string.setup_compact_minutes else R.string.setup_minutes))
+        details.label(text(if (waiting) R.string.setup_wait_offer else R.string.setup_start),
+            if (compact) 22 else 26, true, true).isAccessibilityHeading = true
+        details.label(text(R.string.setup_start_note), 17, centered = true)
+        command(text(R.string.setup_command))
+        details.label(text(R.string.setup_laptop_steps), 17)
+        details.label(text(R.string.setup_minutes), 16, true, true)
         action(text(if (waiting) R.string.setup_retry else R.string.setup_continue)) {
             activity.withNetwork { submit() }
         }
@@ -512,6 +525,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
                 checking = false
                 authority.updateStatus(saved)
                 when {
+                    saved is PhoneControlStatus.Forgotten -> scan()
                     saved is PhoneControlStatus.Pending -> checkApproval()
                     failure == PhoneControlOutcome.UNAUTHENTICATED -> start(waiting = true)
                     failure == PhoneControlOutcome.UNAVAILABLE -> offline()
@@ -578,7 +592,15 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         checking = true
         authority.task({ maySend -> activity.client.checkEnrollment { activity.foreground && maySend() } }, { failure ->
             checking = false
-            if (failure == PhoneControlOutcome.UNAVAILABLE) offline() else unknown()
+            when (failure) {
+                PhoneControlOutcome.UNAVAILABLE -> offline()
+                PhoneControlOutcome.UNAUTHENTICATED -> {
+                    authority.markDisabled()
+                    unknown()
+                    authority.checkDisabledPairing()
+                }
+                else -> unknown()
+            }
         }, showBusy = false) { next, _ ->
             checking = false
             authority.updateStatus(if (next is PhoneControlStatus.Pending) {
@@ -611,7 +633,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     fun denied() {
         val step = when {
             !access -> 0
-            status == PhoneControlStatus.Unpaired -> 1
+            status == PhoneControlStatus.Unpaired || status is PhoneControlStatus.Forgotten -> 1
             status is PhoneControlStatus.Pending -> 3
             else -> 2
         }

@@ -34,6 +34,7 @@ internal sealed class PhoneControlResult<out T> {
 
 internal sealed class PhoneControlStatus {
     data object Unpaired : PhoneControlStatus()
+    data class Forgotten(val binding: String) : PhoneControlStatus()
     data object Disabled : PhoneControlStatus()
     data class Ended(val reason: EnrollmentEnd) : PhoneControlStatus()
     data class Pending(val value: PhoneControlPending) : PhoneControlStatus()
@@ -84,6 +85,10 @@ internal class PhoneControlClient(
                 return@guarded PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
             }
             return@guarded PhoneControlResult.Value(PhoneControlStatus.Granted(grant))
+        }
+        if (hasReceiverNetworkAccess(app) && PinnedHttps.forgotten(config)) {
+            if (pairingStore.load() != config) return@guarded unavailable()
+            return@guarded PhoneControlResult.Value(PhoneControlStatus.Forgotten(phoneControlPairingBinding(config)))
         }
         val pending = store.pending()
         if (pending != null) {

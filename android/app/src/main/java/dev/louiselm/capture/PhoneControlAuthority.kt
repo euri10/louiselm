@@ -97,6 +97,25 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
 
     fun markDisabled() = updateStatus(PhoneControlStatus.Disabled)
 
+    /** Recheck after a generic refusal or a return from the laptop. Ignore a
+     * late answer once the operator has moved on or changed pairing. */
+    fun checkDisabledPairing() {
+        if (currentStatus != PhoneControlStatus.Disabled || activity.busy || !activity.foreground) return
+        val token = activity.generation.get()
+        activity.networkExecutor.execute {
+            if (!activity.active(token)) return@execute
+            val result = activity.client.status()
+            val missing = (result as? PhoneControlResult.Value)?.value as? PhoneControlStatus.Forgotten
+                ?: return@execute
+            activity.runOnUiThread {
+                if (!activity.active(token) || !activity.foreground || currentStatus != PhoneControlStatus.Disabled) return@runOnUiThread
+                updateStatus(missing)
+                activity.render()
+                if (activity.showingSettings) activity.setup.forgotten()
+            }
+        }
+    }
+
     fun initializeStatus() {
         task({ activity.client.status() }, { outcome ->
             if (activity.foreground && activity.showingSettings && activity.setup.access) activity.setup.readFailed(outcome)
@@ -156,6 +175,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
                 currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.setup_review)
                 currentStatus is PhoneControlStatus.Granted && !hasReceiverNetworkAccess(activity) -> activity.getString(R.string.local_network_denied)
                 currentStatus is PhoneControlStatus.Granted -> activity.getString(R.string.phone_locked)
+                currentStatus is PhoneControlStatus.Forgotten -> activity.getString(R.string.setup_forgotten)
                 currentStatus == PhoneControlStatus.Unpaired -> activity.getString(R.string.phone_unpaired)
                 else -> activity.getString(R.string.phone_disabled)
             }

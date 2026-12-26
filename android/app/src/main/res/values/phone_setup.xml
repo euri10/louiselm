@@ -9,8 +9,9 @@
     <string name="setup_first">Pair to upload notes and set up Session access.</string>
     <string name="setup_empty">No notes are waiting.</string>
     <string name="setup_start">Start approval</string>
-    <string name="setup_start_note">On your laptop, choose Start approval.</string>
-    <string name="setup_minutes">You then have 2 minutes.</string>
+    <string name="setup_start_note">On your laptop, run this in Neovim.</string>
+    <string name="setup_laptop_steps">1. Choose this phone.\n2. Check Folders, Agents and Access.\n3. Choose Continue to review.\n4. Press s to start approval.</string>
+    <string name="setup_minutes">Then tap Continue here within 2 minutes.</string>
     <string name="setup_continue">Continue</string>
     <string name="setup_sending">Sending public keys</string>
     <string name="setup_unlock">Keep this phone unlocked.</string>
@@ -79,7 +80,7 @@
     <string name="setup_address_update">Update address</string>
     <string name="setup_forgot">If the laptop forgot this phone</string>
     <string name="setup_renew">Renew pairing?</string>
-    <string name="setup_renew_note">Use this only if your laptop forgot this phone.</string>
+    <string name="setup_renew_note">Waiting notes will upload to this laptop.</string>
     <string name="setup_reapprove">Session access will need a new approval.</string>
     <string name="setup_move">Move to another laptop</string>
     <string name="setup_different">Different laptop</string>
@@ -111,8 +112,7 @@
         <item quantity="one">Move %d note</item>
         <item quantity="other">Move %d notes</item>
     </plurals>
-    <string name="setup_compact_start">Start in Neovim on your laptop.</string>
-    <string name="setup_compact_minutes">2 min to approve</string>
+    <string name="setup_forgotten">Your laptop no longer knows this phone.</string>
     <string name="setup_unavailable">Alerts unavailable</string>
     <string name="setup_no_alerts">This version of the app has no notifications.</string>
     <string name="setup_back_settings">Back to Settings</string>

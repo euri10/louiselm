@@ -8600,9 +8600,22 @@ class PhoneControlActivityTest {
             root.layout(0, 0, root.measuredWidth, root.measuredHeight)
             assertTrue(visibleText("Step $step of 4"))
             val area = views(activity.setup.panel).filterIsInstance<ScrollView>().single()
-            assertFalse("Step $step needs scrolling", area.canScrollVertically(1))
+            if (step != 2) assertFalse("Step $step needs scrolling", area.canScrollVertically(1))
+            else {
+                val instructions = views(area).filterIsInstance<TextView>().filter { it.isShown }
+                    .joinToString(" ") { it.text }
+                var last = -1
+                for (line in listOf(":LouiselmPhone", "Choose this phone", "Folders, Agents and Access",
+                    "Choose Continue", "Press s")) {
+                    val next = instructions.indexOf(line)
+                    assertTrue(line, next > last)
+                    last = next
+                }
+                area.fullScroll(View.FOCUS_DOWN)
+            }
             val action = views(activity.setup.panel).filterIsInstance<Button>().single { it.isShown }
             assertEquals(label, action.text.toString())
+            assertTrue(action.getGlobalVisibleRect(android.graphics.Rect()))
             assertTrue(action.height >= root.dp(48))
         }
         button(R.string.home_setup).performClick()

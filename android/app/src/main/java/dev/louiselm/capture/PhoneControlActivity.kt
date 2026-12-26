@@ -373,6 +373,7 @@ open class PhoneControlActivity : Activity() {
         val current = authority.period ?: run {
             conversation.visibility = View.VISIBLE
             render()
+            authority.checkDisabledPairing()
             authority.openReadIfNeeded()
             return
         }
@@ -737,7 +738,11 @@ open class PhoneControlActivity : Activity() {
             pad(0, 10)
         })
         if (offerSetup || ended) recovery.addView(Button(this).apply {
-            setText(if (ended) R.string.home_session_gone else R.string.home_setup)
+            setText(when {
+                ended -> R.string.home_session_gone
+                authority.currentStatus is PhoneControlStatus.Forgotten -> R.string.setup_pair
+                else -> R.string.home_setup
+            })
             pill(outline = true)
             buttonGlyph(if (ended) R.drawable.ic_back else R.drawable.ic_settings)
             isEnabled = !busy
@@ -1008,6 +1013,7 @@ open class PhoneControlActivity : Activity() {
             authority.lockPeriod()
             reconciliation.resetReconciliation()
             authority.markDisabled()
+            authority.checkDisabledPairing()
             localData.openLocalData()
         }
         render(when (outcome) {

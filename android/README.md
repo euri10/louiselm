@@ -115,6 +115,12 @@ Each pending capture records its receiver-key owner separately from the
 immutable audio and capture manifest. Captures made before pairing remain
 unowned until the first-pair confirmation states their count. Scanning a QR
 with the same receiver identity offers **Update address** or **Renew pairing**.
+When the pinned laptop confirms it no longer knows this phone, choose **Pair
+phone** on Home. Scan a new code for that laptop and confirm **Renew pairing**
+directly. The pairing check posts the device ID and version 1 with the bearer
+to `/v1/pairing-status`. Only HTTP 200 with the exact body `unknown_pairing`
+means both are absent. A partial match, unavailable registry, older service or
+connection failure cannot trigger this shortcut.
 Update address verifies `/v1/health` through the existing pin and changes only the
 endpoint, preserving the device credential and queue. After revocation, scan a
 fresh QR and choose Renew pairing: it exchanges the one-use offer for a new
@@ -160,7 +166,7 @@ receiver and its local command first, then the plugin, then the phone.
    toggles a choice. The starting folder is Neovim’s working directory.
    **Read content** is required. **Operate Sessions** is separate. This
    covers current and future Sessions in those folders for the selected Agents.
-   At the final review press `s` to start the two minutes. On an already paired
+   Choose **Continue** to review. At the final review press `s` to start the two minutes. On an already paired
    phone open **Settings** → **Phone access**. Tap **Continue** once.
 3. Compare all eight digits on the unlocked phone and laptop. Only for a
    match, type `approve` and press Enter in Neovim. Type `refuse` and press

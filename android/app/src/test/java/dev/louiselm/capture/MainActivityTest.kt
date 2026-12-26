@@ -48,6 +48,34 @@ class UpdatePairingKey {
     fun key(): javax.crypto.SecretKey = SecretKeySpec(ByteArray(32) { 5 }, "AES")
 }
 
+@Implements(PinnedHttps::class, isInAndroidSdk = false)
+class SetupReceiverFixture {
+    @Implementation(methodName = "connection")
+    internal fun connection(url: String, pin: String): javax.net.ssl.HttpsURLConnection {
+        assertFalse(Looper.getMainLooper().isCurrentThread)
+        assertTrue(url.endsWith("/v1/pairing-status"))
+        assertTrue(pin == "ab".repeat(32))
+        if (failure != null) throw checkNotNull(failure)
+        return object : javax.net.ssl.HttpsURLConnection(java.net.URL(url)) {
+            override fun getResponseCode() = code
+            override fun getInputStream() = reply.byteInputStream()
+            override fun getOutputStream() = java.io.ByteArrayOutputStream()
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override fun usingProxy() = false
+            override fun getCipherSuite() = error("unused")
+            override fun getLocalCertificates(): Array<java.security.cert.Certificate>? = null
+            override fun getServerCertificates(): Array<java.security.cert.Certificate> = error("unused")
+        }
+    }
+
+    companion object {
+        var code = 200
+        var reply = "unknown_pairing"
+        var failure: java.io.IOException? = null
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en")
 @LooperMode(LooperMode.Mode.PAUSED)
@@ -293,6 +321,66 @@ class MainActivityTest {
         assertTrue(button(R.string.start_capture).isShown)
         assertFalse(activity.capture.pairButton.isShown)
         assertFalse(activity.isFinishing)
+    }
+
+    private fun settleSetup() = repeat(5) { sessions.runAll(); drainStatus() }
+
+    private fun pairedHome(): PairingConfig {
+        controller.close()
+        val config = PairingConfig("https://example.invalid", "ab".repeat(32),
+            java.util.UUID.randomUUID().toString(), "ca".repeat(32))
+        PairingStore(activity).save(config)
+        createActivity()
+        settleSetup()
+        return config
+    }
+
+    private fun shown(label: String) = views(activity.window.decorView).filterIsInstance<TextView>()
+        .any { it.isShown && it.text.toString() == label }
+
+    @Test
+    @Config(shadows = [UpdatePairingKey::class, SetupReceiverFixture::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
+    fun forgottenPhoneStartsAtPairingAndKeepsItsNotes() {
+        val original = pairedHome()
+        val id = recordFixture()
+        drainStatus()
+        assertTrue(shown("Your laptop no longer knows this phone."))
+        assertTrue(shown("Pair phone"))
+        button(R.string.setup_pair).performClick()
+        settleSetup()
+        assertTrue(shown("Step 1 of 4"))
+        assertTrue(button(R.string.pair_receiver).isShown)
+        assertTrue(PairingStore(activity).load() == original)
+        assertEquals(id, CaptureStore(activity).uploadableFor(original.receiverIdentitySha256).single().id)
+    }
+
+    @Test
+    @Config(shadows = [UpdatePairingKey::class, SetupReceiverFixture::class],
+        instrumentedPackages = ["dev.louiselm.capture"])
+    fun onlyExactPinnedAnswerCanOfferPairingAgain() {
+        fun stillPaired() {
+            val original = pairedHome()
+            assertTrue(PairingStore(activity).load() == original)
+            assertFalse(shown("Pair phone"))
+            assertTrue(shown(activity.getString(R.string.home_setup)))
+        }
+        try {
+            for (status in listOf(401, 404, 500)) {
+                SetupReceiverFixture.code = status
+                stillPaired()
+            }
+            SetupReceiverFixture.code = 200
+            SetupReceiverFixture.reply = "unknown_pairing "
+            stillPaired()
+            SetupReceiverFixture.reply = "unknown_pairing"
+            SetupReceiverFixture.failure = java.net.SocketTimeoutException()
+            stillPaired()
+            SetupReceiverFixture.failure = javax.net.ssl.SSLHandshakeException("pin")
+            stillPaired()
+        } finally {
+            SetupReceiverFixture.failure = null
+        }
     }
 
     private fun scan(): Pair<Int, File> {
