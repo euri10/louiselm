@@ -12,6 +12,43 @@ local TOOL_LABELS = {
   unknown = "Unknown",
 }
 
+local REASONS = {
+  permission_rule = "Permission rule",
+  auto_mode = "Auto mode",
+  user_rejected = "Permission rejected",
+  operator = "Operator decision",
+  policy = "Permission policy",
+}
+
+-- Only display prose once a refusal is established. Keep full text in InspectTool.
+local function explanation(content)
+  if type(content) ~= "table" then
+    return nil
+  end
+  for _, block in ipairs(content) do
+    local part = type(block) == "table" and block.type == "content" and block.content
+    if type(part) == "table" and part.type == "text" and type(part.text) == "string" then
+      local text = nvim.trim(nvim.fn.strcharpart(part.text, 0, 256):gsub("[%c%s]+", " "))
+      if text ~= "" then
+        local short = nvim.fn.strcharpart(text, 0, 72)
+        return short == text and short or short .. "…"
+      end
+    end
+  end
+end
+
+---@param result louiselm.session.ToolResult
+---@param content? unknown
+---@return string label
+function M.tool_label(result, content)
+  local label = result.outcome == "denied" and "Denied" or TOOL_LABELS[result.outcome]
+  local reason = result.exit_code and "Exit " .. result.exit_code or REASONS[result.reason]
+  if result.outcome == "denied" then
+    reason = explanation(content) or reason
+  end
+  return "(" .. label .. ")" .. (reason and " · " .. reason or "")
+end
+
 ---Use only the reported tool status, including during replay.
 ---@param value unknown Last reported status.
 ---@return string status

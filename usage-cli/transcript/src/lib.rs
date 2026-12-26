@@ -4,7 +4,7 @@
 //! wire projection and never needs to accumulate a transcript.
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, BufRead, Read},
 };
 
@@ -117,13 +117,82 @@ pub enum Frame<'a> {
 }
 /// Prompt ownership for a single log stream.
 #[derive(Default)]
-pub struct Wire(BTreeMap<String, String>);
+pub struct Wire {
+    prompts: BTreeMap<String, String>,
+    permissions: BTreeMap<(String, String), Permission>,
+    rejected: BTreeSet<(String, String)>,
+}
+
+struct Permission {
+    tool: String,
+    reject: BTreeSet<String>,
+}
+
+impl Permission {
+    fn parse(params: &Value) -> Option<Self> {
+        let tool = params["toolCall"]["toolCallId"]
+            .as_str()
+            .filter(|id| !id.is_empty())?;
+        let mut reject = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for option in params["options"].as_array()? {
+            let id = option["optionId"].as_str()?;
+            if id.is_empty() || !ids.insert(id) {
+                return None;
+            }
+            if matches!(
+                option["kind"].as_str(),
+                Some(
+                    "reject_once"
+                        | "reject_always"
+                        | "reject_session"
+                        | "deny_once"
+                        | "deny_always"
+                        | "deny_session"
+                )
+            ) {
+                reject.insert(id.to_owned());
+            }
+        }
+        Some(Self {
+            tool: tool.to_owned(),
+            reject,
+        })
+    }
+}
 impl Wire {
     /// The recorded request id, preserving JSON string vs number.
     #[must_use]
     pub fn request(&self, session: &str) -> Option<&str> {
-        self.0.get(session).map(String::as_str)
+        self.prompts.get(session).map(String::as_str)
     }
+    /// Resolve a terminal delta once, leaving the Agent's payload untouched.
+    /// Missing status preserves the previous result. Text is never evidence.
+    #[must_use]
+    pub fn tool_status<'a>(
+        &mut self,
+        session: &str,
+        id: &str,
+        update: &'a Value,
+    ) -> Option<&'a str> {
+        let status = update["status"].as_str()?;
+        if !matches!(status, "failed" | "completed" | "cancelled") {
+            return Some(status);
+        }
+        let rejected = self.rejected.remove(&(session.to_owned(), id.to_owned()));
+        let kind = update["_meta"]["claudeCode"]["nonExecutionKind"].as_str();
+        if status == "failed"
+            && (rejected
+                || matches!(
+                    kind,
+                    Some("permission-rule" | "user-rejected" | "automode-blocked")
+                ))
+        {
+            return Some("denied");
+        }
+        Some(status)
+    }
+
     /// Decode a frame and update request ownership.
     /// # Errors
     /// Returns a typed gap for unreadable transcript fields.
@@ -150,20 +219,46 @@ impl Wire {
         match p["method"].as_str() {
             Some("session/prompt") => {
                 let s = session?;
+                self.permissions.retain(|(owner, _), _| owner != s);
+                self.rejected.retain(|(owner, _)| owner != s);
                 if let Some(id) = id {
-                    self.0.insert(s.into(), id);
+                    self.prompts.insert(s.into(), id);
                 }
                 Ok(Frame::Prompt(s, params))
             }
+            Some("session/request_permission") if row["direction"] == "agent_to_client" => {
+                if let (Some(id), Some(permission)) = (id, Permission::parse(params)) {
+                    self.permissions
+                        .insert((session?.to_owned(), id), permission);
+                }
+                Ok(Frame::Other)
+            }
+            None if row["direction"] == "client_to_agent" => {
+                if let (Some(s), Some(id)) = (outer, id)
+                    && let Some(permission) = self.permissions.remove(&(s.to_owned(), id))
+                {
+                    let key = (s.to_owned(), permission.tool);
+                    let outcome = &p["result"]["outcome"];
+                    if p.get("error").is_none()
+                        && outcome["outcome"] == "selected"
+                        && outcome["optionId"]
+                            .as_str()
+                            .is_some_and(|id| permission.reject.contains(id))
+                    {
+                        self.rejected.insert(key);
+                    } else {
+                        self.rejected.remove(&key);
+                    }
+                }
+                Ok(Frame::Other)
+            }
             Some("session/update") => update(session?, &params["update"]),
             None if p.get("result").is_some() || p.get("error").is_some() => {
-                if let Some(id) = id
-                    && row["direction"] != "client_to_agent"
-                {
-                    let before = self.0.len();
-                    self.0
+                if let Some(id) = id {
+                    let before = self.prompts.len();
+                    self.prompts
                         .retain(|s, r| *r != id || outer.is_some_and(|o| o != s));
-                    if before != self.0.len() {
+                    if before != self.prompts.len() {
                         return Ok(Frame::End);
                     }
                 }
@@ -366,7 +461,7 @@ impl Builder {
     pub fn resume(session: &str, request: Option<String>) -> Self {
         let mut builder = Self::default();
         if let Some(id) = request {
-            builder.wire.0.insert(session.into(), id);
+            builder.wire.prompts.insert(session.into(), id);
         }
         builder
     }
@@ -494,14 +589,13 @@ impl Builder {
             id: id.into(),
             ..Tool::default()
         });
-        for (key, field) in [
-            ("title", &mut tool.title),
-            ("kind", &mut tool.kind),
-            ("status", &mut tool.status),
-        ] {
+        for (key, field) in [("title", &mut tool.title), ("kind", &mut tool.kind)] {
             if let Some(value) = u[key].as_str() {
                 value.clone_into(field);
             }
+        }
+        if let Some(status) = self.wire.tool_status(s, id, u) {
+            status.clone_into(&mut tool.status);
         }
         if !u["rawInput"].is_null() {
             call.text = render(&u["rawInput"]);

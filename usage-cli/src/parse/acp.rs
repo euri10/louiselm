@@ -67,7 +67,7 @@ impl State {
         if call.tool.is_empty() {
             "<acp tool>".clone_into(&mut call.tool);
         }
-        if let Some(status) = update["status"].as_str() {
+        if let Some(status) = self.wire.tool_status(session, native_call, update) {
             status.clone_into(&mut call.status);
         }
         if let Some(cmd) = update["rawInput"]["command"]

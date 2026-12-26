@@ -228,8 +228,14 @@ pub(crate) fn coverage(connection: &Connection) -> Result<Value> {
 }
 
 pub(crate) fn resolve(connection: &Connection) -> Result<()> {
+    // Keep the preferred native measurements. A matching ACP refusal is more
+    // specific than a native error bit, but cannot override success or cancellation.
     connection.execute_batch(
-        "DELETE FROM call_facts; INSERT INTO call_facts SELECT * FROM derived_calls;",
+        "DELETE FROM call_facts; INSERT INTO call_facts SELECT * FROM derived_calls;
+         UPDATE call_facts SET data=json_set(data,'$.status','denied')
+         WHERE id IN (SELECT c.id FROM call_observations c JOIN sources s ON s.id=c.source_id
+                      WHERE s.format='acp' AND json_extract(c.data,'$.status')='denied')
+         AND json_extract(data,'$.status') IN ('failed','error');",
     )?;
     Ok(())
 }

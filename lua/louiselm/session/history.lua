@@ -41,7 +41,8 @@ local MAX_BYTES = 245760
 ---@field seq integer
 ---@field id string
 ---@field title string
----@field status "pending"|"in_progress"|"completed"|"failed"|"cancelled"|"unknown"
+---@field status "pending"|"in_progress"|"completed"|"failed"|"cancelled"|"denied"|"unknown"
+---@field tool_result? louiselm.session.ToolResult Structured outcome for a finished call.
 ---@field content string
 ---@field truncated boolean
 
@@ -325,6 +326,10 @@ local function entry_for(item, sequence, phone)
   local result = projected[1]
   if result ~= nil then
     result.seq = sequence
+    if not phone and entry.tool_result then
+      result.tool_result = nvim.deepcopy(entry.tool_result)
+      result.status = entry.tool_result.outcome
+    end
   end
   return result, redacted or omitted, missing or result == nil
 end

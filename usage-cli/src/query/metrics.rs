@@ -85,6 +85,10 @@ pub(super) const METRICS: &[(&str, &str)] = &[
         "failed_calls",
         "sum(CASE WHEN json_extract(data,'$.status') IN ('failed','error') THEN 1 ELSE 0 END)",
     ),
+    (
+        "denied_calls",
+        "sum(CASE WHEN json_extract(data,'$.status')='denied' THEN 1 ELSE 0 END)",
+    ),
     ("truncated_calls", "sum(json_extract(data,'$.truncated'))"),
     (
         "truncation_measured_calls",

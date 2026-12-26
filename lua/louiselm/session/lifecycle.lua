@@ -159,6 +159,7 @@ local nvim = vim
 ---@field start_timeout_ms integer Startup inactivity-check interval in milliseconds.
 ---@field package start_progress integer Progress observed while starting.
 ---@field stderr_buffer string Recent stderr output from the agent process, most-recent-last.
+---@field rejected_tools table<string, "operator"|"policy"> Sent refusals awaiting the matching tool result this turn.
 ---@field permission_active? louiselm.session.PermissionEntry Permission request published for a decision.
 ---@field permission_event? louiselm.session.PermissionEvent Live request for newly attached views.
 ---@field permission_queue louiselm.session.PermissionEntry[] Permission requests waiting for the active one.
@@ -348,6 +349,43 @@ local function writer_conflict_message(agent, session_id)
     .. " is still in use. Close it in the other client before resuming. If you just closed a shared worker, retry in about a minute"
 end
 
+-- Claude v1 reports a refusal as failed. Use only explicit non-execution
+-- kinds and successfully sent decisions for this call, never tool output text.
+local REFUSALS = {
+  ["permission-rule"] = "permission_rule",
+  ["user-rejected"] = "user_rejected",
+  ["automode-blocked"] = "auto_mode",
+}
+
+---@param self louiselm.session.Session
+---@param update table
+---@return louiselm.session.ToolResult
+local function tool_result(self, update)
+  local id = update.toolCallId or update.tool_call_id
+  local rejected = self.rejected_tools[id]
+  if type(id) == "string" then
+    self.rejected_tools[id] = nil
+  end
+  local meta = update._meta
+  local claude = type(meta) == "table" and meta.claudeCode
+  local kind = type(claude) == "table" and claude.nonExecutionKind
+  local reason = rejected or REFUSALS[kind]
+  if update.status == "failed" and reason then
+    return { outcome = "denied", reason = reason, executed = false }
+  end
+  local output = update.rawOutput
+  local code = type(output) == "table" and output.exit_code or nil
+  local terminal = type(meta) == "table" and meta.terminal_exit
+  if type(terminal) == "table" and type(id) == "string" and terminal.terminal_id == id and not claude then
+    -- Claude AIR can synthesize 1 on refusal. Only use a matching command exit.
+    code = terminal.exit_code
+  end
+  if type(code) == "number" and code % 1 == 0 and code >= -2147483648 and code <= 2147483647 then
+    return { outcome = update.status, reason = "exit", exit_code = code, executed = true }
+  end
+  return { outcome = update.status }
+end
+
 ---@param self louiselm.session.Session
 ---@param event_type louiselm.session.EventType
 ---@param data unknown
@@ -361,7 +399,14 @@ local function emit(self, event_type, data, respond)
   then
     return
   end
-  if respond ~= nil then
+  if event_type == "tool_call_finished" and type(data) == "table" then
+    self.emitter:emit({
+      type = event_type,
+      session_id = self.state.id,
+      data = data,
+      tool_result = tool_result(self, data),
+    })
+  elseif respond ~= nil then
     self.emitter:emit({ type = event_type, session_id = self.state.id, data = data, respond = respond })
   else
     self.emitter:emit({ type = event_type, session_id = self.state.id, data = data })
@@ -1315,6 +1360,21 @@ local function handle_request(self, request, respond)
     return
   end
   data.policy_decision = decision
+  -- All three response paths (interactive, remembered and automatic) converge
+  -- here. Only a successful write can establish a local refusal.
+  local tool = data.toolCall or data.tool_call
+  local id = type(tool) == "table" and (tool.toolCallId or tool.tool_call_id)
+  if type(id) == "string" and id ~= "" then
+    local send = respond
+    respond = function(result, rpc_error)
+      local sent, err = send(result, rpc_error)
+      if sent and rpc_error == nil then
+        local rejected = Permission.gates.remembered_choice(data, result) == "deny"
+        self.rejected_tools[id] = decision == "deny" and "policy" or rejected and "operator" or nil
+      end
+      return sent, err
+    end
+  end
   if decision ~= "ask" then
     local automatic_response = Permission.gates.response(data, decision)
     if automatic_response ~= nil then
@@ -1952,6 +2012,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
     },
     emitter = Events.new(),
     transcript = Transcript.new(),
+    rejected_tools = {},
     recent = { turns = {} },
     owner = owner,
     definition = definition,
@@ -3054,6 +3115,7 @@ local function prompt_session(self, prompt, callback, correlation, display_text,
     return nil, "phone admission unavailable"
   end
   self.codex_turn_failed = nil
+  self.rejected_tools = {}
   self.state.current_turn = self.state.current_turn + 1
   self.state.turn_id = turn_id
   if self.queue ~= nil and self.queue.replacement_starting and self.queue.replacement_turn_id == nil then

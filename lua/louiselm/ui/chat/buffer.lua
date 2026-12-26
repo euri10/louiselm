@@ -31,6 +31,7 @@ local nvim = vim
 ---@field package compaction_lines table<string, integer> Compaction rows by ID, separate from tool IDs.
 ---@field package compaction_ids table<integer, string> Compaction IDs by zero-based rendered line.
 ---@field package compaction_marks table<string, integer> Undo-restored compaction row anchors by ID.
+---@field package tool_labels table<string, string> Latest display label including any short reason.
 ---@field package tool_statuses table<string, string> Latest tool status by ID.
 ---@field package tool_titles table<string, string> Tool titles by ID.
 ---@field package context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
@@ -184,13 +185,24 @@ local function resolve_fold(view, fold)
   return fold.first < fold.last and fold.last < nvim.api.nvim_buf_line_count(view.buffer)
 end
 
+-- Native theme groups follow :colorscheme without a per-view autocmd.
+local TOOL_ICONS = {
+  completed = { "✓ ", "DiagnosticOk" },
+  denied = { "⊘ ", "DiagnosticWarn" },
+  failed = { "✗ ", "DiagnosticError" },
+  cancelled = { "■ ", "Comment" },
+}
+
 ---@param view louiselm.ui.ChatBuffer
 ---@param marks table<string, integer>
 ---@param id string
 ---@param line integer
 local function anchor_row(view, marks, id, line)
+  local icon = marks == view.tool_marks and TOOL_ICONS[view.tool_statuses[id]]
   marks[id] = nvim.api.nvim_buf_set_extmark(view.buffer, view.fold_namespace, line, 0, {
     id = marks[id],
+    virt_text = icon and { icon } or nil,
+    virt_text_pos = "inline",
     end_row = line + 1,
     end_col = 0,
     right_gravity = true,
@@ -1000,13 +1012,18 @@ function Buffer:render(event, replay_active, continuing_prompt)
     end
     local completion_text
     local started = event.type == "tool_call_started"
-    if type(event.data) == "table" and event.data.status == nil then
-      status = view.tool_statuses[id]
+    local label
+    if event.tool_result then
+      status = event.tool_result.outcome
+      label = Status.tool_label(event.tool_result, event.data.content)
+    elseif type(event.data) == "table" and event.data.status == nil and view.tool_labels[id] then
+      status, label = view.tool_statuses[id], view.tool_labels[id]
+    else
+      status, label = Status.tool_status(status)
+      label = "(" .. label .. ")"
     end
-    local wire, label = Status.tool_status(status)
-    status = wire
-    view.tool_statuses[id] = status
-    local line_text = view.tool_indent .. "[tool] " .. detail .. " (" .. label .. ")"
+    view.tool_statuses[id], view.tool_labels[id] = status, label
+    local line_text = view.tool_indent .. "[tool] " .. detail .. " " .. label
     if not started and status == "completed" then
       completion_text = terminal_completion_text(event.data, title)
       if tool_has_image(event.data) then
@@ -1195,6 +1212,7 @@ function M.new(state, options)
     compaction_lines = {},
     compaction_ids = {},
     compaction_marks = {},
+    tool_labels = {},
     tool_statuses = {},
     tool_titles = {},
     context_folds = {},

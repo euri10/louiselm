@@ -42,6 +42,7 @@
 ---@field text? string Accumulated text for a "user", "assistant", or "reasoning" entry.
 ---@field handoff_source_session_id? string Source Session identity for a Handoff user entry.
 ---@field id? string ACP tool call id for a "tool_call" entry.
+---@field tool_result? louiselm.session.ToolResult Observed outcome, separate from the raw ACP payload.
 ---@field raw? table Every field seen across this tool call's ACP notifications.
 ---@field compaction? louiselm.session.Compaction Complete compaction snapshot at its first-seen position.
 ---@field retain_from? integer Earliest entry retained alongside this summary; fixed on first sight.
@@ -224,6 +225,10 @@ function Transcript:record(event)
     if event.type == "tool_call_finished" then
       local id = tool_call_id(event.data)
       if id ~= nil then
+        local entry = self.open_tool_calls[id]
+        if entry then
+          entry.tool_result = nvim.deepcopy(event.tool_result)
+        end
         self.finished_tool_calls[id] = self.open_tool_calls[id]
         self.open_tool_calls[id] = nil
       end
@@ -322,6 +327,17 @@ local function truncate(value)
   return nvim.fn.strcharpart(value, 0, CAPTION_TITLE_LIMIT) .. "…"
 end
 
+local function tool_caption(entry)
+  local raw = entry.raw or {}
+  local title = type(raw.title) == "string" and truncate(single_line(raw.title)) or entry.id
+  local status = entry.tool_result and entry.tool_result.outcome or raw.status
+  return "<sub>**"
+    .. tostring(title)
+    .. "** — "
+    .. (type(status) == "string" and single_line(status) or "unknown")
+    .. "</sub>"
+end
+
 ---@param entry louiselm.session.TranscriptEntry
 ---@return string[] lines
 local function render_entry(entry)
@@ -354,12 +370,10 @@ local function render_entry(entry)
     return { "## Reasoning", "", entry.text or "", "" }
   end
   local raw = entry.raw or {}
-  local title = type(raw.title) == "string" and truncate(single_line(raw.title)) or entry.id
-  local status = type(raw.status) == "string" and single_line(raw.status) or "unknown"
   return {
     "## Tool",
     "",
-    "<sub>**" .. tostring(title) .. "** — " .. status .. "</sub>",
+    tool_caption(entry),
     "",
     "<details>",
     "<summary>payload</summary>",
@@ -446,13 +460,10 @@ local function render_compact_entry(entry)
   if entry.kind == "reasoning" then
     return nil
   end
-  local raw = entry.raw or {}
-  local title = type(raw.title) == "string" and truncate(single_line(raw.title)) or entry.id
-  local status = type(raw.status) == "string" and single_line(raw.status) or "unknown"
   return {
     "## Tool",
     "",
-    "<sub>**" .. tostring(title) .. "** — " .. status .. "</sub>",
+    tool_caption(entry),
     "",
   }
 end

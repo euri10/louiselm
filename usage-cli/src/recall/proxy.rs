@@ -27,6 +27,8 @@ pub(super) struct Context {
     request: Option<String>,
     message: Option<u64>,
     tools: BTreeMap<String, Vec<u64>>,
+    #[serde(default)]
+    permissions: BTreeMap<String, String>,
 }
 
 pub(super) fn connection_log(s: &Source) -> bool {
@@ -65,6 +67,29 @@ fn tool(row: &Value) -> Option<String> {
     row["payload"]["params"]["update"]["toolCallId"]
         .as_str()
         .map(|t| digest(t.as_bytes()))
+}
+
+// Keep only hashed request -> tool associations while waiting for the reply.
+// A later result must replay both permission frames with its earlier tool deltas.
+fn remember_tool(ctx: &mut Context, row: &Value, line: u64) {
+    let p = &row["payload"];
+    let key =
+        if p["method"] == "session/request_permission" && row["direction"] == "agent_to_client" {
+            p["params"]["toolCall"]["toolCallId"].as_str().map(|id| {
+                let key = digest(id.as_bytes());
+                ctx.permissions
+                    .insert(digest(p["id"].to_string().as_bytes()), key.clone());
+                key
+            })
+        } else if p.get("method").is_none() && row["direction"] == "client_to_agent" {
+            ctx.permissions
+                .remove(&digest(p["id"].to_string().as_bytes()))
+        } else {
+            tool(row)
+        };
+    if let Some(key) = key {
+        ctx.tools.entry(key).or_default().push(line);
+    }
 }
 
 // Restore only open message pieces and tool deltas referenced by the suffix.
@@ -146,10 +171,8 @@ pub(super) fn session(
     let base = log.start.lines;
     records(log.suffix()?, |n, row| {
         let line = base + n;
-        if let Ok(row) = &row
-            && let Some(key) = tool(row)
-        {
-            ctx.tools.entry(key).or_default().push(line);
+        if let Ok(row) = &row {
+            remember_tool(ctx, row, line);
         }
         builder.record(&id, line, row.as_ref().map_err(|g| *g));
     })?;

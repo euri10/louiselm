@@ -471,3 +471,33 @@ fn trigram_scope_rejects_the_previous_schema_before_reads_or_writes() {
     }
     assert_eq!(fs::read(path).unwrap(), before);
 }
+
+#[test]
+fn permission_reply_and_result_in_separate_appends_match_rebuild() {
+    let f = Fixture::new();
+    let src = f.proxy();
+    let index = ["index", "--source", &src];
+    for (direction, payload) in [
+        (
+            "agent_to_client",
+            json!({"method":"session/request_permission","id":9,"params":{"sessionId":"demo","toolCall":{"toolCallId":"refused"},"options":[{"optionId":"n","kind":"reject_once"}]}}),
+        ),
+        (
+            "client_to_agent",
+            json!({"id":9,"result":{"outcome":{"outcome":"selected","optionId":"n"}}}),
+        ),
+        (
+            "agent_to_client",
+            json!({"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"refused","title":"example","status":"failed"}}}),
+        ),
+    ] {
+        let row =
+            json!({"kind":"frame","session_id":"demo","direction":direction,"payload":payload});
+        append(&f, &format!("{row}\n"));
+        f.recall(&index, 0);
+    }
+    let joined = events(&f);
+    f.recall(&["index", "--rebuild", "--source", &src], 0);
+    assert_eq!(events(&f)[6]["text"], joined[6]["text"]);
+    assert!(joined[6]["text"].as_str().unwrap().contains("denied"));
+}

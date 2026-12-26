@@ -82,7 +82,7 @@ fn refresh(connection: &mut rusqlite::Connection, source: &sources::Source) -> R
     } else {
         fingerprint(&source.path)?
     };
-    let version = if matches!(source.format.as_str(), "claude" | "codex") {
+    let version = if matches!(source.format.as_str(), "claude" | "codex" | "acp") {
         5
     } else {
         4

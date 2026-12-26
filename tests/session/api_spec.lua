@@ -5182,6 +5182,77 @@ T["new"]["publishes pathless edit permission requests as generic decisions"] = f
   restore_processes(original_system)
 end
 
+T["new"]["attributes only matching sent permission rejections to failed tools"] = function()
+  -- Synthetic interleaving, including rejection before the first tool update.
+  local processes = fake_processes()
+  for _, decision in ipairs({ "ask", "deny" }) do
+    local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }))
+    local session = assert(api:create_session("agent", {
+      cwd = "/tmp/project",
+      permission_policy = {
+        name = "test",
+        evaluate = function()
+          return decision
+        end,
+      },
+    }))
+    local process = processes[#processes]
+    respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
+    respond(process, 2, { sessionId = "agent-acp" })
+    local turn = assert(submit(session, "example"))
+    local asked, results = 0, {}
+    session:on(function(event)
+      if event.type == "tool_call_finished" then
+        results[event.data.toolCallId] = event.tool_result
+      elseif event.type == "permission_requested" then
+        asked = asked + 1
+        local id = event.data.toolCall.toolCallId
+        local outcome = id == "dismiss" and { outcome = "cancelled" }
+          or { outcome = "selected", optionId = id == "approve" and "yes" or "no" }
+        assert(event.respond({ outcome = outcome }))
+      end
+    end)
+    for index, id in ipairs({ "refused", "approve", "dismiss", "success" }) do
+      process.options.stdout(
+        nil,
+        assert(Protocol.encode(assert(Protocol.request(index + 10, "session/request_permission", {
+          sessionId = "agent-acp",
+          toolCall = { toolCallId = id, kind = "execute", rawInput = { command = { "example" } } },
+          options = { { optionId = "yes", kind = "allow_once" }, { optionId = "no", kind = "reject_once" } },
+        })))) .. "\n"
+      )
+    end
+    MiniTest.expect.equality(asked, decision == "ask" and 4 or 0)
+    for _, id in ipairs({ "other", "refused", "approve", "dismiss", "success" }) do
+      notification(process, "session/update", {
+        sessionId = "agent-acp",
+        update = {
+          sessionUpdate = "tool_call_update",
+          toolCallId = id,
+          title = id,
+          status = id == "success" and "completed" or "failed",
+        },
+      })
+    end
+    respond(process, turn, { stopReason = "end_turn" })
+    wait_ready(session)
+    MiniTest.expect.equality(
+      results.refused,
+      { outcome = "denied", executed = false, reason = decision == "ask" and "operator" or "policy" }
+    )
+    local text = require("louiselm.session.transcript").render_compact(session.transcript:snapshot(), session:inspect())
+    for id, status in pairs({
+      other = "failed",
+      refused = "denied",
+      approve = decision == "ask" and "failed" or "denied",
+      dismiss = decision == "ask" and "failed" or "denied",
+      success = "completed",
+    }) do
+      assert(text:find("**" .. id .. "** — " .. status, 1, true), text)
+    end
+  end
+end
+
 T["new"]["automatically responds only to explicitly scoped permission requests"] = function()
   local processes, original_system = fake_processes()
   local policy = assert(Permission.policy("auto-approve-scoped", { paths = { "/tmp/project" } }))

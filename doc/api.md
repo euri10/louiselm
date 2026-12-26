@@ -402,6 +402,7 @@ string|table
 - `ready_callback_called: boolean` -- Whether startup callback ran.
 - `recent: louiselm.routing.Recent` -- Bounded local classifier context.
 - `recording_turn: { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response: boolean? }?` -- Active recording identity.
+- `rejected_tools: table<string, "operator"|"policy">` -- Sent refusals awaiting the matching tool result this turn.
 - `replay_user_open: boolean` -- Consecutive historical user chunks belong to one prompt.
 - `routing_read: fun()?` -- Cancel a pending routing preference read.
 - `schedule: fun(delay_ms: integer, callback: fun())` -- Testable scheduling boundary.
@@ -506,8 +507,9 @@ fun(candidates?: louiselm.session.OptionUsage[], error?: louiselm.session.Record
 - `id: string`
 - `kind: "tool"`
 - `seq: integer`
-- `status: "cancelled"|"completed"|"failed"|"in_progress"|"pending"...(+1)`
+- `status: "cancelled"|"completed"|"denied"|"failed"|"in_progress"...(+2)`
 - `title: string`
+- `tool_result: (louiselm.session.ToolResult)?` -- Structured outcome for a finished call.
 - `truncated: boolean`
 
 ### louiselm.session.HistoryOption
@@ -611,6 +613,7 @@ louiselm.session.TranscriptEntryKind:
 - `raw: table?` -- Every field seen across this tool call's ACP notifications.
 - `retain_from: integer?` -- Earliest entry retained alongside this summary; fixed on first sight.
 - `text: string?` -- Accumulated text for a "user", "assistant", or "reasoning" entry.
+- `tool_result: (louiselm.session.ToolResult)?` -- Observed outcome, separate from the raw ACP payload.
 
 ### louiselm.session.TranscriptIdentity
 
@@ -1527,10 +1530,18 @@ louiselm.session.InteractionCancelled|louiselm.session.PlanReviewResponse|louise
 - `session_id: string` -- Local session identifier.
 - `type: "interaction_retired"`
 
+### louiselm.session.ToolResult
+
+- `executed: boolean?` -- False for a proven refusal, true for a reported process exit, absent when unknown.
+- `exit_code: integer?` -- Reported process exit code, never parsed from text.
+- `outcome: "cancelled"|"completed"|"denied"|"failed"` -- Observed tool outcome, independent of the turn.
+- `reason: ("auto_mode"|"exit"|"operator"|"permission_rule"|"policy"...(+1))?` -- Structured evidence only.
+
 ### louiselm.session.GenericEvent
 
 - `data: unknown` -- Event-specific payload. For "chunk"/"user_chunk"/"thought_chunk" this is
 - `session_id: string` -- Local session identifier.
+- `tool_result: (louiselm.session.ToolResult)?` -- Present on tool_call_finished, including during load.
 - `type: "chunk"|"thought_chunk"|"tool_call_finished"|"tool_call_started"|"turn_done"...(+1)`
 
 ### louiselm.session.ErrorEvent

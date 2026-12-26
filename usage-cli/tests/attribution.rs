@@ -195,3 +195,70 @@ fn proxy_text_and_command_operands_never_reach_usage() {
         );
     }
 }
+
+// dotfiles-56pz.J2FgLEGK/del2.log, 6df9067d-2133-4ccb-82de-894ca4d18d56:
+// pending, title, then failed + permission-rule (louiselm-claude-denied-tool-k4vvz).
+// Sanitized values. Late update, controls and native mirror are synthetic.
+#[test]
+fn denial_is_not_a_failed_call_even_with_a_native_error_mirror() {
+    let f = Fixture::new();
+    let frame = |update: Value| json!({"kind":"frame","payload":{"method":"session/update","params":{"sessionId":"s","update":update}}});
+    let acp = f.log("acp","wire.jsonl", &[
+        frame(json!({"sessionUpdate":"tool_call","toolCallId":"a","title":"Terminal","status":"pending","_meta":{"claudeCode":{"toolName":"Bash"}}})),
+        frame(json!({"sessionUpdate":"tool_call_update","toolCallId":"a","title":"example"})),
+        frame(json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed","_meta":{"claudeCode":{"nonExecutionKind":"permission-rule"}}})),
+        frame(json!({"sessionUpdate":"tool_call_update","toolCallId":"a","title":"later"})),
+        frame(json!({"sessionUpdate":"tool_call_update","toolCallId":"b","status":"failed","_meta":{"claudeCode":{"toolName":"Bash","nonExecutionKind":"user-rejected"}}})),
+        frame(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"failed","_meta":{"claudeCode":{"toolName":"Bash","nonExecutionKind":"future"}},"rawOutput":"permission-rule"})),
+        frame(json!({"sessionUpdate":"tool_call_update","toolCallId":"d","status":"failed","_meta":{"claudeCode":{"toolName":"Bash"}},"rawOutput":"denied"})),
+    ]);
+    f.ok(&["index", "--source", &acp]);
+    let stats = || {
+        f.ok(&[
+            "stats",
+            "tools",
+            "--group-by",
+            "status",
+            "--fields",
+            "status,calls,failed_calls,denied_calls",
+        ])
+    };
+    let rows = stats();
+    for (status, failures) in [("failed", 2), ("denied", 0)] {
+        let group = rows["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["status"] == status)
+            .unwrap();
+        assert_eq!(group["calls"], 2);
+        assert_eq!(group["failed_calls"], failures);
+        assert_eq!(group["denied_calls"], 2 - failures);
+    }
+    let native = f.log("claude","native.jsonl", &[
+        json!({"sessionId":"s","type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"git status"}}]}}),
+        json!({"sessionId":"s","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"no"}]}}),
+    ]);
+    f.ok(&["index", "--source", &native]);
+    let call = &f.ok(&["show", "call", "claude:s:call:a"])["record"];
+    assert_eq!(call["status"], "denied");
+    assert_eq!(call["observation_count"], 2);
+    assert_eq!(call["tool"], "Bash");
+    assert_eq!(call["retained_output_bytes"], 2);
+    assert_eq!(stats()["rows"], rows["rows"]);
+    let commands = f.ok(&[
+        "stats",
+        "commands",
+        "--fields",
+        "calls,failed_calls,denied_calls",
+    ]);
+    let command = &commands["rows"][0];
+    assert_eq!(command["calls"], 1);
+    assert_eq!(command["failed_calls"], 0);
+    assert_eq!(command["denied_calls"], 1);
+
+    let alone = Fixture::new();
+    alone.ok(&["index", "--source", &native]);
+    let call = &alone.ok(&["show", "call", "claude:s:call:a"])["record"];
+    assert_eq!(call["status"], "failed");
+}

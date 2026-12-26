@@ -252,8 +252,15 @@
 ---@field type "interaction_retired"
 ---@field data louiselm.session.InteractionCancelledData The Session responder is no longer actionable; this does not assert delivery.
 
+---@class louiselm.session.ToolResult
+---@field outcome "completed"|"denied"|"failed"|"cancelled" Observed tool outcome, independent of the turn.
+---@field reason? "permission_rule"|"auto_mode"|"user_rejected"|"operator"|"policy"|"exit" Structured evidence only.
+---@field executed? boolean False for a proven refusal, true for a reported process exit, absent when unknown.
+---@field exit_code? integer Reported process exit code, never parsed from text.
+
 ---@class louiselm.session.GenericEvent: louiselm.session.EventBase
 ---@field type "chunk"|"user_chunk"|"thought_chunk"|"tool_call_started"|"tool_call_finished"|"turn_done"
+---@field tool_result? louiselm.session.ToolResult Present on tool_call_finished, including during load.
 ---@field data unknown Event-specific payload. For "chunk"/"user_chunk"/"thought_chunk" this is
 ---the raw ACP `agent_message_chunk`/`user_message_chunk`/`agent_thought_chunk` update;
 ---"user_chunk" only arrives while replaying a resumed session's history via session/load, never

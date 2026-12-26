@@ -173,3 +173,41 @@ fn proxy_masks_are_gaps_and_split_messages() {
         ]
     );
 }
+
+#[test]
+fn refusal_survives_partial_updates_in_transcript() {
+    // Sanitized candidate evidence as in usage-cli/tests/attribution.rs, then synthetic deltas.
+    let mut builder = louiselm_transcript::Builder::default();
+    for (line, update) in [
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed","_meta":{"claudeCode":{"nonExecutionKind":"permission-rule"}}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"a","title":"updated"}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"b","status":"completed","_meta":{"claudeCode":{"nonExecutionKind":"permission-rule"}}}),
+    ].iter().enumerate() {
+        let row = json!({"kind":"frame","session_id":"demo","payload":{"method":"session/update","params":{"update":update}}});
+        builder.record("demo",line as u64+1,Ok(&row));
+    }
+    let events = builder.finish().events;
+    assert_eq!(events[0].tool.as_ref().unwrap().status, "denied");
+    assert_eq!(events[1].tool.as_ref().unwrap().status, "completed");
+}
+
+#[test]
+fn only_the_matching_selected_rejection_explains_a_failure() {
+    // Synthetic response ordering. The selected ID and kind are independent of labels.
+    let mut builder = louiselm_transcript::Builder::default();
+    for (line, payload) in [
+        json!({"method":"session/request_permission","id":7,"params":{"sessionId":"demo","toolCall":{"toolCallId":"a"},"options":[{"optionId":"n","kind":"reject_once"}]}}),
+        json!({"method":"session/request_permission","id":"7","params":{"sessionId":"demo","toolCall":{"toolCallId":"b"},"options":[{"optionId":"n","kind":"allow_once","name":"reject"}]}}),
+        json!({"id":"7","result":{"outcome":{"outcome":"selected","optionId":"n"}}}),
+        json!({"id":7,"result":{"outcome":{"outcome":"selected","optionId":"n"}}}),
+        json!({"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"b","status":"failed"}}}),
+        json!({"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}}}),
+    ].iter().enumerate() {
+        let direction = if payload["result"].is_object() {"client_to_agent"} else {"agent_to_client"};
+        let row = json!({"kind":"frame","session_id":"demo","direction":direction,"payload":payload});
+        builder.record("demo",line as u64+1,Ok(&row));
+    }
+    let events = builder.finish().events;
+    assert_eq!(events[0].tool.as_ref().unwrap().status, "failed");
+    assert_eq!(events[1].tool.as_ref().unwrap().status, "denied");
+}

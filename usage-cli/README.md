@@ -126,6 +126,13 @@ parser change; aggregate counts from growing histories are not a paired sample.
 
 ## Measurement rules
 
+- `stats tools` and `stats commands` count proven refusals in `denied_calls`.
+  They stay in `calls` and are excluded from `failed_calls`. Use
+  `--group-by status` to see the outcomes. ACP can identify a denial through a
+  structured Claude refusal or a matching selected rejection. A native error
+  flag alone cannot distinguish a refusal from a failure. Refresh Usage with
+  `index --all` and existing Recall text with `index --rebuild --all`.
+
 - Retained UTF-8 text bytes are not delivered, billed, avoidable or useful tokens.
   Produced bytes, when present, are separate. Shell `argument_bytes` is not a
   universal tool-input measurement. Structured/binary-only output stays unknown.

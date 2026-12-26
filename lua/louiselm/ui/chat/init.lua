@@ -765,7 +765,12 @@ local function open_tool_inspector(self, view, id)
   if payload == nil then
     return false, "tool-call payload is unavailable"
   end
-  open_payload_inspector(self, nvim.split(nvim.inspect(payload), "\n", { plain = true }))
+  local lines = nvim.split(nvim.inspect(payload), "\n", { plain = true })
+  local entry = view.transcript.finished_tool_calls[id]
+  if entry and entry.tool_result then
+    table.insert(lines, 1, Status.tool_label(entry.tool_result))
+  end
+  open_payload_inspector(self, lines)
   return true
 end
 
