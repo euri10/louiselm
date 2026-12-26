@@ -1818,6 +1818,12 @@ enum AdminRequest {
         capability: String,
         after: String,
     },
+    ProjectOffer {
+        v: u64,
+        capability: String,
+        path: String,
+        confirm: String,
+    },
     RegisterProject {
         v: u64,
         capability: String,
@@ -1925,6 +1931,7 @@ impl AdminRequest {
             | Self::RemoveActionDetails { v, capability, .. }
             | Self::Projects { v, capability, .. }
             | Self::ProjectRoots { v, capability, .. }
+            | Self::ProjectOffer { v, capability, .. }
             | Self::RegisterProject { v, capability, .. }
             | Self::LinkProjectRoots { v, capability, .. }
             | Self::RegisterRoot { v, capability, .. } => (*v, capability, None),
@@ -2198,6 +2205,7 @@ fn process_admin(
         }
         request @ (AdminRequest::Projects { .. }
         | AdminRequest::ProjectRoots { .. }
+        | AdminRequest::ProjectOffer { .. }
         | AdminRequest::RegisterProject { .. }
         | AdminRequest::LinkProjectRoots { .. }
         | AdminRequest::RegisterRoot { .. }
@@ -2300,6 +2308,17 @@ fn process_project_admin(
             let page = authority.project_roots(&after)?;
             Ok(
                 json!({"v":1,"type":"project_roots","roots":page.roots,"next_after":page.next_after.unwrap_or_default()}),
+            )
+        }
+        AdminRequest::ProjectOffer { path, confirm, .. } => {
+            let choices = if confirm.is_empty() {
+                authority.project_offer(&path, "")?
+            } else {
+                fixed::<32>(&confirm).map_err(|_| Refusal::Malformed)?;
+                controllers.invalidate(|| authority.project_offer(&path, &confirm))?
+            };
+            Ok(
+                json!({"v":1,"type":"project_offer","path":path,"confirmed":confirm,"choices":choices}),
             )
         }
         AdminRequest::RegisterProject { path, root_ids, .. } => {
@@ -2573,6 +2592,41 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
     }
 
+    async fn assert_project_offer(path: &std::path::Path, folder: &std::path::Path, token: &str) {
+        let project = folder.join("project with spaces");
+        std::fs::create_dir_all(project.join("not offered")).unwrap();
+        let request = |cap: &str, confirm: &str| {
+            json!({"v":1,"type":"project_offer",
+            "capability":cap,"path":project,"confirm":confirm})
+        };
+        assert_eq!(
+            exchange(path, request("wrong", "")).await["code"],
+            "unauthenticated"
+        );
+        assert_eq!(
+            exchange(path, request(token, "bad")).await["code"],
+            "malformed"
+        );
+        for offered in [false, true] {
+            let reply = exchange(path, request(token, "")).await;
+            let item = &reply["choices"][0];
+            assert_eq!(item["folder"], json!(folder));
+            assert_eq!(item["offered"], offered);
+            let review = item["review"].as_str().unwrap();
+            let done = exchange(path, request(token, review)).await;
+            assert_eq!(
+                done,
+                json!({"v":1,"type":"project_offer","path":project,"confirmed":review,"choices":[]})
+            );
+            assert!(
+                exchange(path, request(token, review))
+                    .await
+                    .get("code")
+                    .is_some()
+            );
+        }
+    }
+
     async fn assert_project_admin(
         path: &std::path::Path,
         project: &std::path::Path,
@@ -2743,10 +2797,11 @@ mod tests {
         assert_eq!(old_approval["code"], "unsupported");
         let approved = exchange(&path, json!({"v":2,"type":"approve","capability":token,
             "device_id":phone.device_id,"enrollment_id":started["enrollment_id"],"enrolled_key":key,"read_key":read_key,
-            "scope":{"projects":[root.path().to_str().unwrap()],"agents":["codex"],"groups":["read"]},"project_root_ids":[]})).await;
+            "scope":{"projects":[root.path().to_str().unwrap()],"agents":["codex"],"groups":["read","operate_sessions"]},"project_root_ids":[]})).await;
         assert_eq!(approved["type"], "enrollment_approved");
         assert_eq!(approved["v"], 2);
         assert_project_admin(&path, root.path(), &token, &phone.device_id, &approved).await;
+        assert_project_offer(&path, root.path(), &token).await;
         let disabled = exchange(
             &path,
             json!({"v":1,"type":"disable","capability":token,"device_id":phone.device_id}),

@@ -152,6 +152,18 @@ Root and project IDs are private `hex16` identities.
   returns `{v:1,type:"projects",projects:[{id:hex16,path:string,root_ids:[hex16]}],next_after:hex16-or-empty-string}`.
   Projects are sorted by ID, at most four per page; paths and root IDs are
   private local operator metadata. Historical paths are not current identity proof.
+- `{v:1,type:"project_offer",capability:string,path:string,confirm:string}`
+  reviews one canonical project directory (at most 512 bytes). Empty
+  `confirm` returns `{v:1,type:"project_offer",path:string,confirmed:"",choices:[{folder:string,offered:boolean,review:hex32}]}`.
+  Each choice names a current containing root approved for read and
+  operate_sessions. Approval alone never enumerates descendants. All
+  phones sharing the chosen root are affected. To apply, send the same path
+  with that choice's review in `confirm`. The receiver rechecks the directory,
+  root, approval and project registry under lock. A stale review fails.
+  Success echoes the review in `confirmed` with empty `choices`. An offer
+  records or links the exact directory. Withdrawal hides it under that root
+  from selection and rejects stale Create requests, preserving recorded
+  relationships for existing Sessions and Attention. No grant changes.
 - `{v:1,type:"register_project",capability:string,path:string,root_ids:[hex16]}`
   returns `{v:1,type:"project_registered",project_id:hex16}`. The operator
   explicitly selects the project and one or more current roots; each root must

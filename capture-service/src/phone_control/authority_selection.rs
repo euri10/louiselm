@@ -107,7 +107,7 @@ impl Authority {
             PhoneProjectError::Invalid(_) => Refusal::OutOfScope,
             _ => Refusal::Unavailable,
         })?;
-        if !self.current_selection_project(grant, &project)? {
+        if !self.current_selection_project(grant, &project, true)? {
             return Err(Refusal::OutOfScope);
         }
         Ok(PathBuf::from(project.path))
@@ -202,7 +202,7 @@ impl Authority {
                 .projects_after(&cursor)
                 .map_err(|_| Refusal::Unavailable)?;
             for project in page.projects {
-                if !self.current_selection_project(grant, &project)? {
+                if !self.current_selection_project(grant, &project, true)? {
                     continue;
                 }
                 if project.path.len() > 512 || !valid_string(&project.path) {
@@ -242,12 +242,15 @@ impl Authority {
         &self,
         grant: &StoredGrant,
         project: &PhoneProjectIdentity,
+        for_creation: bool,
     ) -> Result<bool, Refusal> {
         let projects = self.projects.as_ref().map_err(|_| Refusal::Unavailable)?;
         let mut authorized = false;
         if let Some(roots) = grant.project_roots()? {
             for (root, path) in roots.iter().zip(&grant.scope.projects) {
-                if !project.root_ids.contains(root) {
+                if !project.root_ids.contains(root)
+                    || (for_creation && project.withdrawn.contains(root))
+                {
                     continue;
                 }
                 if self.current_approved_root(root, Path::new(path))? {

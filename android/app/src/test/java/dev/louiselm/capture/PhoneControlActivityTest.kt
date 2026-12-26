@@ -1737,6 +1737,21 @@ class PhoneControlActivityTest {
     }
 
     @Test
+    fun newSessionExplainsAnEmptyOfferWithoutPrompting() {
+        openNewSession(offeredProjects = emptyList())
+        assertTrue(visibleText("No projects yet. Run :LouiselmPhoneProject in the project folder in Neovim."))
+        assertFalse(visibleText("Create Session"))
+        PhoneScreenFixture.selectionProjects = projects
+        PhoneScreenFixture.selectionAgents = emptyList()
+        shownButtonText("Try again").performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(visibleText("No Agents available. Check the approved Agents in :LouiselmPhone."))
+        assertFalse(visibleText("Create Session"))
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
+    }
+
+    @Test
     fun homeChecksCreationWithoutActingEvenWithNoSessions() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
         PhoneScreenFixture.selectionProjects = listOf(PhoneSelectionProject("01".repeat(16), "/fixture/project"))

@@ -34,6 +34,24 @@ if command == "status":
 if command == "pair":
     print((" " * 13 + "\n") * 2 + ("    █▀▀▀█    \n") * 3 + (" " * 13 + "\n") * 2, end="")
     sys.exit()
+if command == "project-offer":
+    path = values("path")[0]
+    offered = folder / "offered"
+    review = ("11" if offered.exists() else "22") * 32
+    confirm = values("confirm")
+    choices = [dict(folder=str(Path(path).parent), offered=offered.exists(), review=review)]
+    if confirm:
+        assert confirm == [review]
+        if offered.exists():
+            assert offered.read_text() == path
+            offered.unlink()
+        else:
+            offered.write_text(path)
+        choices = []
+    if (folder / "foreign-review").exists():
+        path += "/child"
+    print(json.dumps(dict(v=1, type="project_offer", path=path, confirmed=confirm[0] if confirm else "", choices=choices)))
+    sys.exit()
 if command == "project-roots":
     print(json.dumps(dict(v=1, type="project_roots", roots=[dict(id=i, path=p) for p, i in roots],
                           next_after="")))

@@ -369,6 +369,10 @@ fn phone_control_admin_request(
             serde_json::json!({"v":1,"type":"project_roots","capability":capability,"after":after}),
             "project_roots",
         ),
+        PhoneControl::ProjectOffer { path, confirm } => (
+            serde_json::json!({"v":1,"type":"project_offer","capability":capability,"path":path,"confirm":confirm}),
+            "project_offer",
+        ),
         PhoneControl::RegisterProject { path, root_ids } => (
             serde_json::json!({"v":1,"type":"register_project","capability":capability,"path":path,"root_ids":root_ids}),
             "project_registered",

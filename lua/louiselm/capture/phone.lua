@@ -115,7 +115,7 @@ function M.register(command, agents)
   local service = command or { "louiselm-capture" }
   table.sort(agents)
   local retire
-  local function open()
+  local function open(project)
     if retire then
       retire()
     end
@@ -191,6 +191,94 @@ function M.register(command, agents)
     retire = close
     local function wait_for(title)
       draw({ title = title, footer = "Please wait…" })
+    end
+    if project then
+      local function finish(title, note)
+        draw({ title = title, note = note, footer = "`Esc`   Close" })
+      end
+      local function review(choice)
+        local width = math.min(88, n.o.columns - 4) - 4
+        local rows = wrapped("Project", { project }, width)
+        n.list_extend(rows, wrapped("Folder", { choice.folder }, width))
+        draw({
+          title = choice.offered and "Withdraw this project?" or "Offer this project?",
+          note = "For all phones allowed to operate under this folder.",
+          rows = rows,
+          fit = true,
+          hint = "Only New Session changes. Existing Sessions stay.",
+          footer = "`Enter`   Confirm     `Esc`   Cancel",
+          enter = function()
+            wait_for("Updating New Session")
+            run({ "phone-control", "project-offer", "--path", project, "--confirm", choice.review }, function(r)
+              if not live then
+                return
+              end
+              if
+                not r
+                or r.v ~= 1
+                or r.type ~= "project_offer"
+                or r.path ~= project
+                or r.confirmed ~= choice.review
+                or not n.deep_equal(r.choices, {})
+              then
+                return finish("Change not confirmed", "Run :LouiselmPhoneProject to check again.")
+              end
+              finish(choice.offered and "Project withdrawn" or "Project offered", "Reopen New Session on the phone.")
+            end)
+          end,
+        })
+      end
+      local function invalid()
+        finish("Cannot review this project", "Check the folder and update the capture service.")
+      end
+      if not safe(project) or #project > 512 then
+        return invalid()
+      end
+      wait_for("Checking approved folders")
+      run({ "phone-control", "project-offer", "--path", project }, function(r)
+        if not live then
+          return
+        end
+        if
+          not r
+          or r.v ~= 1
+          or r.type ~= "project_offer"
+          or r.path ~= project
+          or r.confirmed ~= ""
+          or type(r.choices) ~= "table"
+          or not n.islist(r.choices)
+        then
+          return invalid()
+        end
+        local labels = {}
+        for i, choice in ipairs(r.choices) do
+          if
+            type(choice) ~= "table"
+            or not safe(choice.folder)
+            or choice.folder:sub(1, 1) ~= "/"
+            or not (choice.folder == "/" or choice.folder == project or n.startswith(project, choice.folder .. "/"))
+            or type(choice.offered) ~= "boolean"
+            or not hex(choice.review, 64)
+          then
+            return invalid()
+          end
+          labels[i] = (choice.offered and "Withdraw from " or "Offer under ") .. choice.folder
+        end
+        if #labels == 0 then
+          finish("No approved folder covers this project", "Use :LouiselmPhone to review Operate Sessions.")
+        elseif #labels == 1 then
+          review(r.choices[1])
+        else
+          draw({
+            title = "Choose an approved folder",
+            choices = labels,
+            enter = function(i)
+              review(r.choices[i])
+            end,
+          })
+        end
+      end)
+      return
     end
     local function failed(message)
       stop()
@@ -789,11 +877,12 @@ function M.register(command, agents)
     end
     home()
   end
-  n.api.nvim_create_user_command(
-    "LouiselmPhone",
-    open,
-    { desc = "Pair a phone and review Session access", force = true }
-  )
+  n.api.nvim_create_user_command("LouiselmPhone", function()
+    open()
+  end, { desc = "Pair a phone and review Session access", force = true })
+  n.api.nvim_create_user_command("LouiselmPhoneProject", function()
+    open(n.uv.fs_realpath(n.fn.getcwd()) or n.fn.getcwd())
+  end, { desc = "Offer or withdraw the current folder for New Session on the phone", force = true })
   return function()
     if retire then
       retire()

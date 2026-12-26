@@ -94,6 +94,10 @@ Run `:LouiselmPhone` to pair a phone and manage its Session access. This
 uses the configured local capture command. See the [phone setup steps](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace)
 for the receiver requirements, comparison and recovery.
 
+Run `:LouiselmPhoneProject` in a project directory to offer that exact
+directory in **New Session**. Review the project and approved folder, then
+press Enter to confirm or Esc to cancel. Run the command again to withdraw it.
+
 Every Agent must declare its access/quota `provider`, independently of the Model
 manufacturer: a Model reached through GitHub Copilot has Provider `GitHub Copilot`.
 For an Agent whose advertised option values identify services by namespace,

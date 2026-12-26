@@ -129,6 +129,13 @@ pub(super) enum PhoneControl {
         #[arg(long, default_value = "")]
         after: String,
     },
+    /// Review one current project or apply the exact reviewed offer or withdrawal.
+    ProjectOffer {
+        #[arg(long)]
+        path: String,
+        #[arg(long, default_value = "")]
+        confirm: String,
+    },
     /// Record a selected project and its verified parent roots.
     RegisterProject {
         #[arg(long)]

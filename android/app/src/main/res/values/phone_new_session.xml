@@ -16,7 +16,8 @@
     <string name="phone_selection_agents">Choose an Agent</string>
     <string name="phone_selection_selected">Selected</string>
     <string name="phone_selection_back">Back to New Session</string>
-    <string name="phone_selection_empty">No projects or Agents are available. Check Neovim.</string>
+    <string name="phone_selection_empty">No projects yet. Run :LouiselmPhoneProject in the project folder in Neovim.</string>
+    <string name="phone_selection_no_agents">No Agents available. Check the approved Agents in :LouiselmPhone.</string>
     <string name="phone_selection_read_only">Read only. You need permission to create Sessions.</string>
     <string name="phone_selection_loading">Loading choices…</string>
     <string name="phone_selection_failed">Could not load choices.</string>

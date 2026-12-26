@@ -324,4 +324,37 @@ T["lost approval reply inspects the exact grant without a retry"] = function()
   assert(calls[#calls] == "inspect-grant" and n.fn.count(calls, "approve") == 1)
 end
 
+T["offer and withdraw only the reviewed working directory without IDs"] = function()
+  local dir = open()
+  see("Pocket")
+  press("<Esc>")
+  n.cmd("LouiselmPhoneProject")
+  see("Offer this project?")
+  see(n.fn.getcwd())
+  press("<Esc>")
+  assert(n.fn.filereadable(dir .. "/offered") == 0)
+  n.cmd("LouiselmPhoneProject")
+  see("Offer this project?")
+  press("<CR>")
+  see("Project offered")
+  assert(n.fn.readfile(dir .. "/offered")[1] == n.fn.getcwd())
+  press("<Esc>")
+  n.cmd("LouiselmPhoneProject")
+  see("Withdraw this project?")
+  press("<CR>")
+  see("Project withdrawn")
+  assert(n.fn.filereadable(dir .. "/offered") == 0)
+end
+
+T["foreign project review cannot reach confirmation"] = function()
+  local dir = open()
+  see("Pocket")
+  press("<Esc>")
+  n.fn.writefile({}, dir .. "/foreign-review")
+  n.cmd("LouiselmPhoneProject")
+  see("Cannot review this project")
+  press("<CR>")
+  assert(n.fn.count(n.fn.readfile(dir .. "/calls"), "project-offer") == 1)
+end
+
 return T

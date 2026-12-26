@@ -65,6 +65,15 @@ pub struct PhoneProjectIdentity {
     pub path: String,
     /// Retained verified root identities.
     pub root_ids: Vec<String>,
+    #[serde(skip)]
+    pub(crate) withdrawn: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ProjectOffer {
+    pub(crate) folder: String,
+    pub(crate) offered: bool,
+    pub(crate) review: String,
 }
 
 /// A bounded page of owner-local project identities.
@@ -99,6 +108,9 @@ struct Project {
     id: String,
     directory: Directory,
     roots: Vec<String>,
+    // Keep historical links for existing Sessions and Attention.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    withdrawn: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -266,6 +278,7 @@ impl PhoneProjectStore {
                     id: project.id,
                     path: project.directory.path,
                     root_ids: project.roots,
+                    withdrawn: project.withdrawn,
                 })
                 .collect::<Vec<_>>();
             let next = if projects.next().is_some() {
@@ -296,6 +309,7 @@ impl PhoneProjectStore {
                 id: project.id,
                 path: project.directory.path,
                 root_ids: project.roots,
+                withdrawn: project.withdrawn,
             })
         })
     }
@@ -328,10 +342,65 @@ impl PhoneProjectStore {
                 id: id.clone(),
                 directory: selected,
                 roots,
+                withdrawn: Vec::new(),
             });
             state.projects.sort_by(|left, right| left.id.cmp(&right.id));
             self.write(&state)?;
             Ok(id)
+        })
+    }
+
+    // A review is bound to the exact directory, current links and approved root.
+    // A confirmation re-reads all three under the same lock as the write.
+    pub(crate) fn project_offer(
+        &self,
+        path: &Path,
+        approved: &BTreeSet<String>,
+        confirm: &str,
+    ) -> Result<Vec<ProjectOffer>, PhoneProjectError> {
+        let selected = directory(path)?;
+        if path != Path::new(&selected.path) || selected.path.len() > 512 {
+            return Err(PhoneProjectError::Invalid("directory path is invalid"));
+        }
+        self.locked(|| {
+            let mut state = self.load()?;
+            let mut choices = Vec::new();
+            let mut change = None;
+            for root in &state.roots {
+                if !approved.contains(&root.id) || !path.starts_with(&root.directory.path) {
+                    continue;
+                }
+                if directory(Path::new(&root.directory.path))? != root.directory {
+                    continue;
+                }
+                let offered = state.projects.iter().any(|p| {
+                    p.directory == selected
+                        && p.roots.contains(&root.id)
+                        && !p.withdrawn.contains(&root.id)
+                });
+                let bytes = serde_json::to_vec(&(&selected, root, &state.sha256, offered))?;
+                let review = lower_hex(&Sha256::digest(bytes));
+                if confirm == review {
+                    change = Some((root.id.clone(), offered));
+                }
+                choices.push(ProjectOffer {
+                    folder: root.directory.path.clone(),
+                    offered,
+                    review,
+                });
+            }
+            if confirm.is_empty() {
+                return Ok(choices);
+            }
+            let (id, withdraw) =
+                change.ok_or(PhoneProjectError::Invalid("project review changed"))?;
+            check_roots(&state, &selected, std::slice::from_ref(&id))?;
+            if directory(path)? != selected {
+                return Err(PhoneProjectError::Invalid("project identity changed"));
+            }
+            set_offer(&mut state, selected, id, withdraw)?;
+            self.write(&state)?;
+            Ok(Vec::new())
         })
     }
 
@@ -499,6 +568,45 @@ impl PhoneProjectStore {
     }
 }
 
+fn set_offer(
+    state: &mut State,
+    selected: Directory,
+    root: String,
+    withdraw: bool,
+) -> Result<(), PhoneProjectError> {
+    let mut matching = state
+        .projects
+        .iter_mut()
+        .filter(|p| p.directory == selected);
+    if withdraw {
+        for project in matching {
+            if project.roots.contains(&root) && !project.withdrawn.contains(&root) {
+                project.withdrawn.push(root.clone());
+                project.withdrawn.sort();
+            }
+        }
+    } else if let Some(project) = matching.next() {
+        project.withdrawn.retain(|id| id != &root);
+        if !project.roots.contains(&root) {
+            project.roots.push(root);
+            project.roots.sort();
+            validate_roots(&project.roots)?;
+        }
+    } else {
+        if state.projects.len() >= MAX_RECORDS {
+            return Err(PhoneProjectError::Invalid("project limit reached"));
+        }
+        state.projects.push(Project {
+            id: fresh_id(state)?,
+            directory: selected,
+            roots: vec![root],
+            withdrawn: Vec::new(),
+        });
+        state.projects.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+    Ok(())
+}
+
 fn validate_roots(roots: &[String]) -> Result<(), PhoneProjectError> {
     if roots.is_empty()
         || roots.len() > 50
@@ -611,6 +719,11 @@ fn validate_state(state: &State) -> Result<(), PhoneProjectError> {
             || !identities.insert(&project.id)
             || !valid_directory(&project.directory)
             || project.roots.is_empty()
+            || !project.withdrawn.windows(2).all(|pair| pair[0] < pair[1])
+            || project
+                .withdrawn
+                .iter()
+                .any(|id| !project.roots.contains(id))
             || project.roots.len() > 50
             || !project.roots.windows(2).all(|pair| pair[0] < pair[1])
             || project.roots.iter().any(|id| {

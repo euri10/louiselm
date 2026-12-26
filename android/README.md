@@ -339,10 +339,21 @@ Owner acceptance confirms its local response, not delivery to the Agent.
 Background refresh does not extend either authority period.
 
 Open the Sessions menu for **New Session**. It appears when an editor allows
-creation and has approved projects and Agents. If several Neovim windows
+Operate Sessions, even before a project is available. If several Neovim windows
 qualify, choose one first. Tap **Project** or **Agent** to see the choices.
 Check the full path when two folders have the same name. **Load more** shows
 more projects. Back returns to the choices you made, then closes the sheet.
+
+On the laptop, check `:pwd` in the project directory and run
+`:LouiselmPhoneProject`. Choose the approved folder if several cover this
+directory. Review both paths and press Enter to offer the exact project, or
+Esc to cancel. Repeat once per project. Approving a folder never scans its
+children. Reopen **New Session** or tap **Try again**.
+
+Run the same command to withdraw a project from that folder. This affects
+all phones with Operate Sessions under that approval. A second approved
+folder can still offer it. Existing Sessions and phone access stay in place.
+The command requires the updated capture service and a fresh Neovim setup.
 
 The phone remembers the project path and Agent from the last confirmed
 creation in encrypted local storage for this pairing. It suggests them only

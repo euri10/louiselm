@@ -155,7 +155,9 @@ impl Authority {
                 .projects_after(&cursor)
                 .map_err(|_| Refusal::Unavailable)?;
             for project in page.projects {
-                if project.path == directory && self.current_selection_project(grant, &project)? {
+                if project.path == directory
+                    && self.current_selection_project(grant, &project, false)?
+                {
                     return Ok(true);
                 }
             }

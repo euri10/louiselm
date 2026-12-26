@@ -548,6 +548,28 @@ impl Authority {
             .map_err(|error| project_refusal(&error))
     }
 
+    pub(super) fn project_offer(
+        &self,
+        path: &str,
+        confirm: &str,
+    ) -> Result<Vec<crate::phone_projects::ProjectOffer>, Refusal> {
+        let state = self.lock()?;
+        let mut approved = BTreeSet::new();
+        for grant in state.grants.values() {
+            if grant.scope_approved
+                && grant.require_action_group(50).is_ok()
+                && grant.require_action_group(51).is_ok()
+            {
+                approved.extend(grant.project_roots()?.unwrap_or_default().iter().cloned());
+            }
+        }
+        self.projects
+            .as_ref()
+            .map_err(|_| Refusal::Unavailable)?
+            .project_offer(Path::new(path), &approved, confirm)
+            .map_err(|error| project_refusal(&error))
+    }
+
     pub(super) fn register_project(&self, path: &str, roots: &[String]) -> Result<String, Refusal> {
         self.projects
             .as_ref()
@@ -2054,6 +2076,116 @@ mod tests {
                 now,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn project_offer_uses_one_reviewed_directory_and_preserves_history_on_withdrawal() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("grants");
+        let project = temp.path().join("chosen");
+        fs::create_dir_all(project.join("child")).unwrap();
+        let name = project.to_str().unwrap();
+        let receiver = "01".repeat(32);
+        let authority = Authority::open(&path, &receiver).unwrap();
+        let grant = approved_with_groups(
+            &authority,
+            temp.path(),
+            Instant::now(),
+            vec!["read".into(), "operate_sessions".into()],
+        );
+        let other = authority.register_root(name).unwrap();
+        let id = authority
+            .register_project(name, std::slice::from_ref(&other))
+            .unwrap();
+        assert!(
+            authority
+                .resolve_create_project(&grant, &id, "codex")
+                .is_err()
+        );
+        let review = authority.project_offer(name, "").unwrap();
+        assert_eq!(review.len(), 1);
+        assert!(!review[0].offered);
+        assert!(
+            authority
+                .project_offer(project.join("child").to_str().unwrap(), &review[0].review)
+                .is_err()
+        );
+        assert!(
+            authority
+                .resolve_create_project(&grant, &id, "codex")
+                .is_err()
+        );
+        authority.project_offer(name, &review[0].review).unwrap();
+        assert_eq!(
+            authority.resolve_create_project(&grant, &id, "codex"),
+            Ok(project.clone())
+        );
+        assert!(authority.project_offer(name, &review[0].review).is_err());
+        let withdrawal = authority.project_offer(name, "").unwrap();
+        assert!(withdrawal[0].offered);
+        authority
+            .project_offer(name, &withdrawal[0].review)
+            .unwrap();
+        drop(authority);
+        let reopened = Authority::open(&path, &receiver).unwrap();
+        assert!(
+            reopened
+                .resolve_create_project(&grant, &id, "codex")
+                .is_err()
+        );
+        let rows = reopened.projects("").unwrap().projects;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+        assert!(rows[0].root_ids.contains(&other));
+        assert!(rows[0].root_ids.contains(&grant.project_root_ids[0]));
+        let fresh = reopened.project_offer(name, "").unwrap();
+        fs::rename(&project, temp.path().join("old")).unwrap();
+        fs::create_dir(&project).unwrap();
+        assert!(reopened.project_offer(name, &fresh[0].review).is_err());
+    }
+
+    #[test]
+    fn approving_a_folder_does_not_offer_it_or_its_children() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = temp.path().to_str().unwrap();
+        let child = temp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        let authority = Authority::open(&temp.path().join("grants"), &"01".repeat(32)).unwrap();
+        let now = Instant::now();
+        approved(&authority, temp.path(), now);
+        assert!(authority.project_offer(name, "").unwrap().is_empty());
+        let grant = approved_with_groups(
+            &authority,
+            temp.path(),
+            now,
+            vec!["read".into(), "operate_sessions".into()],
+        );
+        assert!(authority.projects("").unwrap().projects.is_empty());
+        let review = authority.project_offer(name, "").unwrap();
+        authority.project_offer(name, &review[0].review).unwrap();
+        let rows = authority.projects("").unwrap().projects;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, name);
+        assert!(
+            !authority
+                .project_offer(child.to_str().unwrap(), "")
+                .unwrap()[0]
+                .offered
+        );
+        let review = authority.project_offer(name, "").unwrap();
+        authority.project_offer(name, &review[0].review).unwrap();
+        let row = authority.projects("").unwrap().projects.remove(0);
+        assert!(
+            authority
+                .current_selection_project(&grant, &row, false)
+                .unwrap()
+        );
+        assert!(
+            !authority
+                .current_selection_project(&grant, &row, true)
+                .unwrap()
+        );
     }
 
     fn legacy_approval(review: &GrantInspection, scope: Scope) -> LegacyScopeApproval {

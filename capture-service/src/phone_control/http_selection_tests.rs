@@ -495,10 +495,24 @@ async fn android_selection_reaches_a_real_owner_with_no_sessions() {
             groups: vec!["read".into(), "operate_sessions".into()],
         },
     );
+    let path = project.to_str().unwrap();
+    let review = service.authority.project_offer(path, "").unwrap();
+    assert!(!review[0].offered);
     service
         .authority
-        .register_project(project.to_str().unwrap(), &grant.project_root_ids)
+        .project_offer(path, &review[0].review)
         .unwrap();
+    let sibling = allowed_root.join("withdrawn");
+    std::fs::create_dir(&sibling).unwrap();
+    let path = sibling.to_str().unwrap();
+    for offered in [false, true] {
+        let review = service.authority.project_offer(path, "").unwrap();
+        assert_eq!(review[0].offered, offered);
+        service
+            .authority
+            .project_offer(path, &review[0].review)
+            .unwrap();
+    }
     service
         .authority
         .register_project(removed.to_str().unwrap(), &grant.project_root_ids)

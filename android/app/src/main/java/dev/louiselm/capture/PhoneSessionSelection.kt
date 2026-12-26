@@ -93,7 +93,7 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
                     }
                     if (result is PhoneControlResult.Value) {
                         val page = result.value
-                        if (page.operateSessions && page.projects.isNotEmpty() && page.agents.isNotEmpty()) eligible.add(controller)
+                        if (page.operateSessions) eligible.add(controller)
                     }
                     if (index + 1 < list.controllers.size) checkNext(index + 1)
                     else {
@@ -288,12 +288,14 @@ internal class PhoneSessionSelection(private val activity: PhoneControlActivity)
             selectionController == null -> R.string.home_create_note
             page == null -> R.string.phone_selection_loading
             !page.operateSessions -> R.string.phone_selection_read_only
-            page.projects.isEmpty() || page.agents.isEmpty() -> R.string.phone_selection_empty
+            page.projects.isEmpty() -> R.string.phone_selection_empty
+            page.agents.isEmpty() -> R.string.phone_selection_no_agents
             else -> null
         }
         fun refresh() = activity.withNetwork { refreshSelection() }
         if (unavailable != null || page == null || project == null || agent == null) {
-            val retry = failed || unavailable == R.string.phone_selection_read_only || unavailable == R.string.phone_selection_empty
+            val retry = failed || unavailable == R.string.phone_selection_read_only ||
+                unavailable == R.string.phone_selection_empty || unavailable == R.string.phone_selection_no_agents
             ui.message(unavailable ?: R.string.home_create_note)
             ui.openCreated(null)
             ui.primary(if (retry) R.string.phone_selection_retry else R.string.phone_selection_create, retry, ::refresh)
