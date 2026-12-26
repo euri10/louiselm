@@ -32,7 +32,9 @@ read-only. Exit 4 means partial indexing, not an unusable database. Inspect
 
 The default index is `$XDG_STATE_HOME/louiselm/usage-analysis/index.sqlite3`, or
 `~/.local/state/louiselm/usage-analysis/index.sqlite3`. Use global `--db PATH` for
-an isolated private index. Files are 0600, their directory 0700; an existing
+an isolated private index. A bare name such as `--db t.sqlite3` uses the
+current directory, which must also be private. This applies to Recall's
+`--db` and `--usage-db` too. Files are 0600, their directory 0700; an existing
 nonprivate path is rejected. Incompatible schemas require a new `--db` path,
 not an automatic migration or destructive rebuild.
 

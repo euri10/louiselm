@@ -13,16 +13,18 @@ use std::time::Duration;
 const SCHEMA: &str = include_str!("schema.sql");
 
 pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
-    if !write && !path.exists() {
+    if !write && !path.try_exists()? {
         return Err(Failure {
             code: "index_missing",
-            message: "Run louiselm-usage index --all first (or provide --source FORMAT=PATH)"
-                .into(),
+            message: format!(
+                "Index {} missing. Run louiselm-usage index --all first (or provide --source FORMAT=PATH)",
+                path.display()
+            ),
             exit: 3,
             cause: None,
         });
     }
-    open_index(path, write, SCHEMA, 3, 1_280_136_533)
+    open_index(&std::path::absolute(path)?, write, SCHEMA, 3, 1_280_136_533)
 }
 
 pub(crate) fn open_index(

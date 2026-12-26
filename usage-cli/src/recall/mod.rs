@@ -335,22 +335,24 @@ fn metadata(db: &Connection, attached: bool) -> Result<Value> {
 }
 
 pub(super) fn execute(cli: Cli) -> Result<(Value, u8)> {
+    // Resolve bare names before checking the parent of the index or its sidecars.
+    let db_path = cli.db.map(std::path::absolute).transpose()?;
     let usage_path = cli.usage_db.map_or_else(
         || sources::state_root().map(|p| p.join("index.sqlite3")),
         Ok,
     )?;
+    let usage_path = std::path::absolute(usage_path)?;
     if let Command::Bench(options) = &cli.command {
-        let path = cli
-            .db
+        let path = db_path
             .as_deref()
             .ok_or_else(|| Failure::query("bench requires a new private --db path"))?;
         return measure::bench(options, path, &usage_path, cli.engine);
     }
-    let path = cli.db.map_or_else(
+    let path = db_path.map_or_else(
         || sources::state_root().map(|p| p.with_file_name("recall").join("index.sqlite3")),
         Ok,
     )?;
-    if std::path::absolute(&path)? == std::path::absolute(&usage_path)? {
+    if std::path::absolute(&path)? == usage_path {
         return Err(Failure::storage("Choose a separate Recall database"));
     }
     let write = matches!(
