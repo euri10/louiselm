@@ -11,8 +11,16 @@ command = args[1] if args[0] == "phone-control" else args[0]
 device = "11111111-2222-4333-8444-555555555555"
 offer = "11" * 16
 keys = dict(enrolled_key="04" + "12" * 64, read_key="04" + "34" * 64)
-scope = dict(projects=[str(Path.cwd())], agents=["codex"], groups=["read"])
 grant = folder / "grant"
+# A test may retain several roots, as (path, id) pairs.
+retained = folder / "roots.json"
+roots = json.loads(retained.read_text()) if retained.exists() else []
+
+
+def values(name):
+    return [args[i + 1] for i, arg in enumerate(args) if arg == "--" + name]
+
+
 with (folder / "calls").open("a") as out:
     print(command, file=out)
 if command == "status":
@@ -25,14 +33,20 @@ if command == "pair":
     print((" " * 13 + "\n") * 2 + ("    █▀▀▀█    \n") * 3 + (" " * 13 + "\n") * 2, end="")
     sys.exit()
 if command == "project-roots":
-    print(json.dumps(dict(v=1, type="project_roots", roots=[], next_after="")))
+    print(json.dumps(dict(v=1, type="project_roots", roots=[dict(id=i, path=p) for p, i in roots],
+                          next_after="")))
+    sys.exit()
+if command == "register-root":
+    roots.append([values("path")[0], f"{0xa0 + len(roots):032x}"])
+    retained.write_text(json.dumps(roots))
+    print(json.dumps(dict(v=1, type="root_registered", root_id=roots[-1][1])))
     sys.exit()
 assert args[args.index("--device-id") + 1] == device
 reply = dict(v=2, device_id=device)
 if command == "inspect-grant":
     if not grant.exists():
         sys.exit("louiselm-capture: invalid command: phone-control request refused: revoked")
-    reply.update(type="grant_inspection", grant_id="55"*16, grant_revision=1, scope=scope,
+    reply.update(type="grant_inspection", grant_id="55"*16, grant_revision=1, scope=json.loads(grant.read_text()),
                  receiver_identity="66"*32, scope_approved=True, project_confirmations_valid=True,
                  scope_digest="77"*32, **keys)
 elif command in ("start", "inspect"):
@@ -48,10 +62,12 @@ elif command in ("start", "inspect"):
         if (folder / "waiting").exists():
             reply.update(enrolled_key="", read_key="", matching_code=None)
 elif command == "approve":
-    for name, value in (("enrollment-id",offer),("group","read"),("project",str(Path.cwd())),("agent","codex"),
-                        ("enrolled-key",keys["enrolled_key"]),("read-key",keys["read_key"])):
-        assert args[args.index("--"+name)+1] == value
-    grant.touch()
+    for name, value in dict(enrollment_id=offer, **keys).items():
+        assert values(name.replace("_", "-")) == [value]
+    known = dict(roots)
+    # Every folder must keep the identity it already had.
+    assert values("project-root-id") == [known[path] for path in values("project")]
+    grant.write_text(json.dumps(dict(projects=values("project"), agents=values("agent"), groups=values("group"))))
     if (folder / "lost").exists():
         sys.exit(1)
     reply.update(type="enrollment_approved", grant_id="55"*16, grant_revision=1, project_root_ids=["88"*16])

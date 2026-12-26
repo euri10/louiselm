@@ -4,7 +4,9 @@ local T = MiniTest.new_set()
 local n = vim
 local api = n.api
 
-local function open()
+---@param agents? table<string, table>
+---@param roots? string[][] Retained folders as path and ID pairs.
+local function open(agents, roots)
   local dir = n.fn.tempname()
   assert(n.fn.mkdir(dir, "p", 448) == 1)
   local cmd = require("louiselm.capture.command")
@@ -18,10 +20,13 @@ local function open()
     n.fn.delete(dir, "rf")
   end)
   assert(cmd.configure({
-    agents = { codex = {} },
+    agents = agents or { codex = {} },
     capture = { service = { "python3", "tests/fixtures/setup_phone.py", dir } },
   }))
   assert(cmd.register())
+  if roots then
+    n.fn.writefile({ n.json.encode(roots) }, dir .. "/roots.json")
+  end
   n.cmd("LouiselmPhone")
   return dir
 end
@@ -53,6 +58,10 @@ local function begin(mode)
   return dir
 end
 
+local function text()
+  return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+end
+
 local function compare()
   local dir = begin()
   see("Compare codes")
@@ -81,6 +90,93 @@ T["exact approval, verified disable, and forget"] = function()
   press("jjjj<CR>forget<CR>")
   see("Phone forgotten")
   assert(n.fn.filereadable(dir .. "/forgotten") == 1)
+end
+
+T["a long scope is shown in full, keeps folder identities and can be approved"] = function()
+  local agents, names = {}, {}
+  for name in ("antigravity claude codex copilot deepseek glm grok groq opencode"):gmatch("%S+") do
+    agents[name], names[#names + 1] = {}, name
+  end
+  local here = assert(n.uv.fs_realpath(n.fn.getcwd()))
+  local long = "/srv/" .. string.rep("a-long-folder-name/", 8) .. "end"
+  local dir = open(agents, {
+    { n.fs.dirname(here), string.rep("ab", 16) },
+    { long, string.rep("cd", 16) },
+    { "/srv/other", string.rep("ef", 16) },
+  })
+  see("Pocket")
+  press("j<CR>")
+  -- The retained parent folder is suggested, not the current one inside it.
+  see("Folders       " .. n.fs.dirname(here))
+  assert(text():find("9 selected", 1, true))
+  press("<CR>")
+  see("[ ] /srv/other")
+  -- Paths: current folder, then retained folders in order.
+  local lines = n.split(text(), "\n")
+  local position = 0
+  for _, line in ipairs(lines) do
+    if line:find("%[[x ]%] ") then
+      position = position + 1
+      if line:find("/srv/", 1, true) then
+        press(string.rep("k", 9) .. string.rep("j", position - 1) .. "<Space>")
+      end
+    end
+  end
+  press("<CR>")
+  see("3 selected")
+  -- Each finished choice leads to the next row, then to the review.
+  press("<CR>")
+  see("[x] antigravity")
+  press("<CR>")
+  see("Choose access")
+  press("<CR>j<Space>")
+  see("[x] Operate Sessions")
+  press("<CR>")
+  see("Choose access")
+  press("<CR>")
+  see("Start approval now")
+  local shown = text():gsub("\n%s*↳ ", ""):gsub("%s+", " ")
+  for _, value in ipairs(n.list_extend({ n.fs.dirname(here), long, "/srv/other", "Operate Sessions" }, names)) do
+    assert(shown:find(value, 1, true), value)
+  end
+  for _, line in ipairs(n.split(text(), "\n")) do
+    assert(n.fn.strdisplaywidth(line) <= api.nvim_win_get_width(0), line)
+  end
+  assert(api.nvim_buf_line_count(0) <= api.nvim_win_get_height(0))
+  press("s")
+  see("Compare codes")
+  assert(api.nvim_buf_line_count(0) <= api.nvim_win_get_height(0))
+  press("approve<CR>")
+  see("Ready")
+  local grant = n.json.decode(table.concat(n.fn.readfile(dir .. "/grant")))
+  assert(#grant.projects == 3 and #grant.agents == 9 and #grant.groups == 2)
+  assert(not n.tbl_contains(n.fn.readfile(dir .. "/calls"), "register-root"))
+  -- Turning access off keeps the choices for the next approval.
+  press("<CR>")
+  see("Pocket")
+  press("j<CR>")
+  see("Turn off Session access")
+  press("<CR>off<CR>")
+  see("Session access is off")
+  press("<CR>")
+  see("3 selected")
+  assert(text():find("Operate Sessions", 1, true))
+end
+
+T["a scope that cannot be shown in full cannot be approved"] = function()
+  local agents = {}
+  for i = 1, 200 do
+    agents["agent-with-a-long-name-" .. i] = {}
+  end
+  local dir = open(agents)
+  see("Pocket")
+  press("j<CR>")
+  see("Review choices")
+  press("jjj<CR>")
+  see("Enlarge Neovim to show every folder and Agent")
+  press("s")
+  press("approve<CR>")
+  assert(not n.tbl_contains(n.fn.readfile(dir .. "/calls"), "start"))
 end
 
 T["focus loss wipes a comparison, never approves"] = function()

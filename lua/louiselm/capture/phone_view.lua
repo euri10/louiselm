@@ -17,6 +17,8 @@ local M = {}
 ---@field start? fun()
 ---@field toggle? fun(index:integer)
 ---@field typing? boolean
+---@field index? integer Row selected first when this page replaces a different one.
+---@field fit? boolean Refuse to draw in a window too small to show every row.
 
 ---Open an owned, non-editable setup float. Loss of focus retires it immediately.
 ---@param disposed fun() Invalidate pending work when the view is lost.
@@ -102,9 +104,19 @@ function M.open(disposed)
     local secrets = page.secret or {}
     local qr = #secrets > 1
     local w = math.max(width, n.fn.strdisplaywidth(secrets[1] or "") + 2)
+    local items = #(page.rows or {}) + #(page.choices or {})
     local h = math.max(height, #secrets + 8)
+    if not qr then
+      h = math.max(h, #secrets + items + 11)
+      if not page.fit then
+        h = math.min(h, n.o.lines - 3)
+      end
+    end
     if w > n.o.columns - 2 or h > n.o.lines - 3 then
-      page = { title = "Enlarge Neovim to show the full QR code", note = "Then reopen :LouiselmPhone." }
+      page = {
+        title = qr and "Enlarge Neovim to show the full QR code" or "Enlarge Neovim to show every folder and Agent",
+        note = "Then reopen :LouiselmPhone.",
+      }
       secrets, w, h = {}, width, height
     end
     api.nvim_win_set_config(win, layout(w, h))
@@ -139,7 +151,7 @@ function M.open(disposed)
       line("")
     end
     local choices = page.choices or {}
-    local compact = #choices + #(page.rows or {}) > 6 or h < 20
+    local compact = #secrets + 2 * (#choices + #(page.rows or {})) + 11 > h or h < 20
     local function item(text, style)
       if not compact then
         line("")
@@ -188,7 +200,7 @@ function M.open(disposed)
       return
     end
     if next_page.title ~= (page and page.title) then
-      typed, index = "", 1
+      typed, index = "", next_page.index or 1
     end
     page = next_page
     paint()

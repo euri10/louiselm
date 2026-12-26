@@ -66,6 +66,42 @@ local function keys(reply)
     and reply.enrolled_key:sub(1, 2) == "04"
 end
 
+---Show every item in full. A summary that hides part of a scope cannot be approved.
+---@param label string
+---@param items string[]
+---@param width integer Available display columns.
+---@param separate? boolean One item per line, for paths that may contain commas.
+---@return string[]
+local function wrapped(label, items, width, separate)
+  local lines, line = {}, ""
+  local room = width - 14
+  local function flush()
+    if line ~= "" then
+      lines[#lines + 1] = (#lines == 0 and n.fn.printf("%-14s", label) or string.rep(" ", 14)) .. line
+      line = ""
+    end
+  end
+  for i, item in ipairs(items) do
+    local text = item .. (not separate and i < #items and "," or "")
+    if line ~= "" and (separate or n.fn.strdisplaywidth(line .. " " .. text) > room) then
+      flush()
+    end
+    line = line == "" and text or line .. " " .. text
+    while n.fn.strdisplaywidth(line) > room do
+      local count = n.fn.strchars(line)
+      while n.fn.strdisplaywidth(n.fn.strcharpart(line, 0, count)) > room do
+        count = count - 1
+      end
+      local rest = "↳ " .. n.fn.strcharpart(line, count)
+      line = n.fn.strcharpart(line, 0, count)
+      flush()
+      line = rest
+    end
+  end
+  flush()
+  return lines
+end
+
 local function remaining(deadline)
   local left = math.max(0, math.ceil((deadline - n.uv.hrtime() / 1e6) / 1000))
   return string.format("%d:%02d left", math.floor(left / 60), left % 60)
@@ -91,7 +127,8 @@ function M.register(command, agents)
     local timer, deadline
     local phone, offer, comparison
     local folders, allowed, operate
-    local home, choose, review, manage, verify, start, compare
+    local known, row = {}, 1
+    local home, choose, prepare, review, manage, verify, start, compare
     local function stop()
       if timer and not timer:is_closing() then
         timer:close()
@@ -174,16 +211,16 @@ function M.register(command, agents)
     end
     local function paired_again()
       draw({
-        title = "Start approval",
+        title = "Session access is off",
         step = 2,
-        note = "Check that the phone no longer shows live Sessions.",
-        rows = { paired(phone), "Pairing             Kept", "Session access is off" },
-        footer = "Enter   Review access",
-        enter = choose,
+        note = "To see Sessions on the phone again, continue with a new approval.",
+        rows = { paired(phone), "Pairing             Kept", "New approval        Not started" },
+        footer = "Enter   Continue to a new approval",
+        enter = prepare,
         back = home,
       })
     end
-    local function end_access(forget)
+    local function end_access(forget, previous)
       local action = forget and "forget" or "off"
       draw({
         title = forget and "Forget this phone?" or "Turn off Session access?",
@@ -222,6 +259,13 @@ function M.register(command, agents)
             else
               admin("inspect-grant", {}, function(_, absent)
                 if absent then
+                  if previous then
+                    folders = previous.projects
+                    allowed = n.tbl_filter(function(name)
+                      return n.tbl_contains(agents, name)
+                    end, previous.agents)
+                    operate = n.tbl_contains(previous.groups, "operate_sessions")
+                  end
                   paired_again()
                 else
                   failed("Turn off not confirmed")
@@ -233,13 +277,15 @@ function M.register(command, agents)
       })
     end
     local function summary(scope)
-      return {
-        "Phone         " .. paired(phone),
-        "Folders       " .. table.concat(scope.projects, ", "),
-        "Agents        " .. table.concat(scope.agents, ", "),
-        "Permissions   Read content"
-          .. (n.tbl_contains(scope.groups, "operate_sessions") and ", Operate Sessions" or ""),
-      }
+      local width = math.min(88, n.o.columns - 4) - 4
+      local rows = wrapped("Phone", { paired(phone) }, width, true)
+      n.list_extend(rows, wrapped("Folders", scope.projects, width, true))
+      n.list_extend(rows, wrapped("Agents", scope.agents, width))
+      local permissions = { "Read content" }
+      if n.tbl_contains(scope.groups, "operate_sessions") then
+        permissions[2] = "Operate Sessions"
+      end
+      return n.list_extend(rows, wrapped("Permissions", permissions, width))
     end
     local function scope()
       return { projects = folders, agents = allowed, groups = operate and { "read", "operate_sessions" } or { "read" } }
@@ -306,7 +352,11 @@ function M.register(command, agents)
           "--read-key",
           comparison.read_key,
         }
-        for _, list in ipairs({ { "--project", folders }, { "--agent", allowed }, { "--group", scope().groups } }) do
+        -- A folder keeps its known identity. A fresh one would hide its registered projects.
+        for _, path in ipairs(folders) do
+          n.list_extend(args, { "--project", path, "--project-root-id", known[path] })
+        end
+        for _, list in ipairs({ { "--agent", allowed }, { "--group", scope().groups } }) do
           for _, value in ipairs(list[2]) do
             n.list_extend(args, { list[1], value })
           end
@@ -365,6 +415,7 @@ function M.register(command, agents)
             title = "Compare codes",
             step = 3,
             note = "Check all eight digits on the unlocked phone.    " .. remaining(deadline),
+            fit = true,
             secret = { "  " .. r.matching_code:sub(1, 4) .. " " .. r.matching_code:sub(5) .. "  " },
             rows = summary(scope()),
             typing = true,
@@ -387,8 +438,30 @@ function M.register(command, agents)
         later(compare)
       end)
     end
-    start = function()
+    -- Recording a folder's identity grants nothing. Do it before the two minutes begin.
+    local function identify(i)
+      local path = folders[i]
+      if not path then
+        return start(true)
+      elseif known[path] then
+        return identify(i + 1)
+      end
+      run({ "phone-control", "register-root", "--path", path }, function(r)
+        if not live then
+          return
+        end
+        if not r or r.v ~= 1 or r.type ~= "root_registered" or not hex(r.root_id, 32) then
+          return failed("Folder not available: " .. path)
+        end
+        known[path] = r.root_id
+        identify(i + 1)
+      end)
+    end
+    start = function(identified)
       wait_for("Starting approval")
+      if identified ~= true then
+        return identify(1)
+      end
       deadline = n.uv.hrtime() / 1e6 + 120000
       admin("start", {}, function(r)
         if
@@ -410,14 +483,10 @@ function M.register(command, agents)
     end
     review = function()
       local rows = summary(scope())
-      for _, row in ipairs(rows) do
-        if n.fn.strdisplaywidth(row) > n.api.nvim_win_get_width(0) - 4 then
-          return failed("Scope too wide to review safely")
-        end
-      end
       draw({
         title = "Start approval",
         step = 2,
+        fit = true,
         note = "Check the folders, Agents and permissions before you start.",
         rows = rows,
         footer = "s   Start approval now   ·   You have 2 minutes.",
@@ -425,6 +494,11 @@ function M.register(command, agents)
         back = choose,
         start = start,
       })
+    end
+    -- Return to the choices on the next row, so Enter leads to the review.
+    local function done()
+      row = row + 1
+      choose()
     end
     local function select_many(title, options, selection)
       local function edit(i)
@@ -453,7 +527,7 @@ function M.register(command, agents)
           footer = "Space   Toggle selection     Enter   Done",
           hint = "Esc   Back",
           back = choose,
-          enter = choose,
+          enter = done,
           toggle = edit,
         })
       end
@@ -468,14 +542,15 @@ function M.register(command, agents)
         step = 2,
         note = "Actions also need a fingerprint or the phone PIN.",
         choices = { "[x] Read content", (operate and "[x]" or "[ ]") .. " Operate Sessions" },
-        footer = "Space   Toggle selection     Enter   Review access",
+        footer = "Space   Toggle selection     Enter   Done",
         back = choose,
-        enter = choose,
+        enter = done,
         toggle = access,
       })
     end
-    local function roots()
-      local choices = { n.fn.getcwd() }
+    local function load_roots(callback)
+      local paths = {}
+      known = {}
       local function page(after)
         local args = { "phone-control", "project-roots" }
         if after ~= "" then
@@ -496,15 +571,17 @@ function M.register(command, agents)
             return failed()
           end
           for _, root in ipairs(r.roots) do
-            if type(root) ~= "table" or not safe(root.path) or root.path:sub(1, 1) ~= "/" then
+            if type(root) ~= "table" or not safe(root.path) or root.path:sub(1, 1) ~= "/" or not hex(root.id, 32) then
               return failed()
             end
-            if not n.tbl_contains(choices, root.path) then
-              choices[#choices + 1] = root.path
+            if not known[root.path] then
+              known[root.path] = root.id
+              paths[#paths + 1] = root.path
             end
           end
           if r.next_after == "" then
-            select_many("Folders", choices, folders)
+            table.sort(paths)
+            callback(paths)
           elseif hex(r.next_after, 32) and r.next_after > after then
             page(r.next_after)
           else
@@ -515,21 +592,63 @@ function M.register(command, agents)
       wait_for("Loading folders")
       page("")
     end
+    local function current_folder()
+      return n.uv.fs_realpath(n.fn.getcwd()) or n.fn.getcwd()
+    end
+    local function roots()
+      load_roots(function(paths)
+        local here = current_folder()
+        if not known[here] then
+          table.insert(paths, 1, here)
+        end
+        for _, path in ipairs(folders) do
+          if not n.tbl_contains(paths, path) then
+            paths[#paths + 1] = path
+          end
+        end
+        select_many("Folders", paths, folders)
+      end)
+    end
+    prepare = function()
+      row = 1
+      load_roots(function(paths)
+        if not folders then
+          -- Suggest folders approved before that contain the current one. The review shows them.
+          local here = current_folder()
+          folders = n.tbl_filter(function(path)
+            return n.startswith(here .. "/", (path:gsub("/+$", "")) .. "/")
+          end, paths)
+          if #folders == 0 then
+            folders = { here }
+          end
+        end
+        choose()
+      end)
+    end
+    local function brief(label, items)
+      local text = label .. table.concat(items, ", ")
+      if n.fn.strdisplaywidth(text) > math.min(88, n.o.columns - 4) - 6 then
+        return label .. #items .. " selected"
+      end
+      return text
+    end
     choose = function()
       draw({
-        title = "Start approval",
+        title = "Choose access",
+        index = row,
         step = 2,
         note = paired(phone),
         choices = {
-          "Folders       " .. table.concat(folders, ", "),
-          "Agents        " .. table.concat(allowed, ", "),
+          brief("Folders       ", folders),
+          brief("Agents        ", allowed),
           "Access        Read content" .. (operate and ", Operate Sessions" or ""),
           "Continue      Review choices",
           "Forget phone",
         },
-        footer = "Enter   Edit selected row",
+        footer = "Enter   Open selected row     Then choose Continue",
         back = home,
         enter = function(i)
+          row = i
           if i == 1 then
             roots()
           elseif i == 2 then
@@ -541,7 +660,13 @@ function M.register(command, agents)
           elseif #allowed > 0 and #folders > 0 then
             review()
           else
-            failed("Choose at least one folder and Agent")
+            draw({
+              title = "Choose at least one folder and Agent",
+              step = 2,
+              footer = "Enter   Back to your choices",
+              enter = choose,
+              back = choose,
+            })
           end
         end,
       })
@@ -553,7 +678,7 @@ function M.register(command, agents)
           return
         end
         if absent then
-          return choose()
+          return prepare()
         end
         if not approved(r) then
           return failed()
@@ -566,7 +691,7 @@ function M.register(command, agents)
           footer = "Enter   Review selected action",
           back = home,
           enter = function(i)
-            end_access(i == 2)
+            end_access(i == 2, r.scope)
           end,
         })
       end)
@@ -639,7 +764,7 @@ function M.register(command, agents)
               return pair(r)
             end
             phone = r.devices[i - 1]
-            folders, allowed, operate = { n.fn.getcwd() }, n.deepcopy(agents), false
+            folders, allowed, operate = nil, n.deepcopy(agents), false
             manage()
           end,
         })
