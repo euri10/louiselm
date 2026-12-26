@@ -56,7 +56,6 @@
     <string name="phone_limit_minutes">%1$d min</string>
     <string name="phone_limit_hours">%1$d h %2$d min</string>
     <string name="phone_limit_days">%1$d d %2$d h</string>
-    <string name="phone_session_failure">Session error</string>
     <string name="phone_session_warning">Temporary warning</string>
     <string name="phone_session_read_only">Read only. Reply in Neovim.</string>
     <string name="phone_action_history">Action history</string>

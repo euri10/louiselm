@@ -5,14 +5,16 @@ import android.os.SystemClock
 internal enum class SessionPriority { ERROR, PERMISSION, UNREAD, WARNING, WORKING, IDLE }
 
 internal data class PhoneSessionRow(val target: PhoneControlTarget, val summary: PhoneControlSessionSummary, val operateSessions: Boolean = false) {
-    val priority: SessionPriority get() = when {
-        summary.status == "error" || summary.failure == "error" || summary.failure == "usage_limit" -> SessionPriority.ERROR
-        summary.status == "waiting_permission" -> SessionPriority.PERMISSION
-        summary.unreadTurnId != null -> SessionPriority.UNREAD
-        summary.failure == "warning" || summary.status == "cancelling" || summary.status == "disposing" -> SessionPriority.WARNING
-        summary.status != "ready" -> SessionPriority.WORKING
-        else -> SessionPriority.IDLE
-    }
+    val priority: SessionPriority get() = sessionPriority(summary.status, summary.failure, summary.unreadTurnId)
+}
+
+internal fun sessionPriority(status: String, failure: String?, unreadTurnId: String?): SessionPriority = when {
+    status == "error" || failure == "error" || failure == "usage_limit" -> SessionPriority.ERROR
+    status == "waiting_permission" -> SessionPriority.PERMISSION
+    unreadTurnId != null -> SessionPriority.UNREAD
+    failure == "warning" || status == "cancelling" || status == "disposing" -> SessionPriority.WARNING
+    status != "ready" -> SessionPriority.WORKING
+    else -> SessionPriority.IDLE
 }
 
 internal enum class PhoneListState { CURRENT, UNCHECKED, STOPPED, STALE, OFFLINE }

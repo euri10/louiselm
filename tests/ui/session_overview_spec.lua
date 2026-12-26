@@ -365,6 +365,35 @@ T["sidebar"] = MiniTest.new_set({
   },
 })
 
+T["sidebar"]["overview and active winbar follow the phone status table"] = function()
+  local chat = new_chat()
+  local session = fake_session("overview", "mock")
+  assert(chat:attach(session))
+  assert(chat:session_overview())
+  local buf = nvim.api.nvim_get_current_buf()
+  local groups = { red = "Error", yellow = "Warning", blue = "Active", green = "Ready" }
+  local cases = nvim.json.decode(table.concat(nvim.fn.readfile("tests/fixtures/session_status.json")))
+  for _, case in ipairs(cases) do
+    local state = session.state
+    state.status, state.unread_turn_id = case.status, case.unread_turn_id
+    state.session_failure = case.failure
+      and { title = case.label, severity = case.failure == "warning" and "warning" or "error" }
+    if case.colour == "absent" then
+      assert(not SessionOverview.refresh(chat))
+      assert(not SessionOverview.is_open(chat))
+    else
+      local group = "LouiselmStatus" .. groups[case.colour]
+      local bar = require("louiselm.ui.chat.status").session_winbar(state)
+      assert(bar:find(group .. "#" .. case.label, 1, true), bar)
+      assert(SessionOverview.refresh(chat))
+      MiniTest.expect.equality(nvim.api.nvim_buf_get_lines(buf, 1, 2, false), { "STATUS:  " .. case.label })
+      local marks = nvim.api.nvim_buf_get_extmarks(buf, -1, { 1, 0 }, { 1, -1 }, { details = true })
+      MiniTest.expect.equality(#marks, 1)
+      MiniTest.expect.equality(marks[1][4].hl_group, group)
+    end
+  end
+end
+
 T["sidebar"]["completed Codex multi-file diffs populate and refresh the overview"] = function()
   -- Captured ordering/shape: proxy/sessions/01a0a0b7-147e-75e1-a37e-f3bf254b9764/log.jsonl:484-485
   -- under ~/.local/state/acp-llm-adapter/: two diffs, then a status-only completion.

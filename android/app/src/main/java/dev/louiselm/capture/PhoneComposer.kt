@@ -1538,7 +1538,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         line(details, reviewTitle(review))
         val page = review.page
-        line(details, activity.getString(R.string.phone_session_state, sessionScreen.sessionState(page.status)))
+        line(details, activity.getString(R.string.phone_session_state, sessionScreen.liveState(page)))
         page.stopTurnId?.let { line(details, activity.getString(R.string.phone_send_review_turn, it)) }
         page.queue?.let { queue ->
             queue.active?.let {

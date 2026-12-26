@@ -653,6 +653,15 @@ function M.refresh(chat)
   nvim.api.nvim_set_option_value("modifiable", true, { buf = current.buffer })
   nvim.api.nvim_buf_set_lines(current.buffer, 0, -1, false, lines)
   nvim.api.nvim_set_option_value("modifiable", false, { buf = current.buffer })
+  -- The picker exposes exactly one highlighted cell, the Session status.
+  local _, chunks = Status.session_labels({ view.session:inspect() })
+  local ns = nvim.api.nvim_create_namespace("louiselm_overview_status")
+  nvim.api.nvim_buf_clear_namespace(current.buffer, ns, 0, -1)
+  for _, cell in ipairs(chunks[1]) do
+    if cell[2] then
+      nvim.api.nvim_buf_set_extmark(current.buffer, ns, 1, #"STATUS:  ", { end_col = #lines[2], hl_group = cell[2] })
+    end
+  end
   return true
 end
 

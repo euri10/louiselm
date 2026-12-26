@@ -458,28 +458,16 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         return row
     }
 
+    fun liveState(page: PhoneControlReply.SessionPage): String {
+        if (page.failure == "usage_limit") return usageLimitText(activity, page.failureResetsAt)
+        val priority = sessionPriority(page.status, page.failure, page.unreadTurnId)
+        return priority.appearance(page.failure).third?.let(activity::getString) ?: sessionState(page.status)
+    }
+
     private fun state(page: PhoneControlReply.SessionPage) {
-        val ready = page.status == "ready"
-        val error = page.failure == "error" || page.failure == "usage_limit" || page.status == "error"
-        val warning = page.failure == "warning" || page.status == "waiting_permission"
-        val colour = when {
-            error -> CardColour.RED
-            warning || page.status == "cancelling" || page.status == "disposing" -> CardColour.YELLOW
-            ready -> CardColour.GREEN
-            else -> CardColour.BLUE
-        }
-        val icon = when (colour) {
-            CardColour.GREEN -> R.drawable.ic_session_idle
-            CardColour.BLUE -> R.drawable.ic_session_working
-            CardColour.RED -> R.drawable.ic_session_error
-            CardColour.YELLOW -> R.drawable.ic_session_warning
-        }
-        val title = when {
-            page.failure == "usage_limit" -> null
-            error -> R.string.phone_session_failure
-            page.failure == "warning" -> R.string.phone_session_warning
-            else -> null
-        }
+        val priority = sessionPriority(page.status, page.failure, page.unreadTurnId)
+        val (colour, icon) = priority.appearance(page.failure)
+        val error = priority == SessionPriority.ERROR
         val row = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             pad(0, 8)
@@ -491,9 +479,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }, dp(24), dp(24))
             addView(TextView(activity).apply {
                 if (page.failure == "usage_limit") showUsageLimit(page.failureResetsAt)
-                else text = title?.let(activity::getString) ?: sessionState(page.status)
-                if (!error && !warning) contentDescription =
-                    activity.getString(R.string.phone_session_state, sessionState(page.status))
+                else {
+                    text = liveState(page)
+                    contentDescription = activity.getString(R.string.phone_session_state, text)
+                }
                 label(16, true, colour.ink)
                 pad(9, 0)
             }, -2, -2)
@@ -506,11 +495,6 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 pad(18, 18)
             }
             addView(row)
-            if (error || warning) addView(TextView(activity).apply {
-                text = activity.getString(R.string.phone_session_state, sessionState(page.status))
-                label(18, true)
-                pad(0, 8)
-            })
             if (error) addView(TextView(activity).apply {
                 setText(R.string.home_error_note)
                 label(17)

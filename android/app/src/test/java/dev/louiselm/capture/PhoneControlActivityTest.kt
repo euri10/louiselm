@@ -902,11 +902,34 @@ class PhoneControlActivityTest {
 
     private fun copies(card: View) = views(card).filterIsInstance<ImageButton>().toList()
 
-    @Test
-    fun sessionCardsUseSharedColoursAndOrder() {
+    private fun sessionStates(): JSONArray {
         val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
             .map { File(it, "tests/fixtures/session_status.json") }.first { it.isFile }
-        val cases = JSONArray(fixture.readText())
+        return JSONArray(fixture.readText())
+    }
+
+    @Test
+    fun conversationUsesTheSharedWordsAndColoursUntilTheAnswerIsRead() {
+        openRotationSession()
+        val page = requireNotNull(activity.sessionScreen.sessionPage)
+        val cases = sessionStates()
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            if (case.getString("colour") == "absent") continue
+            activity.sessionScreen.displayPage(page.copy(status = case.getString("status"),
+                unreadTurnId = case.opt("unread_turn_id") as String?, failure = case.opt("failure") as String?))
+            val label = case.getString("label")
+            val lines = views(activity.conversation).filterIsInstance<TextView>().filter { it.isShown }.toList()
+            val view = requireNotNull(lines.singleOrNull { it.text.toString() == label }) { case.toString() }
+            assertEquals(CardColour.valueOf(case.getString("colour").uppercase()).ink, view.currentTextColor)
+            assertTrue((view.contentDescription ?: view.text).contains(label))
+            if (label != "Your turn") assertFalse(lines.any { it.text.contains("Your turn") })
+        }
+    }
+
+    @Test
+    fun sessionCardsUseSharedColoursAndOrder() {
+        val cases = sessionStates()
         val live = (0 until cases.length()).filter { cases.getJSONObject(it).getString("colour") != "absent" }
         showCards(live.map {
             val item = cases.getJSONObject(it)

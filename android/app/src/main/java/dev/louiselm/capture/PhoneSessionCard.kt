@@ -38,6 +38,17 @@ internal enum class CardColour(val surface: Int, val badge: Int, val ink: Int) {
     GREEN(0xffdaf5e6.toInt(), 0xff118057.toInt(), 0xff006844.toInt()),
 }
 
+internal fun SessionPriority.appearance(failure: String?) = when (this) {
+    SessionPriority.ERROR -> Triple(CardColour.RED, R.drawable.ic_session_error,
+        R.string.phone_state_error)
+    SessionPriority.PERMISSION -> Triple(CardColour.YELLOW, R.drawable.ic_session_key, null)
+    SessionPriority.UNREAD -> Triple(CardColour.YELLOW, R.drawable.ic_session_unread, R.string.phone_card_unread)
+    SessionPriority.WARNING -> Triple(CardColour.YELLOW, R.drawable.ic_session_warning,
+        if (failure == "warning") R.string.phone_session_warning else null)
+    SessionPriority.WORKING -> Triple(CardColour.BLUE, R.drawable.ic_session_working, null)
+    SessionPriority.IDLE -> Triple(CardColour.GREEN, R.drawable.ic_session_idle, null)
+}
+
 private fun shortId(id: String, agent: String, context: Context): String {
     val start = agent.length + 1
     if (id.codePointCount(start, id.length) <= 14) return id
@@ -136,16 +147,7 @@ internal class PhoneSessionCard(
         val summary = row.summary
         val title = summary.name.ifEmpty { context.getString(R.string.phone_voice_unnamed_session) }
         val displayId = summary.shownId(context)
-        val (colour, icon, status) = when (row.priority) {
-            SessionPriority.ERROR -> Triple(CardColour.RED, R.drawable.ic_session_error,
-                R.string.phone_state_error)
-            SessionPriority.PERMISSION -> Triple(CardColour.YELLOW, R.drawable.ic_session_key, null)
-            SessionPriority.UNREAD -> Triple(CardColour.YELLOW, R.drawable.ic_session_unread, R.string.phone_card_unread)
-            SessionPriority.WARNING -> Triple(CardColour.YELLOW, R.drawable.ic_session_warning,
-                if (summary.failure == "warning") R.string.phone_session_warning else null)
-            SessionPriority.WORKING -> Triple(CardColour.BLUE, R.drawable.ic_session_working, null)
-            SessionPriority.IDLE -> Triple(CardColour.GREEN, R.drawable.ic_session_idle, null)
-        }
+        val (colour, icon, status) = row.priority.appearance(summary.failure)
         val text = if (summary.failure == "usage_limit") usageLimitText(context, summary.failureResetsAt)
             else status?.let { context.getString(it) } ?: state
         val description = context.getString(R.string.phone_card_description, text, title, summary.project, displayId)
