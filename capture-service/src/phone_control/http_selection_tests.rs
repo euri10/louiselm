@@ -581,8 +581,8 @@ async fn android_selection_reaches_a_real_owner_with_no_sessions() {
     let project_path = project.clone();
     let status = tokio::task::spawn_blocking(move || {
         let status = Command::new(android.join("gradlew"))
-            .current_dir(&android).args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
-                "testDebugUnitTest", "--tests", "dev.louiselm.capture.PhoneSelectionEndToEndTest"])
+            .current_dir(&android).args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+                "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneSelectionEndToEndTest"])
             .env("LOUISELM_E2E_URL", url).env("LOUISELM_E2E_RECEIVER", receiver)
             .env("LOUISELM_E2E_CREDENTIAL", phone.credential).env("LOUISELM_E2E_DEVICE", phone.device_id)
             .env("LOUISELM_E2E_GRANT", grant.grant_id).env("LOUISELM_E2E_SELECTION_PORT", port.to_string())

@@ -1515,8 +1515,8 @@ mod tests {
             let subject_id = subject.to_owned();
             let status = tokio::task::spawn_blocking(move || {
                 let status = Command::new(android.join("gradlew"))
-                .current_dir(&android).args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
-                    "testDebugUnitTest", "--tests", "dev.louiselm.capture.PhoneControlEndToEndTest",
+                .current_dir(&android).args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+                    "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneControlEndToEndTest",
                     "--tests", "dev.louiselm.capture.PhoneSendAvailabilityEndToEndTest"])
                 .env("LOUISELM_E2E_URL", url).env("LOUISELM_E2E_RECEIVER", receiver)
                 .env("LOUISELM_E2E_CREDENTIAL", credential).env("LOUISELM_E2E_DEVICE", device)
@@ -1588,8 +1588,8 @@ mod tests {
             let status = tokio::task::spawn_blocking(move || {
                 let status = Command::new(android.join("gradlew"))
                     .current_dir(&android)
-                    .args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
-                        "testDebugUnitTest", "--tests", "dev.louiselm.capture.PhoneControlEndToEndTest"])
+                    .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+                        "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneControlEndToEndTest"])
                     .env("LOUISELM_E2E_URL", url).env("LOUISELM_E2E_RECEIVER", receiver)
                     .env("LOUISELM_E2E_CREDENTIAL", credential).env("LOUISELM_E2E_DEVICE", device)
                     .env("LOUISELM_E2E_GRANT", grant_id).env("LOUISELM_E2E_STALE", "1").status().unwrap();
@@ -1619,8 +1619,8 @@ mod tests {
             let status = tokio::task::spawn_blocking(move || {
                 let status = Command::new(android.join("gradlew"))
                     .current_dir(&android)
-                    .args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
-                        "testDebugUnitTest", "--tests", "dev.louiselm.capture.PhoneControlBrowseEndToEndTest"])
+                    .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+                        "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneControlBrowseEndToEndTest"])
                     .env("LOUISELM_E2E_URL", url).env("LOUISELM_E2E_RECEIVER", receiver)
                     .env("LOUISELM_E2E_CREDENTIAL", credential).env("LOUISELM_E2E_DEVICE", device)
                     .env("LOUISELM_E2E_GRANT", grant_id).env("LOUISELM_E2E_OTHER_SUBJECT", other)

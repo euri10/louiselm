@@ -207,8 +207,8 @@ async fn personal_android_changes_the_session_queue() {
     });
     let status = tokio::task::spawn_blocking(move || {
         let status = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
-                "testDebugUnitTest", "--tests", "dev.louiselm.capture.PhoneQueueEndToEndTest"])
+            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+                "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneQueueEndToEndTest"])
             .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
             .env("LOUISELM_E2E_RECEIVER", receiver)
             .env("LOUISELM_E2E_CREDENTIAL", phone.credential)

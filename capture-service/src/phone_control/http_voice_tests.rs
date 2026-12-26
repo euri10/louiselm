@@ -877,7 +877,7 @@ async fn pinned_receiver_and_android_review_archived_voice() {
     let android = project.join("android");
     let status = tokio::task::spawn_blocking(move || {
         let status = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false", "--offline", "testDebugUnitTest",
+            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false", "--offline", "testDebugUnitTest", "--rerun",
                 "--tests", "dev.louiselm.capture.PhoneVoiceArchiveEndToEndTest"])
             .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
             .env("LOUISELM_E2E_RECEIVER", tls.public_key_sha256()).env("LOUISELM_E2E_CREDENTIAL", phone.credential)

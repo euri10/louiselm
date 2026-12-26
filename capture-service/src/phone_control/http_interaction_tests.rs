@@ -169,8 +169,8 @@ async fn pinned_android_reads_current_interaction_until_desktop_resolution() {
     let android = project.join("android");
     let status = tokio::task::spawn_blocking(move || {
         let result = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
-                "testDebugUnitTest", "--tests", "dev.louiselm.capture.PhoneInteractionEndToEndTest"])
+            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
+                "testDebugUnitTest", "--rerun", "--tests", "dev.louiselm.capture.PhoneInteractionEndToEndTest"])
             .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
             .env("LOUISELM_E2E_RECEIVER", tls.public_key_sha256())
             .env("LOUISELM_E2E_CREDENTIAL", phone.credential).env("LOUISELM_E2E_DEVICE", phone.device_id)
