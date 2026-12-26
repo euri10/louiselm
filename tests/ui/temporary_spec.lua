@@ -14,19 +14,20 @@ local function editor(mode, picker)
   end)
   child.start({ "--noplugin", "-u", "NONE", "-i", "NONE" })
   child.api.nvim_ui_attach(110, 24, { rgb = true })
+  local ledger = nvim.fn.tempname()
   child.lua(
     [[
     vim.opt.rtp:prepend(vim.fn.getcwd())
-    local mode, picker = ...
+    local mode, ledger, picker = ...
     local agent = {
       provider = "test-service", command = "python3",
-      args = {vim.fn.getcwd() .. "/tests/mock/temporary.py", vim.fn.tempname(), mode},
+      args = {vim.fn.getcwd() .. "/tests/mock/temporary.py", ledger, mode},
     }
     assert(require("louiselm").setup({agents = { example = agent, second = picker and agent or nil }}))
   ]],
-    { mode, picker }
+    { mode, ledger, picker }
   )
-  return child
+  return child, ledger
 end
 
 local function lines(child)
@@ -90,6 +91,65 @@ T["old Agent refuses temporary chat before dispatch"] = function()
     return lines(child):find("does not advertise temporary Sessions", 1, true) ~= nil
   end))
   equal(child.lua_get('#require("louiselm.session").exit_verdict()'), 0)
+end
+
+local unsupported = "Agent does not advertise temporary Sessions. Choose an Agent with Codex ephemeral support."
+local rejected = "ACP session/new failed: temporary start rejected"
+T["startup"] = MiniTest.new_set({
+  parametrize = {
+    { "old", "LouiselmSessionNew temporary", unsupported, { "initialize" } },
+    { "reject", "LouiselmSessionNew temporary", rejected, { "initialize", "session/new" } },
+    { "reject", "LouiselmSessionNew", rejected, { "initialize", "session/new" } },
+  },
+})
+
+T["startup"]["shows a refusal during buffer creation once without input or retry"] = function(
+  mode,
+  command,
+  reason,
+  methods
+)
+  local child, ledger = editor(mode)
+  -- Under load the real stdout callback can run before BufEnter. Force that
+  -- order, including scheduled work a FileType plugin can process before returning.
+  child.lua(
+    [[
+    local sessions = require("louiselm.session")
+    local function drain()
+      local done = false
+      vim.schedule(function() done = true end)
+      assert(vim.wait(1000, function() return done end, 5))
+    end
+    local failed = false
+    vim.api.nvim_create_autocmd("FileType", {
+      pattern = "louiselm-session",
+      once = true,
+      callback = function()
+        failed = vim.wait(6000, function() return #sessions.exit_verdict() == 0 end, 5)
+        drain()
+      end,
+    })
+    vim.cmd(...)
+    assert(failed, "Session did not fail during buffer creation")
+    drain()
+  ]],
+    { command }
+  )
+  equal(child.lua_get('#require("louiselm.session").exit_verdict()'), 0)
+  equal(
+    nvim.tbl_map(function(line)
+      return nvim.json.decode(line)[1]
+    end, nvim.fn.readfile(ledger)),
+    methods
+  )
+  local text = lines(child)
+  assert(text:find("status=error", 1, true), text)
+  equal(
+    nvim.tbl_filter(function(line)
+      return nvim.startswith(line, "Error: ")
+    end, nvim.split(text, "\n")),
+    { "Error: " .. reason }
+  )
 end
 
 T["misspelled temporary mode never starts an ordinary Session"] = function()

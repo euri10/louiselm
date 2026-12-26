@@ -2000,17 +2000,7 @@ local function attach_session(self, session, background)
     return self:switch(state.id)
   end
 
-  local restored_usage = {}
-  local restore_error
   local replay_active = state.source == "loaded" and state.status ~= "ready"
-  if replay_active and state.acp_session_id ~= nil then
-    local turns
-    turns, restore_error = self.usage:turns(state.agent, state.acp_session_id)
-    for _, record in ipairs(turns or {}) do
-      restored_usage[record.turn] = record.usage
-    end
-  end
-
   local view = {
     session = session,
     source_buffer = context_source(self.current_id and self.views[self.current_id]),
@@ -2020,12 +2010,34 @@ local function attach_session(self, session, background)
     replay_active = replay_active,
     replay_user_open = false,
     replay_turn = 0,
-    restored_usage = restored_usage,
+    restored_usage = {},
     replay_events = replay_active and {} or nil,
     transcript = session.transcript,
-    unsubscribe = function() end,
     last_forensics_path = nil,
   }
+  -- Buffer creation can pump both ACP stdout and scheduled callbacks. Subscribe
+  -- before it starts, but only present events once the view owns its buffer.
+  local pending = {}
+  view.unsubscribe = session:on(function(event)
+    if not pending then
+      observe_view_event(self, view, event)
+    elseif event.type ~= "permission_requested" and event.type ~= "interaction_requested" then
+      -- Only still-outstanding decisions are adopted from the Session below.
+      pending[#pending + 1] = event
+    end
+  end)
+  -- Snapshot the prefix now. Later chunks are already in the event stream.
+  local index = state.unread_answer_index or session.answering_index
+  local answer = index and session.transcript.entries[index]
+  local answer_text = answer and answer.kind == "assistant" and answer.text
+  local restore_error
+  if replay_active and state.acp_session_id ~= nil then
+    local turns
+    turns, restore_error = self.usage:turns(state.agent, state.acp_session_id)
+    for _, record in ipairs(turns or {}) do
+      view.restored_usage[record.turn] = record.usage
+    end
+  end
   view.renderer = ChatBuffer.new(state, {
     decorations = self.decorations,
     markdown_highlighting = self.markdown_highlighting,
@@ -2049,10 +2061,8 @@ local function attach_session(self, session, background)
   })
   -- A late attachment missed the live chunks. Show the owned answer before
   -- allowing focus to acknowledge it, including a stream joined mid-answer.
-  local index = state.unread_answer_index or session.answering_index
-  local answer = index and session.transcript.entries[index]
-  if answer and answer.kind == "assistant" and answer.text then
-    view.renderer:render({ type = "chunk", session_id = state.id, data = { text = answer.text } })
+  if answer_text then
+    view.renderer:render({ type = "chunk", session_id = state.id, data = { text = answer_text } })
     if state.unread_turn_id then
       view.renderer:reset_response()
       view.rendered_turn_id = state.unread_turn_id
@@ -2063,14 +2073,17 @@ local function attach_session(self, session, background)
     view.renderer:queue_indicator(#queue.entries, queue.paused or queue.uncertain)
   end
   local buffer = view.renderer.buffer
-  view.unsubscribe = session:on(function(event)
-    observe_view_event(self, view, event)
-  end)
   self.views[state.id] = view
   session.chat_views = session.chat_views or {}
   session.chat_views[view] = self
   self.decisions.chat_owners = (self.decisions.chat_owners or 0) + 1
   self.view_order[#self.view_order + 1] = state.id
+  view.renderer:header(state)
+  schedule_failure_reset(self, view, state)
+  for _, event in ipairs(pending) do
+    observe_view_event(self, view, event)
+  end
+  pending = nil
   if session.permission_event ~= nil then
     observe_view_event(self, view, session.permission_event)
   end
@@ -2079,8 +2092,6 @@ local function attach_session(self, session, background)
       observe_view_event(self, view, interaction.event)
     end
   end
-  view.renderer:header(state)
-  schedule_failure_reset(self, view, state)
   if not background then
     self:switch(state.id)
   end
