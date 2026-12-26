@@ -5691,8 +5691,9 @@ class PhoneControlActivityTest {
             assertSame(panel, card.parent.parent)
             val draft = shownText(draftLabel)
             val siblings = views(activity.window.decorView).filterIsInstance<TextView>().filter { it.isShown }.toList()
-            assertEquals("Next editor, draft status and Send must be contiguous",
-                listOf(input, draft, send), siblings.drop(siblings.indexOf(input)).take(3))
+            val hint = shownText("Send offers Add to queue or Stop current work.")
+            assertEquals("Next editor, draft status, choices and buttons must be contiguous",
+                listOf(input, draft, hint, shownButtonText("Stop"), send), siblings.drop(siblings.indexOf(input)).take(5))
             assertFalse("Voice must have its own section", views(panel).any { it === voice })
             val voiceHeading = shownText("Voice input")
             assertSame(voice.parent, voiceHeading.parent)
