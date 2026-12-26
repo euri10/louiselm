@@ -5,7 +5,7 @@ local Gates = require("louiselm.permission.gates")
 local M = {}
 
 ---Read the arguments this request asks to run. Claude and Codex omit the tool
----kind and send one shell string, which automatic policy leaves as unknown.
+---kind and send one shell string. This also shows strings that policy leaves unknown.
 ---@param data table Permission event.
 ---@return unknown argv Unvalidated arguments, absent without a command.
 function M.argv(data)

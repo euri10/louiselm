@@ -107,6 +107,44 @@ T["policy"]["accepts Antigravity CommandLine without splitting shell text"] = fu
   MiniTest.expect.equality(Permission.gates.check(scoped, request), "deny")
 end
 
+-- Shapes recorded from Claude ACP 0.120.1 and Codex ACP 2.18.0 on 26 December
+-- 2026 (field names only, invented values): no kind, one shell string.
+T["policy"]["matches the whole shell string of a request without a tool kind"] = function()
+  local scoped = assert(Permission.auto_approve_scoped({ commands = { { "git status" } } }))
+  local function decide(raw, extra)
+    local tool = nvim.tbl_extend("force", { toolCallId = "a", title = "Run", rawInput = raw }, extra or {})
+    local request = Permission.gates.from_acp({ toolCall = tool }, "/work/maps")
+    return request.kind, Permission.gates.check(scoped, request)
+  end
+  for _, raw in ipairs({
+    { command = "git status", description = "Show changes" },
+    { command = "git status", description = "Show changes", timeout = 1000 },
+    { command = "git status", cwd = "/work/maps/" },
+  }) do
+    local kind, decision = decide(raw)
+    MiniTest.expect.equality({ kind, decision }, { "command", "allow" })
+  end
+  for _, text in ipairs({ "git status; rm -rf x", "git status --short", "git", " git status" }) do
+    local kind, decision = decide({ command = text })
+    MiniTest.expect.equality({ kind, decision }, { "command", "deny" })
+  end
+  -- Another meaning is possible, so nothing is matched and the person is asked.
+  for _, raw in ipairs({
+    { command = "git status", cwd = "/work/other" },
+    { command = "git status", cwd = false },
+    { command = "git status", dangerouslyDisableSandbox = true },
+    { command = "git status", path = "notes.txt" },
+    { command = { "git status" } },
+    { command = "  " },
+    { command = 42 },
+    {},
+  }) do
+    MiniTest.expect.equality((decide(raw)), "unknown")
+  end
+  MiniTest.expect.equality((decide({ command = "git status" }, { kind = "fetch" })), "unknown")
+  MiniTest.expect.equality(Permission.gates.from_acp({ toolCall = { command = "git status" } }), { kind = "unknown" })
+end
+
 T["remembered"] = MiniTest.new_set()
 
 local function permission_context(workspace)

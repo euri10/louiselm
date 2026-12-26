@@ -5357,6 +5357,60 @@ T["new"]["history follows queued permission replacement"] = function()
   restore_processes(original_system)
 end
 
+T["new"]["remembers one whole shell string when the Agent omits the tool kind"] = function()
+  local root = nvim.fn.tempname()
+  local workspace = nvim.fs.joinpath(root, "workspace")
+  local processes, original_system = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent", args = {} } }, nil, {
+    permission_store = assert(Permission.store(nvim.fs.joinpath(root, "permissions.json"))),
+  }))
+  local session, process = start_ready_session(api, processes, "agent", workspace)
+  local events = {}
+  session:on(function(event)
+    if event.type == "permission_requested" then
+      events[#events + 1] = event
+    end
+  end)
+  local id = 20
+  local function request(raw)
+    id = id + 1
+    process.options.stdout(nil, assert(Protocol.encode({
+      jsonrpc = "2.0",
+      id = id,
+      method = "session/request_permission",
+      params = {
+        sessionId = "agent-acp",
+        toolCall = { toolCallId = "call-" .. id, title = "Run", rawInput = raw },
+        options = {
+          { optionId = "once", kind = "allow_once" },
+          { optionId = "always", kind = "allow_always" },
+          { optionId = "no", kind = "reject_once" },
+        },
+      },
+    })) .. "\n")
+    return #events
+  end
+  local once = { outcome = { outcome = "selected", optionId = "once" } }
+
+  MiniTest.expect.equality(request({ command = "git status", description = "Show changes" }), 1)
+  assert(events[1].respond({ outcome = { outcome = "selected", optionId = "always" } }))
+  MiniTest.expect.equality(assert(api:list_permissions())[1].command, { "git status" })
+  MiniTest.expect.equality(request({ command = "git status", cwd = workspace }), 1)
+  MiniTest.expect.equality(assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).result, once)
+
+  for index, raw in ipairs({
+    { command = "git status; rm -rf x" },
+    { command = "git status", cwd = "/" },
+    { command = "git status", dangerouslyDisableSandbox = true },
+  }) do
+    MiniTest.expect.equality(request(raw), index + 1)
+    assert(events[index + 1].respond({ outcome = { outcome = "cancelled" } }))
+  end
+  api:dispose()
+  restore_processes(original_system)
+  nvim.fn.delete(root, "rf")
+end
+
 T["new"]["persists exact always choices and replays only through compatible option kinds"] = function()
   local root = nvim.fn.tempname()
   local state_path = nvim.fs.joinpath(root, "permissions.json")

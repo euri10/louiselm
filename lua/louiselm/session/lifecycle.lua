@@ -1352,7 +1352,7 @@ local function handle_request(self, request, respond)
     data[key] = value
   end
   data.request_id = request.id
-  data.operation = Permission.gates.from_acp(data)
+  data.operation = Permission.gates.from_acp(data, self.state.working_dir)
   local decision, policy_error = Permission.gates.check(self.permission_policy, data.operation)
   if decision == nil then
     send_automatic_permission(self, respond, nil, {

@@ -85,10 +85,14 @@ T["real Agent command requests can be answered"] = function()
       toolCall = { toolCallId = "tool", title = "git push | cat", rawInput = input },
       options = { { optionId = "allow", name = "Allow once" }, { optionId = "reject", name = "Reject" } },
     }
-    data.operation = Gates.from_acp(data)
-    equal(data.operation.kind, "unknown")
-    local shown = Projection.permission(data)
-    equal({ shown.kind, shown.command, shown.incomplete }, { "command", '["git push | cat"]', false })
+    -- Policy matches the command only in the Session's own directory. The
+    -- phone shows it either way.
+    for workspace, kind in pairs({ ["/work/tests"] = "command", ["/work/other"] = input.cwd and "unknown" or "command" }) do
+      data.operation = Gates.from_acp(data, workspace)
+      equal(data.operation.kind, kind)
+      local shown = Projection.permission(data)
+      equal({ shown.kind, shown.command, shown.incomplete }, { "command", '["git push | cat"]', false })
+    end
   end
 end
 

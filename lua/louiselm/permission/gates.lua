@@ -1,3 +1,5 @@
+---@diagnostic disable-next-line: undefined-global -- Neovim injects its runtime API.
+local nvim = vim
 local M = {}
 
 local function is_dense_string_array(value)
@@ -186,10 +188,44 @@ function M.command_input(tool_call)
   return raw_input.CommandLine
 end
 
+-- Fields that Claude and Codex send beside a shell string without a tool kind
+-- (December 2026). Any other field, such as a sandbox override, can change what
+-- the same text does, so the request stays askable.
+local UNTYPED_COMMAND_FIELDS = { command = true, cwd = true, description = true, timeout = true }
+
+---Read a whole shell string from a request that names no tool kind.
+---@param tool_call table ACP tool descriptor.
+---@param workspace? string Session directory that saved command rules belong to.
+---@return string? command Absent when the request may mean something else.
+local function untyped_command(tool_call, workspace)
+  local raw = tool_call.rawInput or tool_call.raw_input
+  if tool_call.kind ~= nil or type(raw) ~= "table" then
+    return nil
+  end
+  for key in pairs(raw) do
+    if not UNTYPED_COMMAND_FIELDS[key] then
+      return nil
+    end
+  end
+  if type(raw.command) ~= "string" or not raw.command:find("%S") then
+    return nil
+  end
+  if raw.cwd ~= nil then
+    if type(raw.cwd) ~= "string" or workspace == nil then
+      return nil
+    end
+    if nvim.fs.normalize(raw.cwd) ~= nvim.fs.normalize(workspace) then
+      return nil
+    end
+  end
+  return raw.command
+end
+
 ---Extract a gate operation from an ACP permission payload.
 ---@param data table ACP permission request parameters.
+---@param workspace? string Session directory; a command that names another directory stays askable.
 ---@return louiselm.permission.Request request Normalized operation; unknown operations remain askable.
-function M.from_acp(data)
+function M.from_acp(data, workspace)
   local tool_call = data.toolCall or data.tool_call
   if type(tool_call) ~= "table" then
     return { kind = "unknown" }
@@ -218,6 +254,10 @@ function M.from_acp(data)
       command = { command }
     end
     return { kind = "command", command = command }
+  end
+  local untyped = untyped_command(tool_call, workspace)
+  if untyped ~= nil then
+    return { kind = "command", command = { untyped } }
   end
   return { kind = "unknown" }
 end
