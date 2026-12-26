@@ -4,18 +4,24 @@ title: Documentation
 
 # Documentation
 
-Start with the [Tutor](tutorial.md) or the complete
-[onboarding guide](onboarding.md). The generated [API appendix](../doc/api.md)
-documents the headless Session API and public Lua types.
+[Try the scripted demo](https://louiselm.com/demo/) without an account, or
+[set up your first chat](onboarding.md) in Neovim. Then open the
+[Tutor](tutorial.md) with `:LouiselmTutor` to try a task.
 
-Adapter authors can implement the [Account limits ACP extension
-v1](account-limits.md) to report normalized Provider entitlement.
+- Read [turn recording](turn-recording.md) to see what LouiseLM saves and
+  how to recover a held prompt.
+- Check [Account limits](account-limits.md) if a quota is missing or stale.
+  For adapters, start with the ACP quota draft. The `accountLimits` v1
+  extension is the fallback.
+- [Set up phone control](https://github.com/euri10/louiselm/blob/main/android/README.md#phone-control-workspace)
+  to read or operate Sessions from Android.
+- Use `:help louiselm` for commands and the [API appendix](../doc/api.md)
+  for headless Sessions and Lua types.
 
-Maintainers use the [Interactive Demo promotion
-checklist](demo-promotion.md) before publishing pinned browser assets.
+The [example workflow](example-workflow.md) illustrates one way to review changes.
 
-The [example workflow](example-workflow.md),
-[contribution policy](../CONTRIBUTING.md),
-[political statement](../POLITICAL_STATEMENT.md), and
-[trademark policy](../TRADEMARK_POLICY.md) provide the remaining public
-project context.
+## Project policies
+
+[Contributing](../CONTRIBUTING.md) ·
+[Political statement](../POLITICAL_STATEMENT.md) ·
+[Trademark policy](../TRADEMARK_POLICY.md)

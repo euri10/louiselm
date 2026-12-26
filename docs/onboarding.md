@@ -1,63 +1,47 @@
 # LouiseLM onboarding
 
-This guide gets a first-time Neovim user from zero to a working LouiseLM chat.
-LouiseLM does not install Agents or create credentials for you. Choose an
-Agent, install it using its own documentation, authenticate it, then point
-LouiseLM at the executable.
-
-If you want to explore Sessions, permission review, Resume, limits, and
-Handoff before installing anything, [try LouiseLM in your
-browser](https://louiselm.com/demo/). Its Agent behavior is scripted and no
-Provider is connected.
-
-The shortest path is Codex. The included quickstart tracks LouiseLM `main`, so
-it is intended for this alpha project's current onboarding flow.
+Use the Codex quickstart below to open a chat in a separate Neovim profile.
+To explore without installing anything, [try LouiseLM in your browser](https://louiselm.com/demo/).
+The demo uses scripted replies and connects to no Provider.
 
 ## Prerequisites
 
-You need:
+You need Neovim 0.12 or newer, Git, network access for the first download
+and one ACP Agent. You install and authenticate the Agent separately.
 
-- Neovim 0.12 or newer.
-- The `sqlite3` command, version 3.38 or newer with JSON support, on `PATH`.
-  LouiseLM [records each turn](turn-recording.md) before sending your prompt.
-  If it cannot save the record, it holds the prompt.
-- Git and network access for the first plugin download.
-- One installed and authenticated ACP Agent.
-
-Run this in the terminal where you will start Neovim. Check that the first
-value is at least 3.38 and the second is `1`. The test uses an in-memory database.
+Check that `sqlite3` is on your `PATH` in the terminal where you will start
+Neovim. Its version must be at least 3.38 and the JSON check must return `1`.
+LouiseLM holds your prompt if it cannot [record the turn](turn-recording.md).
 
 ```sh
 sqlite3 :memory: "SELECT sqlite_version(), json_valid('{}');"
 ```
 
-The quickstart uses a separate configuration file. It leaves your normal
-Neovim configuration unchanged.
-
 ## Quick start: Codex
 
-If `codex-acp` is already available, keep it and continue. Otherwise install it
-by following its [official installation instructions](https://github.com/agentclientprotocol/codex-acp#installation).
-Its default login is the provider-managed ChatGPT login; the adapter also
-documents `CODEX_API_KEY`/`OPENAI_API_KEY` authentication as alternatives.
-Complete one of those authentication paths before starting LouiseLM.
+[Install `codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation)
+on your `PATH`. Sign in with ChatGPT or use the adapter's `CODEX_API_KEY`
+or `OPENAI_API_KEY` option.
 
-Download the quickstart file:
+Download `quickstart.lua` in your project. Choose a fresh filename if one
+already exists. The file comes from `main`. It uses `vim.pack` without
+specifying a branch or version for the plugin.
 
 ```sh
 curl -fL https://raw.githubusercontent.com/euri10/louiselm/main/examples/quickstart.lua \
   -o quickstart.lua
 ```
 
-Start Neovim with a separate profile. This keeps the plugin and its lock
-file out of your normal profile. LouiseLM still uses the same
-[turn records](turn-recording.md) across profiles.
+Review the file before starting Neovim. This profile keeps the plugin and
+lock file separate from your usual setup. **Turn records are shared across
+profiles.**
 
 ```sh
 NVIM_APPNAME=louiselm-quickstart nvim -u quickstart.lua
 ```
 
-Then run:
+Check that health finds `codex-acp`. Open the [Tutor](tutorial.md) for a
+first task, then start the chat.
 
 ```vim
 :checkhealth louiselm
@@ -65,10 +49,9 @@ Then run:
 :LouiselmChat
 ```
 
-`:LouiselmTutor` is the in-editor tour. It explains the first prompt,
-permissions, context, cancellation, and Sessions without requiring an Agent
-to be configured. `:LouiselmChat` opens the actual chat after the health check
-shows that `codex-acp` is available.
+You can read the Tutor without an Agent. Finding an executable or completing
+the ACP handshake does not prove that login, prompts, permissions or
+cancellation work.
 
 You can start a local chat even if health warns about the **Phone Send helper**.
 Neovim tries to connect to the local phone-control service after setup.
@@ -78,8 +61,11 @@ An unlocked phone with Read content approval can still read Sessions in scope.
 See [phone setup](https://github.com/euri10/louiselm/blob/main/capture-service/README.md#send-from-a-personal-desktop)
 if you want to use a phone.
 
-If downloading a file is inconvenient, create `quickstart.lua` and paste this
-minimal version into it:
+## If the quickstart cannot download
+
+If you can fetch the plugin but need to create `quickstart.lua` by hand,
+use this file. You can also move it to your normal configuration after
+your first chat. Run `:checkhealth louiselm` again and open `:help louiselm`.
 
 ```lua
 local nvim = vim
@@ -96,57 +82,49 @@ assert(require("louiselm").setup({
 }))
 ```
 
+If the plugin download itself is blocked, put a local copy in a Neovim package
+directory or load it with your plugin manager. Use the same `setup` call
+and omit `nvim.pack.add`.
+
 ## Choosing another Agent
 
-The quickstart keeps Codex enabled so a newly downloaded file has one known
-default. To use another provider, install and authenticate it first, then
-replace the `codex` entry in `quickstart.lua` with one of the profiles below.
+Install the Agent and set up its login before starting Neovim. In either
+quickstart, replace the **whole `agents = { ... },` field** inside `setup`
+with one example below. Keep secrets out of the file. Restart Neovim, run
+`:checkhealth louiselm`, then choose the Agent with `:LouiselmSessionNew`.
 
 ### Claude Agent ACP: API key path
 
-The official adapter package currently requires Node.js 22 or newer and
-installs the `claude-agent-acp` executable:
+Check the [package requirements](https://raw.githubusercontent.com/agentclientprotocol/claude-agent-acp/main/package.json)
+for the Node.js version. Set `ANTHROPIC_API_KEY` in the environment inherited
+by the adapter. Follow [Anthropic's authentication guide](https://platform.claude.com/docs/en/manage-claude/authentication).
+LouiseLM does not advertise ACP terminal authentication for Claude
+subscription or Console login.
 
 ```sh
 npm install --global @agentclientprotocol/claude-agent-acp
 export ANTHROPIC_API_KEY=your-key
 ```
 
-Use this LouiseLM profile:
-
 ```lua
 agents = {
   claude = { command = "claude-agent-acp", provider = "Anthropic" },
-}
+},
 ```
-
-The key is read from the environment inherited by the adapter; it is not put
-in the Lua file. See Anthropic's
-[authentication documentation](https://platform.claude.com/docs/en/manage-claude/authentication)
-for key handling and the adapter's
-[package metadata](https://raw.githubusercontent.com/agentclientprotocol/claude-agent-acp/main/package.json)
-for the executable and Node requirement.
-
-The adapter also advertises Claude subscription and Console login flows through
-ACP terminal authentication. LouiseLM does not currently advertise the ACP
-terminal-auth client capability, so those flows are not presented as a
-working LouiseLM setup recipe. Use the API-key path above until that client
-capability is implemented.
 
 ### DeepSeek through `acp-llm-adapter`
 
-The official adapter documents a Rust installation and a DeepSeek backend:
+The Lua profile passes `DEEPSEEK_API_KEY` to the adapter as `LLM_API_KEY`.
+Set it before startup or the assertion will fail.
+See the [adapter setup guide](https://github.com/euri10/acp-llm-adapter#editor-setup)
+for requirements.
 
 ```sh
 cargo install acp-llm-adapter
 export DEEPSEEK_API_KEY=your-key
 ```
 
-Use this LouiseLM profile:
-
 ```lua
-local nvim = vim
-
 agents = {
   deepseek = {
     provider = "DeepSeek",
@@ -154,18 +132,14 @@ agents = {
     args = { "serve", "--backend", "deepseek" },
     env = { LLM_API_KEY = assert(nvim.env.DEEPSEEK_API_KEY) },
   },
-}
+},
 ```
-
-The adapter maps `DEEPSEEK_API_KEY` to the `LLM_API_KEY` it consumes. See its
-[official installation and editor setup](https://github.com/euri10/acp-llm-adapter#editor-setup)
-for the current command, backend name, and requirements.
 
 ### Kimi Code CLI
 
-Kimi Code CLI includes its own [ACP server](https://moonshotai.github.io/kimi-code/en/reference/kimi-acp.html).
-For the npm package below, use Node.js 24.15.0 or newer. Install it and
-sign in from a terminal before starting Neovim:
+Check [Moonshot's setup guide](https://moonshotai.github.io/kimi-code/en/guides/getting-started.html)
+for runtime requirements. Kimi's [ACP server](https://moonshotai.github.io/kimi-code/en/reference/kimi-acp.html)
+reuses your terminal login. You can also run `kimi` and enter `/login`.
 
 ```sh
 npm install --global --ignore-scripts @moonshot-ai/kimi-code@2.10.1
@@ -173,37 +147,22 @@ kimi --version
 kimi login
 ```
 
-You can also start `kimi` and enter `/login` as described in
-[Moonshot's setup guide](https://moonshotai.github.io/kimi-code/en/guides/getting-started.html).
-LouiseLM starts `kimi acp` over stdio. Kimi reuses its own login, so leave
-credentials out of `setup()`.
-
 ```lua
 agents = {
   kimi = { provider = "Moonshot AI", command = "kimi", args = { "acp" } },
-}
+},
 ```
 
-Run `:checkhealth louiselm` to check the executable, then select `kimi`
-with `:LouiselmSessionNew`. If you see `ACP session/new failed: Authentication required`
-(`-32000`), run `kimi login` as the same user in a terminal and create a
-fresh Session. LouiseLM does not advertise ACP terminal authentication.
-
-Checked on 2026-12-17 with Kimi Code CLI 2.10.1 through LouiseLM's headless
-Session API, both directly and through `acp-proxy`. Initialization succeeded
-and signed-out Session creation returned the error above. Kimi advertised
-Session loading, images and embedded context. Authenticated turns, Session
-options and history replay still need verification.
+If `ACP session/new failed: Authentication required` (`-32000`) appears,
+run `kimi login` as the same user in a terminal and create a fresh Session.
+LouiseLM cannot complete terminal authentication for you.
 
 ### Google Antigravity
 
-Use Google's **Antigravity ACP server**, distributed through the
-[ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
-Download the archive for your platform and extract both files together:
-`agy_acp_server.par` and `localharness_external` on Linux. The server is a
-separate distribution from the `agy` terminal application.
-
-For Linux x86-64, the checked version is 1.1.1:
+Get the ACP server from the [ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
+The `agy` terminal application is separate. Use the executable and arguments
+for your platform. On Linux, keep both files together and pass the empty
+`--uid=` argument. This example uses 1.1.1 for Linux x86-64.
 
 ```sh
 curl -fL https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-agy_acp_server_1.1.1-linux-x86_64.zip \
@@ -214,9 +173,6 @@ chmod u+x ~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par \
   ~/.local/share/antigravity-acp/1.1.1/localharness_external
 ```
 
-Use this profile; Linux requires the empty `--uid=` argument listed in the
-registry. Other platforms use their registry entry's executable and arguments.
-
 ```lua
 agents = {
   antigravity = {
@@ -224,26 +180,25 @@ agents = {
     command = vim.fn.expand("~/.local/share/antigravity-acp/1.1.1/agy_acp_server.par"),
     args = { "--uid=" },
   },
-}
+},
 ```
 
-For personal Google-account access, set the server's own
-`~/.gemini/antigravity-acp/settings.json` to the following, preserving any
-other existing settings:
+For a personal Google account, merge this setting into
+`~/.gemini/antigravity-acp/settings.json`. Preserve existing settings.
 
 ```json
 { "auth": { "type": "oauth-personal" } }
 ```
 
-The `.gemini` directory is Google's storage location for Antigravity. This
-setting selects the login method; it contains no credentials. The server
-opens browser sign-in when it needs authentication, then caches credentials
-locally. See Google's [Antigravity authentication guidance](https://antigravity.google/docs/ide/extensions#authentication--licensing)
-for account eligibility and plans.
+The server opens browser sign-in when needed and caches credentials locally.
+Check [Google's guidance](https://antigravity.google/docs/ide/extensions#authentication--licensing)
+for eligibility.
 
-First login can exceed LouiseLM's normal 20-second startup deadline. In an
-editor with LouiseLM loaded, run this one-time command with a three-minute
-deadline and complete the browser sign-in:
+LouiseLM checks startup progress every 20 seconds. A full interval without
+progress fails startup. If there was progress, LouiseLM checks again after
+another interval. For a slow first login, run this once in Neovim with
+LouiseLM loaded. It extends the check interval to 180,000 ms for this
+Session. Complete sign-in in the browser.
 
 ```vim
 lua << EOF
@@ -262,53 +217,5 @@ if not session then api:dispose(); error(err) end
 EOF
 ```
 
-Then select `antigravity` with `:LouiselmSessionNew` and check its executable
-with `:checkhealth louiselm`. The server advertises session loading/listing,
-image/audio prompts, and embedded context. A successful handshake alone does
-not verify authentication, tool permissions, or cancellation.
-
-Checked with Antigravity ACP server 1.1.1 on 2026-09-16: authenticated text
-response, a bounded command with allow-once permission, cancellation, session
-loading, and disposal through LouiseLM's headless Session API. Image/audio
-support is advertised but not tested. Keep permission choices explicit in the
-Agent's supported controls and LouiseLM policy; this profile does not force
-auto-approval.
-
-## If the quickstart cannot download
-
-The quickstart needs network access because `vim.pack` fetches LouiseLM on its
-first run. In a restricted environment, clone or otherwise place LouiseLM in a
-local Neovim package directory using your normal system or plugin-management
-procedure, then use the same `require("louiselm").setup` block from the
-copy/paste example. Agent installation and authentication remain separate
-steps handled by each Agent's documentation.
-
-## After the first run
-
-Once the isolated quickstart works, move the setup into your normal Neovim
-configuration or plugin manager. A minimal existing-configuration setup is:
-
-```lua
-vim.pack.add({
-  {
-    src = "https://github.com/euri10/louiselm.git",
-    name = "louiselm.nvim",
-  },
-})
-
-require("louiselm").setup({
-  agents = { codex = { command = "codex-acp", provider = "OpenAI" } },
-})
-```
-
-Keep any Agent environment setup outside the Lua file where practical, and
-use:
-
-```vim
-:checkhealth louiselm
-:help louiselm
-```
-
-Verification date for the Codex, Claude, and DeepSeek recipes: 2026-08-28. Provider
-installers, executable names, authentication flows, and links can change while
-LouiseLM and these adapters are alpha software.
+Now start a fresh `antigravity` Session with `:LouiselmSessionNew`. The
+profile leaves permissions to the Agent's settings and LouiseLM policy.
