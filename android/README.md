@@ -517,6 +517,10 @@ TalkBack offers **Select** and **Delete** on the row. Swipe a locked row to
 hear and see why it is locked. The lock protects only the submitted version.
 You can delete a newer edit separately.
 
+The item says **Removing** while the phone deletes it. TalkBack announces
+the change. You can leave a laptop refresh running. If removal fails, the
+phone shows the reason. Check the item before trying again.
+
 While the phone has read access, it checks earlier sends even after the
 Session ends or the phone gets a new approval. A confirmed completion clears
 the exact submitted copy. Open a retained instruction to check the result.

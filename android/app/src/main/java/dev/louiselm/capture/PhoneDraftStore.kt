@@ -436,12 +436,16 @@ internal class PhoneDraftStore(private val root: File) {
     fun discard(id: String, key: SecretKey, mayCommit: () -> Boolean): Boolean = locked {
         phoneControlHex(id, 32)
         val file = File(root, "$id.draft")
-        if (!file.exists()) return@locked false
-        if (!keyMatches(key, false)) throw IOException("draft key changed")
-        read(file, key)
+        // An edit may still be queued for its first save. Fence that write even
+        // when there is no file yet. An indeterminate existence check fails closed.
+        val absent = Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+        if (!absent) {
+            if (!keyMatches(key, false)) throw IOException("draft key changed")
+            read(file, key)
+        }
         if (!mayCommit()) return@locked false
-        if (!file.delete()) throw IOException("draft could not be discarded")
-        authenticatedRevisions.remove(file.name.removeSuffix(".draft"))
+        if (!absent) removeRecord(id)
+        deletionEpochs[id] = epoch(id) + 1
         true
     }
 
@@ -572,12 +576,15 @@ internal class PhoneDraftStore(private val root: File) {
     private fun records(): List<File> = (root.listFiles() ?: throw IOException("draft directory unavailable"))
         .filter { it.name.endsWith(".draft") }
 
-    private fun <T> locked(block: () -> T): T {
+    // Serialize local removal with saves, voice fills and reconciliation across Activities.
+    // The JVM rejects overlapping file locks even on different threads. Keep tryLock for
+    // other processes. No network operation or key unwrap runs inside this section.
+    private fun <T> locked(block: () -> T): T = synchronized(PhoneDraftStore::class.java) {
         if (Files.isSymbolicLink(root.toPath())) throw IOException("invalid draft directory")
         if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("draft directory unavailable")
         val lockFile = File(root, ".lock")
         if (Files.isSymbolicLink(lockFile.toPath())) throw IOException("invalid draft lock")
-        return FileOutputStream(lockFile, true).channel.use { channel ->
+        FileOutputStream(lockFile, true).channel.use { channel ->
             val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
                 ?: throw IOException("draft store busy")
             lock.use { batch.recover(); block() }

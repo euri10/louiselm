@@ -226,9 +226,11 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         val binding = pairing.binding() ?: return
         replacementFlight = null
         authority.task({ maySend ->
-            activity.client.dispatchReplacement(flight.period, flight.target, page.revision, flight.turnId, replacement.entry.id,
-                flight.operationId, activity.pendingActionsStore, SystemClock.elapsedRealtime(), flight.draft) {
-                activity.foreground && maySend() && pairing.binding() == binding && flight.period.isActive(SystemClock.elapsedRealtime())
+            (activity.application as CaptureApplication).withDrafts(listOfNotNull(flight.draft?.id)) {
+                activity.client.dispatchReplacement(flight.period, flight.target, page.revision, flight.turnId, replacement.entry.id,
+                    flight.operationId, activity.pendingActionsStore, SystemClock.elapsedRealtime(), flight.draft) {
+                    activity.foreground && maySend() && pairing.binding() == binding && flight.period.isActive(SystemClock.elapsedRealtime())
+                }
             }
         }, { outcome ->
             if (!activity.foreground) return@task

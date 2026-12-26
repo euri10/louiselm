@@ -59,6 +59,13 @@ internal fun Button.pill(outline: Boolean = false) {
     pad(16, 10)
 }
 
+/** A passive refresh must not rewrite a button or repeat its live announcement. */
+internal fun Button.removalLabel(removing: Boolean, idle: Int) {
+    val label = context.getString(if (removing) R.string.saved_removing else idle)
+    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    if (text.toString() != label) text = label
+}
+
 /** The span replaces the visual label only. Keep the full name for accessibility. */
 internal fun Button.tool(label: Int, icon: Int) {
     val name = context.getString(label)

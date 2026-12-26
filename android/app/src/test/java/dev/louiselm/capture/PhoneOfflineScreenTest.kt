@@ -107,6 +107,7 @@ class PhoneOfflineScreenTest {
     private lateinit var controller: ActivityController<PhoneControlActivity>
     private lateinit var activity: PhoneControlActivity
     private lateinit var executor: OfflineBackground
+    private lateinit var removals: OfflineBackground
 
     @Before
     fun setup() {
@@ -134,6 +135,9 @@ class PhoneOfflineScreenTest {
         controller = Robolectric.buildActivity(PhoneControlActivity::class.java)
         activity = controller.get()
         ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(activity, "networkExecutor").shutdown()
+        activity.removalExecutor.shutdown()
+        removals = OfflineBackground()
+        ReflectionHelpers.setField(activity, "removalExecutor", removals)
         executor = OfflineBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
         controller.create()
@@ -154,11 +158,13 @@ class PhoneOfflineScreenTest {
     @After
     fun close() {
         if (!activity.isDestroyed) controller.close()
+        removals.runQueued()
         executor.runQueued()
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun drain() { repeat(5) { executor.runQueued(); shadowOf(Looper.getMainLooper()).idle() } }
+    private fun drainRemovals() { repeat(3) { removals.runQueued(); shadowOf(Looper.getMainLooper()).idle() } }
+    private fun drain() { repeat(5) { removals.runQueued(); executor.runQueued(); shadowOf(Looper.getMainLooper()).idle() } }
     private fun views(view: View): Sequence<View> = sequence {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index)))
@@ -300,8 +306,43 @@ class PhoneOfflineScreenTest {
         assertEquals(8, activity.voiceStore.list().records.size)
         button(R.string.saved_delete).performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-        drain()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, rows().count { it.contentDescription.startsWith("Removing") })
+        drainRemovals()
         assertEquals(6, rows().size)
+        assertFalse(contains("Undo"))
+    }
+
+    @Test fun transcriptionStartedAfterConfirmationKeepsTheOriginalAndExplainsWhy() {
+        val id = seedVoice(original)
+        openSaved()
+        assertTrue(activity.savedRows("Voice").single().performLongClick())
+        button(R.string.saved_delete).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(activity.voiceStore.choose(id, true) { true })
+        drainRemovals()
+        val row = activity.savedRows("Voice").single()
+        assertTrue(row.contentDescription.contains(activity.getString(R.string.saved_voice_busy)))
+        assertFalse(row.contentDescription.contains("Removing"))
+        assertTrue(requireNotNull(activity.voiceStore.original(id)).audio.exists())
+        assertFalse(contains("Undo"))
+    }
+
+    @Test fun unavailableVoiceKeyRestoresTheRowAndDoesNotClaimDeletion() {
+        val id = seedVoice(original)
+        openSaved()
+        val audio = requireNotNull(activity.voiceStore.original(id)).audio
+        assertTrue(activity.savedRows("Voice").single().performLongClick())
+        button(R.string.saved_delete).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        activity.voiceStore = PhoneVoiceStore(activity) { throw java.security.GeneralSecurityException("unavailable") }
+        drainRemovals()
+        assertTrue(audio.exists())
+        assertTrue(contains(activity.getString(R.string.saved_failed)))
+        assertTrue(activity.savedRows("Voice").single().contentDescription.contains(id.take(8)))
+        assertFalse(contains("Removing"))
         assertFalse(contains("Undo"))
     }
 
@@ -361,7 +402,10 @@ class PhoneOfflineScreenTest {
         assertTrue(row.translationX > 0)
         assertEquals(3, activity.savedRows("Drafts").size)
         views(row.parent as ViewGroup).filterIsInstance<Button>().single { it.isShown }.performClick()
-        drain()
+        assertTrue(row.contentDescription.startsWith("Removing"))
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, row.accessibilityLiveRegion)
+        assertTrue(contains("Removing"))
+        drainRemovals()
         assertEquals(2, activity.savedRows("Drafts").size)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(9))
         drain()
@@ -523,6 +567,78 @@ class PhoneOfflineScreenTest {
         RuntimeEnvironment.setFontScale(1f)
     }
 
+    @Test fun clearingWhileASaveIsQueuedDoesNotRecreateTheDraft() {
+        openCopy()
+        val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+        input.setText("saved")
+        drain()
+        input.setText("queued before clear")
+        val clear = button(R.string.phone_draft_discard)
+        clear.performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Removing", clear.text.toString())
+        assertFalse(clear.isEnabled)
+        drainRemovals()
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        assertTrue(activity.draftStore.list(key).drafts.isEmpty())
+        assertEquals("", input.text.toString())
+        drain()
+        assertTrue(activity.draftStore.list(key).drafts.isEmpty())
+    }
+
+    @Test fun lockBeforeRemovalKeepsTheCopyAndDestroyAfterCommitDoesNotUndoIt() {
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        openCopy()
+        button(R.string.phone_offline_remove).performClick()
+        activity.suspendScreen()
+        drainRemovals()
+        assertEquals(1, activity.offlineStore.listAll(key).copies.size)
+        assertFalse(contains("Undo"))
+        controller.close()
+        create()
+        openCopy()
+        button(R.string.phone_offline_remove).performClick()
+        removals.runQueued()
+        controller.close()
+        drainRemovals()
+        assertFalse(contains("Undo"))
+        create()
+        assertTrue(activity.offlineStore.listAll(key).copies.isEmpty())
+    }
+
+    @Test fun changedCopyReturnsWithReasonAndNoUndo() {
+        openCopy()
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val copy = activity.offlineStore.listAll(key).copies.single()
+        button(R.string.phone_offline_remove).performClick()
+        activity.offlineStore.setPinned(copy.source, !copy.pinned, key)
+        drainRemovals()
+        assertEquals(!copy.pinned, activity.offlineStore.listAll(key).copies.single().pinned)
+        assertTrue(activity.savedRows("Offline").single().isEnabled)
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text == activity.getString(R.string.saved_failed) &&
+                it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+        })
+        assertFalse(contains("Undo"))
+    }
+
+    @Test fun offlineDetailWaitsForLocalCommitAndRejectsADoubleTap() {
+        openCopy()
+        val button = button(R.string.phone_offline_remove)
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        button.performClick()
+        button.performClick()
+        assertEquals("Removing", button.text.toString())
+        assertFalse(button.isEnabled)
+        assertEquals(1, activity.offlineStore.listAll(key).copies.size)
+        assertFalse(contains("Undo"))
+        drainRemovals()
+        assertTrue(activity.offlineStore.listAll(key).copies.isEmpty())
+        assertTrue(contains("Offline 0"))
+        assertTrue(contains("Undo"))
+    }
+
     @Test fun offlineDeletionCanBeUndoneUntilLock() {
         openSaved()
         assertTrue(contains("Offline 1"))
@@ -531,7 +647,8 @@ class PhoneOfflineScreenTest {
             assertTrue(row.performLongClick())
             assertTrue(contains("1 selected"))
             views(activity.window.decorView).filterIsInstance<Button>().single { it.text.startsWith("Delete 1") }.performClick()
-            drain()
+            assertTrue(contains("Removing"))
+            drainRemovals()
             assertTrue(contains("Offline 0"))
         }
         delete()
@@ -832,7 +949,11 @@ class PhoneOfflineScreenTest {
         assertTrue(metadata.exists())
         remove.performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-        drain()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Removing", remove.text.toString())
+        assertFalse(remove.isEnabled)
+        assertTrue(metadata.exists())
+        drainRemovals()
         assertFalse(metadata.exists())
     }
 
@@ -877,6 +998,27 @@ class PhoneOfflineScreenTest {
         assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
         assertEquals("saved replacement 1", views(window.decorView).filterIsInstance<EditText>().single().text.toString())
         dialog.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
+    }
+
+    @Test fun clearQueueEditFinishesBeforeOlderSealedSaves() {
+        restoreQueueEdits(1)
+        button(R.string.phone_queue_recover).performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val input = views(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>().single()
+        input.setText("queued before clear")
+        val clear = dialog.getButton(DialogInterface.BUTTON_NEGATIVE)
+        clear.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(dialog.isShowing)
+        assertEquals("Removing", clear.text.toString())
+        assertFalse(clear.isEnabled)
+        drainRemovals()
+        assertFalse(dialog.isShowing)
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        assertTrue(activity.draftStore.list(key).drafts.isEmpty())
+        drain()
+        assertTrue(activity.draftStore.list(key).drafts.isEmpty())
+        assertFalse(contains(activity.getString(R.string.phone_draft_save_failed)))
     }
 
     @Test
@@ -987,8 +1129,9 @@ class PhoneOfflineScreenTest {
         button(R.string.phone_local_data_retry).performClick()
         drain()
         ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-        drain()
+        drainRemovals()
         assertEquals(1, OfflineScreenFixture.resets)
+        drain()
         assertFalse(draftFile.exists())
         assertTrue(contains(activity.getString(R.string.phone_draft_key_reset)))
         assertEquals(originalEvidence, File(activity.noBackupFilesDir, "phone-action-pending-v1").readBytes().toList())

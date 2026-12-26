@@ -40,7 +40,9 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.security.Signature
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
@@ -167,6 +169,7 @@ internal object PhoneScreenFixture {
     val evidenceStates = mutableMapOf<String, PhoneActionState>()
     val previouslyDispatched = mutableSetOf<String>()
     val evidenceUpdatedAt = mutableMapOf<String, Long>()
+    var onEvidenceRead: (() -> Unit)? = null
     var evidenceReads = 0
     var evidenceReadOnMain = false
     val evidenceOperationIds = mutableListOf<String>()
@@ -538,6 +541,7 @@ class PhoneScreenClientFixture {
         maySend: () -> Boolean): PhoneControlResult<PhoneActionRecord> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.evidenceReads++
+        PhoneScreenFixture.onEvidenceRead?.invoke()
         PhoneScreenFixture.evidenceReadOnMain = PhoneScreenFixture.evidenceReadOnMain || Looper.myLooper() == Looper.getMainLooper()
         PhoneScreenFixture.evidenceOperationIds.add(pending.operationId)
         PhoneScreenFixture.evidenceRequests += pending to period.readOnly
@@ -623,6 +627,7 @@ class PhoneControlActivityTest {
     private lateinit var controller: ActivityController<PhoneControlActivity>
     private lateinit var activity: PhoneControlActivity
     private lateinit var executor: PausedExecutorService
+    private lateinit var removals: PausedExecutorService
     private lateinit var receipts: PausedExecutorService
 
     private fun controlReceipts(owner: PhoneControlActivity) {
@@ -652,6 +657,9 @@ class PhoneControlActivityTest {
             else Robolectric.buildActivity(PhoneControlActivity::class.java, intent)
         activity = controller.get()
         controlReceipts(activity)
+        activity.removalExecutor.shutdown()
+        removals = PausedExecutorService()
+        ReflectionHelpers.setField(activity, "removalExecutor", removals)
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         executor = PausedExecutorService()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
@@ -662,12 +670,13 @@ class PhoneControlActivityTest {
     @After
     fun close() {
         if (!activity.isDestroyed) controller.close()
+        runBackground(removals)
         executor.runAll()
         shadowOf(Looper.getMainLooper()).idle()
         executor.shutdownNow()
     }
 
-    private fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
+    private fun drain() { runBackground(removals); executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
     private fun runBackground(worker: PausedExecutorService = executor) {
         var failure: Throwable? = null
         val thread = Thread { try { worker.runAll() } catch (error: Throwable) { failure = error } }
@@ -676,6 +685,7 @@ class PhoneControlActivityTest {
         failure?.let { throw AssertionError(it) }
     }
     private fun drainBackground() {
+        runBackground(removals)
         runBackground()
         shadowOf(Looper.getMainLooper()).idle()
     }
@@ -3068,8 +3078,11 @@ class PhoneControlActivityTest {
         assertTrue(requireNotNull(confirm.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
         assertTrue(shadowOf(confirm).message.toString().contains("history"))
         confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-        repeat(6) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idle()
+        runBackground(removals)
+        shadowOf(Looper.getMainLooper()).idle()
         assertTrue(durableDraftListing().submissions.isEmpty())
+        repeat(6) { drainBackground() }
         assertEquals(setOf("newer notes"), durableEditorTexts())
         assertFalse(button(R.string.phone_answer).isEnabled)
         assertTrue(visibleText("Previous answer is unresolved. Check action history."))
@@ -3358,8 +3371,12 @@ class PhoneControlActivityTest {
         assertTrue(shadowOf(confirm).message.toString().contains("history"))
         assertTrue(requireNotNull(confirm.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
         confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-        repeat(6) { drainBackground() }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, queueDialogText(afterLock, "Removing").accessibilityLiveRegion)
+        runBackground(removals)
+        shadowOf(Looper.getMainLooper()).idle()
         assertTrue(durableDraftListing().submissions.isEmpty())
+        repeat(6) { drainBackground() }
         assertEquals(setOf("newer edit just before lock"), durableEditorTexts())
         assertEquals("newer edit just before lock", queueDialogInput(afterLock).text.toString())
         assertFalse(afterLock.getButton(DialogInterface.BUTTON_NEGATIVE).isShown)
@@ -5210,6 +5227,20 @@ class PhoneControlActivityTest {
         assertFalse(row.performLongClick())
         row.performClick()
         repeat(4) { drainBackground() }
+        // A competing transfer owns the same editor until it has reserved or rolled back.
+        val id = store.id(original.source)
+        (activity.application as CaptureApplication).withDrafts(listOf(id)) {
+            shownButtonText("Remove saved copy").performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            runBackground(removals)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(shownButtonText("Remove saved copy").isEnabled)
+            assertTrue(visibleText(activity.getString(R.string.phone_submission_discard_unavailable)))
+            assertEquals(1, store.list(key).submissions.size)
+            assertTrue(store.list(key).blockedSends.isEmpty())
+            PhoneControlResult.Value(Unit)
+        }
         shownButtonText("Remove saved copy").performClick()
         val confirm = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(shadowOf(confirm).message.contains("may still run"))
@@ -6984,8 +7015,45 @@ class PhoneControlActivityTest {
         assertTrue(rows.single { it.contentDescription.contains("Instruction 6") }.performClick())
         repeat(4) { drainBackground() }
         assertTrue(visibleText(activity.getString(R.string.phone_submission_sent)))
-        shownButtonText("Remove saved copy").performClick()
-        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        // A pending history read must not hold up local removal of a dispatched copy.
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        PhoneScreenFixture.onEvidenceRead = {
+            reading.countDown()
+            check(release.await(30, TimeUnit.SECONDS))
+        }
+        activity.reconciliation.scheduleReconciliation(0)
+        shadowOf(Looper.getMainLooper()).idle()
+        val network = java.util.concurrent.FutureTask { executor.runAll() }
+        Thread(network).start()
+        try {
+            assertTrue(reading.await(10, TimeUnit.SECONDS))
+            val remove = shownButtonText("Remove saved copy")
+            remove.performClick()
+            val confirm = ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE)
+            confirm.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            val generation = activity.generation.get()
+            confirm.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(generation, activity.generation.get())
+            assertTrue(visibleText("Instruction 6"))
+            val progress = remove.text.toString()
+            assertFalse(visibleText(activity.getString(R.string.phone_busy)))
+            assertTrue(remove.isShown)
+            assertFalse(remove.isEnabled)
+            assertEquals(3, activity.draftStore.list(key).submissions.size)
+            runBackground(removals)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("During history read, label was $progress", 2, activity.draftStore.list(key).submissions.size)
+            assertEquals("Removing", progress)
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, remove.accessibilityLiveRegion)
+            assertFalse(visibleText("Instruction 6"))
+        } finally {
+            release.countDown()
+            network.get(10, TimeUnit.SECONDS)
+            PhoneScreenFixture.onEvidenceRead = null
+        }
         repeat(6) { drainBackground() }
         assertEquals(2, activity.draftStore.list(key).submissions.size)
         assertTrue(activity.pendingActionsStore.pending().any { it.action == 11 })

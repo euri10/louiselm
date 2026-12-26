@@ -14,9 +14,10 @@ private data class PendingPeriod(val token: Long, val value: PhoneControlPeriod)
 
 /**
  * Owns the screen's read lease, enrollment and inline Act proof.
- * Submits work to the Activity's shared executor; all completions retain its generation fence.
+ * Network and local tasks share the Activity generation and busy state.
  */
 internal class PhoneControlAuthority(private val activity: PhoneControlActivity) {
+    private var localTask: Long? = null
     private val attention get() = activity.attention
     private val composer get() = activity.composer
     private val offline get() = activity.offline
@@ -178,6 +179,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         if (!preserveStatus) {
             val status = when {
                 message != null -> activity.getString(message)
+                activity.busy && localTask == activity.generation.get() -> activity.getString(R.string.saved_updating)
                 activity.busy -> activity.getString(R.string.phone_busy)
                 period?.isActive(SystemClock.elapsedRealtime()) == true -> ""
                 currentStatus is PhoneControlStatus.Pending -> activity.getString(R.string.setup_review)
@@ -465,7 +467,7 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
     }
 
     /**
-     * Queue one operation on the shared executor and complete on the main thread only while
+     * Queue one operation and complete on the main thread only while
      * its generation is still active. The stale callback owns any discarded result cleanup.
      */
     fun <T> task(
@@ -473,15 +475,18 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         failure: ((PhoneControlOutcome) -> Unit)? = null,
         stale: ((PhoneControlResult<T>) -> Unit)? = null,
         showBusy: Boolean = true,
+        local: Boolean = false,
         complete: (T, Long) -> Unit,
     ) {
         val token = activity.generation.incrementAndGet()
         if (openingAct && openingToken != token) cancelOpening()
+        localTask = token.takeIf { local }
         if (showBusy) {
             activity.busy = true
             activity.render()
         }
-        activity.networkExecutor.execute {
+        val worker = if (local) activity.removalExecutor else activity.networkExecutor
+        worker.execute {
             val result = operation { activity.active(token) }
             val preparation = (result as? PhoneControlResult.Value)?.value as? PreparedPhoneControlUnlock
             if (preparation != null) {

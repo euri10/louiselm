@@ -270,6 +270,8 @@ class PhoneDraftSendEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(activity3, "networkExecutor").shutdown()
         val executor3 = PausedExecutorService()
         ReflectionHelpers.setField(activity3, "networkExecutor", executor3)
+        activity3.removalExecutor.shutdown()
+        ReflectionHelpers.setField(activity3, "removalExecutor", executor3)
         fun drain3() = repeat(12) { executor3.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         fun controls3() = views(activity3.window.decorView).filter { it.isShown }
         try {
