@@ -331,6 +331,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Open :LouiselmUsage from Chat to see the latest Agent-reported Session token total and Model split above recorded history when available. Press r to refresh. A ? means unknown. This total can include background calls and Subagents. It never adds tokens or estimated prices to turns.",
+        context
+      )
+      append_prose(
+        lines,
         ":LouiselmUsage explores recorded usage without a live Session. Press f for joint filters (JSON object), g for grouping (JSON array), t for an inclusive/exclusive UTC range, and b to cycle UTC hour/day buckets. Dimensions are agent, provider, model, session and option:<recorded ID>; d browses recorded values and Enter applies one. Boolean false and string false remain distinct; JSON null matches an absent value.",
         context
       )

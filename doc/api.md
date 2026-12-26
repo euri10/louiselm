@@ -290,6 +290,7 @@ string|table
 - `config_options: louiselm.session.ConfigOption[]` -- Supported agent-advertised options in priority order.
 - `context: (louiselm.session.ContextUsage)?` -- Latest agent-reported context state.
 - `cost: (louiselm.session.Cost)?` -- Latest agent-reported cumulative cost.
+- `cumulative_usage: (louiselm.session.CumulativeUsage)?` -- Latest Session token report, independent of turn Usage.
 - `current_turn: integer` -- Accepted prompt attempts in this local Session, including failed admission; not durable identity.
 - `disposal_reason: string?` -- Operator-facing reason retained after explicit disposal.
 - `embedded_context: boolean` -- Whether the Agent accepts embedded resource prompt context.
@@ -862,6 +863,11 @@ louiselm.session.LimitsStatus:
 - `thought_tokens: number?`
 - `total_tokens: number?`
 
+### louiselm.session.CumulativeUsage
+
+- `models: { model: string, usage: louiselm.session.TurnUsage }[]?` -- Reported Model shares. Coverage may be partial.
+- `total: louiselm.session.TurnUsage` -- Agent-reported Session counts, including any Subagents and internal calls.
+
 ### louiselm.session.SessionFailure
 
 - `category: string?` -- Recognized Agent-reported terminal failure category.
@@ -1339,6 +1345,7 @@ louiselm.session.EventType:
 
 - `context: louiselm.session.ContextUsage` -- Current context usage.
 - `cost: (louiselm.session.Cost)?` -- Current cumulative cost, when reported.
+- `cumulative_usage: (louiselm.session.CumulativeUsage)?` -- Latest Session token report, independent of turn Usage.
 
 ### louiselm.session.UsageUpdatedEvent
 

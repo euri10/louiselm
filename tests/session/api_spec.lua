@@ -3913,6 +3913,97 @@ T["new"]["cold mock Resume ignores replay and keeps measured calls on a cancelle
   MiniTest.expect.equality(recorded_usage(session)[1].usage, turns[1].expected)
 end
 
+T["new"]["Session snapshots replace across load and prompt without entering turn history"] = function()
+  local turn = dofile(nvim.fn.getcwd() .. "/tests/fixtures/cumulative_usage.lua")
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test", command = "agent" } }))
+  local session = assert(api:load_session("agent", "loaded"))
+  local p = processes[1]
+  local latest
+  session:on(function(event)
+    if event.type == "usage_updated" then
+      latest = event.data.cumulative_usage
+    end
+  end)
+  respond(p, 1, { protocolVersion = 1, agentCapabilities = { loadSession = true } })
+  local function send(update)
+    notification(p, "session/update", { sessionId = "loaded", update = update })
+  end
+  for _, update in ipairs(turn.updates) do
+    send(update)
+  end
+  respond(p, 2, { sessionId = "loaded" })
+  wait_ready(session)
+  MiniTest.expect.equality(session:inspect().usage, nil)
+  local snapshot = assert(session:inspect().cumulative_usage)
+  MiniTest.expect.equality(latest, snapshot)
+  MiniTest.expect.equality(snapshot.total, {
+    total_tokens = 2223,
+    input_tokens = 3,
+    output_tokens = 20,
+    cached_read_tokens = 200,
+    cached_write_tokens = 2000,
+  })
+  MiniTest.expect.equality(snapshot.models[1], { model = "example-main", usage = turn.expected })
+  MiniTest.expect.equality(snapshot.models[2].usage.input_tokens, 2)
+  latest.models[1].usage.input_tokens = 999
+  MiniTest.expect.equality(session:inspect().cumulative_usage, snapshot)
+  for _, path in ipairs({ "legacy", "calls" }) do
+    local request = assert(submit(session, turn.prompt))
+    for _, update in ipairs(turn.updates) do
+      if path == "calls" or update.sessionUpdate == "usage_update" then
+        send(update)
+      end
+    end
+    respond(p, request, { stopReason = "end_turn", usage = path == "legacy" and turn.legacy or nil })
+    MiniTest.expect.equality(session:inspect().usage, turn.expected)
+    MiniTest.expect.equality(session:inspect().cumulative_usage, snapshot)
+  end
+  local history = recorded_usage(session)
+  MiniTest.expect.equality(#history, 2)
+  for _, row in ipairs(history) do
+    MiniTest.expect.equality(row.usage, turn.expected)
+  end
+end
+
+T["new"]["Session token reports respect omission, reset, null, partial splits and child isolation"] = function()
+  local _, processes, a, b = worker_pair()
+  local function report(id, value)
+    notification(processes[1], "session/update", {
+      sessionId = id,
+      update = { sessionUpdate = "usage_update", used = 10, size = 100, cumulativeUsage = value },
+    })
+  end
+  local part = { model = "part", usage = { totalTokens = 7, inputTokens = 5, cachedReadTokens = 2 } }
+  report("a", { totalTokens = 10, models = { part } })
+  report("b", { totalTokens = 42 })
+  report("a", nil)
+  local split = assert(a:inspect().cumulative_usage)
+  MiniTest.expect.equality(split.total, { total_tokens = 10 })
+  MiniTest.expect.equality(split.models[1].usage, { total_tokens = 7, cached_read_tokens = 2 })
+  for _, invalid in ipairs({
+    {},
+    { totalTokens = 0.5 },
+    { totalTokens = 2 ^ 53 },
+    { totalTokens = 9, models = "bad" },
+    { totalTokens = 14, models = { part, part } },
+    { totalTokens = 6, models = { part } },
+    { totalTokens = 8, cachedReadTokens = 1, models = { part } },
+    { totalTokens = 7, cachedReadTokens = 3, models = { part } },
+    { totalTokens = 9, models = { { model = "bad\nlabel", usage = part.usage } } },
+    { totalTokens = 9, models = { { model = "bad", usage = { totalTokens = 1, inputTokens = 2 } } } },
+  }) do
+    report("a", invalid)
+    MiniTest.expect.equality(a:inspect().cumulative_usage, split)
+  end
+  report("a", { totalTokens = 0, models = nvim.NIL })
+  MiniTest.expect.equality(a:inspect().cumulative_usage, { total = { total_tokens = 0 } })
+  report("a", nvim.NIL)
+  MiniTest.expect.equality(a:inspect().cumulative_usage, nil)
+  MiniTest.expect.equality(b:inspect().cumulative_usage, { total = { total_tokens = 42 } })
+  MiniTest.expect.equality(a:inspect().context.used, 10)
+end
+
 T["new"]["turn coverage preserves zero and drops fields missing on any measured call"] = function()
   local processes = fake_processes()
   local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))

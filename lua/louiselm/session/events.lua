@@ -86,6 +86,7 @@
 ---@class louiselm.session.UsageUpdatedData
 ---@field context louiselm.session.ContextUsage Current context usage.
 ---@field cost? louiselm.session.Cost Current cumulative cost, when reported.
+---@field cumulative_usage? louiselm.session.CumulativeUsage Latest Session token report, independent of turn Usage.
 
 ---@class louiselm.session.UsageUpdatedEvent: louiselm.session.EventBase
 ---@field type "usage_updated"

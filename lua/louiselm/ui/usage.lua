@@ -7,8 +7,10 @@ local View = {}
 View.__index = View
 
 ---@class louiselm.ui.UsageOptions
+---@field session? louiselm.session.Session Session whose latest token report accompanies the independent history query.
 ---@field query? fun(query: louiselm.session.UsageQuery, callback: louiselm.session.UsageQueryCallback): fun()? Asynchronous reader returning optional cancellation; defaults to the shared recording store.
 ---@class louiselm.ui.UsageView
+---@field session? louiselm.session.Session Session selected when the explorer opened.
 ---@field buffer integer
 ---@field previous_buffer integer Buffer to return to when closing the active explorer.
 ---@field disposed boolean
@@ -65,7 +67,8 @@ end
 ---@param lines string[]
 ---@param summary louiselm.session.UsageTotals
 local function metrics(lines, summary)
-  lines[#lines + 1] = string.format("**%d turns** | **outcomes:** %s", summary.turns, literal(summary.outcomes))
+  local turns = summary.turns .. (summary.turns == 1 and " turn" or " turns")
+  lines[#lines + 1] = string.format("**%s** | **outcomes:** %s", turns, literal(summary.outcomes))
   for _, field in ipairs(sorted_keys(summary.tokens)) do
     local value = summary.tokens[field]
     lines[#lines + 1] = string.format(
@@ -95,6 +98,39 @@ local function metrics(lines, summary)
   end
 end
 
+local function counts(usage)
+  local function number(value)
+    return value and string.format("%.0f", value) or "?"
+  end
+  return table.concat({
+    number(usage.total_tokens) .. (usage.total_tokens == 1 and " token" or " tokens"),
+    number(usage.input_tokens) .. " fresh",
+    number(usage.cached_read_tokens) .. " cache read",
+    number(usage.cached_write_tokens) .. " cache write",
+    number(usage.output_tokens) .. " output",
+  }, " · ")
+end
+
+local function session_report(lines, state)
+  local report = state.cumulative_usage
+  lines[#lines + 1] = "## Session tokens · " .. literal(state.agent) .. " / " .. literal(state.acp_session_id)
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "**Total** · " .. counts(report.total)
+  local covered = 0
+  for _, part in ipairs(report.models or {}) do
+    lines[#lines + 1] = "- " .. literal(part.model) .. " · " .. counts(part.usage)
+    covered = covered + part.usage.total_tokens
+  end
+  if not report.models or #report.models == 0 then
+    lines[#lines + 1] = "Model split unavailable."
+  elseif covered < report.total.total_tokens then
+    lines[#lines + 1] = "The Agent identified Models for only part of this total."
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "May include background work and Subagents. The history below counts recorded turns separately."
+  lines[#lines + 1] = ""
+end
+
 ---@param self louiselm.ui.UsageView
 local function render(self)
   if self.disposed then
@@ -107,6 +143,13 @@ local function render(self)
     "`<Enter>` inspect/apply  `<BS>` back  `n/p` page  `r` refresh  `q` close",
     "`f` filters  `g` grouping  `t` time range  `b` bucket  `d` dimensions  `v` view  `m` mixed  `s` Session timeline",
     "",
+  }
+  local state = next(query) == nil and self.session and self.session:inspect()
+  local show_report = state and state.status ~= "disposed" and state.cumulative_usage
+  if show_report then
+    session_report(lines, state)
+  end
+  nvim.list_extend(lines, {
     "## Query",
     "",
     "**Time:** [" .. (query.from and literal(query.from) or "beginning") .. ", " .. (query.until_time and literal(
@@ -118,7 +161,7 @@ local function render(self)
     "Turn filters use immutable starting values; events use observed timestamps.",
     "**Mixed:** " .. (query.mixed or "include") .. "; configuration summaries exclude changed-during-turn records.",
     "",
-  }
+  })
   self.row_lines = {}
   local turn = self.selected
   if turn then
@@ -224,7 +267,7 @@ local function render(self)
   nvim.bo[self.buffer].modifiable = true
   nvim.api.nvim_buf_set_lines(self.buffer, 0, -1, false, lines)
   nvim.bo[self.buffer].modifiable = false
-  if first_result_line and nvim.api.nvim_get_current_buf() == self.buffer then
+  if first_result_line and not show_report and nvim.api.nvim_get_current_buf() == self.buffer then
     nvim.api.nvim_win_set_cursor(0, { first_result_line, 0 })
   end
 end
@@ -428,6 +471,7 @@ function M.open(options)
     generation = 0,
     query = {},
     reader = reader,
+    session = options and options.session,
     history = {},
     row_lines = {},
   }, View)
@@ -441,6 +485,7 @@ function M.open(options)
     once = true,
     callback = function()
       self.disposed = true
+      self.session = nil
       self.generation = self.generation + 1
       if self.cancel then
         self.cancel()

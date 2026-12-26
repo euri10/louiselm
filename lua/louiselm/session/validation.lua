@@ -31,6 +31,10 @@
 ---@field cached_read_tokens? number
 ---@field cached_write_tokens? number
 
+---@class louiselm.session.CumulativeUsage
+---@field total louiselm.session.TurnUsage Agent-reported Session counts, including any Subagents and internal calls.
+---@field models? { model: string, usage: louiselm.session.TurnUsage }[] Reported Model shares. Coverage may be partial.
+
 ---@class louiselm.session.SessionFailure
 ---@field id string Stable failure identifier.
 ---@field revision integer Monotonic revision for this identifier.
@@ -598,19 +602,11 @@ local function usage_fields(value, per_call)
   return usage
 end
 
----Add one ACP token_usage measurement. Each update is new, even when equal.
----Only fields reported for every measured call can describe the whole turn.
----@param previous? louiselm.session.TurnUsage|false Prior sum, false after overflow.
----@param value unknown Inclusive ACP usage object.
----@return louiselm.session.TurnUsage|false|nil sum Unchanged on malformed input, false on overflow.
----@return string? reason Malformed measurement or first overflow, for import exclusions.
-function M.add_token_usage(previous, value)
-  if previous == false then
-    return false
-  end
+-- ACP calls and cumulative snapshots share the same inclusive wire units.
+local function measurement(value)
   local call = usage_fields(value, true)
   if not call or not call.total_tokens then
-    return previous, "invalid_token_usage"
+    return nil
   end
   local total, input, output = call.total_tokens, call.input_tokens, call.output_tokens
   local read, write, thought = call.cached_read_tokens, call.cached_write_tokens, call.thought_tokens
@@ -622,9 +618,74 @@ function M.add_token_usage(previous, value)
     or (output and thought and thought > output)
     or (input or cached) + (output or thought or 0) > total
   then
-    return previous, "invalid_token_usage"
+    return nil
   end
   call.input_tokens = input and read and write and input - cached
+  return call
+end
+
+---Read a replacement Session snapshot. Omission or malformed telemetry
+---preserves the last valid report. Explicit JSON null clears the report.
+---@param previous? louiselm.session.CumulativeUsage
+---@param value unknown ACP usage_update.cumulativeUsage.
+---@return louiselm.session.CumulativeUsage? snapshot
+function M.cumulative_usage(previous, value)
+  if value == nvim.NIL then
+    return nil
+  end
+  local total = measurement(value)
+  if not total then
+    return previous
+  end
+  if value.models == nil or value.models == nvim.NIL then
+    return { total = total }
+  end
+  if type(value.models) ~= "table" or not nvim.islist(value.models) then
+    return previous
+  end
+  local models, seen, sums, covered = {}, {}, {}, {}
+  for _, part in ipairs(value.models) do
+    local id = type(part) == "table" and part.model
+    if type(id) ~= "string" or not id:find("%S") or id:find("%c") or seen[id] then
+      return previous
+    end
+    local usage = measurement(part.usage)
+    if not usage then
+      return previous
+    end
+    -- Compare inclusive wire counts. Unattributed tokens can explain
+    -- a gap, but a fully reported split must agree in both directions.
+    for _, field in ipairs(USAGE_FIELDS) do
+      local key = field.wire
+      if type(value[key]) == "number" and type(part.usage[key]) == "number" then
+        sums[key] = (sums[key] or 0) + part.usage[key]
+        covered[key] = (covered[key] or 0) + part.usage.totalTokens
+        if sums[key] > value[key] or value[key] - sums[key] > value.totalTokens - covered[key] then
+          return previous
+        end
+      end
+    end
+    seen[id] = true
+    models[#models + 1] = { model = id, usage = usage }
+  end
+  return { total = total, models = models }
+end
+
+---Add one ACP token_usage measurement. Each update is new, even when equal.
+---Only fields reported for every measured call can describe the whole turn.
+---@param previous? louiselm.session.TurnUsage|false Prior sum, false after overflow.
+---@param value unknown Inclusive ACP usage object.
+---@return louiselm.session.TurnUsage|false|nil sum Unchanged on malformed input, false on overflow.
+---@return string? reason Malformed measurement or first overflow, for import exclusions.
+function M.add_token_usage(previous, value)
+  if previous == false then
+    return false
+  end
+  local call = measurement(value)
+  if not call then
+    return previous, "invalid_token_usage"
+  end
+  local total = call.total_tokens
   if previous then
     if previous.total_tokens + total > MAX_TOKENS then
       return false, "token_usage_overflow"

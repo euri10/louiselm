@@ -79,6 +79,7 @@ local nvim = vim
 ---@field routing_recovery? louiselm.session.RoutingRecovery Next authorized continuation uses baseline in Auto; retained until a continuation completes.
 ---@field context? louiselm.session.ContextUsage Latest agent-reported context state.
 ---@field cost? louiselm.session.Cost Latest agent-reported cumulative cost.
+---@field cumulative_usage? louiselm.session.CumulativeUsage Latest Session token report, independent of turn Usage.
 ---@field usage? louiselm.session.TurnUsage Measured calls or legacy usage for the last settled turn.
 ---@field activity? string Current generic tool activity.
 ---@field session_failure? louiselm.session.SessionFailure Latest Agent-provided Session failure status.
@@ -1010,6 +1011,20 @@ local function handle_session_info(self, meta)
 end
 
 ---@param self louiselm.session.Session
+local function emit_usage(self)
+  local state = self.state
+  emit(
+    self,
+    "usage_updated",
+    nvim.deepcopy({
+      context = state.context,
+      cost = state.cost,
+      cumulative_usage = state.cumulative_usage,
+    })
+  )
+end
+
+---@param self louiselm.session.Session
 ---@param message louiselm.acp.JsonRpcNotification
 local function handle_notification(self, message)
   if self.state.status == "disposed" or self.state.status == "disposing" or self.state.status == "error" then
@@ -1143,7 +1158,7 @@ local function handle_notification(self, message)
       -- stale (if any) rather than destroying an otherwise healthy Session.
       if self.state.context ~= nil then
         self.state.context.stale = true
-        emit(self, "usage_updated", nvim.deepcopy({ context = self.state.context, cost = self.state.cost }))
+        emit_usage(self)
       end
       return
     end
@@ -1154,11 +1169,12 @@ local function handle_notification(self, message)
       end
     end
     self.state.context = context
+    self.state.cumulative_usage = Validation.cumulative_usage(self.state.cumulative_usage, update.cumulativeUsage)
     if cost_present then
       self.state.cost = cost
       record_observation(self, "cost", { cost = cost or nvim.NIL })
     end
-    emit(self, "usage_updated", nvim.deepcopy({ context = context, cost = self.state.cost }))
+    emit_usage(self)
   elseif update_type == "available_commands_update" then
     local commands, diagnostics = Validation.available_commands(update.availableCommands)
     self.state.commands = commands

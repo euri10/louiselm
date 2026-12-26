@@ -56,6 +56,21 @@ local function deliver(call, value, err)
   end, 1)
 end
 
+T["recorded turn counts distinguish one from zero and many"] = function()
+  local view, calls = open()
+  for turns = 0, 2 do
+    local result = page()
+    result.summary.turns = turns
+    result.summary.outcomes.completed = turns
+    if turns > 0 then
+      view:refresh()
+    end
+    deliver(calls[#calls], result)
+    local label = turns == 1 and "1 turn" or turns .. " turns"
+    assert(text(view):find("**" .. label .. "**", 1, true))
+  end
+end
+
 T["daily usage uses native Markdown highlighting without changing the explorer filetype"] = function()
   local syntax_enabled = nvim.g.syntax_on ~= nil
   nvim.cmd.syntax("enable")

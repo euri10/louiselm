@@ -830,7 +830,9 @@ function M.register()
       usage:dispose()
     end
     local err
-    usage, err = require("louiselm.ui.usage").open()
+    local view = chat and chat.current_id and chat.views[chat.current_id]
+    local session = view and view.renderer.buffer == nvim.api.nvim_get_current_buf() and view.session or nil
+    usage, err = require("louiselm.ui.usage").open({ session = session })
     report_error(err and err.message)
   end, { desc = "Explore recorded usage: UTC ranges, joint filters, groups and turn details", force = true })
 

@@ -210,6 +210,22 @@ for _, path in ipairs({ "legacy", "calls", "both" }) do
   end
 end
 
+T["repeated Session Model totals leave legacy and measured import figures unchanged"] = function()
+  local turn = dofile(nvim.fn.getcwd() .. "/tests/fixtures/cumulative_usage.lua")
+  for _, path in ipairs({ "legacy", "calls" }) do
+    local report, selection, store = import_turns({ turn }, path)
+    eq(report.candidates[1].usage, turn.expected)
+    local confirmed = declaration(report)
+    eq(assert(apply(selection, store, confirmed)).counts.admitted, 1)
+    eq(assert(apply(selection, store, confirmed)).counts.existing, 1)
+    local summary = assert(query(store, {})).summary
+    eq(summary.turns, 1)
+    eq(summary.tokens.total_tokens.total, 1111)
+    eq(summary.tokens.input_tokens.total, 1)
+    eq(summary.costs, {})
+  end
+end
+
 T["cancellation and error keep call usage, ignore cumulative tokens and keep the configured Model"] = function()
   local turns = dofile(nvim.fn.getcwd() .. "/tests/fixtures/token_usage.lua")
   turns[1].reason = "cancelled"

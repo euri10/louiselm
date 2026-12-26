@@ -693,6 +693,47 @@ T["command"]["shows and refreshes the active Agent account limits"] = function()
   Command.configure(nil)
 end
 
+T["command"]["LouiselmUsage separates the current Session report from recorded turns on refresh"] = function()
+  Command.configure({ agents = { agent = { provider = "test-service", command = "agent" } } })
+  local process, original_system = fake_process()
+  MiniTest.finally(function()
+    Command.configure(nil)
+    rawset(nvim, "system", original_system)
+  end)
+  Command.register()
+  nvim.cmd("LouiselmChat")
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = {} })
+  respond(process, 2, { sessionId = "usage-acp" })
+  local function send(update)
+    local msg = assert(Protocol.notification("session/update", { sessionId = "usage-acp", update = update }))
+    process.options.stdout(nil, assert(Protocol.encode(msg)) .. "\n")
+  end
+  local turn = dofile(project_root .. "/tests/fixtures/cumulative_usage.lua")
+  send(turn.updates[2])
+  assert(not buffer_contains(0, "example-small"))
+  nvim.cmd("LouiselmUsage")
+  assert(buffer_contains(0, "2223 tokens"))
+  assert(buffer_contains(0, "example-main") and buffer_contains(0, "1111 tokens"))
+  assert(buffer_contains(0, "example-small") and buffer_contains(0, "1112 tokens"))
+  assert(buffer_contains(0, "3 fresh") and buffer_contains(0, "2000 cache write"))
+  send({ sessionUpdate = "usage_update", used = 20, size = 100, cumulativeUsage = { totalTokens = 4 } })
+  nvim.api.nvim_feedkeys("r", "mx!", false)
+  assert(buffer_contains(0, "4 tokens") and not buffer_contains(0, "example-small"))
+  assert(buffer_contains(0, "Model split unavailable") and buffer_contains(0, "? fresh"))
+  send({
+    sessionUpdate = "usage_update",
+    used = 21,
+    size = 100,
+    cumulativeUsage = { totalTokens = 6, models = { { model = "solo", usage = { totalTokens = 4 } } } },
+  })
+  nvim.api.nvim_feedkeys("r", "mx!", false)
+  assert(buffer_contains(0, "solo") and buffer_contains(0, "only part of this total"))
+  send({ sessionUpdate = "usage_update", used = 20, size = 100, cumulativeUsage = nvim.NIL })
+  nvim.api.nvim_feedkeys("r", "mx!", false)
+  assert(not buffer_contains(0, "4 tokens"))
+  nvim.api.nvim_feedkeys("q", "mx!", false)
+end
+
 T["command"]["LouiselmLimits follows quota read and full push destinations"] = function()
   Command.configure({ agents = { agent = { provider = "test-service", command = "agent", args = {} } } })
   local process, original_system = fake_process()

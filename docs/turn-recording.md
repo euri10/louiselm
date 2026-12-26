@@ -110,6 +110,22 @@ live Session or configuration. Each page is a fresh asynchronous SQLite
 snapshot. Recording can move rows or change totals. Refresh after a turn
 finishes. Exploration does not flush pending writes.
 
+Open the explorer from Chat to see the latest Session token report above the
+initial history query. Press `r` to refresh. The Agent may report only some
+Models or omit the split. A `?` marks an unknown count. Fresh input excludes
+cache reads and writes. Output includes reasoning.
+
+`session:inspect().cumulative_usage` and the `usage_updated` event expose
+`total` and optional `models` entries with `model` and `usage`. Each valid
+ACP v1 `usage_update.cumulativeUsage` replaces the whole report, even after
+a reset. Omission keeps the last report and JSON null clears it. A loaded
+Session starts without a total until the Agent supplies one.
+
+Claude can include Subagents, compaction and title generation in the
+Session report. LouiseLM never adds it to measured calls, prices the
+difference or infers which turn caused it. Reports stay in memory.
+Recording and historical imports keep their independent turn figures.
+
 Closing or replacing a query cancels its reader. The active explorer selects
 the first result after paging or going back. Press `p` even while the next
 page loads. Closing returns to the opening buffer if available, even an
