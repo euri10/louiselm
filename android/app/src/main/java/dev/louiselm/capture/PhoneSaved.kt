@@ -308,12 +308,15 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                         PhoneVoiceIntent.KEPT, PhoneVoiceIntent.UNDECIDED -> R.string.saved_voice_local
                         PhoneVoiceIntent.REQUESTED -> R.string.phone_voice_unavailable
                         PhoneVoiceIntent.READY -> R.string.saved_voice_ready
-                        PhoneVoiceIntent.CANCELLED -> R.string.saved_voice_stopped
+                        PhoneVoiceIntent.CANCELLED -> R.string.phone_voice_job_cancelled
+                        PhoneVoiceIntent.FAILED -> R.string.phone_voice_state_failed
+                        PhoneVoiceIntent.REFUSED -> R.string.phone_voice_refused
+                        PhoneVoiceIntent.SESSION_GONE -> R.string.phone_voice_session_gone
                         else -> R.string.saved_voice_pending
                     }
                     val reason = when {
-                        audio == null -> R.string.saved_voice_recovery
                         record.jobActive -> R.string.saved_voice_busy
+                        audio == null -> R.string.saved_voice_recovery
                         else -> null
                     }
                     val duration = audio?.let { DateUtils.formatElapsedTime(it.durationMs / 1000) }
@@ -541,7 +544,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     private fun recording(record: PhoneVoiceRecord) {
         panel.removeAllViews()
         panel.addView(voice.voiceRow(record))
-        if (record.audio != null && !record.jobActive) {
+        if (!record.jobActive) {
             panel.addView(Button(activity).apply {
                 setText(R.string.saved_delete)
                 menuRow(R.drawable.ic_saved_delete, destructive = true)

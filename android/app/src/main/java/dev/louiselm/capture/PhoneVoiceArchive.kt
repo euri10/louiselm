@@ -75,7 +75,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
                 if (row.state == "failed") card.addView(Button(activity).apply {
                     pill(outline = true)
                     setText(R.string.phone_voice_job_retry)
-                    setOnClickListener { retryArchivedVoice(row) }
+                    setOnClickListener { retryVoice(row.id, row.target, row.project, row.agent) }
                 })
                 activity.conversation.addView(card, LinearLayout.LayoutParams(-1, -2).apply {
                     bottomMargin = card.dp(10)
@@ -95,7 +95,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         text = activity.getString(label, *args)
     }
 
-    private fun retryArchivedVoice(row: PhoneVoiceRow) {
+    fun retryVoice(id: String, target: PhoneControlTarget, project: String, agent: String) {
         val online = authority.period ?: return
         val local = composer.draftKey ?: return
         authority.task({ mayContinue -> offlineResult {
@@ -106,12 +106,12 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             var match: PhoneVoiceRecord? = null
             do {
                 val page = activity.voiceStore.list(cursor)
-                match = page.records.firstOrNull { it.id == row.id }
+                match = page.records.firstOrNull { it.id == id }
                 cursor = page.next
             } while (match == null && cursor != null && permitted())
             val record = match ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-            if (record.source.receiver != online.grant.receiverIdentity || record.source.target != row.target ||
-                record.source.project != row.project || record.source.agent != row.agent) {
+            if (record.source.receiver != online.grant.receiverIdentity || record.source.target != target ||
+                record.source.project != project || record.source.agent != agent) {
                 return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.OUT_OF_SCOPE)
             }
             var retry: String
@@ -122,7 +122,7 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         } }, { outcome -> if (activity.foreground) activity.showFailure(outcome) }) { _, _ ->
             activity.busy = false
             if (activity.foreground && authority.period === online && composer.draftKey === local) {
-                showVoiceArchive()
+                if (voice.showingVoice) showVoiceArchive() else activity.saved.show()
                 voice.resumeVoiceJobs()
             }
         }

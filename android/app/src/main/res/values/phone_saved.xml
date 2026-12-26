@@ -23,7 +23,7 @@
     <string name="saved_failed">Saved items changed or are unavailable. Check the list and try again.</string>
     <string name="saved_voice_confirm">Delete from this phone?</string>
     <string name="saved_voice_warning">This phone may hold the only copy. You cannot undo this. Nothing on the laptop will be deleted.</string>
-    <string name="saved_voice_recovery">Delete is off until the recording is safe to open.</string>
+    <string name="saved_voice_recovery">Open this recording to remove the phone copy.</string>
     <string name="saved_voice_busy">Wait until recording, saving, upload or transcription finishes.</string>
     <string name="saved_pending">Still checking this action. Open Sessions to check again.</string>
     <string name="saved_submitted">This copy was submitted. Open it to check the result or remove the copy.</string>
@@ -43,7 +43,6 @@
     <string name="saved_voice_local">Not turned into text yet</string>
     <string name="saved_voice_pending">Waiting for transcription</string>
     <string name="saved_voice_ready">Transcript ready</string>
-    <string name="saved_voice_stopped">Transcription stopped</string>
     <plurals name="saved_delete_drafts">
         <item quantity="one">Delete %1$d draft</item>
         <item quantity="other">Delete %1$d drafts</item>

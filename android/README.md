@@ -614,8 +614,15 @@ Session and explicitly **Insert transcript** or **Replace draft with
 transcript**. Review and edit the device-local draft before any Send; the
 archived audio and original transcript remain unchanged. History requires an
 online receiver and is unavailable when read authority ends.
-Failed transcription jobs expose an explicit Retry in that protected history;
-each retry starts a bounded cycle. Finish recording before discarding its draft.
+The phone checks laptop history for older requests when it reconnects.
+Open a failed recording in **Saved → Voice** to see why it failed. **Try again**
+starts a new set of attempts on the laptop. Cancellation stops retries.
+If the laptop refused the upload or the Session ended before acceptance,
+the phone stops trying. You can delete these phone copies. If the phone
+cannot open the sound, it may be lost. Open the row to review the warning
+before deleting the copy.
+
+Finish recording before discarding its draft.
 Clearing a draft in the Session composer requests cancellation of its voice
 job. This needs an active connection and permission. Deleting the draft from
 **Saved** only removes the local draft. An in-flight result can still
