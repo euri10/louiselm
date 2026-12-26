@@ -16,6 +16,38 @@ local function identifier(value)
   return type(value) == "string" and value ~= ""
 end
 
+-- A bad optional link must not invalidate the pool's measurements. Accept
+-- plain host names only and keep the original spelling for display and open.
+---@param value unknown
+---@return string?
+local function usage_url(value)
+  if type(value) ~= "string" or value:find("[^%w%-._~:/?#@!$&'()*+,;=%%]") then
+    return nil
+  end
+  local uri = nvim.uri.parse(value)
+  if not uri or uri.scheme ~= "https" or uri.user or not uri.host or #uri.host > 253 or uri.port == 0 then
+    return nil
+  end
+  -- Reject encoded authorities and numeric forms browsers can reinterpret as IP addresses.
+  local authority = value:match("^%a+://([^/?#]+)")
+  if not authority or authority:lower() ~= uri.host .. (uri.port and ":" .. uri.port or "") then
+    return nil
+  end
+  local suffix = uri.host:match("([^.]+)$")
+  if not suffix or suffix:match("^%d+$") or suffix:match("^0x%x*$") then
+    return nil
+  end
+  for label in (uri.host .. "."):gmatch("(.-)%.") do
+    if #label == 0 or #label > 63 or label:find("[^%w%-]") or label:find("^%-") or label:find("%-$") then
+      return nil
+    end
+  end
+  if value:find("#.*#") or value:gsub("%%%x%x", ""):find("%%") or nvim.uri.decode(value):find("%c") then
+    return nil
+  end
+  return value
+end
+
 -- ISO 8601 date M is a calendar month, time M is a minute. Keep calendar
 -- periods and sub-minute windows verbatim rather than rounding their length.
 ---@param value string
@@ -121,7 +153,7 @@ function M.snapshot(value)
       return nil, "quota pool must contain a meters array"
     end
     ---@type louiselm.session.LimitBucket
-    local bucket = { id = pool.poolId, windows = {} }
+    local bucket = { id = pool.poolId, url = usage_url(pool.url), windows = {} }
     for _, key in ipairs({ "label", "description", "state" }) do
       if present(pool[key]) then
         if type(pool[key]) ~= "string" then

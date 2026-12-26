@@ -323,11 +323,16 @@ local function reset_time(timestamp, now)
   return relative .. " (" .. os.date("%Y-%m-%d %H:%M %Z", timestamp) .. ")"
 end
 
+local USAGE_PREFIX = "[Enter] Open usage page: "
+
+---Render the inspector and identify actionable rows independently of Agent text.
 ---@param state louiselm.session.LimitsState
 ---@param now? integer Current Unix time for deterministic rendering.
 ---@return string[] lines
+---@return table<string, string> links HTTPS destinations keyed by buffer line number.
 function M.render(state, now)
   now = now or os.time()
+  local links = {}
   local lines = {
     "# Account limits",
     "",
@@ -363,7 +368,7 @@ function M.render(state, now)
 
   local snapshot = state.snapshot
   if snapshot == nil then
-    return lines
+    return lines, links
   end
   if snapshot.unlimited then
     lines[#lines + 1] = "Account limits: unlimited"
@@ -386,6 +391,10 @@ function M.render(state, now)
       end
       lines[#lines + 1] = ""
       lines[#lines + 1] = "### " .. name .. suffix
+      if state.status == "fresh" and bucket.url then
+        lines[#lines + 1] = USAGE_PREFIX .. bucket.url
+        links[tostring(#lines)] = bucket.url
+      end
       if bucket.state then
         lines[#lines + 1] = "State: " .. bucket.state
       end
@@ -447,7 +456,11 @@ function M.render(state, now)
       end
     end
   end
-  return lines
+  return lines, links
+end
+
+local function inspector_height(lines)
+  return math.min(lines, math.max(1, nvim.o.lines - 4))
 end
 
 ---Replace a read-only limits buffer with the current state.
@@ -458,17 +471,24 @@ function M.update(buffer, state)
   if not nvim.api.nvim_buf_is_valid(buffer) then
     return false
   end
+  local lines, links = M.render(state)
   nvim.api.nvim_set_option_value("modifiable", true, { buf = buffer })
-  nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, M.render(state))
+  nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
   nvim.api.nvim_set_option_value("modifiable", false, { buf = buffer })
+  nvim.b[buffer].louiselm_usage_links = links
+  local window = nvim.fn.bufwinid(buffer)
+  if window ~= -1 then
+    nvim.api.nvim_win_set_height(window, inspector_height(#lines))
+  end
   return true
 end
 
 ---Create and focus a read-only account-limits detail buffer.
 ---@param agent_name string Configured Agent name.
 ---@param state louiselm.session.LimitsState Current observation state.
+---@param opener? fun(url: string): table?, string? Launch the URL and return a handle or a launch error.
 ---@return integer buffer
-function M.open(agent_name, state)
+function M.open(agent_name, state, opener)
   local buffer = nvim.api.nvim_create_buf(false, true)
   nvim.api.nvim_buf_set_name(buffer, "louiselm://limits/" .. agent_name)
   nvim.api.nvim_set_option_value("buftype", "nofile", { buf = buffer })
@@ -478,18 +498,34 @@ function M.open(agent_name, state)
   M.update(buffer, state)
   local lines = nvim.api.nvim_buf_line_count(buffer)
   local width = math.min(100, math.max(1, nvim.o.columns - 4))
-  local height = math.min(lines, math.max(1, nvim.o.lines - 4))
-  nvim.api.nvim_open_win(buffer, true, {
+  local window = nvim.api.nvim_open_win(buffer, true, {
     relative = "editor",
     row = 1,
     col = 2,
     width = width,
-    height = height,
+    height = inspector_height(lines),
     style = "minimal",
     border = "rounded",
     title = " Account limits ",
     title_pos = "center",
   })
+  nvim.api.nvim_set_option_value("wrap", true, { win = window })
+  local function open_usage()
+    if nvim.api.nvim_get_current_buf() ~= buffer then
+      return
+    end
+    local row = nvim.api.nvim_win_get_cursor(0)[1]
+    local url = nvim.b[buffer].louiselm_usage_links[tostring(row)]
+    if not url or nvim.api.nvim_get_current_line() ~= USAGE_PREFIX .. url then
+      return
+    end
+    local ok, handle, err = pcall(opener or nvim.ui.open, url)
+    if not ok or not handle or err then
+      -- Both launch errors and exceptions may include the full URL.
+      nvim.notify("louiselm: could not open usage page, check your default browser", nvim.log.levels.WARN)
+    end
+  end
+  nvim.keymap.set("n", "<CR>", open_usage, { buffer = buffer, silent = true, desc = "Open usage page" })
   local function close()
     if nvim.api.nvim_buf_is_valid(buffer) then
       nvim.api.nvim_buf_delete(buffer, { force = true })

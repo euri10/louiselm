@@ -349,4 +349,101 @@ T["render"]["marks reset and credit expiry times as passed at the supplied clock
   MiniTest.expect.equality(nvim.tbl_contains(lines, "- Reset · Expires: " .. reset), true)
 end
 
+local function inspector(value, opener)
+  local buffer = Limits.open(value.agent, value, opener)
+  MiniTest.finally(function()
+    if nvim.api.nvim_buf_is_valid(buffer) then
+      nvim.api.nvim_buf_delete(buffer, { force = true })
+    end
+  end)
+  return buffer
+end
+
+local function select_line(line)
+  for row, text in ipairs(nvim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+    if text == line then
+      nvim.api.nvim_win_set_cursor(0, { row, 0 })
+      nvim.api.nvim_feedkeys("\r", "mx", false)
+      return
+    end
+  end
+  error("missing inspector line: " .. line)
+end
+
+T["usage links open only the selected destination from the displayed report"] = function()
+  local calls = {}
+  local function record(url)
+    calls[#calls + 1] = url
+    return {}
+  end
+  local prefix = "[Enter] Open usage page: "
+  local plan = {
+    id = "plan",
+    url = "https://plan.example/usage?view=5h&sort=asc#today",
+    windows = { { id = "weekly", used_percent = 82, duration_mins = 10080, resets_at = NOW + 7200 } },
+  }
+  local other = { id = "extra", url = "https://extra.example/", windows = {} }
+  local imitation = prefix .. "https://fake.example/"
+  plan.description = imitation
+  local value = state("fresh", { plan, other })
+  local buffer = inspector(value, record)
+  local lines = nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)
+  for row, line in ipairs(lines) do
+    if line == "### plan" or line == "### extra" then
+      MiniTest.expect.equality(lines[row + 1], prefix .. (line == "### plan" and plan.url or other.url))
+    end
+  end
+  MiniTest.expect.equality(Limits.summary(value, NOW), "limits plan 18%/7d ↻2h")
+  local alerts = Limits.threshold_alerts(value, {}, NOW)
+  MiniTest.expect.equality(alerts[1].message, "codex plan 7d has 18% remaining; resets in 2h")
+  select_line(imitation)
+  select_line("### plan")
+  MiniTest.expect.equality(calls, {})
+  select_line(prefix .. other.url)
+  select_line(prefix .. plan.url)
+  MiniTest.expect.equality(calls, { other.url, plan.url })
+
+  local replacement = { id = "plan", url = "https://plan.example/new", windows = {} }
+  assert(Limits.update(buffer, state("fresh", { replacement })))
+  MiniTest.expect.equality(#calls, 2)
+  select_line(prefix .. replacement.url)
+  MiniTest.expect.equality(calls[3], replacement.url)
+  for _, status in ipairs({ "loading", "stale" }) do
+    assert(Limits.update(buffer, state(status, { replacement })))
+    assert(not table.concat(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)):find(replacement.url, 1, true))
+    nvim.api.nvim_feedkeys("\r", "mx", false)
+  end
+  assert(Limits.update(buffer, state("fresh", { { id = "plan", description = imitation, windows = {} } })))
+  select_line(imitation)
+  local second = state("fresh", { other })
+  second.agent = "another"
+  inspector(second, record)
+  select_line(prefix .. other.url)
+  MiniTest.expect.equality(calls, { other.url, plan.url, replacement.url, other.url })
+  nvim.api.nvim_buf_delete(buffer, { force = true })
+  MiniTest.expect.equality(Limits.update(buffer, value), false)
+  inspector(state("empty", {}), record)
+  select_line("The Agent reported no limits data.")
+  MiniTest.expect.equality(#calls, 4)
+end
+
+T["opener failures give a safe next step without echoing the URL or diagnostic"] = function()
+  local url = "https://plan.example/private-detail"
+  local attempts = 0
+  inspector(state("fresh", { { id = "plan", url = url, windows = {} } }), function(destination)
+    attempts = attempts + 1
+    if attempts == 1 then
+      return nil, "failed: " .. destination
+    end
+    error("failed: " .. destination)
+  end)
+  for i = 1, 2 do
+    select_line("[Enter] Open usage page: " .. url)
+    MiniTest.expect.equality(attempts, i)
+    local messages = nvim.api.nvim_exec2("messages", { output = true }).output
+    assert(messages:find("check your default browser", 1, true))
+    assert(not messages:find("private-detail", 1, true))
+  end
+end
+
 return T

@@ -44,6 +44,68 @@ T["preserves opaque scoped identifiers, excess usage, partial values and calenda
   MiniTest.expect.equality(result.buckets[3].windows[1].duration_mins, 15)
 end
 
+T["keeps each quota pool's HTTPS destination verbatim and ignores v1 lookalikes"] = function()
+  local url = "https://Plan.example:8443/usage%20report?period=week&view=1#total"
+  local result = assert(snapshot({
+    { poolId = "plan", url = url, meters = {} },
+    { poolId = "extra", url = "https://extra.example", meters = {} },
+    { poolId = "credits", meters = {} },
+  }))
+  MiniTest.expect.equality(result.buckets[1].url, url)
+  MiniTest.expect.equality(result.buckets[2].url, "https://extra.example")
+  MiniTest.expect.equality(result.buckets[3].url, nil)
+  local legacy = assert(Limits.snapshot({
+    defaultBucketId = "plan",
+    buckets = { { id = "plan", url = url, windows = {} } },
+  }, { read_method = "_read", updated_method = "_push" }))
+  MiniTest.expect.equality(legacy.buckets[1].url, nil)
+end
+
+T["discards unusable pool URLs without losing a warning, usage or reset"] = function()
+  local meter = { meterId = "weekly", usedPercent = 82, status = "warning", resetsAt = "2100-01-01T00:00:00Z" }
+  for _, url in ipairs({
+    nvim.NIL,
+    false,
+    1,
+    {},
+    "",
+    "usage",
+    "http://plan.example",
+    "file:///tmp/usage",
+    "javascript:alert(1)",
+    "https:///usage",
+    "https://?plan",
+    "https://.example",
+    "https://bad..example",
+    "https://-bad.example",
+    "https://" .. ("part."):rep(52) .. "example",
+    "https://999.1.1.1",
+    "https://0x7f000001",
+    "https://plan.example:0",
+    "https://plan.example/#one#two",
+    "https://plan.example:65536",
+    "https://plan.example:bad",
+    "https://plan.example:",
+    "https://user@plan.example",
+    "https://user:pass@plan.example",
+    "https://@plan.example",
+    "https://plan.example%40other.example",
+    "https://plan.example\\@other.example/",
+    "https://plan.example/a b",
+    "https://plan.example/\n",
+    "https://plan.example/\0",
+    "https://plan.example/%0d%0A",
+    "https://plan.example/%zz",
+    "https://plan.example/\127",
+  }) do
+    local bucket = assert(snapshot({ { poolId = "plan", meters = { meter }, url = url } })).buckets[1]
+    MiniTest.expect.equality(bucket.url, nil)
+    MiniTest.expect.equality(bucket.windows, {
+      { id = "weekly", used_percent = 82, status = "warning", resets_at = 4102444800 },
+    })
+  end
+end
+
 T["rejects malformed or duplicate entries as one snapshot"] = function()
   local first = { poolId = "alpha", meters = {} }
   for _, invalid in ipairs({

@@ -754,6 +754,7 @@ louiselm.session.LimitsStatus:
 - `plan_type: string?` -- Plan associated with this bucket.
 - `reached_type: string?` -- Provider classification for a reached limit.
 - `state: ("available"|"exhausted"|"unavailable")?` -- Whether this pool can be used.
+- `url: string?` -- Validated HTTPS usage page supplied by this ACP quota pool.
 - `windows: louiselm.session.LimitMeter[]` -- Ordered measurements. Only v1 requires complete windows.
 
 ### louiselm.session.LimitResetCredit

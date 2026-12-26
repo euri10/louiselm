@@ -25,6 +25,7 @@ local Quota = require("louiselm.session.quota")
 ---@field id string Stable metered bucket identifier.
 ---@field label? string Optional user-facing bucket label.
 ---@field description? string Agent explanation, including reasons for unavailability.
+---@field url? string Validated HTTPS usage page supplied by this ACP quota pool.
 ---@field state? "available"|"exhausted"|"unavailable" Whether this pool can be used.
 ---@field windows louiselm.session.LimitMeter[] Ordered measurements. Only v1 requires complete windows.
 ---@field reached_type? string Provider classification for a reached limit.

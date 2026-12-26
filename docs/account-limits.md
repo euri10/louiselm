@@ -11,6 +11,13 @@ Agent or pass one, for example `:LouiselmLimits claude`. The command
 never starts an Agent.
 Provider quota is separate from recorded usage, cost and context occupancy.
 
+When a fresh report includes a usage page, the bucket shows
+`[Enter] Open usage page` followed by the full HTTPS address. Check the
+destination, move the cursor to that line and press Enter to open it in
+your default browser. Press `q` or Escape to close the inspector.
+Opening or refreshing the inspector never visits the page. If the link
+is missing, the measurements still work.
+
 If the winbar says `limits not reported`, check again after a turn. Claude
 can start with an empty report even on Resume. A reset time or an exhausted
 limit can appear without a percentage. A stale report needs a new reading.
@@ -57,6 +64,12 @@ The draft follows the unstable ACP SDK types. Each pool in `pools` has a
 unique `poolId` and a `meters` array, possibly empty. Each `meterId` is
 unique within its pool. IDs are opaque nonempty strings. Both arrays
 preserve display order.
+
+An optional pool `url` supplies the usage page for that pool alone.
+LouiseLM accepts HTTPS addresses with a plain host name and no embedded
+credentials. It ignores unusable links, including addresses with control
+characters, without discarding meters. The next complete snapshot replaces
+all links. LouiseLM never looks up a page based on the Agent name.
 
 Pool `state` can be `available`, `exhausted` or `unavailable`. An unrecognized
 state means unavailable. Omitted or null state stays unknown. Meter `status`

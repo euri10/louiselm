@@ -693,6 +693,52 @@ T["command"]["shows and refreshes the active Agent account limits"] = function()
   Command.configure(nil)
 end
 
+T["command"]["LouiselmLimits follows quota read and full push destinations"] = function()
+  Command.configure({ agents = { agent = { provider = "test-service", command = "agent", args = {} } } })
+  local process, original_system = fake_process()
+  MiniTest.finally(function()
+    Command.configure(nil)
+    rawset(nvim, "system", original_system)
+  end)
+  Command.register()
+  nvim.cmd("LouiselmChat")
+  respond(process, 1, { protocolVersion = 1, agentCapabilities = { quota = nvim.empty_dict() } })
+  respond(process, 2, { sessionId = "quota-acp" })
+  -- Open during the initial refresh triggered by Session readiness.
+  assert(nvim.wait(1000, function()
+    return process.writes[3] ~= nil
+  end))
+  nvim.cmd("LouiselmLimits agent")
+  MiniTest.expect.equality(assert(Protocol.decode(process.writes[3]:sub(1, -2))).method, "quota/status")
+  local buffer = nvim.api.nvim_get_current_buf()
+  -- Synthetic destinations and read/push ordering, including a pool disappearing.
+  local plan = { poolId = "plan", url = "https://plan.example/usage", meters = {} }
+  local extra = { poolId = "extra", url = "https://extra.example/usage", meters = {} }
+  respond(process, 3, { pools = { plan, extra } })
+  assert(nvim.wait(1000, function()
+    return buffer_contains(buffer, "### extra")
+  end))
+  assert(buffer_contains(buffer, plan.url) and buffer_contains(buffer, extra.url))
+  MiniTest.expect.equality(nvim.api.nvim_win_get_height(0), nvim.api.nvim_buf_line_count(buffer))
+
+  local function push(pools)
+    local update = assert(Protocol.notification("quota/status_update", { pools = pools }))
+    process.options.stdout(nil, assert(Protocol.encode(update)) .. "\n")
+  end
+  local old = plan.url
+  plan.url = "https://plan.example/new"
+  push({ plan })
+  assert(nvim.wait(1000, function()
+    return buffer_contains(buffer, plan.url)
+  end))
+  assert(not buffer_contains(buffer, old) and not buffer_contains(buffer, extra.url))
+  push({ { poolId = "plan", meters = {} } })
+  assert(nvim.wait(1000, function()
+    return not buffer_contains(buffer, plan.url)
+  end))
+  assert(buffer_contains(buffer, "### plan"))
+end
+
 T["command"]["shows an explicitly named unobserved Agent without starting it"] = function()
   Command.configure({ agents = { codex = { provider = "test-service", command = "codex-agent", args = {} } } })
   local process, original_system = fake_process()
