@@ -11,10 +11,9 @@ import androidx.core.view.isVisible
 
 /** Main-thread feedback for one visit to Sessions. Dismissal never changes action evidence. */
 internal class PhoneSessionResults(private val activity: PhoneControlActivity) {
-    private val night = activity.resources.configuration.isNightModeActive
     private val message = TextView(activity).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        label(17, bold = true, ink = if (night) PAPER else INK)
+        label(17, bold = true, ink = INK)
         pad(16, 12, 4)
     }
     // A long Session name must leave room for the list and the recording controls.
@@ -30,12 +29,11 @@ internal class PhoneSessionResults(private val activity: PhoneControlActivity) {
         visibility = View.GONE
         gravity = Gravity.CENTER_VERTICAL
         isBaselineAligned = false
-        background = shape(if (night) INK else PALE, 18)
+        background = shape(PALE, 18)
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), 0, dp(16), 0) }
         addView(viewport, LinearLayout.LayoutParams(0, -2, 1f))
         addView(Button(activity).apply {
             tool(R.string.session_dismiss_message, R.drawable.ic_close)
-            if (night) buttonGlyph(R.drawable.ic_close, replaceLabel = true, ink = PAPER)
             setOnClickListener { dismiss() }
         }, dp(48), dp(48))
     }
