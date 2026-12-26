@@ -226,6 +226,7 @@ open class PhoneControlActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         val retained = lastNonConfigurationInstance as? RetainedWorkspace
         if (retained != null) {
             networkExecutor.shutdown()
@@ -744,10 +745,11 @@ open class PhoneControlActivity : Activity() {
             offerSetup -> R.drawable.ic_lock
             else -> null
         }
-        if (icon != null) statusView.placeholder(icon) else {
+        val compactSetup = offerSetup && !ended && setup.compactControls
+        if (icon != null && !compactSetup) statusView.placeholder(icon) else {
             statusView.setCompoundDrawables(null, null, null, null)
-            statusView.gravity = Gravity.START
-            statusView.label(18)
+            statusView.gravity = if (compactSetup) Gravity.CENTER else Gravity.START
+            if (compactSetup) statusView.label(22, true) else statusView.label(18)
         }
         recovery.removeAllViews()
         if (!foreground || !deviceUsable()) return
@@ -761,9 +763,9 @@ open class PhoneControlActivity : Activity() {
         }
         if (instructions != null) recovery.addView(TextView(this).apply {
             setText(instructions)
-            label(18, ink = MUTED)
+            label(if (compactSetup) 16 else 18, ink = MUTED)
             gravity = Gravity.CENTER
-            pad(0, 10)
+            pad(0, if (compactSetup) 4 else 10)
         })
         if (offerSetup || ended) recovery.addView(Button(this).apply {
             setText(when {

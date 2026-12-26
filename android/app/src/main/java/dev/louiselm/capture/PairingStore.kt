@@ -18,7 +18,9 @@ internal data class PairingConfig(
     val receiverIdentitySha256: String,
     val deviceId: String,
     val credential: String,
-)
+) {
+    override fun toString() = "PairingConfig(redacted)"
+}
 
 internal class PairingStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)

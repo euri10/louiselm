@@ -14,7 +14,9 @@ internal data class PhoneControlPending(
     val keyHash: String,
     val readKeyHash: String,
     val expiresAtMs: Long,
-)
+) {
+    override fun toString() = "PhoneControlPending(redacted)"
+}
 
 internal data class PhoneControlGrant(
     val grantId: String,

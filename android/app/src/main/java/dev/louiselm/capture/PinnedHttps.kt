@@ -26,6 +26,8 @@ internal data class PairingOffer(
     val token: String,
     val expiresAtMs: Long,
 ) {
+    override fun toString() = "PairingOffer(redacted)"
+
     companion object {
         fun parse(payload: String): PairingOffer {
             require(payload.length <= MAX_PAIRING_PAYLOAD) { "pairing QR is too large" }

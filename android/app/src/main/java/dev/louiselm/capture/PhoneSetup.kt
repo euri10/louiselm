@@ -27,7 +27,9 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     private var scanPermission: Int? = null
     private var permissionGranted: Boolean? = null
     private var shownAlerts: PhoneAlerts? = null
-    private val compact = activity.resources.configuration.run { fontScale >= 1.5f && screenHeightDp < 700 }
+    private val shortScreen = activity.resources.configuration.screenHeightDp < 700
+    val compactControls = shortScreen && activity.resources.configuration.fontScale >= 1.5f
+    private val compact get() = compactControls || (shortScreen && page == R.string.setup_start)
     private val authority get() = activity.authority
     private val capture get() = activity.capture
     private val status get() = authority.currentStatus
@@ -210,12 +212,15 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
             text = name
             isAllCaps = false
             pill(outline)
-            if (!compact && click != null) {
+            if (!compactControls && click != null) {
                 val glyph = when (name) {
                     text(R.string.setup_open) -> R.drawable.ic_disclosure
+                    text(R.string.setup_pair) -> R.drawable.ic_scan
+                    text(R.string.setup_app_settings) -> R.drawable.ic_settings
                     text(R.string.setup_continue) -> if (access) R.drawable.ic_session_key else null
                     text(R.string.setup_retry), text(R.string.setup_again) -> R.drawable.ic_refresh
-                    text(R.string.setup_back), text(R.string.setup_back_settings) -> R.drawable.ic_back
+                    text(R.string.setup_back), text(R.string.setup_back_settings), text(R.string.setup_return),
+                    text(R.string.setup_review), text(R.string.setup_back_pair) -> R.drawable.ic_back
                     else -> null
                 }
                 if (glyph != null) buttonGlyph(glyph, ink = if (outline) INK else 0xffffff)
@@ -230,10 +235,14 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         if (icon != 0 && !compact) {
             val badge = android.widget.ImageView(activity).apply {
                 setImageResource(icon)
-                val success = heading == R.string.setup_ready
-                val busy = heading == R.string.setup_sending || heading == R.string.setup_opening
-                setColorFilter(Color.BLACK or when { success -> 0x087654; busy -> 0x004CD3; else -> MUTED })
-                background = shape(when { success -> 0xDAF6E8; busy -> 0xDDEBFF; else -> PALE }, 30)
+                val (ink, fill) = when (heading) {
+                    R.string.setup_ready -> 0x087654 to 0xDAF6E8
+                    R.string.setup_differ, R.string.setup_unverified -> 0xA41025 to 0xFFDEDE
+                    R.string.setup_pair_busy, R.string.setup_sending, R.string.setup_opening -> 0x004CD3 to 0xDDEBFF
+                    else -> MUTED to PALE
+                }
+                setColorFilter(Color.BLACK or ink)
+                background = shape(fill, 30)
                 pad(18, 18)
             }
             details.addView(badge, LinearLayout.LayoutParams(badge.dp(90), badge.dp(90)).apply {
@@ -532,7 +541,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
             background = shape(INK, 24)
             clipToOutline = true
         }
-        val side = preview.dp((activity.resources.configuration.screenWidthDp - 40).coerceIn(180, if (compact) 206 else 400))
+        val side = preview.dp((activity.resources.configuration.screenWidthDp - 40).coerceIn(180, if (shortScreen) 206 else 400))
         details.addView(preview, LinearLayout.LayoutParams(side, side).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = preview.dp(12)
@@ -573,7 +582,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
             R.string.setup_old_code -> hero(R.drawable.ic_clock, message, R.string.setup_fresh)
             R.string.setup_unverified -> {
                 hero(R.drawable.ic_session_warning, message, R.string.setup_verify)
-                action(text(R.string.setup_back_pair), true) { pairing() }
+                action(text(R.string.setup_back_pair)) { pairing() }
                 return
             }
             R.string.local_network_denied -> return blocked()
@@ -642,10 +651,9 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun start(waiting: Boolean = false) {
         reset(R.string.setup_start, 2)
-        details.label(text(if (waiting) R.string.setup_wait_offer else R.string.setup_start),
-            if (compact) 22 else 26, true, true).isAccessibilityHeading = true
-        details.label(text(R.string.setup_start_note), 17, centered = true)
-        command(text(R.string.setup_command))
+        hero(R.drawable.ic_session_key,
+            if (waiting) R.string.setup_wait_offer else R.string.setup_start,
+            R.string.setup_start_note, text(R.string.setup_command))
         details.label(text(R.string.setup_laptop_steps), 17)
         details.label(text(R.string.setup_minutes), 16, true, true)
         action(text(if (waiting) R.string.setup_retry else R.string.setup_continue)) {
