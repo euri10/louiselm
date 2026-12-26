@@ -1,9 +1,11 @@
 # Interactive Demo promotion checklist
 
-The `/demo/` asset set is promoted manually. Do not update a pin or publish a
-new build until all four journeys below pass against the deployed route. Record
-the deployed URL, artifact manifest hash, tester, UTC time, and evidence link
-in the release record.
+Before promotion, run all four journeys and the privacy checks against
+the candidate artifact. A failed or pending check blocks deployment.
+After deployment, repeat the matrix and privacy checks on the deployed
+URL. Record results separately for each stage. Include the URL, artifact
+manifest hash, tester, UTC time and evidence link. A passing candidate
+cannot certify the deployed site.
 
 ## Immutable inputs
 
@@ -43,17 +45,16 @@ and the complete installed theme cache under
 own dependencies. `myst clean --site --html --yes` preserves that cache while
 rebuilding all site content. MyST has no offline switch: use denied external
 networking with namespace-local loopback available for its rendering servers.
-Do not make credentials or network grants available to a confined verifier to
-repair missing inputs, or treat a host cache as verified provisioning evidence.
+Keep credentials out of offline builds. Supply missing inputs before retrying.
 
 `npm run site:test` includes an offline builder fixture with synthetic archives
 and explicit missing/drifted-input refusals. It needs Python 3 (standard-library
 ZIP creation), tar and unzip, and no downloads or credentials. These fixtures
-do not certify a real site build, trusted VM provisioning or deployed journeys.
+do not certify a real site build or deployed journeys.
 
 ## Deployed journey matrix
 
-Leave Result as `pending` until the entire row passes on the deployed route.
+Copy the matrix for each stage. Leave a row pending until all its checks pass.
 
 | Profile | Language | Result | Evidence |
 | --- | --- | --- | --- |
@@ -145,8 +146,7 @@ pending until each row passes on the deployed route.
   `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp`.
 
-Promotion is blocked by any failed or pending row, changed digest, unexpected
-network request, retained demo state, missing fallback, or missing security
-header. Update pins only in a reviewed change and rerun the complete matrix;
+Stop at either stage on a failed or pending row, changed digest, unexpected
+request, retained state, missing fallback or missing security header. Update pins only in a reviewed change and rerun the complete matrix;
 never resolve a moving `main`, nightly URL, package registry tag, or CDN asset
 at runtime.

@@ -464,9 +464,6 @@ graph without operator decisions.
   `:LouiselmTutor`.
 - [Vim help](doc/louiselm.txt): generated commands and configuration reference.
 - [API appendix](doc/api.md): headless Session API and public Lua types.
-- [Example workflow](docs/example-workflow.md): the maintainer's day-to-day process.
-- [Private previews](https://github.com/euri10/louiselm/blob/main/docs/private-preview.md): an optional SSH recipe for reviewing
-  two local development servers, with exposure and cleanup requirements.
 - [ACP log backups](https://github.com/euri10/louiselm/blob/main/docs/acp-log-backups.md): opt-in encrypted snapshots, cloud
   copy, staged restore and reviewed retention. The maintainer accepted scheduled
   local/cloud recovery on 2026-09-10; new installations remain opt-in, and retention
@@ -479,7 +476,7 @@ Online local builds use `LOUISELM_DEMO_PACKAGE_TOKEN` with GitLab package-read
 access; CI uses its same-project job token. With dependencies, the pinned MyST
 theme and exact demo assets already staged, use
 `npm run site:build -- --offline-assets /private/demo-assets` without a token.
-The existing demo promotion guide describes the required offline inputs.
+The [demo promotion guide](https://github.com/euri10/louiselm/blob/main/demo/promotion.md) describes the required offline inputs.
 
 ## License and project policies
 

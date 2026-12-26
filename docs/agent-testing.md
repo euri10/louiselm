@@ -41,6 +41,8 @@ Run `python3 scripts/test-with-scratch.py` for the offline lifecycle gate.
 
 ## Site verification
 
+[Demo promotion checklist](../demo/promotion.md)
+
 Public site Markdown link changes require both `npm run site:test` and the full
 `npm run site:build`. MyST exports relatively linked Markdown even outside the
 public TOC. Link non-curated guides through repository URLs; adding a public

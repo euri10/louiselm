@@ -5,13 +5,14 @@ and prints what a proposed baseline/candidate comparison would use. It makes no
 Model request, runs no acceptance command, and writes no result file. It does
 not launch a trial or approve a production route.
 
-The committed synthetic example covers bulk reading with source/citation checks,
+V1 requires all three kinds. Allow at least two Model requests per fixture,
+one per arm. The synthetic example covers bulk reading with source/citation checks,
 a mechanical change with a Python unit test command, and reasoning with an
 explicit human review rubric:
 
 ```sh
-python3 scripts/qualification-preview.py validate docs/workflows/qualification-fixtures/manifest.json
-python3 scripts/qualification-preview.py preview docs/workflows/qualification-fixtures/manifest.json
+python3 scripts/qualification-preview.py validate scripts/fixtures/qualification-preview/manifest.json
+python3 scripts/qualification-preview.py preview scripts/fixtures/qualification-preview/manifest.json
 python3 scripts/test-qualification-preview.py
 ```
 
@@ -38,10 +39,12 @@ historical conversation content, first curate it into a selected file in the
 bundle and mark that fixture `provenance.kind` as `selected_history` with a
 reference. An unselected history file is ignored. Review the preview's
 `disclosure.possible_files_by_provider` before allowing any future execution.
-The command does not print selected file contents.
+Preview prints fixture metadata, including proposed commands. It omits
+selected file contents.
 
 `acceptance.reference_checks` pin source-backed answer text and citations;
 `acceptance.commands` lists proposed test commands as argument arrays.
 `acceptance.human_review` records the review rubric. Preview never evaluates
-these checks. `launch: blocked` lists the unproven containment and runtime properties.
+these checks. The `launch` field is always `"blocked"`.
+The `blockers` list names unproven containment and runtime properties.
 A preview establishes none of those properties and does not authorize execution.

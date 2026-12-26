@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "docs/workflows/qualification-fixtures"
+FIXTURE = ROOT / "scripts/fixtures/qualification-preview"
 COMMAND = ROOT / "scripts/qualification-preview.py"
 
 

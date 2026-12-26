@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "docs/workflows/fixtures"
+FIXTURES = ROOT / "scripts/fixtures/ecosystem-radar"
 COMMAND = [sys.executable, str(ROOT / "scripts/ecosystem-radar.py")]
 
 

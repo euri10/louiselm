@@ -13,7 +13,7 @@ const tutorial = readFileSync('docs/tutorial.md', 'utf8');
 const onboarding = readFileSync('docs/onboarding.md', 'utf8');
 const myst = readFileSync('myst.yml', 'utf8');
 const publicArtifact = readFileSync('scripts/check-public-artifact', 'utf8');
-const promotionPath = 'docs/demo-promotion.md';
+const promotionPath = 'demo/promotion.md';
 assert.ok(existsSync(promotionPath), 'demo promotion checklist must exist');
 const promotion = existsSync(promotionPath) ? readFileSync(promotionPath, 'utf8') : '';
 const ci = readFileSync('.gitlab-ci.yml', 'utf8');
@@ -93,8 +93,10 @@ assert(!bootstrap.includes('localStorage'), 'demo progress must not persist');
 assert.match(readme, /\[Try LouiseLM in your browser\]\((?:https:\/\/louiselm\.com)?\/demo\/\)/);
 assert.match(tutorial, /\[Try LouiseLM in\s+your browser\]\(https:\/\/louiselm\.com\/demo\/\)/);
 assert.match(onboarding, /\[try LouiseLM in your\s+browser\]\(https:\/\/louiselm\.com\/demo\/\)/i);
-assert.match(myst, /docs\/demo-promotion\.md/);
-assert.match(publicArtifact, /demo-promotion/);
+assert.doesNotMatch(myst, /(?:demo-)?promotion\.md/);
+assert.doesNotMatch(publicArtifact, /promotion/);
+assert.doesNotMatch(myst, /example-workflow/);
+assert.doesNotMatch(publicArtifact, /example-workflow/);
 for (const profile of ['Core', 'Enhanced']) {
 	for (const language of ['English', 'Simplified Chinese']) {
 		assert.match(promotion, new RegExp(`\\| ${profile} \\| ${language} \\|`));

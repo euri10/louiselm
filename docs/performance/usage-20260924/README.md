@@ -1,11 +1,38 @@
-# Usage query host measurements — louiselm-9ytn
+# Measure usage queries
+
+From the repository root, start with a small synthetic dataset. Use an
+owned scratch directory. Keep stdout even on failure.
+
+```sh
+bench=docs/performance/usage-20260924/benchmark.py
+python3 "$bench" --sizes 63 > "${LOUISELM_SCRATCH:?}/smoke.json"
+python3 "$bench" > "$LOUISELM_SCRATCH/full.json"
+```
+
+The default sizes are 2,518, 25,180 and 251,800 turns. Add `--profile`
+for separate statement timings and plans. Only with permission, add
+`--current "$database"` to include a private snapshot. The harness opens
+the source read-only. Temporary SQL, results and snapshots are removed on
+exit. Review the report before sharing. It includes aggregate shape, sizes,
+timings, fingerprints and selected host metadata, including executable paths.
+
+## Why keep the SQL reader?
+
+The [host comparison](results.json) at `6ef32dba` found seconds of SQL
+work on large synthetic summaries even with a reused connection. Launch,
+transfer, decoding and headless rendering took milliseconds or less.
+The CLI and embedded SQLite versions differ. The comparison cannot predict
+a Rust speedup, cold-disk latency or concurrent writers. Keep the history
+and query semantics. The [SQL comparison](../usage-sql-sawgo/ledger.md)
+shows which duplicate work was removed.
 
 ## Failure artifacts
 
 Redirect stdout to a JSON file when running `benchmark.py`. A failed Neovim
 capture or measurement exits nonzero but emits JSON containing completed datasets
-plus a `failure` record. Capture failures retain the dataset, phase, case,
-completed capture timings, Neovim exit status and SQLite wrapper status.
+plus a `failure` record. Capture failures retain the dataset, phase and
+Neovim exit status. Missing or damaged checkpoints may leave the case,
+completed timings and SQLite wrapper status unknown.
 SQL, result payloads, option values, process arguments and stderr are not copied
 into this record; scratch data is removed.
 Do not compare an artifact containing `failure` as a completed benchmark.
@@ -14,7 +41,7 @@ Measurement failures retain the active `case`, `step`, sample `iteration` when
 applicable, `completed` case timings and `partial` samples for the current case.
 Checkpoints are atomically replaced outside the API, decode and render timer
 intervals. They identify the last observed step, not necessarily the root cause.
-The bounded artifact contains at most eight cases and five samples per timing.
+The bounded artifact contains at most eight cases per dataset and five samples per timing.
 
 Measurement `category` is `query_error` (with a fixed reader `error_code`, never
 its message), `callback_timeout`, `result_mismatch`, or `lua_error`. If Neovim
@@ -39,100 +66,6 @@ malformed-result, missing/damaged-checkpoint and artifact-retention checks.
 These diagnostics do not establish or fix the cause of the original
 `louiselm-sawgo` capture failure or the large-history measurement failure
 recorded in `louiselm-95k9o`.
-
-## Decision
-
-Keep the existing SQL/Lua execution boundary. Broad explorer queries have a
-measured history-size cost worth tuning in SQL; these measurements do not justify
-another owned Rust executable. Preserve the existing SQL definitions, exact typed
-cohorts, coverage denominators, mixed-turn exclusions and per-currency results.
-Do not reduce retention to make the benchmark smaller.
-
-The SQLite CLI on this workstation comes from the Android SDK (3.50.6), whereas
-Python links SQLite 3.46.1. Consequently, differences between their absolute
-times include SQLite versions/builds and Python dispatch, not just host overhead.
-The useful finding is that broad queries still take seconds without process
-startup, while real process and output costs are millisecond-scale. Retaining a
-connection did not remove that work. A same-engine Rust benchmark would be needed
-before claiming a particular Rust speedup; none is claimed here.
-
-## Results and decision
-
-Measured on 2026-09-24, Ryzen AI 7 PRO 350, Linux 7.1.8, Neovim
-0.13.0-dev-1511, Python 3.13.11; source revision
-`6ef32dba3dccb48efdd83430733bc859fb9955b8`. This is the maintainer's installed
-Neovim, not a claim about stable-version timings. `results.json` retains every
-sample and the complete environment. Unrelated concurrent worktree changes were
-preserved; the measured production Lua files were not changed by this task.
-
-All datasets retain 9 Agents, 10 Providers, 23 Models and 63 typed option tuples:
-
-| Dataset | Turns | Sessions | UTC days | DB bytes | Total-token coverage |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Current snapshot | 2,519 | 348 | 18 | 2,887,680 | 2,456/2,519 |
-| Synthetic 1× | 2,518 | 315 | 18 | 1,449,984 | 2,450/2,518 |
-| Synthetic 10× | 25,180 | 3,148 | 175 | 14,176,256 | 24,501/25,180 |
-| Synthetic 100× | 251,800 | 31,475 | 1,749 | 146,071,552 | 245,017/251,800 |
-
-Median public API latency in milliseconds, five repetitions:
-
-| Query | Current | Synthetic 1× | 10× | 100× |
-| --- | ---: | ---: | ---: | ---: |
-| Picker cohorts | 12.32 | 3.50 | 14.62 | 139.98 |
-| Default summary | 50.31 | 38.21 | 359.14 | 3,945.78 |
-| Daily Agent/Model/option groups | 43.03 | 36.02 | 251.04 | 2,712.04 |
-| Joint filtered summary | 17.36 | 5.46 | 14.97 | 85.73 |
-| First 25 turns | 43.40 | 30.89 | 200.36 | 2,196.24 |
-| Dimension discovery | 34.70 | 23.72 | 223.54 | 2,545.70 |
-| Session events | 4.87 | 3.82 | 6.62 | 26.35 |
-| One turn's events | 3.58 | 3.16 | 2.47 | 3.51 |
-
-For the 100× default summary, API samples range from **3,921.62–4,381.37 ms**.
-The separate CLI median is 3,915.16 ms; embedded SQL is 4,361.53 ms on fresh
-connections and 4,583.28 ms on reused connections. The latter is not faster on
-this run. The existing reader timeout is 5,000 ms, so broad queries have limited
-headroom at this size even though all measured calls completed.
-
-The `sqlite3 :memory: SELECT 1` launch/open/execute baseline is **1.61 ms**
-(0.97–2.16 ms). Result bodies stay between 621 and 21,721 bytes across the full
-run. Process-plus-result replay medians are 1.48–2.89 ms; empty `cat` is 1.65 ms.
-Negative differences at this scale are noise, not negative transport cost.
-Median Lua decode times are at most **0.101 ms** and headless explorer render
-times at most **0.216 ms**. Those costs cannot explain multi-second broad reads.
-
-The current picker and explorer do not demonstrate an execution-host problem.
-Growing history does demonstrate costly broad SQL work even with small output
-pages. Narrow filters and turn drilldown provide useful controls: the 100×
-filtered summary is 85.73 ms and one-turn events remain 3.51 ms. No performance
-threshold was invented for closure, and warm filesystem-cache results do not
-certify cold-disk or concurrent-writer tail latency.
-
-Implementation follow-up **louiselm-sawgo** records the evidence and requires
-profiling and reducing broad SQL work with the same exact results and repeated
-measurements. Candidate materialization, validation and aggregation are the next
-places to measure; this report does not claim an untested rewrite or index works.
-No Rust host or retention change is scoped. Lesson destination: this report and
-the measurement issue, not a new standing architecture rule.
-
-## Reproduce
-
-From the repository root, using the existing Python, Neovim and SQLite tools:
-
-```sh
-python3 docs/performance/usage-20260924/benchmark.py > /tmp/usage-benchmark.json
-# Optional: measure a private read-only snapshot of the current recorder too.
-python3 docs/performance/usage-20260924/benchmark.py \
-  --current /home/lotso/.local/state/louiselm/usage/turns.sqlite3 \
-  > /tmp/usage-benchmark-current.json
-# Small correctness smoke, including sparse telemetry and a mixed turn:
-python3 docs/performance/usage-20260924/benchmark.py --sizes 63
-```
-
-The current database is opened read-only and backed up into a private temporary
-directory. Captured SQL/results and snapshots stay there and are removed on exit.
-The committed JSON contains only timings, output sizes, environment and aggregate
-dataset shape. No prompts, option values, Session identities or credentials are
-published. No live buffer, recording settings, retention or database is changed.
 
 ## Workloads and measurement boundaries
 
@@ -200,11 +133,3 @@ memory. The separate capture/API comparison round-trips both sides through
 Neovim's same JSON encoder because it rounds floating-point values. The existing
 SQL tests retain the broader currency-reset, typed-filter and malformed-input
 contracts; no alternate aggregation math is proposed for production.
-
-This is measurement code with executable self-checks, not a runtime behavior
-change requiring an artificial failing product test.
-
-Verification: the small synthetic self-check and all full-size comparisons pass;
-the complete Lua suite passes 1,175 cases in 89 groups, with zero failures/notes.
-Repository-wide StyLua and LuaLS checks pass. No product code, public API,
-configuration, dependency or generated documentation changes are needed.

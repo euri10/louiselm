@@ -121,9 +121,6 @@ understanding with the user; no source wins automatically. Re-read affected
 records immediately before promotion to detect concurrent edits. Never mutate
 vocabulary silently or promote before the user's confirmation.
 
-The maintainer's [example workflow](docs/example-workflow.md) is illustrative,
-not binding.
-
 ## Architecture and lifecycle
 
 - Separate transformation, validation, and state transitions from Neovim UI,

@@ -1,17 +1,21 @@
 # Session activity extension (version 1)
 
-An ACP `session/prompt` response completes that request. It does not prove the
-Agent is idle: a scheduled wakeup can start work without another client prompt.
+A completed `session/prompt` can be followed by a scheduled wake. Send
+ordered `session/update` notifications so LouiseLM can track live work
+between prompts. Use native signals from the root Session. Silence, tool
+completion, usage, text and subagent activity cannot establish its state.
 
-LouiseLM advertises this opt-in capability in `initialize`:
+## Report activity
+
+LouiseLM advertises this capability in `initialize`.
 
 ```json
 {"clientCapabilities":{"_meta":{"io.github.euri10.louiselm.sessionActivity":{"version":1}}}}
 ```
 
-Supporting Agents advertise the same entry in `agentCapabilities._meta` and
-forward authoritative, live root-Session activity as ordered `session/update`
-notifications, including activity outside a client prompt:
+Mirror it in `agentCapabilities._meta`. This is a producer convention.
+LouiseLM accepts valid live updates for the matching Session even without
+the mirrored entry. Use these notification `params` for a wake.
 
 ```json
 {
@@ -28,29 +32,25 @@ notifications, including activity outside a client prompt:
 }
 ```
 
-`state` is `running`, `idle`, or `requires_action`. The last value means the Agent
-is still active; LouiseLM shows a permission prompt only when it receives an
-actual permission request. Other optional fields are ignored. Unsupported
-versions are ignored; malformed version-1 state is a protocol error.
+- `running` and `requires_action` mean active. A permission prompt still
+  needs a permission request and a policy that asks the user.
+- `idle` ends independent activity. It cannot complete a pending prompt
+  or dismiss an outstanding permission.
+- Unknown optional fields and unsupported numeric versions are ignored.
+  A malformed extension, missing or nonnumeric version, or invalid v1
+  state is a protocol error.
 
-The producer must use native lifecycle signals, not silence, tool completion,
-usage updates, or text matching. States describe the root Session, never a
-subagent, and must not replay historical activity. LouiseLM ignores activity
-while loading history and after error or disposal. A loaded active Session must
-publish its current state after loading completes.
+Never replay historical activity. LouiseLM ignores activity during startup,
+including history loading, and after error or disposal. Report any current
+activity once loading finishes. The managed Claude adapter uses
+`session_state_changed` for compatible subscribers. Without activity updates,
+the ordinary prompt lifecycle applies.
 
-LouiseLM's `running` status represents Agent activity beyond the pending client
-prompt. It keeps the winbar active, queues input until ready, permits a cancel
-request, and protects active work on editor exit. Native idle cannot complete a
-pending prompt or dismiss an outstanding permission. Prompt completion callbacks
-and recording still run once per client request; autonomous activity does not
-fabricate an additional prompt or usage record. Cancellation remains a request
-until the Agent reports idle; dispatch alone does not prove work stopped.
-
-The managed Claude adapter maps SDK `session_state_changed` events to this
-extension for compatible subscribers. Peers without the extension retain their
-existing prompt lifecycle. See `louiselm-gmcod` for captured evidence and live
-acceptance; the deferred Copilot integration is separate.
+The `running` status keeps the winbar active, queues input until ready,
+allows cancellation and protects work on editor exit. For background work,
+wait for idle to confirm cancellation. Prompt completion callbacks and
+recording still run once per client request. A wake adds no prompt or
+usage record.
 
 ## Failed turns
 

@@ -1,14 +1,21 @@
-# Phone-control wire contract, version 1
+# Phone-control wire contract
 
-This is the frozen interface for louiselm-qbr.12.29 and its initial consumers
-(.30 receiver authority, .31 Neovim controller, .32 Android unlock). It specifies
-bytes and boundaries, not an implementation or installed acceptance. The
-maintainer-confirmed authority decision is louiselm-nsyrw (superseding
-louiselm-qbr.12.23). Capture pairing
-alone never grants control; capture transports and verifies phone intent, while
-Neovim owns Session policy, state and admission. The desktop account and the
-enrolled Android app are trusted; this is not isolation from unrestricted
-same-user software or a compromised phone.
+Pairing enables capture. Control also needs desktop approval and proof from
+the enrolled phone. Capture verifies intent. Neovim owns Session policy,
+state and admission. Trust the desktop account and enrolled app. This
+protocol cannot isolate them from unrestricted same-user software or a
+compromised phone.
+
+- [Enroll and unlock](#enrollment-and-unlock-over-https) before
+  [signing a request](#signed-request-and-first-payload).
+- For Session writes see [Send](#send), [Answer](#answer),
+  [queue and Stop](#queue-and-stop), [settings](#session-settings) and
+  [creation](#create-a-session).
+- For a refusal see [outcomes](#outcomes-and-fixtures). For a lost reply,
+  [read action history](#action-history) with a fresh request. **Never
+  replay a write.**
+- For the desktop protocol see [controller registration](#local-controller-channel),
+  [Session pages](#session-pages) and the [owner journal](#native-action-journal).
 
 ## Common rules
 
@@ -17,15 +24,12 @@ HTTPS. A bearer is necessary but insufficient for protected access. All messages
 below are UTF-8 JSON objects, including nested objects. `v` is integer `1`
 unless the object below specifies another version. The live Session page
 uses version 4. `type` is the exact string shown.
-Objects have exactly the listed fields; no duplicates, unknown fields, implicit
-defaults, coercions, or trailing values are accepted. The two-key grant encoding
-replaces the pre-release one-key encoding; no one-key grants or frames are
-accepted, and the signed transcript bytes retain version 1. Null is accepted only for
-fields explicitly specified as nullable. Unknown versions, message types, action values or enum
-values yield `unsupported`; unknown fields and invalid encodings yield
-`malformed`. Do not ignore unknown signed fields. Apart from this clean break,
-adding fields or changing semantics requires a new version; no JSON
-reserialization is signed.
+Require exactly the listed fields unless marked optional. Reject duplicate
+or unknown fields, implicit defaults, coercions and trailing
+values. Accept null only where specified. Reject one-key grants and frames.
+Unknown versions, message types, actions or enum values yield `unsupported`.
+Unknown fields and invalid encodings yield `malformed`. New fields or
+semantics require a new version. Sign the byte transcript, never reserialized JSON.
 
 Unless another bound is stated, a JSON body or socket line is at most 262,144
 bytes including the newline on a socket, a string at most 8,192 UTF-8 bytes,
@@ -107,28 +111,24 @@ or restart can erase it earlier. Return it only for that authenticated
 pairing and exact ID. Missing, invalidated, replaced or unknown offers
 provide no evidence of a decision.
 
-The paired receiver advertises Send availability on the authenticated unlock
-response for that authority period. Read-key proofs always return `false`.
-`true` requires an act-key proof and the current Operate Sessions
-grant, healthy bound evidence stores and a live registered write-capable
-controller. A missing value means availability is unknown; the phone refuses a
-new Send before reserving an identity. The signal is a snapshot, not action
-authority; each Send rechecks the grant, storage, controller and native gate.
-If an Act replacement cuts an unsettled native gate, the receiver waits briefly
-for fresh automatic registration before responding. A timeout reports `false`.
-Idle write registrations retain their exact identity; a cut registration is not
-silently rebound to a new controller/subject.
+Check `send_supported` before reserving a Send identity. A missing value is
+unknown and blocks a new Send. A read proof always returns false. True requires
+an Act proof, Operate Sessions, healthy bound evidence stores and a live
+registered write controller. Recheck all of these and the native gate on Send.
+If replacing Act authority cuts an unsettled gate, the receiver waits briefly
+for automatic registration and returns false on timeout. Idle registrations
+retain their identity. Never rebind a cut registration to another target.
 
-The approved grant is persisted with a nonzero revision and the exact enrolled
-act (`enrolled_key`) and read (`read_key`) keys and scope. A valid one-key
-record has no authority after upgrade; its revision counter is retained and a new
-enrollment is required. The two independent groups are `read` and `operate_sessions`.
-Capture validates older seals over the original grant and forwards only current
-groups to the controller. Approved project roots and configured Agent
-names are chosen locally; no phone-supplied cwd, executable, environment or
-role is a scope grant. A revision change invalidates old proofs and periods.
-Re-enabling requires fresh local approval. Disable workspace keeps capture;
-Forget phone revokes both.
+Persist the approved scope, nonzero revision, Act key (`enrolled_key`)
+and read key (`read_key`). Retain the
+revision counter of an old one-key record but require fresh enrollment.
+Only `read` and `operate_sessions` grant rights. Capture accepts
+`control_runs` and `saved_results` solely to validate stored scopes and
+seals. It rejects them on new grants and never forwards them. Only local
+approval selects roots and Agents. A phone cannot supply a working directory,
+executable, environment or role to gain access. Changing the revision
+invalidates proofs and periods. Disable workspace keeps capture. Forget phone
+revokes both. Re-enabling requires fresh local approval.
 
 If the persisted grant structure or a sealed base scope cannot be validated,
 phone-control authority is unavailable for every phone; capture remains usable
@@ -212,6 +212,8 @@ Root and project IDs are private `hex16` identities.
   `{v:2,type:"enrollment_approved",device_id:string,grant_id:hex16,grant_revision:integer,project_root_ids:[hex16]}`.
   Local errors use the version-1 closed error object below.
 
+### Proof and working periods
+
 A challenge is 32 fresh random bytes plus a fresh challenge ID, bound to the
 paired device, grant revision and receiver identity; it expires after 120
 seconds, is single-use, and a newer challenge replaces the outstanding one for
@@ -288,6 +290,8 @@ replay, including a differently signed request. Write-operation identities and
 their replay protection persist before forwarding. The operation ID is also the
 request/response correlation ID.
 
+### Read a Session and acknowledge an answer
+
 Version 1 defines action `1`, `read_session`, requiring the `read` group.
 Its payload is exactly `before:u64 | limit:u16`, both unsigned big-endian:
 `before=0` requests the newest page; otherwise it is an exclusive sequence
@@ -312,38 +316,45 @@ identified by `answer_seq`. A fetch, list, copy, push, hidden view, older
 page or offline copy cannot acknowledge it. Refresh from the owner after
 success or uncertainty. Do not retry against a different revision or turn.
 
-Action `3`, `send_prompt` version 1, requires `operate_sessions`. Its payload
-is exactly `01 | text:utf8`: one version byte followed by 1–4095 bytes of valid
-UTF-8 without NUL. The phone explicitly sends the reviewed text; no desktop
-draft, staged context or skill selection is implied. `interaction` must be `1`,
-`expected_revision` must be nonzero, and the controller and subject must be
-nonzero exact incarnations. The owner rechecks that revision, current authority
-and Session readiness before admission. The signed request and payload digest
-bind the entire action; accepting this schema alone grants no authority or
-indicates that a Send was admitted, dispatched or completed.
+### Send
 
-After recording the native owner's proven result, success uses the existing
-`{v:2,type:"action_history",request_id:hex16,record:ActionRecord}` response.
-Both `request_id` and `record.operation_id` are the original Send operation ID.
-An `accepted` result is not a completed turn. A missing or invalid owner reply,
-or a failed archive write, cannot prove delivery. Never automatically resend.
-The receiver can recover a reservation before native begin as described below.
-Signed action-2 history reconciles later durable owner phases.
-Before reserving another prompt, the receiver also refreshes nonterminal owner
-evidence. An unknown dependent operation remains a blocker until a terminal
-owner report or a native proof of independence. A distinct Send may join the
-Session queue while an earlier prompt is accepted or dispatched; acceptance
-alone does not prove the turn finished.
+Action `3`, `send_prompt` version 1, requires `operate_sessions`. Use
+`01 | text:utf8` with 1–4095 UTF-8 bytes and no NUL. The phone sends
+only the reviewed text. It includes no desktop draft, Staged context or
+skill selection. Set `interaction=1`. Use the nonzero page revision as
+`expected_revision` and the exact nonzero controller and subject IDs.
+The signed payload digest binds the action. It grants no authority.
+The owner rechecks revision, authority and readiness before admission.
 
-Action `4`, `answer_question` version 1, requires `operate_sessions`. Its
-payload is exactly `01 | question_seq:u64 | option_index:u8`, with integers in
-big-endian order. `question_seq` is the positive history sequence of a current
-question, at most 2^53-1; `option_index` is one-based in the displayed options
-array, from 1 to 50. `interaction` must be `1`, `expected_revision` must be the
-nonzero displayed page revision, and controller and subject must identify the
-exact live incarnations. The owner checks the same complete, current,
-single-choice question and offered option at the original response transition.
-An ACP request ID alone is not a question identity.
+Native writes (3–11, 13 and 51) return
+`{v:2,type:"action_history",request_id:hex16,record:ActionRecord}`.
+Both `request_id` and `record.operation_id` identify the write. Check
+[the record](#action-history) for the actual outcome. Acceptance alone
+does not prove completion. A missing or invalid owner reply or a failed
+archive write cannot prove delivery. Reconcile with action 2.
+
+Before reserving another prompt, the receiver refreshes unfinished owner
+evidence. An unknown dependent operation blocks admission until a terminal
+report or native proof of independence. A distinct Send can join the queue
+while an earlier prompt is accepted or dispatched.
+
+### Answer
+
+Action `4`, `answer_question`, requires `operate_sessions`, `interaction=1`,
+the nonzero displayed page revision in `expected_revision` and the exact
+nonzero live controller and subject. Version 1 is
+`01 | question_seq:u64 | option_index:u8`. The index is one-based (1–50)
+in the displayed options. The owner must match the complete current request
+and offered choice at the response transition. An ACP request ID alone
+cannot identify it.
+
+- For one single-choice question, use its positive history sequence
+  (at most 2^53-1).
+- For an ordinary ACP permission, set `question_seq` to the page revision.
+  The owner must still be waiting for this permission. It checks the
+  subject, revision, complete title and options, selected response and
+  one-use gate. Verification alone cannot answer. The first valid response
+  from either device wins.
 
 For a complete current plan review, version 2 is `02 | sequence:u64 |
 response_json:utf8`, bounded to 4096 bytes in total. The JSON object carries an
@@ -375,19 +386,24 @@ prior operation still blocks dependent actions. The shared test-only
 [Answer vector](../android/app/src/test/resources/phone-control-answer-v1.json)
 uses the working test key from the existing fixture.
 
-Actions `5`–`8`, `queue_cancel`, `queue_move`, `queue_replace` and
-`queue_continue`, require `operate_sessions` and manage the exact shared queue
-of the selected live Session. Their payloads are respectively `01 | entry_id`,
-`01 | entry_id | position:u16`, `01 | entry_id | replacement:utf8`, and `01`;
-entry IDs are opaque `hex16` values, positions are one-based, and replacement
-text is 1–4095 bytes of valid UTF-8 without NUL. `interaction` is `1` and
-`expected_revision` must equal the displayed nonzero Session-page revision.
-Queue writes are admitted only at the current revision, increment that
-revision on success, and return `{v:1,type:"queue_result",controller_id,
-subject_id,operation_id}`. A stale revision or missing entry is a no-op
-refusal; retrying requires a fresh page. A Send received while the Session is
-busy is admitted to this queue by default, while Answer retains its question
-transition semantics.
+### Queue and Stop
+
+Actions 5–8 require `operate_sessions`, `interaction=1` and the exact
+live Session. Set `expected_revision` to its nonzero displayed page revision.
+
+| Action | Payload |
+| --- | --- |
+| 5 `queue_cancel` | `01 \| entry_id[16]` |
+| 6 `queue_move` | `01 \| entry_id[16] \| position:u16` |
+| 7 `queue_replace` | `01 \| entry_id[16] \| replacement:utf8` |
+| 8 `queue_continue` | `01` |
+
+Entry IDs are opaque `hex16`. Positions are one-based and big-endian.
+Replacement text is 1–4095 UTF-8 bytes without NUL. Success advances the
+page revision and returns v2 `action_history` with the durable record.
+A stale revision or missing entry leaves the queue unchanged. Refresh before
+trying again. A busy Session queues Send by default. Answer still responds
+to the pending request.
 
 Phone-authored waiting entries retain their original grant identity with the
 computer-side queue. Before dispatch, the native owner obtains a one-use gate
@@ -397,7 +413,7 @@ or Act period. Disable or Forget cuts the gate, and unavailable or
 invalid authority leaves the entry paused for review. The gate is consumed at
 the native ACP transport boundary; neither client silently skips that entry.
 
-Action `9`, `stop_turn`, requires `operate_sessions` and carries
+Action `9`, `stop_turn`, requires `operate_sessions` and `interaction=1`. Use
 `01 | turn_id:hex16` for the exact displayed turn. Its signed nonzero page
 revision and one-use gate bind the current controller, Session, authority and
 target. The owner journals acceptance only after requesting Stop; acceptance is
@@ -407,8 +423,8 @@ Waiting instructions, including those added during Stop, still need Continue.
 Lost or uncertain outcomes are reconciled without replay.
 
 Action `10`, `stop_and_send`, carries `01 | turn_id[16] | text:utf8` and
-`interaction=1`. The text is the explicitly reviewed frozen submission, at
-most 4079 bytes without NUL. The owner durably reserves it outside the 20
+`interaction=1`. The text is the explicitly reviewed frozen submission, 1–4079
+bytes without NUL. The owner durably reserves it outside the 20
 ordinary waiting places before requesting cancellation. Acceptance confirms
 reservation, not cancellation or delivery. The original action's completed
 evidence records acknowledgement of cancellation for that exact target;
@@ -421,12 +437,10 @@ receiver, controller and Session; a fresh one-use gate is consumed at the
 replacement's transport boundary. A lost reply is reconciled, never replayed.
 The second action reports dispatched only after the replacement reaches that
 boundary; this does not claim that the Agent completed it.
-Action history retains the reviewed target turn with action `10`; action `11`
-also retains the reservation entry and original operation IDs. These opaque
-identifiers contain no instruction text, remain after the queue entry settles,
-and the dispatch linkage must match the signed payload digest.
 Older waiting entries stay paused and a Stop can veto the replacement before
 dispatch. Both actions require `operate_sessions` and a current page revision.
+
+### Session settings
 
 Action `12`, `read_settings`, requires `read` and carries `01`, a nonzero
 Session-page revision and the exact controller and subject. The owner returns
@@ -444,7 +458,7 @@ and contain no ASCII controls; each option has 1–50 choices and a one-based
 selected index. Unavailable or ambiguous advertisements are omitted.
 
 Action `13`, `set_setting`, requires both `read` and `operate_sessions` and
-the same exact Session and nonzero revision. Its payload is `01 | option:u8 |
+`interaction=1` on the same Session and nonzero revision. Its payload is `01 | option:u8 |
 choice:u8`, where both one-based indices refer to the displayed ordered choices.
 The phone must explicitly select a different value. Neovim rechecks the full
 advertisement, revision, owner and current one-use authority immediately before
@@ -456,6 +470,8 @@ request and effective tuple. Unknown or still-pending changes block dependent
 actions until reconciled; a new attempt requires owner proof of no effect and a
 fence followed by a fresh review. Access mode remains an Agent option, never a
 LouiseLM permission.
+
+### Discover controllers, Sessions and projects
 
 Action `48`, `list_controllers`, requires `read`. Its signed controller and
 subject IDs are all-zero 16-byte values: this receiver-wide discovery request
@@ -577,6 +593,8 @@ does not start an Agent, create a Session or send an instruction.
 For these discovery actions, `interaction` may be one only for an explicit
 phone action; automatic page continuation and background reads use zero.
 
+### Create a Session
+
 Action `51`, `create_session` version 1, requires `operate_sessions`. The
 signed controller and a fresh, nonzero phone-generated subject identify the
 new Session incarnation; `expected_revision` is zero and `interaction` must
@@ -594,6 +612,8 @@ startup. After a lost reply the phone queries that original identity and never
 resends automatically. An unresolved creation blocks another creation for the
 same project and Agent until durable evidence resolves it; an explicitly
 reviewed `fenced_no_effect` permits a fresh selection and attempt.
+
+### Voice history and jobs
 
 Action `81`, `voice_history`, requires `read`. Both signed subject fields and
 `expected_revision` are zero. The payload is `has_cursor:u8 | uuid[16] |
@@ -732,6 +752,8 @@ and the final answer before clearing all specified cards atomically; changed
 or ambiguous evidence is refused. Success is
 `{v:1,type:"attention_seen",request_id:hex16,generation:integer,cleared:integer}`.
 
+### Action history
+
 Action `2`, `read_action_history`, also requires `read`. Its decoded payload is
 one of `00 | operation_id[16]` (one record), `01 | limit:u8` (first page), or
 `02 | after_operation_id[16] | limit:u8` (next page), with limit 1–50. For one
@@ -772,10 +794,20 @@ controller_id:hex16,subject_id:hex16,action:integer,payload_hash:hex32,
 grant_id:hex16,grant_revision:integer,period_id:hex16,expected_revision:integer,
 recorded_at_ms:integer,updated_at_ms:integer,state:string,
 evidence:hex32-or-empty-string,accepted_evidence:hex32-or-empty-string,
-dispatched_evidence:hex32-or-empty-string,completed_evidence:hex32-or-empty-string}`.
-Its operation and period IDs are those of the original write, not the current
-history read. A phone compares both with its pending identity before using the
-outcome.
+dispatched_evidence:hex32-or-empty-string,completed_evidence:hex32-or-empty-string,
+replacement?:ReplacementLink}`.
+Match the original operation and period IDs against the pending write.
+The lookup has its own identity.
+
+Include `replacement` only for these two actions. Android requires it for both.
+
+- Action 10 carries `{target_turn_id:hex16}`.
+- Action 11 carries `{target_turn_id:hex16,entry_id:hex16,original_operation_id:hex16}`.
+  Reconstruct the dispatch payload and match its digest to `payload_hash`.
+
+All three IDs must be nonzero. They survive queue settlement and contain no
+instruction text.
+
 State is `unknown`, `accepted`, `queued`, `dispatched`, `interrupted`, `completed`, `removed`, `rejected`,
 `fenced_no_effect`, or `details_removed`. Empty evidence is used for `unknown`
 and `details_removed`; the other states carry the native owner's
@@ -783,8 +815,8 @@ opaque evidence digest. `queued` is durable admission to the Session queue,
 not a claim about its current contents or Agent delivery; consult the queue for
 its current state. `removed` means the exact admitted Send was removed from the
 queue before dispatch; its admission evidence remains present. Acceptance does not mean dispatch; dispatch records
-local transport acceptance, not peer receipt. Completion is a successful
-native Session callback with a recognized non-cancelled stop reason.
+local transport acceptance, not peer receipt. For a prompt, completion requires a
+successful native callback with a recognized non-cancelled stop reason.
 
 `interrupted` means the Agent gave a terminal cancellation reply for this
 direct action 3 after acceptance and dispatch. Both evidence fields and the
@@ -799,15 +831,14 @@ Never infer interruption from a timeout, a crash, an unknown result after
 dispatch, or a queue or replacement state. Failed or malformed callbacks
 and cancellations without that proof stay unknown. Explain that an unresolved
 instruction may still run and withhold both choices.
-If a report fails or no callback arrives, the
-last proven phase remains and the terminal outcome is unresolved. The archive
-retains each known phase's evidence even when the current outcome becomes
-unknown. A living owner retries its
-unconfirmed phase or no-effect fence report on controller reattachment, without
-repeating the action or changing the original fence evidence.
-For a queued Send, the Session commits payload-free reports with queue changes
-and retries journal delivery after interruption or editor restart. Unsettled
-dispatch remains unknown; recovery never resends the instruction.
+
+If a report fails or no callback arrives, keep the last proven phase.
+Unknown outcomes never erase earlier evidence. A live owner retries
+unconfirmed reports or fences on reattachment with the original evidence.
+For queued Sends, commit payload-free reports with queue changes. Retry
+journal delivery even after editor restart. Unsettled dispatch remains
+unknown. Never resend the instruction.
+
 `fenced_no_effect` may be archived only after the native owner has proved no
 effect and durably fenced late execution. The receiver tracks delivery before
 reservation through the last exchange. A concurrent history check cannot
@@ -829,6 +860,8 @@ Missing or damaged evidence returns
 no payload or result copy. Its size is bounded; exhaustion refuses new evidence
 instead of evicting existing records.
 
+### Remove action details
+
 The desktop operator may use `phone-control remove-action-details --operation-id HEX16`
 with the receiver running. An ordinary Send qualifies when its native Session
 positively completed or its queued entry was removed before dispatch. Queue
@@ -849,73 +882,64 @@ receiver's archive guard before reads or actions resume.
 
 ## Local controller channel
 
-Follow the existing `attention_socket`/`run_socket` pattern: the receiver owns
-an exclusively locked Unix listener, a mode-0600 socket in a private directory,
-stale-socket collision checks, and a protected owner-only operator capability.
-The connection is newline-delimited UTF-8 JSON, bounded as above; partial or
-oversize frames close the connection. The capability file uses the existing
-operator capability lifecycle and is never logged. This same-user channel is
-not a claim of isolation against other unrestricted desktop-user processes.
+The receiver owns an exclusively locked Unix listener. Use a mode-0600
+socket in a private directory. Check for stale collisions. Close on partial
+or oversized newline-delimited UTF-8 JSON. Never log the owner-only operator
+capability, a 36-character canonical lowercase UUID.
 
-The first client message is exactly `{v,type:"attach",capability:string}`;
-the receiver validates the capability before registering the connection and
-replies `{v,type:"attached",controller_id:hex16}`. A fresh random controller
-ID belongs only to that connection; disconnect, disposal or receiver restart
-invalidates it and all of its subjects. Reattach always allocates a new ID;
-no new computer approval is needed for a still-approved grant. There is at most
-one outstanding read per connection, so even a closed error response has an
-unambiguous request. The attach capability is the existing 36-character
-canonical lowercase UUID form. Neovim gives
-each live Session a fresh random `subject_id`, never reuses it after disposal,
-and checks its actual registry and configured Agent/project on every read.
-Matching a phone navigation hint to that incarnation belongs to integration
-(.1). A Session Attention item may carry a `phone_control` object containing
+Neovim connects automatically to `louiselm/workflow/phone-control.sock`
+under `LOUISELM_CAPTURE_STATE_DIR`, falling back to `XDG_STATE_HOME`
+(default `~/.local/state`). Read the shared `operator-capability` beside it.
+Start each connection with one of these frames.
+
+- `{v:1,type:"attach",capability:string}` requests reads only. With
+  `phone_control.enabled = false` Neovim always uses this frame, including
+  retries. It refuses registration offers and writes even with an Act period.
+- `{v:1,type:"attach_write",capability:string}` requests write registration.
+  An enabled controller can fall back to reads on an older receiver.
+
+The receiver checks the capability before registration. A read attachment
+or unavailable write registration returns
+`{v:1,type:"attached",controller_id:hex16}`. Allow at most one outstanding
+read per connection so even a closed error is unambiguous. Attachment alone
+grants no phone access.
+
+Each connection has a fresh random controller ID. Neovim assigns a fresh
+random subject ID to each live Session. Get both for a registry-owned Session
+with `require("louiselm").phone_control_subject(session)`. Disconnect or
+receiver restart invalidates all these IDs. Disposal retires the subject.
+Reattachment needs no new approval for a still-approved grant.
+
+A Session Attention item may carry a `phone_control` object containing
 exactly `controller_id:hex16` and `subject_id:hex16`, captured from that Session
 when the condition was emitted. It is a navigation hint, not read authority.
 An item without this hint, or one whose controller or subject has disappeared,
 cannot be rebound by its ACP or local Session ID. Opening it does not resolve
 Attention; the protected response supplies the current Session state.
 
-The Neovim client connects to `louiselm/workflow/phone-control.sock` beneath
-`LOUISELM_CAPTURE_STATE_DIR`, or beneath `XDG_STATE_HOME` (default
-`~/.local/state`) when that override is unset. The adjacent
-`operator-capability` is the existing shared capability. The integration can
-resolve a registry-owned Session with `require("louiselm").phone_control_subject(session)`;
-the returned controller and subject identities are valid only for the current
-connection and become unavailable on disconnect. Ordinary setup connects
-automatically. With `phone_control.enabled = false`, every connection and
-retry uses `{v:1,type:"attach",capability:string}`. The editor refuses
-registration offers and Session writes on that connection. A retained Act
-period cannot authorize an unregistered target. The connection itself grants
-no phone access.
-
-On a personal desktop with healthy receiver-bound stores, an enabled controller asks
-for `{v:1,type:"attach_write",capability:string}`. The receiver offers
+With healthy receiver-bound stores on a personal desktop, the receiver
+answers `attach_write` with
 `{v:1,type:"registration_offer",controller_id:hex16,generation:hex16,receiver_pid:integer,receiver_namespace:string}`.
 The controller opens a pinned identity for that process and a sleep-aware clock.
 It passes the already-open process and editor status descriptors to the configured
 capture executable for proc mount, identity and PID namespace verification, and
 the clock descriptor for clock verification. It retains the process and clock
-descriptors for the final synchronous Send checks. Missing or invalid verification
+descriptors for the final synchronous gate checks. Missing or invalid verification
 prevents write registration and the controller retries as read-only; the capture
 executable must support `phone-control verify-process` and `verify-clock`.
 The controller then sends a fresh
 `{v:1,type:"register",controller_id:hex16,nonce:hex16}` and checks the matching
 `{v:1,type:"registered",controller_id:hex16,generation:hex16,nonce:hex16}`
 on the same socket. The receiver registers that exact connection under its
-generation barrier; reconnecting creates a new controller and subjects. The
-ordinary `attach` remains read-only. A receiver without an available write
-registration returns the ordinary `attached` response; an older receiver can
-still be used for reads after an unsupported write-attachment attempt.
+generation barrier.
 
-For a read, receiver sends the controller exactly
+For action 1 the receiver sends the controller
 `{v,type:"read_session",controller_id:hex16,grant:Grant,period:Period,proof:Proof,request:Request}`.
 `Grant` is `{grant_id:hex16,grant_revision:integer,enrolled_key:hex65,read_key:hex65,projects:[string],agents:[string],groups:[string]}`;
 projects are locally approved canonical absolute real paths, agents are exact
-configured names, and groups are the four values above, each list unique and
-bounded to 50. The controller derives the current Session's actual working
-directory and Agent from its registry, resolves the directory to its canonical
-real path, and requires the exact approved root or a descendant at a path-segment
+configured names, and groups are `read` and `operate_sessions`. Each list
+has at most 50 unique values. On every read, derive the Session’s working
+directory and Agent from its registry. Resolve the canonical path. Require the exact approved root or a descendant at a path-segment
 boundary and an exact Agent match. Failure to resolve is `unavailable`, not a
 permissive match. `Period` is
 `{period_id:hex16,challenge_id:hex16,idle_expires_at_ms:integer,absolute_expires_at_ms:integer}`.
@@ -932,17 +956,20 @@ Unavailable or ambiguous current state fails closed. Neither verification nor
 the local transport grants authority to answer an ACP permission request.
 
 The controller runs `louiselm-capture phone-control verify` asynchronously,
-passing exactly one read or Send frame on standard input. The command loads
+passing one read or native write frame on standard input. The command loads
 the local receiver key identity from the capture state directory and prints
 exactly `{v:1,type:"verified"}` or the closed error object followed by a newline;
 both are exit status zero. Internal I/O failures use a nonzero status. Missing
 receiver identity is `unavailable`; verification never creates an identity.
-For Send, it also loads the locally approved enrollment independently of the
-forwarded frame and checks the grant, revision, both enrolled keys and complete
-project/Agent/group scope. A missing or damaged enrollment is unavailable;
-the verifier never creates one. The controller still checks its own live
-controller, subject, project, Agent and state, and the receiver must check
-current grant, lease and replay state before delivery or admission.
+For writes (3–11, 13, 51), it independently reads the local enrollment.
+It checks the grant, revision, both keys and complete forwarded scope,
+including `operate_sessions` and, for action 13, `read`. A missing or
+damaged store is unavailable. A missing or mismatched grant fails
+authentication. The verifier never creates an enrollment. Live owner and
+receiver checks still apply. Recheck grant, lease and replay state before
+delivery or admission.
+
+### Session pages
 
 Success for `read_session` is the version-4 object `{v:4,type:"session_page",controller_id:hex16,subject_id:hex16,operation_id:hex16,revision:integer,status:string,unread_turn_id?:hex16,answer_seq?:integer,failure?:string,stop_turn_id?:hex16,settings?:Settings,current_permission?:CurrentPermission,current_interactions?:CurrentInteractions,queue?:Queue,exchange_user?:Entry,entries:[Entry],next_before:integer,complete:boolean,source:HistorySource}`.
 The receiver validates the local object and rechecks authority before delivery.
@@ -1042,6 +1069,9 @@ be incomplete. Overlapping sequences must have identical content. The owner
 matches each entry to the exact pending interaction, not a reusable request ID,
 and advances the revision on response or cancellation. Saved pages discard this
 current-only field. It contains no callback or authority to respond.
+
+### Queue snapshot
+
 `Queue` is the live Session owner's committed snapshot, exactly
 `{revision:integer,paused:boolean,uncertain:boolean,entries:[QueueEntry],active?:QueueActive,replacement?:QueueReplacement,stop?:QueueStop}`.
 Its revision is the native queue revision, distinct from the page revision;
@@ -1069,6 +1099,9 @@ No prompt blocks, contexts, routing data,
 drafts, callbacks, or failure strings are sent. Saved pages discard the queue;
 an offline page cannot claim a current queue. Reading does not change the queue;
 read-key requests cannot renew the Act period.
+
+### History and incomplete pages
+
 An unknown cursor returns `stale_subject`. To keep a multi-page read on one
 snapshot, use the first page's nonzero revision in subsequent requests.
 `complete=false` means projected content for this page or its current state is
@@ -1112,8 +1145,7 @@ An entry's strings and arrays obey the common limits. If the owner must shorten
 content to represent a single entry, it cuts only on a UTF-8 boundary and sets
 `truncated=true`; never silently present shortened content as complete. Missing
 or unsupported content must be indicated, not represented as an approval or a
-successful action. Older history, richer projections and write operations are
-separate slices and do not authorize exposing raw owner objects.
+successful action. Never expose raw owner objects.
 
 ## Outcomes and fixtures
 
@@ -1149,17 +1181,15 @@ contains fixed private keys, exact bytes, signatures and valid/negative
 contexts. **Never use those keys outside tests.** The proof vector was signed
 with the JVM JCA provider; the request vector with `aws-lc-rs`; both Rust and
 Android JVM suites verify both, rebuild the transcripts, and exercise altered
-bytes/payload, wrong keys, stale challenge, cross-subject and replay. Random
-fresh signatures are also exercised. The tests model freshness contexts only;
-they do not claim that a production authority, real Keystore, local socket or
-physical Android flow exists. Those are the downstream slices and .22.
+bytes/payload, wrong keys, stale challenge, cross-subject and replay. Both
+also exercise fresh signatures. These tests model freshness. They cannot
+establish production authority, Keystore, socket or physical phone behavior.
 
 ## Native action journal
 
-A journal begin, registration, socket write or timeout is neither Session
-admission nor proof of no effect. The conditional admission and cutoff rule is
-recorded in louiselm-qbr.12.4.10; uncertain operations retain their original
-identity and cannot be replayed merely because a connection was lost.
+A journal begin, registration, socket write or timeout proves neither
+admission nor absence of effect. Keep the original operation ID after
+connection loss. Do not replay.
 
 Before reserving a verified write, capture may ask its attached controller for
 the target's locally owned scope with the closed message
@@ -1185,33 +1215,47 @@ operations, repeat this exchange in batches before atomically rechecking
 every unresolved operation at reservation. A receiver must
 never infer independence just from changed IDs or a lost connection.
 
-After that reservation, the receiver forwards the signed `send_prompt` or
-`answer_question` frame
-with the same fields as `read_session`. The controller verifies the signatures,
-current Session and scope, and durably begins the exact owner operation. It
-then replies `{v:1,type:"action_prepared",controller_id:hex16,subject_id:hex16,
+After reservation, forward the [controller frame](#local-controller-channel)
+with the type matching the signed action (3–11, 13 or 51). For action 51
+only, add `create_project:{id:hex16,path:string,agent:string}`. Use the
+signed project ID and Agent and the locally resolved path. The controller
+checks signatures, scope and the exact Session or creation target. It
+durably begins the owner operation and replies
+`{v:1,type:"action_prepared",controller_id:hex16,subject_id:hex16,
 operation_id:hex16}` without prompting. Under the same barrier used by cutoff,
 the receiver checks current pairing, grant, storage and lease and registers one
 fresh operation-bound gate on that original socket. It sends
 `{v:2,type:"action_commit",controller_id:hex16,operation_id:hex16,gate_id:hex16,remaining_ms:integer}`.
-The bound is at most five seconds and never extends either Act period
-deadline. The owner starts a sleep-aware clock before the fresh receiver round
-trip and, immediately before its native Session transition, consumes the gate
+Use 1–5000 ms. Never extend either Act period deadline. Start the sleep-aware clock
+before the fresh receiver round trip. Just before the native Session
+transition, the owner consumes the gate
 by writing `{v:2,type:"gate_use",controller_id:hex16,operation_id:hex16,gate_id:hex16}`
 on the registered socket. It checks the pinned receiver is alive, the clock is
 within the remaining bound, and the exact Session, revision and payload still
 match. A failed later check has no Session effect. A successful transition may
-be counted at the earlier gate check only under the conditions in .4.10.
+be counted at the earlier gate check only under the conditions in
+louiselm-qbr.12.4.10.
 Cutoff shuts that same socket before durable invalidation, so a gate check that
 has not won before the cut cannot subsequently win.
 
 The owner replies `{v:1,type:"action_result",operation_id:hex16,state:string,
-code:string,evidence:hex32}` only after its evidence is durable. State is
-`accepted` with an empty code, or `fenced_no_effect` with `expired`,
-`stale_subject`, `busy`, or `unavailable`. Acceptance is not completion. A
-disconnect, missing response, or failure to persist the owner report remains
+code:string,evidence:hex32}` only after its evidence is durable. Use an empty
+code for `accepted` or for these action-specific states.
+
+| State | Action |
+| --- | --- |
+| `queued` | 3 |
+| `dispatched` | 11 |
+| `completed` | 5–8 |
+
+For `fenced_no_effect`, require `expired`, `stale_subject`, `busy` or
+`unavailable`. This result can also replace `action_prepared` when the
+owner refuses before commit. Acceptance alone does not prove completion.
+A disconnect, missing response or failed owner report leaves the outcome
 unknown. These local messages are not phone endpoints, and a commit is valid
 only for its prepared operation on the same live controller connection.
+
+### Owner journal commands
 
 `louiselm-capture phone-control owner-journal` is a local storage helper for
 the trusted native owner, not an HTTPS action or a source of phone authority.
@@ -1270,10 +1314,10 @@ established. No payload or prompt is stored.
 
 Begin returns `{v:2,type:"begun"}` only after durable reservation, or
 `{v:2,type:"existing",outcome:ExistingOutcome}` for an existing exact identity.
-`ExistingOutcome` is `"unknown"` or an `OwnerOutcome`. A repeated begin never
-permits another effect.
-Inspect returns the same `existing` outcome for an exact identity without
-creating a journal or reserving an absent operation. Missing or damaged records
+A repeated begin never permits another effect. Inspect returns
+`{v:1,type:"existing",outcome:ExistingOutcome}` without creating a journal
+or reserving an absent operation. Both use the `OwnerOutcome` values
+above, including `"unknown"`. Missing or damaged records
 return `unavailable`; different bindings return `conflict`. The reservation's
 `recorded_at_ms` is retained metadata, not a request binding.
 
