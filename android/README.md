@@ -182,10 +182,20 @@ receiver and its local command first, then the plugin, then the phone.
    showing **Ready**. Tap **Open Sessions**. After a disconnect, return to
    **Phone access** to check the saved request.
 
-To approve again, choose the phone and **Turn off Session access**. Type
-`off` and press Enter. Refresh on the phone and check that live Sessions
-are gone. Repeat from step 2. Uploads and pairing are kept. **Forget phone**
-requires typing `forget` and ends both pairing and Session access.
+If the laptop service restarts, tap **Refresh** on the phone. Choose the
+Session again. The next action needs a new unlock. Check the history of any
+pending Send before trying another one.
+
+If the phone shows **Set up access** but the laptop still lists an approval,
+tap **Set up access**. In `:LouiselmPhone`, select that phone and choose
+**Set up access again**. Review the previous choices and continue from step 2.
+Compare the new codes. The old approval stays in place until you approve
+the replacement.
+
+To remove access, choose **Turn off Session access**. Type `off` and press
+Enter. Refresh on the phone and check that live Sessions and offline copies
+are gone. Uploads and pairing are kept. **Forget phone** requires typing
+`forget` and ends both pairing and Session access.
 
 With **Read content** (`read`) approved, unlock the phone and open **Sessions**. You can read without another prompt. The separate Android
 Keystore read key only works while the phone is unlocked. It can read
