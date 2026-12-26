@@ -244,7 +244,7 @@ on every command for that database. The engine is reported in `engine`.
 A mismatched engine or older schema is refused even with `index --rebuild`.
 Check coverage before retiring the old database. Keep it if it holds events
 from pruned logs. A fresh index starts without the old database’s forget
-exclusions. See the [engine comparison](../docs/performance/recall-qtzlp.19/README.md).
+exclusions. See the [engine comparison](../docs/performance/recall-ledger.md#keyword-engines).
 
 Tantivy stores postings beside the database in a private
 `<database>.<id>.tantivy` directory. Protect and dispose of both together.
