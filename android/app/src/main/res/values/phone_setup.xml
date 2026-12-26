@@ -74,6 +74,14 @@
     <string name="setup_notifications">Get notifications</string>
     <string name="setup_notifications_note">Allow alerts on this phone when a Session needs you.</string>
     <string name="setup_alerts">Alerts never include Session text.</string>
+    <string name="setup_alerts_on">Notifications are on</string>
+    <string name="setup_alerts_on_note">This phone alerts you when a Session needs you.</string>
+    <string name="setup_alerts_viewing">You get no alert for the Session you are viewing in Neovim.</string>
+    <string name="setup_alerts_wait">Turning on notifications</string>
+    <string name="setup_alerts_wait_note">Keep Tailscale connected so this phone can reach your laptop.</string>
+    <string name="setup_alerts_blocked">Blocked by Android</string>
+    <string name="setup_alerts_blocked_note">Allow LouiseLM notifications in Android settings.</string>
+    <string name="setup_alerts_settings">Open notification settings</string>
     <string name="setup_same">Same laptop</string>
     <string name="setup_new">New address</string>
     <string name="setup_choose">Choose what to update</string>

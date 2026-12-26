@@ -604,6 +604,52 @@ class MainActivityTest {
     }
 
     @Test
+    @Config(sdk = [34], shadows = [UpdatePairingKey::class], instrumentedPackages = ["dev.louiselm.capture"])
+    fun notificationPageFollowsRegistrationAndAndroidSettings() {
+        pairedHome()
+        activity.capture.alertsAvailable = true
+        val application = shadowOf(RuntimeEnvironment.getApplication())
+        val state = AttentionState(activity)
+        fun open(page: String, action: Int) {
+            controller.pause().stop().restart().start().resume()
+            settleSetup()
+            assertTrue(page, shown(page))
+            assertTrue(button(action).isShown)
+            assertEquals(action == R.string.attention_enable, activity.capture.notificationButton.isShown)
+        }
+        settings()
+        button(R.string.setup_notify).performClick()
+        assertTrue(button(R.string.attention_enable).isShown)
+        // A final refusal: Android will not ask again.
+        button(R.string.attention_enable).performClick()
+        val request = shadowOf(activity).lastRequestedPermission
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(-1))
+        settleSetup()
+        assertTrue(shown("Blocked by Android"))
+        button(R.string.setup_alerts_settings).performClick()
+        val opened = shadowOf(activity).nextStartedActivity
+        assertEquals(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS, opened.action)
+        assertEquals(activity.packageName, opened.getStringExtra(android.provider.Settings.EXTRA_APP_PACKAGE))
+        application.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        open("Get notifications", R.string.attention_enable)
+        assertTrue(state.enable())
+        open("Turning on notifications", R.string.setup_retry)
+        assertTrue(state.registered(checkNotNull(state.owner())))
+        open("Notifications are on", R.string.setup_alerts_settings)
+        // On in the app is not enough once Android blocks the channel.
+        val manager = activity.getSystemService(android.app.NotificationManager::class.java)
+        manager.createNotificationChannel(android.app.NotificationChannel(
+            ATTENTION_CHANNEL, "Sessions", android.app.NotificationManager.IMPORTANCE_NONE))
+        open("Blocked by Android", R.string.setup_alerts_settings)
+        activity.setup.settings()
+        assertTrue(shown("Blocked by Android"))
+        manager.deleteNotificationChannel(ATTENTION_CHANNEL)
+        application.denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        button(R.string.setup_notify).performClick()
+        open("Blocked by Android", R.string.setup_alerts_settings)
+    }
+
+    @Test
     @Config(sdk = [37])
     fun receiverPermissionCancellationLeavesControlsUsable() {
         settings()

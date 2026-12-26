@@ -27,6 +27,9 @@ private data class PairingPlan(
     val affectedCaptureCount: Int,
 )
 
+/** What Settings may claim about alerts. ON needs registration and Android's consent. */
+internal enum class PhoneAlerts { OFF, STARTING, ON, BLOCKED }
+
 /** Exported launcher. Only the private Activity accepts a notification reference. */
 class MainActivity : PhoneControlActivity()
 
@@ -90,8 +93,10 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         private set
     var address: String? = null
         private set
-    var notificationsOn = false
+    var alertsAvailable = BuildConfig.FIREBASE_ENABLED // Tests also cover the configured pages.
+    var alerts = PhoneAlerts.OFF
         private set
+    private var alertsRefused = false
     private var microphoneRequested = false
     @Volatile private var preparation: Any? = null
     private var saving = false
@@ -105,6 +110,8 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         if (!recording && !saving && hasFinishedUpload(workInfos)) refreshStatus()
     }
     private var uploadWorkLiveData: LiveData<List<WorkInfo>>? = null
+    private val attentionObserver = Observer<List<WorkInfo>> { refreshAlerts() }
+    private var attentionWorkLiveData: LiveData<List<WorkInfo>>? = null
 
     fun start() {
         worker.execute {
@@ -119,6 +126,9 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         uploadWorkLiveData = WorkManager.getInstance(app)
             .getWorkInfosForUniqueWorkLiveData(UploadWorker.UNIQUE_WORK)
             .also { it.observeForever(uploadObserver) }
+        attentionWorkLiveData = WorkManager.getInstance(app)
+            .getWorkInfosForUniqueWorkLiveData(AttentionWorker.UNIQUE_WORK)
+            .also { it.observeForever(attentionObserver) }
     }
 
     fun stop() {
@@ -140,6 +150,8 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
 
     private fun stopObservingUpload() {
         uploadWorkLiveData?.removeObserver(uploadObserver)
+        attentionWorkLiveData?.removeObserver(attentionObserver)
+        attentionWorkLiveData = null
         uploadWorkLiveData = null
     }
 
@@ -376,9 +388,34 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
 
     private fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80)
 
-    private data class UploadStatus(val summary: String, val count: Int, val brief: String, val address: String?, val alerts: Boolean)
+    private data class UploadStatus(val summary: String, val count: Int, val brief: String, val address: String?)
+
+    private fun refreshAlerts() {
+        if (!alertsAvailable) return
+        worker.execute {
+            val state = AttentionState(app)
+            val current = try {
+                when {
+                    state.owner() == null -> PhoneAlerts.OFF
+                    !attentionAllowed(app) -> PhoneAlerts.BLOCKED
+                    state.readyOwner() == null -> PhoneAlerts.STARTING
+                    else -> PhoneAlerts.ON
+                }
+            } catch (_: IOException) {
+                PhoneAlerts.OFF // Never claim alerts without readable registration state.
+            }
+            activity.runOnUiThread {
+                if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
+                if (attentionAllowed(app)) alertsRefused = false
+                alerts = if (current == PhoneAlerts.OFF && alertsRefused) PhoneAlerts.BLOCKED else current
+                if (alerts != PhoneAlerts.OFF) notificationStatusView.text = ""
+                if (activity.showingSettings) activity.setup.alertsChanged()
+            }
+        }
+    }
 
     private fun refreshStatus(message: String? = null, reconcileUploads: Boolean = false) {
+        refreshAlerts()
         worker.execute {
             val status = runCatching {
                 val pairing = pairingStore.load()
@@ -404,15 +441,13 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                 val summary = if (message == null) durableStatus else "$durableStatus\n$message"
                 val brief = if (queue.pending > 0) app.resources.getQuantityString(R.plurals.setup_waiting, queue.pending, queue.pending)
                     else app.getString(R.string.setup_sync, formatSyncTime(queue.lastSyncAtMs))
-                UploadStatus(summary, queue.attention, brief, pairing?.receiverUrl?.removePrefix("https://"),
-                    BuildConfig.FIREBASE_ENABLED && AttentionState(app).readyOwner() != null)
+                UploadStatus(summary, queue.attention, brief, pairing?.receiverUrl?.removePrefix("https://"))
             }
             activity.runOnUiThread {
                 if (activity.isDestroyed || recording || saving) return@runOnUiThread
-                status.onSuccess { (summary, count, brief, receiver, enabled) ->
+                status.onSuccess { (summary, count, brief, receiver) ->
                     address = receiver
                     uploadSummary = brief
-                    notificationsOn = enabled
                     if (activity.showingSettings) activity.setup.refresh(activity.authority.period != null)
                     statusView.text = summary
                     failures.visibility = if (count > 0) View.VISIBLE else View.GONE
@@ -437,8 +472,8 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         timestampMs?.let { DateFormat.format("yyyy-MM-dd HH:mm", it).toString() }
             ?: activity.getString(R.string.never_status)
 
-    private fun enableNotifications() {
-        if (!BuildConfig.FIREBASE_ENABLED) {
+    fun enableNotifications() {
+        if (!alertsAvailable) {
             showNotificationStatus(R.string.attention_not_configured)
             return
         }
@@ -454,7 +489,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                     val state = AttentionState(app)
                     if (state.enable()) {
                         AttentionWorker.enqueue(app, state)
-                        showNotificationStatus(R.string.attention_notification_queued)
+                        refreshAlerts()
                     } else {
                         showNotificationStatus(R.string.attention_notification_failed)
                     }
@@ -482,7 +517,13 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         if (activity.isDestroyed || activity.isFinishing) return
         if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
             if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) enableNotifications()
-            else showNotificationStatus(R.string.attention_notification_denied)
+            else {
+                // Android will not show its question again, so only its settings can help.
+                alertsRefused = Build.VERSION.SDK_INT >= 33 &&
+                    !activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+                showNotificationStatus(R.string.attention_notification_denied)
+                refreshAlerts()
+            }
             return
         }
         if (requestCode == LOCAL_NETWORK_PERMISSION_REQUEST) {

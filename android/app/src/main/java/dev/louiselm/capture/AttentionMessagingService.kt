@@ -49,20 +49,26 @@ class AttentionMessagingService : FirebaseMessagingService() {
     }
 }
 
-/** Fixed app-owned notification, without inbox content, identifiers, or remote Intent extras. */
-internal fun showAttentionNotification(context: Context, tap: NotificationTap): Boolean {
+/** Android's own switches: runtime permission, app notifications and the fixed channel. */
+internal fun attentionAllowed(context: Context): Boolean {
     if (Build.VERSION.SDK_INT >= 33 &&
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) return false
+    val manager = context.getSystemService(NotificationManager::class.java)
+    // The first alert creates the channel. Until then nothing can have blocked it.
+    val importance = manager.getNotificationChannel(ATTENTION_CHANNEL)?.importance
+    return manager.areNotificationsEnabled() && importance != NotificationManager.IMPORTANCE_NONE
+}
+
+/** Fixed app-owned notification, without inbox content, identifiers, or remote Intent extras. */
+internal fun showAttentionNotification(context: Context, tap: NotificationTap): Boolean {
     val manager = context.getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(NotificationChannel(
         ATTENTION_CHANNEL,
         context.getString(R.string.attention_channel),
         NotificationManager.IMPORTANCE_DEFAULT,
     ).apply { lockscreenVisibility = Notification.VISIBILITY_PRIVATE })
-    if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(ATTENTION_CHANNEL).importance == NotificationManager.IMPORTANCE_NONE) {
-        return false
-    }
+    if (!attentionAllowed(context)) return false
     val intent = notificationIntent(context, tap)
     val notification = Notification.Builder(context, ATTENTION_CHANNEL)
         .setSmallIcon(R.drawable.ic_attention)

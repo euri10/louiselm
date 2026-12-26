@@ -26,6 +26,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     private var camera: LiveQrCamera? = null
     private var scanPermission: Int? = null
     private var permissionGranted: Boolean? = null
+    private var shownAlerts: PhoneAlerts? = null
     private val compact = activity.resources.configuration.run { fontScale >= 1.5f && screenHeightDp < 700 }
     private val authority get() = activity.authority
     private val capture get() = activity.capture
@@ -157,7 +158,12 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         val states = mapOf(
             pairing to text(if (paired) R.string.setup_paired else R.string.setup_not_paired),
             uploads to capture.uploadSummary,
-            notifications to text(if (capture.notificationsOn) R.string.setup_on else R.string.setup_off),
+            notifications to text(when (capture.alerts) {
+                PhoneAlerts.ON -> R.string.setup_on
+                PhoneAlerts.STARTING -> R.string.setup_alerts_wait
+                PhoneAlerts.BLOCKED -> R.string.setup_alerts_blocked
+                PhoneAlerts.OFF -> R.string.setup_off
+            }),
             phone to text(when {
                 !paired -> R.string.setup_pair_first
                 unlocked -> R.string.setup_read
@@ -324,15 +330,44 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun notifications() {
         reset(R.string.setup_notify)
-        if (!BuildConfig.FIREBASE_ENABLED) {
+        if (!capture.alertsAvailable) {
             hero(R.drawable.ic_setup_mail, R.string.setup_unavailable, R.string.setup_no_alerts)
             action(text(R.string.setup_back_settings), true) { settings() }
             return
         }
-        hero(R.drawable.ic_setup_mail, R.string.setup_notifications, R.string.setup_notifications_note,
-            hint = text(R.string.setup_alerts))
-        attach(details, capture.notificationStatusView)
-        attach(actions, capture.notificationButton)
+        when (capture.alerts) {
+            PhoneAlerts.ON -> {
+                hero(R.drawable.ic_setup_mail, R.string.setup_alerts_on, R.string.setup_alerts_on_note,
+                    hint = text(R.string.setup_alerts_viewing))
+                alertSettings(outline = true)
+            }
+            PhoneAlerts.STARTING -> {
+                hero(R.drawable.ic_setup_mail, R.string.setup_alerts_wait, R.string.setup_alerts_wait_note)
+                action(text(R.string.setup_retry), true) { capture.enableNotifications() }
+            }
+            PhoneAlerts.BLOCKED -> {
+                hero(R.drawable.ic_setup_mail, R.string.setup_alerts_blocked, R.string.setup_alerts_blocked_note)
+                alertSettings()
+            }
+            PhoneAlerts.OFF -> {
+                hero(R.drawable.ic_setup_mail, R.string.setup_notifications, R.string.setup_notifications_note,
+                    hint = text(R.string.setup_alerts))
+                attach(details, capture.notificationStatusView)
+                attach(actions, capture.notificationButton)
+            }
+        }
+        shownAlerts = capture.alerts
+    }
+
+    /** Registration, or a visit to Android's settings, can finish while this page is open. */
+    fun alertsChanged() {
+        refresh(authority.period != null)
+        if (visible && page == R.string.setup_notify && details.isNotEmpty() && shownAlerts != capture.alerts) notifications()
+    }
+
+    private fun alertSettings(outline: Boolean = false) = action(text(R.string.setup_alerts_settings), outline) {
+        openSettings(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.packageName))
     }
 
     fun storage(message: Int? = null) {
@@ -760,13 +795,16 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun appSettings() {
         action(text(R.string.setup_app_settings)) {
-            val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                android.net.Uri.fromParts("package", activity.packageName, null))
-            try {
-                activity.startActivity(intent)
-            } catch (_: android.content.ActivityNotFoundException) {
-                details.label(text(R.string.setup_settings_missing))
-            }
+            openSettings(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", activity.packageName, null)))
+        }
+    }
+
+    private fun openSettings(intent: android.content.Intent) {
+        try {
+            activity.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            details.label(text(R.string.setup_settings_missing))
         }
     }
 

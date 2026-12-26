@@ -668,6 +668,8 @@ required to register and resolve notification taps.
    and allow Nearby devices access when required (API 37+).
 3. Keep Tailscale connected while registration reaches the receiver. The receiver
    also needs its configured FCM sender credential; the APK contains no sender key.
+   Settings then says **Notifications are on**. Use **Open notification settings**
+   to change the sound or turn them off. If Android blocks them, Settings says so.
 4. Trigger a real eligible Attention transition, then background the app. Expect
    only **LouiseLM needs your attention** and fixed generic text. Tap it to open
    the originating Session. The phone must be unlocked with approved Read content
