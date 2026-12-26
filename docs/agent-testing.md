@@ -366,6 +366,9 @@ For all tests:
   insufficient coverage for fast-event behavior.
 - Keep tests deterministic: no network, credentials, or real agent binaries.
   Use the mock ACP agent for process/protocol integration tests.
+- When a test starts a program under a timeout, disconnect unused standard
+  input (`stdin=subprocess.DEVNULL` in Python). A background program that
+  reads from the terminal can stop and stay suspended until the timeout.
 - Dispose every Session a test creates through `MiniTest.finally`, never as the
   last statements of the case body. Session registries are process-wide
   (`lua/louiselm/session/registry.lua`), so a case that fails before its own

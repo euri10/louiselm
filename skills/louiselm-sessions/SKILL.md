@@ -95,6 +95,9 @@ Adapt the brief to the request, for example:
 - Human QA: use `louiselm-qa-review` for ISSUE at COMMIT, produce the first test
   round and wait for the maintainer.
 
+Spell out what “no reruns” covers. Distinguish rerunning hosted CI, retrying
+a failed test until it passes and correcting a broken setup before testing.
+
 Choose a fresh operation `id` before dispatch and retain it. `options` is an
 ordered array of `{ "id": "<advertised-option>", "value": "<requested-value>" }`;
 values may also be booleans. Apply Model before dependent effort settings.
@@ -227,6 +230,9 @@ Take turns using the shared Git index from the empty-index check through staged
 diff review and commit. Wait and recheck if others have staged work. Preserve
 their edits and staging. Have each child report its SHA and checks. Independently
 verify each commit's diff, attribution and evidence against its task.
+
+A `ready` child may still hold a claim or the test lock. Before recommending
+closure, verify the expected commit, release of the claim and lock, and cleanup.
 
 For start-only requests, verify dispatch and requested settings, then return.
 When asked to supervise, use one quiet wait for the selected operation IDs.

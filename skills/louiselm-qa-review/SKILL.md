@@ -53,6 +53,9 @@ can show current steps. Keep answers and failure signatures out of that view.
    A cumulative log can include later turns. Compare the export with the
    exact turn and request interval. Include the whole interval. Stopping at
    the last shared tool ID can hide a missing tail.
+   Try commands in zsh before asking the tester to paste them. Avoid `path`
+   and `status` as variable names because zsh ties `path` to `PATH` and makes
+   `status` read-only.
 3. On resume, read the latest checkpoint and recheck changed conditions.
    Keep valid results. Start at the first missing check that can run safely.
    Offer roughly 10 minutes to one hour with natural stops between independent
