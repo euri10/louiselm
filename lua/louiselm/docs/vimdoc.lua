@@ -524,7 +524,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Submitted messages appear on the right when they fit. Long messages, tabs and messages after context stay on the left. Move onto a message to see its real columns. A click on shifted text may land at line end. Click again to position the cursor. Whole-line yanks include the > prefix. Selection and highlighted searches reveal all messages. Use :nohlsearch to restore bubbles. Set chat.bubbles = false to disable bubbles, Agent labels and activity summaries.",
+        "Submitted messages keep their > prefix. The Agent name appears above replies when space permits. With an empty 'foldtext', closed thinking blocks and runs of 2 to 100 completed tools show compact summaries. Selection and highlighted searches reveal the native folds.",
         context
       )
       append_prose(

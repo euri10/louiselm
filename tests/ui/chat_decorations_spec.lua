@@ -4,36 +4,9 @@ local MiniTest = require("mini.test")
 local T = MiniTest.new_set()
 local eq = MiniTest.expect.equality
 local api = nvim.api
-local Bubbles = require("louiselm.ui.chat.bubbles")
+local Decorations = require("louiselm.ui.chat.decorations")
 
-T["measure cells, preserve complete lines, reject unsafe padding"] = function()
-  local layout = Bubbles.layout
-  eq(layout({ "> Lake", "> 東京 🌲" }, 70), 7)
-  eq(layout({ "> É", "> é" }, 50), 1)
-  eq(layout({ "> Lake" }, 33), nil)
-  eq(layout({ "> >  " }, 34), 3)
-  eq(layout({ "> " }, 34), nil)
-  eq(layout({ "> a\1" }, 34), nil)
-  eq(layout({ "> a\194\133" }, 34), nil)
-  eq(layout({ "> " .. string.rep("a", 37) }, 50), nil)
-  eq(layout({ "> " .. string.rep("a", 36) }, 50), 36)
-  eq(layout({ "> " .. string.rep("a", 39) }, 50), nil)
-  local rows = nvim.split(string.rep("> Lake\n", 8), "\n", { trimempty = true })
-  eq(layout(rows, 34), 4)
-  rows[9] = "> Lake"
-  eq(layout(rows, 34), nil)
-  eq(layout({ "> a\tb" }, 70), nil)
-  eq(layout({ "> a", "", "> b" }, 70), nil)
-  eq(layout({ "a changed line" }, 70), nil)
-  local option = nvim.o.ambiwidth
-  MiniTest.finally(function()
-    nvim.o.ambiwidth = option
-  end)
-  nvim.o.ambiwidth = "double"
-  eq(layout({ "> Lake" }, 70), nil)
-end
-
-local function buffer(bubbles, agent)
+local function buffer(decorations, agent)
   local view = require("louiselm.ui.chat.buffer").new({
     id = "session-1",
     name = "Offline maps",
@@ -52,7 +25,7 @@ local function buffer(bubbles, agent)
     compactions = {},
   }, {
     markdown_highlighting = true,
-    bubbles = bubbles,
+    decorations = decorations,
     on_prompt_edit = function() end,
     prompt_prefix = function()
       return ""
@@ -69,7 +42,7 @@ local function buffer(bubbles, agent)
 end
 
 local function fixture(enabled)
-  local view = buffer(enabled and Bubbles.new())
+  local view = buffer(enabled and Decorations.new())
   local function event(kind, data)
     view:render({ type = kind, session_id = "session-1", data = data }, true)
   end
@@ -205,28 +178,25 @@ local function contains(text, needle)
   return text:find(needle, 1, true) ~= nil
 end
 
-T["three-step edges, answer labels and completed activity use existing rows"] = function()
-  fixture(true)
+T["submitted messages stay plain alongside reply labels and closed activity"] = function()
+  local view = fixture(true)
   nvim.wo[0][0].foldtext = ""
   local shown = screen()
-  eq(contains(shown, "▐  Where is Tokyo?  ▌"), true)
-  eq(contains(shown, "▂▃" .. string.rep("▄", 15) .. "▃▂"), true)
-  eq(contains(shown, "▆▅" .. string.rep("▄", 15) .. "▄▄▟"), true)
+  eq(contains(shown, "\n> Where is Tokyo?"), true)
+  eq(contains(shown, "\n> Near there!"), true)
+  eq(contains(shown, "\n> Check 東京 🌲"), true)
+  eq(contains(shown, "▐"), false)
+  eq(nvim.fn.hlexists("LouiselmBubble"), 0)
+  for _, hook in ipairs(api.nvim_get_autocmds({ buffer = view.buffer, event = { "CursorMoved", "CursorMovedI" } })) do
+    eq((hook.group_name or ""):match("^Louiselm"), nil)
+  end
   eq(contains(shown, "\nAtlas "), true)
   eq(contains(shown, "▸  Thinking"), true)
   eq(contains(shown, "▸  2 tools"), true)
   eq(contains(shown, "> Save map"), true)
 end
 
-T["cursor reveals a whole message and no other"] = function()
-  fixture(true)
-  nvim.cmd("normal! 6G")
-  local shown = screen()
-  eq(contains(shown, "> Near there!"), true)
-  eq(contains(shown, "▐  Check 東京 🌲  ▌"), true)
-end
-
-T["Visual selection reveals every prompt and native folds"] = function()
+T["Visual selection keeps plain prompts and reveals native folds"] = function()
   fixture(true)
   nvim.wo[0][0].foldtext = ""
   nvim.cmd("normal! 6GV")
@@ -237,12 +207,14 @@ T["Visual selection reveals every prompt and native folds"] = function()
   eq(contains(selected, "▸  2 tools"), false)
 end
 
-T["highlighted search reveals other messages too"] = function()
+T["highlighted search shows native activity and plain messages"] = function()
   fixture(true)
+  nvim.wo[0][0].foldtext = ""
   api.nvim_feedkeys("gg/Tokyo\r", "nx", false)
   local shown = screen()
   nvim.cmd("nohlsearch")
   eq(contains(shown, "> Check 東京"), true)
+  eq(contains(shown, "▸  2 tools"), false)
   eq(contains(shown, "▐"), false)
 end
 
@@ -255,32 +227,29 @@ T["a queued submission without an answer never labels the draft"] = function()
   eq(contains(shown, "Atlas"), false)
 end
 
-T["only submitted ranges move and streamed answers retain their label"] = function()
-  local view = buffer(Bubbles.new())
+T["quoted messages remain literal and streamed answers retain their label"] = function()
+  local view = buffer(Decorations.new())
   view:accept_prompt("> quoted", {}, "", true)
   for _, text in ipairs({ "> a", " reply\n> still a reply" }) do
     view:render({ type = "chunk", session_id = "session-1", data = { text = text } })
   end
   view:replace_prompt("> draft")
   local shown = screen()
-  eq(contains(shown, "▐  > quoted  ▌"), true)
+  eq(contains(shown, "\n> > quoted"), true)
   eq(contains(shown, "\nAtlas "), true)
   eq(contains(shown, "\n> a reply"), true)
   eq(contains(shown, "\n> still a reply"), true)
   eq(view:prompt_text(), "> draft")
 end
 
-T["byte bound includes prefixes and newlines even for narrow combining text"] = function()
-  local view = buffer(Bubbles.new())
-  local line = "x" .. string.rep("́", 126)
-  local body = table.concat(nvim.fn["repeat"]({ line }, 8), "\n")
-  eq(#body + 17, 2048)
-  view:accept_prompt(body, {}, "", true)
-  view:queued_prompt(body .. "y", {})
+T["queued prompts keep original text with tabs, spaces and combining marks"] = function()
+  local view = buffer(Decorations.new())
+  view:queued_prompt("first\n  second\né\ttab", {})
   nvim.cmd("normal! gg")
   local shown = screen()
-  local _, sides = shown:gsub("▐", "")
-  eq(sides, 8)
+  eq(contains(shown, "\n> first"), true)
+  eq(contains(shown, "\n>   second"), true)
+  eq(nvim.tbl_contains(api.nvim_buf_get_lines(view.buffer, 0, -1, false), "> é\ttab"), true)
 end
 
 T["custom fold text stays native"] = function()
@@ -293,11 +262,11 @@ T["custom fold text stays native"] = function()
 end
 
 T["closing one view preserves siblings and cleans up on the last wipeout"] = function()
-  local owner = Bubbles.new()
+  local owner = Decorations.new()
   local function hooks()
     local count = 0
     for _, hook in ipairs(api.nvim_get_autocmds({ event = "ColorScheme" })) do
-      if (hook.group_name or ""):match("^LouiselmBubbles") then
+      if (hook.group_name or ""):match("^LouiselmChatDecorations") then
         count = count + 1
       end
     end
@@ -312,39 +281,48 @@ T["closing one view preserves siblings and cleans up on the last wipeout"] = fun
     first:dispose()
     eq(hooks(), initial + 1)
     second:accept_prompt("Keep me", {}, "", true)
-    eq(contains(screen(), "▐  Keep me  ▌"), true)
+    second:render({ type = "chunk", session_id = "session-1", data = { text = "Reply" } })
+    eq(contains(screen(), "\nNorth "), true)
     second:dispose()
     eq(hooks(), initial)
   end
 end
 
 T["drawing failure retires one renderer and keeps draft and streaming usable"] = function()
-  local owner = Bubbles.new()
+  local owner = Decorations.new()
   local first = buffer(owner)
   local view = buffer()
-  local function handlers()
-    return #api.nvim_get_autocmds({ buffer = view.buffer, event = "CursorMoved" })
+  local function attached()
+    for _, hook in ipairs(api.nvim_get_autocmds({ buffer = view.buffer, event = "BufWipeout" })) do
+      if (hook.group_name or ""):match("^LouiselmChatDecorations") then
+        return true
+      end
+    end
+    return false
   end
-  local initial = handlers()
+  nvim.wo[0][0].foldtext = ""
+  eq(attached(), false)
   -- Simulate a renderer supplying a stale namespace, without patching Neovim.
-  owner:attach(nvim.tbl_extend("force", view, { prompt_namespace = 2147483647 }), "Atlas")
-  eq(handlers(), initial + 1)
+  owner:attach(nvim.tbl_extend("force", view, { fold_namespace = 2147483647 }), "Atlas")
+  eq(attached(), true)
   view:accept_prompt("Keep this", {}, "", true)
   eq(contains(screen(), "> Keep this"), true)
-  assert(nvim.wait(500, function()
-    return handlers() == initial
-  end, 5))
+  nvim.wait(500, function()
+    return not attached()
+  end, 5)
+  eq(attached(), false)
   view:render({ type = "chunk", session_id = "session-1", data = { text = "Still here" } })
   view:replace_prompt("Working")
   eq(view:prompt_text(), "Working")
   eq(nvim.tbl_contains(api.nvim_buf_get_lines(view.buffer, 0, -1, false), "Still here"), true)
   first:show(api.nvim_get_current_win(), false)
   first:accept_prompt("Sibling", {}, "", true)
-  eq(contains(screen(), "▐  Sibling  ▌"), true)
+  first:render({ type = "chunk", session_id = "session-1", data = { text = "Answer" } })
+  eq(contains(screen(), "\nAtlas "), true)
 end
 
 T["a closed long title is one tool and failed or running tools stay visible"] = function()
-  local view = buffer(Bubbles.new())
+  local view = buffer(Decorations.new())
   nvim.wo[0][0].foldtext = ""
   view:accept_prompt("Run", {}, "", true)
   for _, status in ipairs({ "completed", "failed", "in_progress" }) do
@@ -361,35 +339,21 @@ T["a closed long title is one tool and failed or running tools stay visible"] = 
   eq(contains(shown, "in_progress"), true)
 end
 
-T["chat constructor defaults on, rejects invalid choices and skips attachment when off"] = function()
+T["chat constructor rejects the removed switch"] = function()
   local Chat = require("louiselm.ui.chat")
   local registry = assert(require("louiselm.session").new({}))
   MiniTest.finally(function()
     registry:dispose()
   end)
-  local _, err = Chat.new(registry, nvim.tbl_extend("force", {}, { bubbles = 0 }))
-  eq(err, "chat bubbles must be a boolean")
-  for _, options in ipairs({ {}, { bubbles = true }, { bubbles = false } }) do
-    local chat = assert(Chat.new(registry, options))
-    MiniTest.finally(function()
-      chat:dispose()
-    end)
-    local view = buffer(chat.bubbles)
-    local hooks = api.nvim_get_autocmds({ buffer = view.buffer, event = "CursorMoved" })
-    local installed = false
-    for _, hook in ipairs(hooks) do
-      if (hook.group_name or ""):match("^LouiselmBubbles") then
-        installed = true
-      end
-    end
-    eq(installed, options.bubbles ~= false)
-    view:dispose()
+  local chat, err = Chat.new(registry, nvim.tbl_extend("force", {}, { bubbles = false }))
+  if chat then
     chat:dispose()
   end
+  eq(err, "unknown chat option 'bubbles'")
 end
 
-T["a blank last line of submitted context is not a separator"] = function()
-  local view = buffer(Bubbles.new())
+T["a blank last line of submitted context preserves the plain prompt"] = function()
+  local view = buffer(Decorations.new())
   view:accept_prompt("Check this", { { label = "note", text = "> quoted\n" } }, "", true)
   local shown = screen()
   eq(contains(shown, "> Check this"), true)
@@ -397,7 +361,7 @@ T["a blank last line of submitted context is not a separator"] = function()
 end
 
 local function tools(count)
-  local view = buffer(Bubbles.new())
+  local view = buffer(Decorations.new())
   nvim.wo[0][0].foldtext = ""
   view:accept_prompt("Run", {}, "", true)
   for i = 1, count do

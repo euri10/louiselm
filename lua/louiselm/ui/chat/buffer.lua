@@ -4,7 +4,7 @@ local Status = require("louiselm.ui.chat.status")
 local nvim = vim
 
 ---@class louiselm.ui.ChatBufferOptions
----@field bubbles? louiselm.ui.Bubbles Optional window decorations.
+---@field decorations? louiselm.ui.ChatDecorations Optional window decorations.
 ---@field markdown_highlighting boolean Enable Markdown highlighting explicitly.
 ---@field on_prompt_edit fun() Observe changes to the private editable prompt.
 ---@field prompt_prefix fun(): string Current caller-owned visible context prefix.
@@ -14,10 +14,10 @@ local nvim = vim
 ---@class louiselm.ui.ChatBuffer
 ---@field buffer integer Scratch buffer for the session.
 ---@field window integer Window displaying the session.
----@field package bubbles? louiselm.ui.Bubbles Optional window decorations.
+---@field package decorations? louiselm.ui.ChatDecorations Optional window decorations.
 ---@field package prompt_line integer Zero-based prompt line.
 ---@field package prompt_mark integer Extmark tracking the prompt boundary through buffer edits.
----@field prompt_namespace integer Extmark namespace for the prompt boundary.
+---@field package prompt_namespace integer Extmark namespace for the prompt boundary.
 ---@field package transcript_tail integer? Zero-based last rendered transcript line.
 ---@field package response_tail integer? Zero-based last streamed response line.
 ---@field package response_started boolean Whether the assistant has rendered response text for this turn.
@@ -38,7 +38,7 @@ local nvim = vim
 ---@field package tool_names table<string, string> Structured names can precede title and status updates.
 ---@field tool_success table<string, boolean> Plain completions eligible for compact display and folding.
 ---@field package tool_titles table<string, string> Tool titles by ID.
----@field context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
+---@field package context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
 ---@field package fold_counts table<integer, integer> Number of context folds installed in each window.
 ---@field tool_folds louiselm.ui.ToolFold[] Completed tool-call fold ranges in this live buffer.
 ---@field package tool_fold_counts table<integer, integer> Number of tool folds installed in each window.
@@ -647,8 +647,8 @@ local function flush_terminal_completion(view, text)
   nvim.list_extend(lines, nvim.split(text, "\n", { plain = true }))
   lines[#lines + 1] = ""
   local first = insert_transcript(view, lines)
-  if view.bubbles then
-    view.bubbles:answer(view.buffer, first + (lines[1] == "" and 1 or 0))
+  if view.decorations then
+    view.decorations:answer(view.buffer, first + (lines[1] == "" and 1 or 0))
   end
   view.last_block_kind = "prose"
   view.trailing_blank = true
@@ -982,8 +982,8 @@ function Buffer:render(event, replay_active, continuing_prompt)
       local response_line_count = #lines
       lines[#lines + 1] = ""
       nvim.api.nvim_buf_set_lines(view.buffer, insertion_line, insertion_line, false, lines)
-      if view.bubbles then
-        view.bubbles:answer(view.buffer, insertion_line)
+      if view.decorations then
+        view.decorations:answer(view.buffer, insertion_line)
       end
       view.response_tail = insertion_line + response_line_count - 1
       view.transcript_tail = view.response_tail + 1
@@ -1315,9 +1315,9 @@ function M.new(state, options)
     })
   end
   mark_prompt(view, view.prompt_line)
-  if options.bubbles then
-    view.bubbles = options.bubbles
-    options.bubbles:attach(view, state.agent)
+  if options.decorations then
+    view.decorations = options.decorations
+    options.decorations:attach(view, state.agent)
   end
   nvim.api.nvim_buf_attach(buffer, false, {
     on_lines = function(_, _, _, _, last_line)

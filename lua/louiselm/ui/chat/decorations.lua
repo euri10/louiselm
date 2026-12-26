@@ -2,47 +2,13 @@
 local nvim = vim
 local M = {}
 local api = nvim.api
-local MAX_LINES, MAX_BYTES = 8, 2048
-
----Return the widest body in display cells, or nil to let Neovim wrap a band.
----@param lines string[] Submitted rows including the existing prefix.
----@param width integer Available text columns, excluding gutters.
----@return integer?
-function M.layout(lines, width)
-  if width < 34 or #lines > MAX_LINES or api.nvim_strwidth("▐▌▄▟▂▃▆▅") ~= 8 then
-    return nil
-  end
-  local widest = 0
-  for _, line in ipairs(lines) do
-    if line:sub(1, 2) ~= "> " or line:find("%c") or line:find("\194[\128-\159]") then
-      return nil
-    end
-    widest = math.max(widest, api.nvim_strwidth(line:sub(3)))
-  end
-  if widest > 0 and widest <= math.floor(width * 0.72) then
-    return widest
-  end
-end
 
 local function colors()
-  local function group(name)
-    return api.nvim_get_hl(0, { name = name, link = false })
-  end
-  local normal = group("Normal")
-  local accent = group("Function").fg or normal.fg or 0x808080
+  local normal = api.nvim_get_hl(0, { name = "Normal", link = false })
+  local comment = api.nvim_get_hl(0, { name = "Comment", link = false })
   local base = normal.bg or (nvim.o.background == "dark" and 0x202020 or 0xffffff)
-  local bg = 0
-  for _, shift in ipairs({ 1, 256, 65536 }) do
-    local low = math.floor(base / shift) % 256
-    local high = math.floor(accent / shift) % 256
-    bg = bg + shift * math.floor(0.82 * low + 0.18 * high)
-  end
-  api.nvim_set_hl(0, "LouiselmBubble", { bg = bg, fg = normal.fg })
-  api.nvim_set_hl(0, "LouiselmBubbleEdge", { bg = base, fg = bg })
-  api.nvim_set_hl(0, "LouiselmBubbleEdgeReverse", { bg = bg, fg = base })
-  api.nvim_set_hl(0, "LouiselmBubbleMarker", { fg = group("DiagnosticOk").fg, bold = true })
-  api.nvim_set_hl(0, "LouiselmBubbleActivity", { fg = group("Comment").fg, bg = base })
-  api.nvim_set_hl(0, "LouiselmBubbleAgent", { fg = normal.fg, bold = true })
+  api.nvim_set_hl(0, "LouiselmChatActivity", { fg = comment.fg, bg = base })
+  api.nvim_set_hl(0, "LouiselmChatAgent", { fg = normal.fg, bold = true })
 end
 
 -- Only trust fold IDs owned by the renderer. Its arrays are appended in
@@ -106,21 +72,20 @@ local function revealing()
     or (nvim.v.hlsearch == 1 and nvim.fn.getreg("/") ~= "")
 end
 
--- Inline padding changes the columns used by j, k and |. Only cover text
--- while reading. Selection, search and the prompt under the cursor keep
--- Neovim's own glyphs, matches and columns.
 ---@param view louiselm.ui.ChatBuffer
 local function draw(ns, view, agent, win, top, bottom)
   local buf = view.buffer
   local info = nvim.fn.getwininfo(win)[1]
   local width = info.width - info.textoff
-  local cursor = api.nvim_win_get_cursor(win)[1] - 1
   local agent_width = api.nvim_strwidth(agent)
   local reveal = revealing()
-  local function mark(row, opts)
-    opts.ephemeral = true
-    opts.priority = opts.priority or 120
-    api.nvim_buf_set_extmark(buf, ns, row, 0, opts)
+  local function label_row(row, text, group)
+    api.nvim_buf_set_extmark(buf, ns, row, 0, {
+      ephemeral = true,
+      priority = 120,
+      virt_text = { { text, group } },
+      virt_text_win_col = 0,
+    })
   end
   local function bytes(a, b)
     return api.nvim_buf_get_offset(buf, b) - api.nvim_buf_get_offset(buf, a)
@@ -141,10 +106,7 @@ local function draw(ns, view, agent, win, top, bottom)
           local label = summary(view, row, stop, id)
           if label and nvim.fn.foldclosed(row + 1) == row + 1 and nvim.fn.foldclosedend(row + 1) == stop then
             local text = "▸  " .. label
-            mark(row, {
-              virt_text = { { text .. string.rep(" ", width - api.nvim_strwidth(text)), "LouiselmBubbleActivity" } },
-              virt_text_win_col = 0,
-            })
+            label_row(row, text .. string.rep(" ", width - api.nvim_strwidth(text)), "LouiselmChatActivity")
           end
         end
       end
@@ -167,101 +129,18 @@ local function draw(ns, view, agent, win, top, bottom)
         and bytes(row, row + 1) == 1
         and bytes(row + 1, row + 2) > 1
       then
-        mark(row, { virt_text = { { agent, "LouiselmBubbleAgent" } }, virt_text_win_col = 0 })
+        label_row(row, agent, "LouiselmChatAgent")
       end
-    end
-  end
-  -- A context ending in a newline has a blank final row, but the row
-  -- belongs to the fold and cannot supply a bubble edge.
-  local function after_context(first)
-    if #view.context_folds == 0 then
-      return false
-    end
-    local anchors = api.nvim_buf_get_extmarks(
-      buf,
-      view.fold_namespace,
-      { first - 1, 0 },
-      { first - 1, -1 },
-      { overlap = true, details = true, limit = 4 }
-    )
-    for _, anchor in ipairs(anchors) do
-      local d = anchor[4]
-      -- Fold anchors invalidate on deletion. The buffer-wide Markdown mark does not.
-      if d.invalidate and not d.invalid and d.end_row == first then
-        return true
-      end
-    end
-    return #anchors == 4
-  end
-
-  local function paint(first, stop)
-    local lines, inner
-    if
-      not reveal
-      and width >= 34
-      and (cursor < first or cursor >= stop)
-      and info.leftcol == 0
-      and first > 0
-      and stop < count
-      and bytes(stop, stop + 1) == 1
-      and bytes(first - 1, first) == 1
-      and stop - first <= MAX_LINES
-      and bytes(first, stop) <= MAX_BYTES
-      and not after_context(first)
-    then
-      lines = api.nvim_buf_get_lines(buf, first, stop, false)
-      inner = M.layout(lines, width)
-    end
-    if not inner or width - inner - 7 <= agent_width then
-      mark(first, { end_row = stop, end_col = 0, hl_group = "LouiselmBubble", hl_eol = true })
-      local begin = math.max(top, first)
-      for row = begin, math.min(stop - 1, bottom, begin + info.height) do
-        if bytes(row, row + 1) > 1 then
-          mark(row, { end_col = 1, priority = 130, hl_group = "LouiselmBubbleMarker" })
-        end
-      end
-      return
-    end
-    local left = width - inner - 7
-    local edge = "LouiselmBubbleEdge"
-    local pad, span = string.rep(" ", left), string.rep("▄", inner)
-    mark(first - 1, { virt_text = { { "▂▃" .. span .. "▃▂", edge } }, virt_text_win_col = left + 1 })
-    for i, line in ipairs(lines) do
-      local body = line:sub(3)
-      local text = "  " .. body .. string.rep(" ", inner + 2 - api.nvim_strwidth(body))
-      mark(first + i - 1, {
-        virt_text = { { pad, "Normal" }, { "▐", edge }, { text, "LouiselmBubble" }, { "▌", edge } },
-        virt_text_pos = "overlay",
-        virt_text_hide = true,
-      })
-    end
-    -- Invert the blocks for the lower curve. The phone keeps a square tip.
-    mark(stop, {
-      virt_text = { { "▆▅" .. span .. "▄▄▟", "LouiselmBubbleEdgeReverse" } },
-      virt_text_win_col = left + 1,
-    })
-  end
-  for _, range in ipairs(ranges(view.prompt_namespace, info.height + 4)) do
-    local first, d = range[2], range[4]
-    if
-      not d.invalid
-      and range[3] == 0
-      and d.end_col == 0
-      and d.end_row
-      and d.end_row > first
-      and d.end_row <= count
-    then
-      paint(first, d.end_row)
     end
   end
 end
 
----@class louiselm.ui.Bubbles
+---@class louiselm.ui.ChatDecorations
 ---@field package views table<integer, {view: louiselm.ui.ChatBuffer, agent: string, failed?: string}>
 ---@field package ns integer
 ---@field package group? integer
-local Bubbles = {}
-Bubbles.__index = Bubbles
+local Decorations = {}
+Decorations.__index = Decorations
 
 -- A bad draw must never escape into Neovim's redraw loop or prevent a
 -- response from streaming. Retire only the affected renderer after textlock.
@@ -296,12 +175,15 @@ local function guard(self, buf, fn, ...)
       api.nvim__redraw({ buf = buf, valid = false })
     end
     detach(self, buf)
-    nvim.notify("LouiseLM: could not draw bubbles. Using plain chat for this Session.", nvim.log.levels.WARN)
+    nvim.notify(
+      "LouiseLM: could not draw reply labels and activity summaries. Using plain chat for this Session.",
+      nvim.log.levels.WARN
+    )
   end)
 end
 
 local function install(self)
-  local group = api.nvim_create_augroup("LouiselmBubbles" .. self.ns, {})
+  local group = api.nvim_create_augroup("LouiselmChatDecorations" .. self.ns, {})
   self.group = group
   api.nvim_set_decoration_provider(self.ns, {
     on_win = function(_, win, buf, top, bottom)
@@ -338,7 +220,7 @@ end
 ---separator alone cannot distinguish an answer from a draft or review.
 ---@param buf integer Chat buffer.
 ---@param first integer Zero-based answer start. Missing separators are ignored.
-function Bubbles:answer(buf, first)
+function Decorations:answer(buf, first)
   local entry = self.views[buf]
   if entry and not entry.failed and first > 0 then
     guard(self, buf, api.nvim_buf_set_extmark, buf, self.ns, first - 1, 0, {
@@ -365,67 +247,20 @@ local function attach(self, view)
       detach(self, buf)
     end,
   })
-  -- Only the focused window moves. WinEnter rechecks its own cursor.
-  local previous
-  local function moved()
-    local win = api.nvim_get_current_win()
-    local row = api.nvim_win_get_cursor(win)[1] - 1
-    local old = previous
-    if old and row >= old[1] and row < old[2] then
-      return
-    end
-    -- Only entering or leaving a short prompt changes its shape.
-    local function refresh(first, stop)
-      api.nvim__redraw({ win = win, range = { math.max(0, first - 1), stop + 1 } })
-    end
-    if old then
-      previous = nil
-      refresh(old[1], old[2])
-    end
-    local ranges = api.nvim_buf_get_extmarks(
-      buf,
-      view.prompt_namespace,
-      { row, 0 },
-      { row, -1 },
-      { details = true, overlap = true, limit = 3 }
-    )
-    for _, range in ipairs(ranges) do
-      local first, d = range[2], range[4]
-      if not d.invalid and d.end_row and row < d.end_row and d.end_row - first <= MAX_LINES then
-        previous = { first, d.end_row }
-        refresh(first, d.end_row)
-        break
-      end
-    end
-  end
-  api.nvim_create_autocmd("WinLeave", {
-    group = self.group,
-    buffer = buf,
-    callback = function()
-      previous = nil
-    end,
-  })
-  api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "WinEnter" }, {
-    group = self.group,
-    buffer = buf,
-    callback = function()
-      guard(self, buf, moved)
-    end,
-  })
 end
 
 ---Attach one renderer until buffer wipeout. A failed attachment leaves plain chat.
 ---@param view louiselm.ui.ChatBuffer
 ---@param agent string Configured Agent name.
-function Bubbles:attach(view, agent)
+function Decorations:attach(view, agent)
   self.views[view.buffer] = { view = view, agent = agent }
   guard(self, view.buffer, attach, self, view)
 end
 
 ---Create a chat-owned provider. No callbacks are registered until attachment.
----@return louiselm.ui.Bubbles owner
+---@return louiselm.ui.ChatDecorations owner
 function M.new()
-  return setmetatable({ views = {}, ns = api.nvim_create_namespace("") }, Bubbles)
+  return setmetatable({ views = {}, ns = api.nvim_create_namespace("") }, Decorations)
 end
 
 return M
