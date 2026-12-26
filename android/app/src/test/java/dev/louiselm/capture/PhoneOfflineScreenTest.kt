@@ -384,6 +384,59 @@ class PhoneOfflineScreenTest {
         assertEquals(1, activity.pendingActionsStore.pending().size)
     }
 
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h568dp-port-mdpi")
+    fun savedPreviewAndEmptyTabsAtDoubleTextSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val draft = PhoneDraft(original, "Review the route\nBring a map", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, activity.draftStore.save(draft, key) { true })
+        activity.offlineStore.remove(original)
+        openSaved()
+        val row = activity.savedRows("Drafts").single()
+        assertTrue(row.isFocusable)
+        assertTrue(row.contentDescription.contains(draft.text))
+        val preview = views(row).filterIsInstance<TextView>().single { it.text.toString() == draft.text }
+        assertTrue(preview.isShown)
+        assertEquals(2, preview.maxLines)
+        assertTrue(contains("Drafts\n1"))
+        row.performLongClick()
+        button(R.string.saved_delete).performClick()
+        drain()
+        val undo = button(R.string.saved_undo)
+        assertTrue(undo.isShown)
+        for ((tab, message) in listOf("Drafts" to R.string.saved_no_drafts, "Offline" to R.string.saved_no_offline,
+            "Voice" to R.string.saved_no_voice)) {
+            assertTrue(activity.savedRows(tab).isEmpty())
+            assertTrue(contains("$tab\n0"))
+            assertTrue(contains(activity.getString(message)))
+        }
+        assertFalse(undo.isShown)
+        undo.performClick()
+        drain()
+        assertTrue(activity.draftStore.list(key).drafts.isEmpty())
+    }
+
+    @Test fun lockingRetiresDraftUndoAcrossRecreation() {
+        val drafts = seedSaved(2)
+        openSaved()
+        activity.savedRows("Drafts").first().performLongClick()
+        button(R.string.saved_delete).performClick()
+        drain()
+        val undo = button(R.string.saved_undo)
+        assertTrue(undo.isShown)
+        activity.suspendScreen()
+        undo.performClick()
+        drain()
+        controller.close()
+        drain()
+        create()
+        openSaved()
+        assertFalse(contains("Undo"))
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        assertEquals(drafts.drop(1), activity.draftStore.list(key).drafts)
+    }
+
     @Test fun rightDragOnlyRevealsDeleteAndUndoExpires() {
         seedSaved(3)
         openSaved()
