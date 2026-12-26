@@ -1,5 +1,5 @@
 CREATE TABLE meta(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
-INSERT INTO meta VALUES('generation',0);
+INSERT INTO meta VALUES('generation',0),('index_id',random());
 CREATE TABLE sources(id TEXT PRIMARY KEY,format TEXT,path TEXT,state TEXT,newest INTEGER,diagnostics TEXT);
 CREATE TABLE events(
  id TEXT UNIQUE NOT NULL, session TEXT NOT NULL, native TEXT NOT NULL,

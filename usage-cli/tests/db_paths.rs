@@ -1,7 +1,7 @@
 //! Both binaries resolve relative index names under the same privacy policy.
 #![allow(clippy::unwrap_used, reason = "Controlled disposable fixtures")]
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -15,11 +15,7 @@ const INDEX: &[&str] = &["index", "--source", "claude=events.jsonl"];
 fn private_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(
-        dir.path().join("events.jsonl"),
-        b"{\"sessionId\":\"demo\",\"type\":\"user\",\"message\":{\"content\":\"violet\"}}\n",
-    )
-    .unwrap();
+    sessions(dir.path(), &["demo"], "/demo");
     dir
 }
 
@@ -101,4 +97,107 @@ fn bare_names_still_require_a_private_directory() {
         );
     }
     assert!(!cwd.join("new.db").exists());
+}
+
+fn sessions(cwd: &Path, names: &[&str], project: &str) {
+    let mut events = String::new();
+    for name in names {
+        let event =
+            json!({"sessionId":name,"cwd":project,"type":"user","message":{"content":"violet"}});
+        events.push_str(&event.to_string());
+        events.push('\n');
+    }
+    fs::write(cwd.join("events.jsonl"), events).unwrap();
+}
+
+fn assert_stale(error: &Value) {
+    assert_eq!(error["error"]["code"], "invalid_query");
+    assert_eq!(error["error"]["message"], "Invalid or stale cursor");
+}
+
+#[test]
+fn cursor_rejects_another_recall_database_at_the_same_generation() {
+    let dir = private_dir();
+    let cwd = dir.path();
+    sessions(cwd, &["first", "second"], "/demo");
+    run(cwd, RECALL, "original.db", INDEX, 0);
+    let query = ["search", "violet", "--limit", "1"];
+    let page = run(cwd, RECALL, "original.db", &query, 0);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let next = [query.as_slice(), &["--cursor", cursor]].concat();
+    let tail = run(cwd, RECALL, "original.db", &next, 0);
+    assert_eq!(tail["rows"].as_array().unwrap().len(), 1);
+    assert_ne!(page["rows"][0]["session_id"], tail["rows"][0]["session_id"]);
+    assert!(tail["next_cursor"].is_null());
+
+    fs::copy(cwd.join("original.db"), cwd.join("copy.db")).unwrap();
+    assert_stale(&run(cwd, RECALL, "copy.db", &next, 2));
+    sessions(cwd, &["third", "fourth"], "/demo");
+    for engine in ["fts5", "tantivy"] {
+        let db = format!("{engine}.db");
+        let engine_args = ["--engine", engine];
+        let index = run(
+            cwd,
+            RECALL,
+            &db,
+            &[engine_args.as_slice(), INDEX].concat(),
+            0,
+        );
+        assert_eq!(index["generation"], page["generation"]);
+        assert_eq!(index["engine"], engine);
+        assert_stale(&run(
+            cwd,
+            RECALL,
+            &db,
+            &[engine_args.as_slice(), &next].concat(),
+            2,
+        ));
+    }
+    fs::copy(cwd.join("fts5.db"), cwd.join("original.db")).unwrap();
+    assert_stale(&run(cwd, RECALL, "original.db", &next, 2));
+    fs::rename(cwd.join("fts5.db"), cwd.join("original.db")).unwrap();
+    assert_stale(&run(cwd, RECALL, "original.db", &next, 2));
+}
+
+#[test]
+fn cursor_rejects_another_usage_database_at_the_same_generation() {
+    let dir = private_dir();
+    let cwd = dir.path();
+    sessions(cwd, &["first", "second"], "/demo");
+    run(cwd, RECALL, "recall.db", INDEX, 0);
+    run(cwd, USAGE, "original.db", INDEX, 0);
+    sessions(cwd, &["first", "second"], "/elsewhere");
+    run(cwd, USAGE, "other.db", INDEX, 0);
+    let search = |usage: &str, extra: &[&str], exit| {
+        let mut args = vec![
+            "--usage-db",
+            usage,
+            "search",
+            "violet",
+            "--project",
+            "/demo",
+            "--limit",
+            "1",
+        ];
+        args.extend_from_slice(extra);
+        run(cwd, RECALL, "recall.db", &args, exit)
+    };
+    let page = search("original.db", &[], 0);
+    let other = search("other.db", &[], 0);
+    assert_eq!(
+        page["coverage"]["usage_generation"],
+        other["coverage"]["usage_generation"]
+    );
+    assert_eq!(other["rows"], json!([]));
+    let next = ["--cursor", page["next_cursor"].as_str().unwrap()];
+    assert_eq!(
+        search("original.db", &next, 0)["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_stale(&search("other.db", &next, 2));
+    fs::copy(cwd.join("other.db"), cwd.join("original.db")).unwrap();
+    assert_stale(&search("original.db", &next, 2));
 }

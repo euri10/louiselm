@@ -436,6 +436,16 @@ fn render(db: &Connection, row: &Row, cmd: &Command) -> Result<Value> {
     Ok(v)
 }
 
+// Paths distinguish copies. The creation ID also distinguishes independent
+// indexes copied over the same file. Both stay inside the cursor digest.
+fn index_identity(db: &Connection, schema: &str) -> Result<(String, Option<i64>)> {
+    let sql = format!(
+        "SELECT file, (SELECT value FROM {schema}.meta WHERE key='index_id')
+         FROM pragma_database_list WHERE name=?"
+    );
+    Ok(db.query_row(&sql, [schema], |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
+
 fn cursor(page: &Page, signature: &str) -> Result<(i64, usize)> {
     let Some(token) = &page.cursor else {
         return Ok((0, 0));
@@ -491,6 +501,9 @@ pub(super) fn run(
     };
     let signature = digest(&serde_json::to_vec(&json!([
         cmd,
+        index_identity(db, "main")?,
+        usage.then(|| index_identity(db, "usage")).transpose()?,
+        out["engine"],
         out["generation"],
         out["mode"],
         out["model_fingerprint"],
@@ -824,6 +837,7 @@ mod tests {
         let db = fixture();
         db.execute_batch(
             "ATTACH ':memory:' AS usage;
+             CREATE TABLE usage.meta(key,value);
              CREATE TABLE usage.sessions(id,data);
              CREATE TABLE usage.native_aliases(native_id,id);
              INSERT INTO usage.sessions VALUES('codex:x','{}');
@@ -853,6 +867,7 @@ mod tests {
         let db = fixture();
         db.execute_batch(
             "ATTACH ':memory:' AS usage;
+            CREATE TABLE usage.meta(key,value);
             CREATE TABLE usage.sessions(id,data);
             CREATE TABLE usage.native_aliases(native_id,id);
             INSERT INTO usage.native_aliases VALUES('x','codex:x');

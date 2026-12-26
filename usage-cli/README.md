@@ -362,7 +362,11 @@ Large inventories use an array in source order, or refer to the same generation
 of paged `sources` when even the array exceeds the response budget.
 OpenCode citations count parts ordered by creation time and ID. Search and
 show never refresh histories. Pass `next_cursor` as `--cursor` with otherwise
-identical arguments. Restart if the Recall or attached usage generation changes.
+identical arguments. Restart from the first page if you switch engines,
+switch or replace either database, or either index generation changes.
+Recall checks both database paths and the creation IDs stored in new indexes.
+Older indexes lack these IDs, so replacing one older index with another at
+the same path and generation can go undetected.
 Pages respect 32 KiB including JSON encoding and use a conservative one UTF-8
 byte per token for `--max-tokens` on returned text. A long event can continue
 on the next page under the same ID.
