@@ -62,8 +62,8 @@ class PhoneCreateScreenTest {
             fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == text }
             display()
-            button(project.path).performClick()
-            button("mock").performClick()
+            assertTrue(views(activity.window.decorView).any { it.contentDescription == "Project. project. ${project.path}" })
+            assertTrue(views(activity.window.decorView).any { it.contentDescription == "Agent. mock" })
             assertFalse(button(activity.getString(R.string.phone_selection_create)).isEnabled)
             val record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, controller, pending.subjectId,
                 51, hash, grant.grantId, 1, pending.periodId, 0, 1, 2, PhoneActionState.ACCEPTED, "bb".repeat(32),

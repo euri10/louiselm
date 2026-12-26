@@ -57,6 +57,14 @@ internal class PhoneControlAuthority(private val activity: PhoneControlActivity)
         if (!preserveAct) invalidateAct()
     }
 
+    /** Dismissing an action review must also release any pending fingerprint prompt. */
+    fun cancelActReview() {
+        if (!openingAct) return
+        activity.generation.incrementAndGet()
+        cancelOpening()
+        activity.busy = false
+    }
+
     private fun cancelOpening() {
         openingAct = false
         proofSubmitted = false

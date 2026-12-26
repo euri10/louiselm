@@ -1,0 +1,27 @@
+<resources>
+    <string name="phone_selection_close">Close New Session</string>
+    <string name="phone_selection_fenced">No Session was created. Refresh to review the choices.</string>
+    <string name="phone_selection_storage">Cannot check past requests. Try again later.</string>
+    <string name="phone_selection_creating">Creating the Session…</string>
+    <string name="phone_selection_folder">%1$s · %2$s</string>
+    <string name="phone_selection_retry">Try again</string>
+    <string name="phone_selection">New Session</string>
+    <string name="phone_selection_window">Neovim window</string>
+    <string name="phone_selection_windows">Choose a window</string>
+    <string name="phone_selection_neovim">Neovim %1$d</string>
+    <string name="phone_selection_more">Load more</string>
+    <string name="phone_selection_project">Project</string>
+    <string name="phone_selection_agent">Agent</string>
+    <string name="phone_selection_projects">Choose a project</string>
+    <string name="phone_selection_agents">Choose an Agent</string>
+    <string name="phone_selection_selected">Selected</string>
+    <string name="phone_selection_back">Back to New Session</string>
+    <string name="phone_selection_empty">No projects or Agents are available. Check Neovim.</string>
+    <string name="phone_selection_read_only">Read only. You need permission to create Sessions.</string>
+    <string name="phone_selection_loading">Loading choices…</string>
+    <string name="phone_selection_failed">Could not load choices.</string>
+    <string name="phone_selection_create_failed">Could not create the Session.</string>
+    <string name="phone_selection_create">Create Session</string>
+    <string name="phone_selection_create_pending">Checking the last request. Please wait.</string>
+    <string name="phone_selection_open_created">Open the created Session</string>
+</resources>

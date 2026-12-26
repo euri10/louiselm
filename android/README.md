@@ -313,9 +313,16 @@ Owner acceptance confirms its local response, not delivery to the Agent.
 Background refresh does not extend either authority period.
 
 Open the Sessions menu for **New Session**. It appears when an editor allows
-creation and has approved projects and Agents. If several editors qualify,
-choose one. Choose a project and Agent, then confirm **Create Session**.
-The app opens that exact Session. You can do this even when the list is empty.
+creation and has approved projects and Agents. If several Neovim windows
+qualify, choose one first. Tap **Project** or **Agent** to see the choices.
+Check the full path when two folders have the same name. **Load more** shows
+more projects. Back returns to the choices you made, then closes the sheet.
+
+The phone remembers the project path and Agent from the last confirmed
+creation in encrypted local storage for this pairing. It suggests them only
+when the computer still offers both. Otherwise it fills in single choices.
+Only **Create Session** starts a Session. The app opens that exact Session.
+You can do this even when the Sessions list is empty.
 The computer checks the project and Agent again. An uncertain creation stays
 protected against retries. Physical Keystore and authentication acceptance
 is tracked in `louiselm-qbr.12.22`.

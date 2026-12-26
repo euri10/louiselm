@@ -103,6 +103,17 @@ internal fun Button.menuRow(icon: Int, destructive: Boolean = false) {
     pad(10, 10)
 }
 
+internal fun View.settingsRow(first: Boolean = true, last: Boolean = true) {
+    val r = dp(20).toFloat()
+    val top = if (first) r else 0f
+    val bottom = if (last) r else 0f
+    background = shape(PALE, 0).apply {
+        cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+    }
+    minimumHeight = dp(72)
+    pad(16, 11)
+}
+
 internal fun LinearLayout.section(title: Int) {
     addView(TextView(context).apply {
         setText(title)

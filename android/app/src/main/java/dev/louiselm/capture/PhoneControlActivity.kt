@@ -231,7 +231,7 @@ open class PhoneControlActivity : Activity() {
         shade = FrameLayout(this).apply {
             setBackgroundColor(0x55071521)
             visibility = View.GONE
-            setOnClickListener { closeMenu() }
+            setOnClickListener { if (sessionSelection.showingSelection) sessionSelection.dismiss() else closeMenu() }
         }
         sessionMenu = menuPanel()
         sessionDock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -380,14 +380,7 @@ open class PhoneControlActivity : Activity() {
         authority.recheckOnResume(current) {
             if (notification.open()) return@recheckOnResume
             reconciliation.scheduleReconciliation(0)
-            if (sessionSelection.showingSelection && hasReceiverNetworkAccess(this)) {
-                sessionSelection.refreshSelection(interaction = false)
-            }
-            else if (sessionSelection.showingSelection) {
-                conversation.removeAllViews()
-                render(R.string.phone_unavailable)
-            }
-            else if (actionHistory.showingActionHistory && hasReceiverNetworkAccess(this)) actionHistory.readActionHistory()
+            if (actionHistory.showingActionHistory && hasReceiverNetworkAccess(this)) actionHistory.readActionHistory()
             else if (sessionScreen.target == null) sessionScreen.readSessions(interaction = false)
             else if (hasReceiverNetworkAccess(this)) sessionScreen.readTarget(interaction = false)
             else render(R.string.phone_unavailable)
@@ -396,7 +389,7 @@ open class PhoneControlActivity : Activity() {
 
     private var updateSessionBack: (() -> Unit)? = null
 
-    private fun atHome() = sessionScreen.target == null && !sessionSelection.showingSelection &&
+    private fun atHome() = sessionScreen.target == null &&
         !offline.showingOffline && !composer.showingDrafts && !voice.showingVoice &&
         !actionHistory.showingActionHistory && !notification.waiting && !showingSettings
 
@@ -422,6 +415,7 @@ open class PhoneControlActivity : Activity() {
     private fun goBack() {
         if (!handlesBack()) return
         when {
+            sessionSelection.showingSelection -> sessionSelection.back()
             sheetVisible || menuOpen -> closeMenu()
             showingSettings && setup.back() -> render()
             !showingSettings && sessionScreen.canCloseReply -> sessionScreen.closeReply()
@@ -488,10 +482,6 @@ open class PhoneControlActivity : Activity() {
         conversation.visibility = View.GONE
         clearSessionLayout()
         actionHistory.renderPreviousSend(unlocked = false)
-        if (sessionSelection.showingSelection) {
-            sessionSelection.resetChoice()
-            conversation.removeAllViews()
-        }
         composer.hideComposerControls()
         answers.hideAnswerStatus()
         voice.hideVoiceControls()
@@ -598,10 +588,6 @@ open class PhoneControlActivity : Activity() {
                 if (screenSuspended) {
                     resumeScreenIfReady()
                     return@setOnClickListener
-                }
-                if (sessionSelection.showingSelection) {
-                    sessionSelection.clearProjectAndAgent()
-                    conversation.removeAllViews()
                 }
                 withNetwork {
                     if (authority.period == null) authority.openReadIfNeeded()
@@ -774,7 +760,7 @@ open class PhoneControlActivity : Activity() {
         shade.addView(this)
     }
 
-    private fun showSheet(panel: LinearLayout) {
+    internal fun showSheet(panel: LinearLayout, footer: View? = null) {
         if (sheetVisible) return
         window.insetsController?.hide(android.view.WindowInsets.Type.ime())
         homeMenu.visibility = if (panel === homeMenu) View.VISIBLE else View.GONE
@@ -782,29 +768,51 @@ open class PhoneControlActivity : Activity() {
         shade.removeView(panel)
         val sheet = ScrollView(this)
         sheet.addView(panel)
-        shade.addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        val container = if (footer == null) sheet else LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(PAPER, 30).apply {
+                val r = dp(30).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            isClickable = true
+            addView(sheet, LinearLayout.LayoutParams(-1, -2, 1f))
+            addView(footer, -1, -2)
+        }
+        shade.addView(container, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         shade.visibility = View.VISIBLE
-        shade.contentDescription = getString(R.string.phone_tools_hide)
-        shade.accessibilityPaneTitle = getString(if (panel === homeMenu) R.string.phone_tools_show else R.string.phone_session_menu)
+        shade.contentDescription = getString(if (footer == null) R.string.phone_tools_hide else R.string.phone_selection_close)
+        shade.accessibilityPaneTitle = getString(when (panel) {
+            homeMenu -> R.string.phone_tools_show
+            sessionMenu -> R.string.phone_session_menu
+            else -> R.string.phone_selection
+        })
         root.getChildAt(0).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         sheetScroll = sheet
+        updateSessionBack?.invoke()
         sessionScreen.cancelPendingReceipt()
     }
 
-    private fun hideSheet() {
+    internal fun hideSheet() {
         val sheet = sheetScroll ?: return
         val panel = sheet.getChildAt(0)
         sheet.removeView(panel)
-        shade.removeView(sheet)
-        shade.addView(panel)
+        val container = sheet.parent as ViewGroup
+        if (container === shade) {
+            shade.removeView(sheet)
+            shade.addView(panel)
+        } else {
+            shade.removeView(container)
+        }
         shade.visibility = View.GONE
         root.getChildAt(0).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         sheetScroll = null
         conversation.findViewWithTag<View>(R.string.phone_agent_message)?.invalidate()
     }
 
+    internal fun focusHomeMenu() = menuButton.requestFocusFromTouch()
+
     internal fun closeMenu() {
-        hideSheet()
+        if (sessionSelection.showingSelection) sessionSelection.clearSelection() else hideSheet()
         menuOpen = false
         sessionSelection.cancelCheck()
         newSession.visibility = View.GONE
@@ -843,7 +851,6 @@ open class PhoneControlActivity : Activity() {
             home -> getString(R.string.phone_sessions)
             showingSettings -> getString(setup.title)
             composer.showingSaved -> getString(R.string.phone_saved)
-            sessionSelection.showingSelection -> getString(R.string.phone_selection)
             live -> source?.name?.ifBlank { null } ?: getString(R.string.phone_open_session)
             else -> ""
         }
@@ -873,7 +880,8 @@ open class PhoneControlActivity : Activity() {
         sendDock.visibility = workspaceContent.visibility
         if (!live) clearSessionLayout()
         body.gravity = when {
-            live || sessionSelection.showingSelection -> Gravity.BOTTOM
+            sessionSelection.showingSelection -> body.gravity
+            live -> Gravity.BOTTOM
             home && sessionScreen.browsePage?.rows.isNullOrEmpty() || statusView.text == getString(R.string.notification_session_ended) -> Gravity.CENTER_VERTICAL
             else -> Gravity.TOP
         }
@@ -898,6 +906,7 @@ open class PhoneControlActivity : Activity() {
         if (deviceUsable()) composer.selectDraft()
         updateSessionBack?.invoke()
         authority.renderAuthorityStatus(message, preserveStatus)
+        if (sessionSelection.showingSelection) statusView.visibility = View.GONE
         val unlocked = deviceUsable() && authority.period?.isActive(SystemClock.elapsedRealtime()) == true
         workspaceContent.visibility = if (actionHistory.renderPreviousSend(unlocked)) View.GONE else View.VISIBLE
         val offlineAvailable = offline.offlineKey?.isAvailable() == true
@@ -925,6 +934,7 @@ open class PhoneControlActivity : Activity() {
         actionHistory.renderHistoryPaging(unlocked)
         setup.refresh(unlocked)
         renderRecovery()
+        if (sessionSelection.showingSelection) sessionSelection.redisplaySelection(message)
     }
 
     internal fun active(token: Long): Boolean = generation.get() == token && !isDestroyed && !isFinishing && deviceUsable()
@@ -984,7 +994,7 @@ open class PhoneControlActivity : Activity() {
     }
 
     internal fun showFailure(outcome: PhoneControlOutcome, ended: Boolean = false) {
-        sessionSelection.clearProjectAndAgent()
+        if (sessionSelection.showingSelection) closeMenu()
         if (outcome in setOf(PhoneControlOutcome.EXPIRED, PhoneControlOutcome.REVOKED,
                 PhoneControlOutcome.UNAUTHENTICATED)) voiceArchive.clearVoiceReview()
         if (outcome == PhoneControlOutcome.EXPIRED || outcome == PhoneControlOutcome.REVOKED || outcome == PhoneControlOutcome.UNAUTHENTICATED) {

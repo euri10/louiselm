@@ -91,15 +91,8 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun LinearLayout.row(button: Button, note: String, first: Boolean = true, last: Boolean = true) {
         val row = column()
-        val r = dp(20).toFloat()
-        val top = if (first) r else 0f
-        val bottom = if (last) r else 0f
-        row.background = shape(PALE, 0).apply {
-            cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
-        }
-        row.minimumHeight = dp(72)
+        row.settingsRow(first, last)
         row.gravity = Gravity.CENTER_VERTICAL
-        row.pad(16, 11)
         button.apply {
             label(19, true)
             isAllCaps = false
