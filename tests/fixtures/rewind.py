@@ -62,7 +62,17 @@ for line in sys.stdin:
             chunk("user_message", f"u{i}", text)
             if i and mode not in ("early", "missing"):
                 cursor(i)
-            answer(i, text)
+            if i and mode in ("revoked", "conflict"):
+                update("cursor_update", cursorId=f"opaque {i}",
+                       anchor=dict(type="user_message", position="before", messageId="u0"),
+                       capabilities={"rewind": {}} if mode == "conflict" else {"fork": {}})
+            if i and mode == "mixed":
+                update("user_message_chunk", messageId=f"u{i}", content=dict(type="image"))
+                chunk("user_message", f"u{i}", "extra")
+                update("cursor_update", cursorId=f"extra {i}", capabilities={"rewind": {}},
+                       anchor=dict(type="user_message", position="before", messageId=f"u{i}"))
+            if mode != "adjacent" or i == len(turns) - 1:
+                answer(i, text)
         update("cursor_update", cursorId="end", capabilities={"rewind": {}},
                anchor=dict(position="after", type="agent_message", messageId=f"a{len(turns)-1}"))
         send(id=msg["id"], result={})
@@ -71,6 +81,8 @@ for line in sys.stdin:
         key = params["cursorId"]
         with (root / "requests").open("a") as log:
             print("rewind", key, file=log)
+        if mode == "silent":
+            continue
         if mode == "disconnect":
             break
         if mode == "reject":

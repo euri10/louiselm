@@ -6,9 +6,10 @@ local nvim = vim
 ---@field removed_tools table<string, boolean> Ignore late updates for cut tools.
 ---@field prior table<integer, table> Last entity before each prompt, restored on a cut.
 ---@field positions table<integer, string> Eligible prompt entry to opaque cursor ID.
----@field seen table<string, boolean> Never rebind an old ID to a new prompt.
+---@field seen table<string, table|boolean> Never rebind an old ID to a new prompt.
 ---@field last? table Last addressable ACP entity
 ---@field live? table Anchor immediately before an unanswered live prompt
+---@field incomplete? integer Most recent replay prompt with non-text or missing content.
 ---@field replay? string Current replayed user message
 ---@field next_user? table Cursor announced just before its replayed message
 
@@ -43,13 +44,22 @@ function M.observe(session, event)
     end
     c.replay = valid(id) and id or nil
     c.last = entity("user_message", id)
-    if c.next_user and c.next_user.id == c.replay and index > 1 then
+    local entry = session.transcript.entries[index]
+    if
+      not c.replay
+      or not entry
+      or entry.kind ~= "user"
+      or type(data.content) ~= "table"
+      or data.content.type ~= "text"
+      or type(data.content.text) ~= "string"
+    then
+      if entry and entry.kind == "user" then
+        c.incomplete, c.positions[index] = index, nil
+      end
+    elseif c.next_user and c.next_user.id == c.replay and index > 1 and c.incomplete ~= index then
       c.positions[index] = c.next_user.cursor
     end
     c.next_user = nil
-    if not c.replay or type(data.content) ~= "table" or data.content.type ~= "text" then
-      c.positions[index], c.replay = nil, nil
-    end
   elseif kind == "chunk" or kind == "thought_chunk" then
     c.last = entity(kind == "chunk" and "agent_message" or "agent_thought", data.messageId)
     c.live, c.replay, c.next_user = nil, nil, nil
@@ -75,9 +85,13 @@ function M.update(session, update)
     return
   end
   local a, caps = update.anchor, update.capabilities
-  if c.seen[id] then
+  local grant = object(a) and object(caps) and object(caps.rewind)
+  local anchor = grant
+      and { kind = a.type, position = a.position, message = a.messageId, tool = a.toolCallId, compaction = a.compactionId }
+    or false
+  if c.seen[id] ~= nil then
     -- A conflicting announcement or revocation cannot move a previously offered cut.
-    if not object(caps) or not object(caps.rewind) then
+    if not nvim.deep_equal(c.seen[id], anchor) then
       for index, cursor in pairs(c.positions) do
         if cursor == id then
           c.positions[index] = nil
@@ -89,8 +103,8 @@ function M.update(session, update)
     end
     return
   end
-  c.seen[id] = true
-  if not object(a) or not object(caps) or not object(caps.rewind) then
+  c.seen[id] = anchor
+  if not grant then
     return
   end
   local key = a.type == "tool_call" and a.toolCallId or a.type == "compaction" and a.compactionId or a.messageId
@@ -105,7 +119,7 @@ function M.update(session, update)
   local entries = session.transcript.entries
   local index = #entries
   if session.state.status == "starting" and a.position == "before" and a.type == "user_message" then
-    if c.replay == key and index > 1 then
+    if c.replay == key and index > 1 and c.incomplete ~= index and entries[index].kind == "user" then
       c.positions[index] = id
     else
       c.next_user = { id = key, cursor = id }
@@ -182,6 +196,7 @@ function M.cut(session, id)
   pending.cut = true
   local removed = {}
   c.last = c.prior[choice.index]
+  c.incomplete = nil
   for index = #transcript.entries, choice.index, -1 do
     local entry = transcript.entries[index]
     removed[entry] = true

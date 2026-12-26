@@ -9,7 +9,7 @@ local function wait_for(check)
   assert(nvim.wait(6000, check), "Session did not settle")
 end
 
-local function load_garden(mode)
+local function load_garden(mode, options)
   local dir = nvim.fn.tempname()
   assert(nvim.fn.mkdir(dir, "p", 448) == 1)
   local api = assert(Session.new({
@@ -28,7 +28,7 @@ local function load_garden(mode)
     end)
     nvim.fn.delete(dir, "rf")
   end)
-  local session = assert(api:load_session("garden", "garden"))
+  local session = assert(api:load_session("garden", "garden", options))
   wait_for(function()
     return session:inspect().status == "ready"
   end)
@@ -54,7 +54,7 @@ for _, mode in ipairs({ "normal", "early" }) do
   end
 end
 
-for _, mode in ipairs({ "fork", "missing", "foreign", "wrong", "malformed" }) do
+for _, mode in ipairs({ "fork", "missing", "foreign", "wrong", "malformed", "conflict", "revoked", "mixed" }) do
   T["hides end and unusable positions " .. mode] = function()
     eq(load_garden(mode):editable_prompts(), {})
   end
@@ -176,4 +176,35 @@ T["keeps historical Usage and accepts a fresh cursor at the surviving boundary"]
   eq(#s:editable_prompts(), 1)
   eq(s:editable_prompts()[1].cursor_id, "fresh 1")
 end
+for _, dispose in ipairs({ true, false }) do
+  T["an unanswered rewind settles once or retires on Disposal " .. tostring(dispose)] = function()
+    local timeout
+    local s = load_garden("silent", {
+      schedule = function(ms, callback)
+        if ms == 30000 then
+          timeout = callback
+        end
+      end,
+    })
+    local results = {}
+    assert(s:edit_resend(s:editable_prompts()[1], "changed", function(result)
+      table.insert(results, result)
+    end))
+    eq(s:inspect().status, "rewinding")
+    local queued, why = s:enqueue("late", function() end)
+    eq(queued, false)
+    eq(why, "session is not available for queue admission")
+    local sent, reason = s:prompt("busy")
+    eq(sent, nil)
+    eq(reason, "session is not ready")
+    if dispose then
+      assert(s:dispose())
+    end
+    timeout()
+    timeout()
+    eq(results, dispose and {} or { "uncertain" })
+    eq(s:editable_prompts(), {})
+  end
+end
+
 return T

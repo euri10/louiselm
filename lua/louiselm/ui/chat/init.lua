@@ -68,6 +68,7 @@ local nvim = vim
 ---@field failure_timer? louiselm.ui.LimitsTimer Redraw this Session when retry becomes available.
 ---@field rendered_turn_id? string Completion already rendered in this buffer, for exact focus acknowledgement.
 ---@field replay_active boolean Whether session/load history is still arriving.
+---@field replay_message_id? string Distinguish adjacent replayed prompts from chunks of one prompt.
 ---@field replay_user_open boolean Whether consecutive replayed user chunks belong to the current historical turn.
 ---@field replay_turn integer Number of historical user turns replayed into this view.
 ---@field restored_usage table<integer, louiselm.session.TurnUsage> Persisted presentation usage by historical turn.
@@ -1453,6 +1454,11 @@ local function handle_event(self, view, event, completed_state)
 
   if event.type == "user_chunk" then
     view.renderer:close_reasoning()
+    local message_id = type(event.data) == "table" and event.data.messageId or nil
+    if view.replay_message_id and message_id ~= view.replay_message_id then
+      view.replay_user_open = false
+    end
+    view.replay_message_id = message_id
     local continuing_prompt = view.replay_active and view.replay_user_open
     if view.replay_active and not view.replay_user_open then
       restore_turn_usage(self, view, view.replay_turn)

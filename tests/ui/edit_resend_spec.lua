@@ -132,4 +132,19 @@ T["the draft shows the consequences independently of picker title support"] = fu
   assert(hint:find("2–3", 1, true))
 end
 
+T["adjacent replayed prompts remain separate after editing the last one"] = function()
+  local _, v = fixture("adjacent")
+  nvim.api.nvim_feedkeys("2\r", "nt", false)
+  nvim.cmd("LouiselmEditResend")
+  local review = nvim.api.nvim_get_current_buf()
+  nvim.api.nvim_buf_set_lines(review, 0, -1, false, { "Count leaves" })
+  keys("<C-s>2<CR>")
+  wait_for(function()
+    return not nvim.api.nvim_buf_is_valid(review)
+  end)
+  local rows = table.concat(nvim.api.nvim_buf_get_lines(v.renderer.buffer, 0, -1, false), "\n")
+  assert(rows:find("Plant pears", 1, true), rows)
+  assert(rows:find("Count leaves", 1, true))
+end
+
 return T
