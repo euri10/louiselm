@@ -1,15 +1,10 @@
 package dev.louiselm.capture
 
 import android.Manifest
-import android.app.Activity
-import android.content.ClipData
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
-import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
@@ -18,14 +13,10 @@ import android.widget.Button
 import android.widget.Chronometer
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.content.FileProvider
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.common.InputImage
-import java.io.File
 import java.io.IOException
 import java.lang.ref.WeakReference
 
@@ -77,7 +68,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         setText(R.string.pair_receiver)
         pill()
         buttonGlyph(R.drawable.ic_scan, ink = 0xffffff)
-        setOnClickListener { withReceiverNetworkAccess { launchQrCamera() } }
+        setOnClickListener { if (isShown && isEnabled && !recording) activity.setup.requestScan() }
     }
     val syncButton = Button(activity).apply {
         setText(R.string.sync_now)
@@ -108,8 +99,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     private var recorder: MediaRecorder? = null
     private var pendingRecording: PendingRecording? = null
     private var startedAtElapsedMs = 0L
-    private var cameraRequest = 0
-    private var qrPhoto: File? = null
+    private var preparingPairing: Any? = null
     private var pendingReceiverAction: (() -> Unit)? = null
     private val uploadObserver = Observer<List<WorkInfo>> { workInfos ->
         if (!recording && !saving && hasFinishedUpload(workInfos)) refreshStatus()
@@ -142,7 +132,7 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
     }
 
     fun destroy() {
-        retirePhoto()
+        preparingPairing = null
         pendingReceiverAction = null
         stopObservingUpload()
         worker.shutdown()
@@ -276,121 +266,21 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    // EXTRA_OUTPUT is write-only. Granting read to satisfy a general URI lint would
-    // also let the camera read the pairing image. Keep the explicit ClipData grant.
-    @android.annotation.SuppressLint("MissingExplicitUriGrant")
-    private fun launchQrCamera() {
-        if (qrPhoto != null || recording) return
-        setPairingBusy(true)
-        worker.execute {
-            val output = try {
-                val directory = File(app.cacheDir, "pairing-qr")
-                if (!directory.mkdirs() && !directory.isDirectory) throw IOException()
-                // Never grant a URI for a previous output, even after process death or failed cleanup.
-                val photo = File(directory, "${java.util.UUID.randomUUID()}.jpg")
-                val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", photo)
-                Triple(photo, uri, nextCameraRequest(app))
-            } catch (_: IOException) {
-                null
-            } catch (_: RuntimeException) {
-                null
-            }
-            app.mainExecutor.execute launch@{
-                if (activity.isDestroyed || activity.isFinishing) return@launch
-                if (output == null || !activity.foreground || !activity.deviceUsable() || !pairButton.isShown) {
-                    cameraFailed()
-                    return@launch
-                }
-                val (photo, uri, request) = output
-                qrPhoto = photo
-                cameraRequest = request
-                try {
-                    @Suppress("DEPRECATION")
-                    activity.startActivityForResult(
-                        Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                            putExtra(MediaStore.EXTRA_OUTPUT, uri)
-                            clipData = ClipData.newRawUri("pairing QR", uri)
-                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                        },
-                        cameraRequest,
-                    )
-                } catch (_: RuntimeException) {
-                    retirePhoto()
-                    cameraFailed()
-                }
-            }
-        }
-    }
-
-    private fun cameraFailed() {
-        setPairingBusy(false)
-        activity.setup.pairingError(R.string.setup_camera)
-    }
-
-    private fun retirePhoto() {
-        val photo = qrPhoto ?: return
-        qrPhoto = null
-        worker.execute { removePhoto(photo) }
-    }
-
-    fun cameraResult(requestCode: Int, resultCode: Int) {
-        if (requestCode != cameraRequest) return
-        val photo = qrPhoto ?: return
-        qrPhoto = null
-        if (resultCode != Activity.RESULT_OK) {
-            worker.execute { removePhoto(photo) }
-            cancelPairing()
-            return
-        }
-        activity.setup.pairingBusy(R.string.setup_qr_busy)
-        worker.execute {
-            val image = try {
-                InputImage.fromFilePath(app, Uri.fromFile(photo))
-            } catch (_: IOException) {
-                null
-            } catch (_: RuntimeException) {
-                null
-            } finally {
-                removePhoto(photo)
-            }
-            if (image == null) {
-                app.mainExecutor.execute { decoded(null) }
-                return@execute
-            }
-            try {
-                val scanner = BarcodeScanning.getClient()
-                try {
-                    scanner.process(image).addOnCompleteListener { result ->
-                        scanner.close()
-                        decoded(if (result.isSuccessful) result.result.firstNotNullOfOrNull { it.rawValue } else null)
-                    }
-                } catch (failure: RuntimeException) {
-                    scanner.close()
-                    throw failure
-                }
-            } catch (_: RuntimeException) {
-                app.mainExecutor.execute { decoded(null) }
-            }
-        }
-    }
-
-    private fun decoded(payload: String?) {
-        if (activity.isDestroyed || activity.isFinishing) return
-        if (payload == null || !activity.foreground || !activity.deviceUsable()) {
+    fun cancelScan() {
+        if (preparingPairing != null) {
+            preparingPairing = null
             setPairingBusy(false)
-            activity.setup.pairingError(R.string.setup_no_qr)
-        } else {
-            pair(payload)
         }
     }
 
-    private fun pair(payload: String) {
+    fun preparePairing(offer: PairingOffer) {
+        val attempt = Any()
+        preparingPairing = attempt
         val forgotten = activity.authority.currentStatus as? PhoneControlStatus.Forgotten
         setPairingBusy(true)
         statusView.text = activity.getString(R.string.pairing_in_progress)
         worker.execute {
             val result = runCatching {
-                val offer = PairingOffer.parse(payload)
                 val existing = pairingStore.load()
                 val change = pairingTransition(existing?.receiverIdentitySha256, offer.receiverIdentitySha256)
                 val transition = if (change == PairingTransition.ENDPOINT_UPDATE && existing != null &&
@@ -404,7 +294,8 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                 PairingPlan(offer, existing, transition, count)
             }
             activity.runOnUiThread {
-                if (activity.isDestroyed) return@runOnUiThread
+                if (activity.isDestroyed || preparingPairing !== attempt) return@runOnUiThread
+                preparingPairing = null
                 result.onSuccess { plan ->
                     confirmPairing(plan)
                 }.onFailure {
@@ -454,6 +345,9 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                         revokePhoneOffline(app, existing.receiverIdentitySha256.lowercase())
                     }
                 }
+                // Retry the original IDs even if the Activity has gone away or alert setup fails.
+                UploadWorker.enqueue(app, replaceExisting = shouldReplaceUploadWorkAfterPairing(plan.transition))
+                if (plan.transition == PairingTransition.CREDENTIAL_RENEWAL) PhoneControlStore(app).clear()
                 cancelObsoleteNotifications(app)
                 AttentionWorker.enqueue(app, replaceExisting = true)
             }
@@ -461,10 +355,6 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                 if (activity.isDestroyed) return@runOnUiThread
                 setPairingBusy(false)
                 result.onSuccess {
-                    UploadWorker.enqueue(
-                        app,
-                        replaceExisting = shouldReplaceUploadWorkAfterPairing(plan.transition),
-                    )
                     refreshStatus()
                     activity.pairingChanged()
                 }.onFailure {
@@ -602,7 +492,6 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
                 action()
             } else {
                 statusView.text = activity.getString(R.string.local_network_denied)
-                if (activity.showingSettings && pairButton.isShown) activity.setup.pairingError(R.string.local_network_denied)
             }
             return
         }
@@ -621,23 +510,6 @@ internal class HomeCapture(private val activity: PhoneControlActivity) {
         private const val LOCAL_NETWORK_PERMISSION_REQUEST = 3
         private const val NOTIFICATION_PERMISSION_REQUEST = 4
     }
-}
-
-// A result can outlive the launching Activity and process. Persist only the next request number.
-@android.annotation.SuppressLint("UseKtx") // Commit before launching the camera.
-private fun nextCameraRequest(context: android.content.Context): Int {
-    val preferences = context.getSharedPreferences("camera", android.content.Context.MODE_PRIVATE)
-    return synchronized(preferences) {
-        val request = preferences.getInt("next", 100)
-        val next = if (request == 65535) 100 else request + 1
-        if (!preferences.edit().putInt("next", next).commit()) throw IOException()
-        request
-    }
-}
-
-private fun removePhoto(photo: File) {
-    // Cleanup is best effort. A leftover is private cache data and its URI is never issued again.
-    photo.delete()
 }
 
 internal fun pairingFailure(error: Throwable, scanning: Boolean): Int = when {

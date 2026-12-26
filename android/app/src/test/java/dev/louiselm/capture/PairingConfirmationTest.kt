@@ -56,7 +56,7 @@ class PairingConfirmationTest {
     @Test
     fun expiredCodesAndUnverifiedLaptopsHaveDistinctSafeRecovery() {
         val payload = org.json.JSONObject().put("v", 2).put("u", "https://laptop.example:7391")
-            .put("i", "ab".repeat(32)).put("t", "fixture").put("e", 1L).toString()
+            .put("i", "ab".repeat(32)).put("t", "ab".repeat(32)).put("e", 1L).toString()
         val expired = requireNotNull(runCatching { PairingOffer.parse(payload) }.exceptionOrNull())
         assertEquals(R.string.setup_old_code, pairingFailure(expired, scanning = true))
         assertEquals(R.string.setup_bad_qr, pairingFailure(IllegalArgumentException(), scanning = true))

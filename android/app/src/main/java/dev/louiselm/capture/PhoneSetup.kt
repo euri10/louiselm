@@ -1,5 +1,7 @@
 package dev.louiselm.capture
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.SystemClock
@@ -10,11 +12,20 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.camera.view.PreviewView
 import androidx.core.view.isNotEmpty
 import androidx.core.view.isVisible
 
 /** Protected Activity content. Only a navigation hint survives recreation. */
 internal class PhoneSetup(private val activity: PhoneControlActivity) {
+    private companion object {
+        const val CAMERA = 61
+        const val NETWORK = 62
+    }
+
+    private var camera: LiveQrCamera? = null
+    private var scanPermission: Int? = null
+    private var permissionGranted: Boolean? = null
     private val compact = activity.resources.configuration.run { fontScale >= 1.5f && screenHeightDp < 700 }
     private val authority get() = activity.authority
     private val capture get() = activity.capture
@@ -165,6 +176,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     }
 
     private fun reset(id: Int, step: Int = 0) {
+        stopCamera()
         countdown = null
         page = id
         access = step > 0
@@ -255,7 +267,10 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     }
 
     fun forgotten() {
-        if (visible && (page in setOf(R.string.setup_start, R.string.setup_pairing, R.string.setup_unknown, R.string.phone_revoked)) && confirm == null) scan()
+        if (!visible || confirm != null) return
+        when (page) {
+            R.string.setup_start, R.string.setup_pairing, R.string.setup_unknown, R.string.phone_revoked -> scan()
+        }
     }
 
     private fun pairing() {
@@ -397,7 +412,9 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     }
 
     fun resumed() {
-        if (!visible || confirm != null || page == R.string.setup_qr_busy && details.isNotEmpty()) return
+        if (!visible || confirm != null || camera != null || scanPermission != null) return
+        // Initial status can finish while the operator is already scanning via Settings.
+        if (details.isNotEmpty() && (page == R.string.setup_camera || page == R.string.setup_qr_busy)) return
         when (val current = status) {
             PhoneControlStatus.Unpaired, is PhoneControlStatus.Forgotten -> scan()
             PhoneControlStatus.Disabled -> start()
@@ -413,11 +430,105 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun scan() {
         reset(R.string.setup_pair, 1)
-        if (status is PhoneControlStatus.Forgotten) {
-            details.label(text(R.string.setup_forgotten), 18, true, true)
-        }
-        hero(R.drawable.ic_scan, R.string.setup_pair, R.string.setup_scan, text(R.string.setup_command))
+        val note = if (status is PhoneControlStatus.Forgotten) R.string.setup_pair_again else R.string.setup_scan
+        hero(R.drawable.ic_scan, R.string.setup_pair, note, text(R.string.setup_command))
         attach(actions, capture.pairButton)
+    }
+
+    fun requestScan() {
+        if (!visible || scanPermission != null || camera != null) return
+        when {
+            !hasReceiverNetworkAccess(activity) -> {
+                scanPermission = NETWORK
+                activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), NETWORK)
+            }
+            activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED -> {
+                scanPermission = CAMERA
+                activity.requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA)
+            }
+            else -> startCamera()
+        }
+    }
+
+    fun cancelScanPermission() {
+        scanPermission = null
+        permissionGranted = null
+    }
+
+    fun scanPermissionResult(request: Int, grants: IntArray): Boolean {
+        if (request != scanPermission || permissionGranted != null) return false
+        permissionGranted = grants.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        resumeScanPermission()
+        return true
+    }
+
+    // Android may return the permission result before onResume.
+    fun resumeScanPermission(): Boolean {
+        val request = scanPermission ?: return false
+        val granted = permissionGranted ?: return true
+        if (!visible) return true
+        cancelScanPermission()
+        if (request == NETWORK) {
+            if (granted && hasReceiverNetworkAccess(activity)) requestScan()
+            else {
+                capture.statusView.setText(R.string.local_network_denied)
+                denied()
+            }
+        } else if (granted && activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startCamera()
+        } else {
+            reset(R.string.setup_camera, 1)
+            val retry = activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+            hero(R.drawable.ic_scan, R.string.setup_camera_access,
+                if (retry) R.string.setup_camera_retry else R.string.setup_camera_settings)
+            if (retry) attach(actions, capture.pairButton) else appSettings()
+        }
+        return true
+    }
+
+    private fun stopCamera() {
+        camera?.close()
+        camera = null
+    }
+
+    private fun startCamera() {
+        reset(R.string.setup_qr_busy, 1)
+        val message = details.label("", if (compact) 16 else 18, true, true).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setText(R.string.setup_point)
+        }
+        val preview = PreviewView(activity).apply {
+            // TextureView stays inside the secure Activity window.
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            background = shape(INK, 24)
+            clipToOutline = true
+        }
+        val side = preview.dp((activity.resources.configuration.screenWidthDp - 40).coerceIn(180, if (compact) 206 else 400))
+        details.addView(preview, LinearLayout.LayoutParams(side, side).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = preview.dp(12)
+        })
+        action(text(R.string.setup_cancel_scan), true) { scan() }
+        val attempt = LiveQrCamera()
+        camera = attempt
+        attempt.start(preview) { codes ->
+            if (camera !== attempt || !visible) return@start
+            if (codes == null) return@start pairingError(R.string.setup_camera)
+            for (code in codes) {
+                val offer = try {
+                    PairingOffer.parse(code)
+                } catch (_: ExpiredPairingOffer) {
+                    return@start pairingError(R.string.setup_old_code)
+                } catch (_: IllegalArgumentException) {
+                    continue
+                }
+                pairingBusy(R.string.setup_qr_busy)
+                capture.preparePairing(offer)
+                return@start
+            }
+            if (message.text != text(R.string.setup_wrong_code)) message.setText(R.string.setup_wrong_code)
+        }
     }
 
     fun pairingBusy(message: Int) {
@@ -430,6 +541,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
         if (!visible) return
         reset(message, 1)
         when (message) {
+            R.string.setup_camera -> hero(R.drawable.ic_scan, message, R.string.setup_camera_busy)
             R.string.setup_old_code -> hero(R.drawable.ic_clock, message, R.string.setup_fresh)
             R.string.setup_unverified -> {
                 hero(R.drawable.ic_session_warning, message, R.string.setup_verify)
@@ -643,13 +755,17 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     private fun blocked() {
         hero(R.drawable.ic_unreachable, R.string.setup_blocked, R.string.setup_nearby_settings)
+        appSettings()
+    }
+
+    private fun appSettings() {
         action(text(R.string.setup_app_settings)) {
             val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 android.net.Uri.fromParts("package", activity.packageName, null))
             try {
                 activity.startActivity(intent)
             } catch (_: android.content.ActivityNotFoundException) {
-                details.label(text(R.string.local_network_denied))
+                details.label(text(R.string.setup_settings_missing))
             }
         }
     }
@@ -694,6 +810,8 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     }
 
     fun pause() {
+        stopCamera()
+        capture.cancelScan()
         panel.visibility = View.GONE
         activity.handler.removeCallbacks(check)
         if (cancel != null && !access) {
@@ -717,6 +835,7 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
     }
 
     fun leave() {
+        cancelScanPermission()
         pause()
         access = false
         mismatch = false

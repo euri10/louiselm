@@ -29,17 +29,24 @@ internal data class PairingOffer(
     companion object {
         fun parse(payload: String): PairingOffer {
             require(payload.length <= MAX_PAIRING_PAYLOAD) { "pairing QR is too large" }
-            val value = JSONObject(payload)
-            require(value.getInt("v") == 2) { "pairing QR version is unsupported" }
+            val value = try {
+                readWireObject(payload.toByteArray())
+            } catch (_: IOException) {
+                throw IllegalArgumentException("invalid pairing code")
+            } catch (_: IllegalStateException) {
+                throw IllegalArgumentException("invalid pairing code")
+            }
+            value.wireKeys("v", "u", "i", "t", "e")
+            require(value.wireNumber("v") == 2L) { "pairing QR version is unsupported" }
             val offer = PairingOffer(
-                receiverUrl = value.getString("u").trimEnd('/'),
-                receiverIdentitySha256 = value.getString("i").lowercase(),
-                token = value.getString("t"),
-                expiresAtMs = value.getLong("e"),
+                receiverUrl = value.wireString("u").removeSuffix("/"),
+                receiverIdentitySha256 = value.wireString("i").lowercase(),
+                token = value.wireString("t"),
+                expiresAtMs = value.wireNumber("e"),
             )
-            require(validReceiverUrl(offer.receiverUrl)) { "pairing receiver URL is invalid" }
+            require(validReceiverUrl(offer.receiverUrl) && '?' !in offer.receiverUrl) { "pairing receiver URL is invalid" }
             require(decodeSha256(offer.receiverIdentitySha256) != null) { "pairing receiver identity is invalid" }
-            require(offer.token.isNotBlank() && offer.token.length <= 256) { "pairing token is invalid" }
+            require(offer.token.matches(Regex("[a-fA-F0-9]{64}"))) { "pairing token is invalid" }
             if (offer.expiresAtMs < System.currentTimeMillis()) throw ExpiredPairingOffer()
             return offer
         }

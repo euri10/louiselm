@@ -299,7 +299,7 @@ open class PhoneControlActivity : Activity() {
             resumeScreenIfReady()
             return
         }
-        resumeWorkspace()
+        if (!setup.resumeScanPermission()) resumeWorkspace()
     }
 
     private fun resumeScreenIfReady() {
@@ -947,14 +947,9 @@ open class PhoneControlActivity : Activity() {
         }
     }
 
-    @Deprecated("Framework callback retained to avoid another UI dependency")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        capture.cameraResult(requestCode, resultCode)
-    }
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (setup.scanPermissionResult(requestCode, grantResults)) return
         capture.permissionResult(requestCode, grantResults)
         if (requestCode == VOICE_MICROPHONE_REQUEST) {
             val pending = voicePermission
@@ -1032,6 +1027,7 @@ open class PhoneControlActivity : Activity() {
         handler.removeCallbacks(screenResumeCheck)
         if (screenSuspended) return
         screenSuspended = true
+        setup.cancelScanPermission()
         generation.incrementAndGet()
         sessionScreen.rememberHistoryForUnlock()
         offline.rememberForUnlock()

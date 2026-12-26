@@ -50,29 +50,65 @@ class UpdatePairingKey {
 
 @Implements(PinnedHttps::class, isInAndroidSdk = false)
 class SetupReceiverFixture {
-    @Implementation(methodName = "connection")
-    internal fun connection(url: String, pin: String): javax.net.ssl.HttpsURLConnection {
-        assertFalse(Looper.getMainLooper().isCurrentThread)
-        assertTrue(url.endsWith("/v1/pairing-status"))
-        assertTrue(pin == "ab".repeat(32))
-        if (failure != null) throw checkNotNull(failure)
-        return object : javax.net.ssl.HttpsURLConnection(java.net.URL(url)) {
-            override fun getResponseCode() = code
-            override fun getInputStream() = reply.byteInputStream()
-            override fun getOutputStream() = java.io.ByteArrayOutputStream()
-            override fun connect() = Unit
-            override fun disconnect() = Unit
-            override fun usingProxy() = false
-            override fun getCipherSuite() = error("unused")
-            override fun getLocalCertificates(): Array<java.security.cert.Certificate>? = null
-            override fun getServerCertificates(): Array<java.security.cert.Certificate> = error("unused")
-        }
-    }
-
     companion object {
+        val uploaded = mutableListOf<String>()
         var code = 200
         var reply = "unknown_pairing"
         var failure: java.io.IOException? = null
+
+        @JvmStatic
+        @Implementation(methodName = "connection")
+        internal fun connection(url: String, pin: String): javax.net.ssl.HttpsURLConnection {
+            assertFalse(Looper.getMainLooper().isCurrentThread)
+            val pairing = url.endsWith("/v1/pair")
+            val upload = url.contains("/v1/captures/")
+            assertTrue(pairing || upload || url.endsWith("/v1/pairing-status"))
+            assertTrue(pin == "ab".repeat(32))
+            if (failure != null) throw checkNotNull(failure)
+            return object : javax.net.ssl.HttpsURLConnection(java.net.URL(url)) {
+                override fun getResponseCode(): Int {
+                    if (upload) {
+                        assertTrue(getRequestProperty("Authorization") == "Bearer " + "be".repeat(32))
+                        uploaded.add(this.url.path.substringAfterLast('/'))
+                    }
+                    return code
+                }
+                override fun getInputStream(): java.io.InputStream {
+                    if (!pairing) return reply.byteInputStream()
+                    reply = "paired"
+                    return org.json.JSONObject().put("device_id", java.util.UUID.randomUUID().toString())
+                        .put("credential", "be".repeat(32)).toString().byteInputStream()
+                }
+                override fun getOutputStream() = java.io.ByteArrayOutputStream()
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+                override fun getCipherSuite() = error("unused")
+                override fun getLocalCertificates(): Array<java.security.cert.Certificate>? = null
+                override fun getServerCertificates(): Array<java.security.cert.Certificate> = error("unused")
+            }
+        }
+    }
+}
+
+@Implements(className = "dev.louiselm.capture.LiveQrCamera", isInAndroidSdk = false)
+class CameraFixture {
+    @Implementation(methodName = "start")
+    fun start(preview: androidx.camera.view.PreviewView, result: (List<String>?) -> Unit) {
+        assertTrue(preview.isShown)
+        assertFalse(running)
+        running = true
+        frame = result
+    }
+
+    @Implementation
+    fun close() {
+        running = false
+    }
+
+    companion object {
+        var running = false
+        var frame: (List<String>?) -> Unit = {}
     }
 }
 
@@ -338,11 +374,28 @@ class MainActivityTest {
     private fun shown(label: String) = views(activity.window.decorView).filterIsInstance<TextView>()
         .any { it.isShown && it.text.toString() == label }
 
+    private fun offer(expiry: Long = System.currentTimeMillis() + 600000) =
+        org.json.JSONObject().put("v", 2).put("u", "https://laptop.example:7391")
+            .put("i", "ab".repeat(32)).put("t", "AF".repeat(32)).put("e", expiry).toString()
+
     @Test
-    @Config(shadows = [UpdatePairingKey::class, SetupReceiverFixture::class],
+    @Config(shadows = [UpdatePairingKey::class, SetupReceiverFixture::class, CameraFixture::class],
         instrumentedPackages = ["dev.louiselm.capture"])
     fun forgottenPhoneStartsAtPairingAndKeepsItsNotes() {
+        SetupReceiverFixture.reply = "unknown_pairing"
+        SetupReceiverFixture.uploaded.clear()
+        val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        val drafts = PhoneDraftStore(File(activity.filesDir, "phone-drafts-v1"))
+        val saved = (1..9).map { index ->
+            val target = PhoneControlTarget("44".repeat(16), "0$index".repeat(16))
+            val source = PhoneOfflineSource("ab".repeat(32), target, "Session $index", "project-agent-$index",
+                "/work/" + "a-long-folder-name/".repeat(8) + "project-$index")
+            PhoneDraft(source, "Local text $index", emptyList())
+        }
+        for (draft in saved) assertEquals(PhoneDraftSave.SAVED, drafts.save(draft, key) { true })
         val original = pairedHome()
+        val first = recordFixture()
+        drainStatus()
         val id = recordFixture()
         drainStatus()
         assertTrue(shown("Your laptop no longer knows this phone."))
@@ -352,7 +405,31 @@ class MainActivityTest {
         assertTrue(shown("Step 1 of 4"))
         assertTrue(button(R.string.pair_receiver).isShown)
         assertTrue(PairingStore(activity).load() == original)
-        assertEquals(id, CaptureStore(activity).uploadableFor(original.receiverIdentitySha256).single().id)
+        val store = CaptureStore(activity)
+        val owner = original.receiverIdentitySha256
+        assertTrue(store.markUploadError(first, owner, "401"))
+        val notes = store.uploadableFor(owner)
+        assertEquals(setOf(first, id), notes.map { it.id }.toSet())
+        shadowOf(activity).grantPermissions(Manifest.permission.CAMERA)
+        button(R.string.pair_receiver).performClick()
+        CameraFixture.frame(listOf(offer()))
+        settleSetup()
+        assertTrue(shown("Renew pairing?"))
+        assertFalse(shown("Update address"))
+        assertTrue(PairingStore(activity).load() == original)
+        button(R.string.renew_pairing).performClick()
+        settleSetup()
+        assertTrue(shown("Step 2 of 4"))
+        assertTrue(uploadWork().any { it.state == WorkInfo.State.ENQUEUED })
+        val result = executor.submit { check(UploadWorker(activity, uploadParameters()).doWork() ==
+            androidx.work.ListenableWorker.Result.success()) }
+        executor.runAll()
+        result.get()
+        assertEquals(notes.map { it.id }, SetupReceiverFixture.uploaded)
+        assertEquals(0, store.queueStatus().pending)
+        assertTrue(notes.all { it.audio.isFile })
+        assertTrue(drafts.list(key).drafts.toSet() == saved.toSet())
+        SetupReceiverFixture.reply = "unknown_pairing"
     }
 
     @Test
@@ -383,63 +460,110 @@ class MainActivityTest {
         }
     }
 
-    private fun scan(): Pair<Int, File> {
-        // Refresh FileProvider’s cached root for this isolated Robolectric application.
-        Robolectric.setupContentProvider(androidx.core.content.FileProvider::class.java)
-        if (!activity.capture.pairButton.isShown) button(R.string.setup_pairing).performClick()
+    @Test
+    fun onlyScanAsksForCameraAndDenialOffersSettings() {
+        shadowOf(activity).denyPermissions(Manifest.permission.CAMERA)
+        settings()
+        button(R.string.setup_pairing).performClick()
+        assertNull(shadowOf(activity).lastRequestedPermission)
         button(R.string.pair_receiver).performClick()
         drainStatus()
-        val request = shadowOf(activity).nextStartedActivityForResult
-        val uri = requireNotNull(request.intent.clipData).getItemAt(0).uri
-        assertEquals(android.provider.MediaStore.ACTION_IMAGE_CAPTURE, request.intent.action)
-        assertEquals(android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION, request.intent.flags and 3)
-        val output = File(activity.cacheDir, "pairing-qr/${uri.lastPathSegment}")
-        assertFalse(output.exists() && output.length() != 0L)
-        output.writeBytes(byteArrayOf(7))
-        return request.requestCode to output
+        val request = requireNotNull(shadowOf(activity).lastRequestedPermission)
+        assertEquals(listOf(Manifest.permission.CAMERA), request.requestedPermissions.toList())
+        controller.pause()
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(-1))
+        controller.resume()
+        settleSetup()
+        assertTrue(shown("Open app settings"))
+        assertTrue(shadowOf(activity).nextStartedActivityForResult?.intent?.action !=
+            android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+        button(R.string.setup_app_settings).performClick()
+        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(activity).nextStartedActivity.action)
     }
 
     @Test
+    @Config(shadows = [CameraFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
+    fun cameraPermissionCanBeRetriedAndOnlyContinuesWhenResumed() {
+        settleSetup()
+        shadowOf(activity).denyPermissions(Manifest.permission.CAMERA)
+        shadowOf(activity.packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.CAMERA, true)
+        button(R.string.home_setup).performClick()
+        button(R.string.pair_receiver).performClick()
+        val request = shadowOf(activity).lastRequestedPermission
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(-1))
+        assertTrue(shown("Allow camera access to scan the code."))
+        // Manual delivery bypasses Activity.dispatchRequestPermissionsResult.
+        ReflectionHelpers.setField(activity, "mHasCurrentPermissionsRequest", false)
+        button(R.string.pair_receiver).performClick()
+        controller.pause()
+        shadowOf(activity).grantPermissions(Manifest.permission.CAMERA)
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(0))
+        assertFalse(CameraFixture.running)
+        controller.resume()
+        settleSetup()
+        assertTrue(CameraFixture.running)
+        CameraFixture.frame(listOf(offer(1)))
+        assertFalse(CameraFixture.running)
+        assertTrue(shown("QR code expired"))
+    }
+
+    @Test
+    @Config(sdk = [30, 34], shadows = [CameraFixture::class], instrumentedPackages = ["dev.louiselm.capture"])
     @Suppress("DEPRECATION")
-    fun cancelledCameraOutputIsPrivateToThatAttempt() {
-        settings()
-        val (first, file) = scan()
-        activity.capture.cameraResult(first, android.app.Activity.RESULT_CANCELED)
-        drainStatus()
-        assertFalse(file.exists())
-        val (second, fresh) = scan()
-        assertTrue(first != second && file != fresh)
-        activity.capture.cameraResult(first, android.app.Activity.RESULT_OK)
-        drainStatus()
-        assertTrue(fresh.isFile)
-        activity.capture.cameraResult(second, android.app.Activity.RESULT_CANCELED)
-        drainStatus()
-        assertFalse(fresh.exists())
-    }
-
-    @Test
-    fun destroyedCameraOwnerRetiresOnlyItsOutput() {
-        settings()
-        val (first, file) = scan()
-        // PausedExecutorService.shutdown drops accepted tasks. Model production orderly shutdown.
-        val queued = executor
-        ReflectionHelpers.setField(activity, "captureExecutor", object : ExecutorService by queued {
-            override fun shutdown() {
-                queued.runAll()
-                queued.shutdown()
-            }
-        })
+    fun liveScanRejectsOtherCodesStopsOnceAndFencesLateFrames() {
+        settleSetup()
+        shadowOf(activity).grantPermissions(Manifest.permission.CAMERA)
+        fun scan(): (List<String>?) -> Unit {
+            button(R.string.home_setup).performClick()
+            button(R.string.pair_receiver).performClick()
+            assertTrue(CameraFixture.running)
+            assertTrue(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+            assertNull(shadowOf(activity).nextStartedActivityForResult)
+            assertFalse(File(activity.cacheDir, "pairing-qr").exists())
+            return CameraFixture.frame
+        }
+        val back = scan()
+        activity.onBackPressed()
+        assertFalse(CameraFixture.running)
+        val paused = scan()
+        controller.pause()
+        assertFalse(CameraFixture.running)
+        controller.resume()
+        settleSetup()
+        activity.onBackPressed()
+        val locked = scan()
+        activity.suspendScreen()
+        assertFalse(CameraFixture.running)
         controller.close()
-        executor.runAll()
-        assertFalse(file.exists())
         createActivity()
-        settings()
-        file.mkdir()
-        File(file, "undeletable").writeText("fixture")
-        val (_, next) = scan()
-        activity.capture.cameraResult(first, android.app.Activity.RESULT_CANCELED)
-        drainStatus()
-        assertTrue(file != next && next.isFile)
+        settleSetup()
+        val current = scan()
+        for (old in listOf(back, paused, locked)) old(listOf(offer()))
+        settleSetup()
+        assertTrue(CameraFixture.running)
+        for (bad in listOf("another code", offer() + "trailing", offer().replace("AF", "??"))) {
+            current(listOf(bad))
+            assertTrue(CameraFixture.running)
+            assertTrue(views(activity.setup.panel).filterIsInstance<TextView>().any {
+                it.isShown && it.text == "This is not a LouiseLM code." &&
+                    it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+        }
+        current(listOf(offer()))
+        assertFalse(CameraFixture.running)
+        current(listOf(offer(1)))
+        settleSetup()
+        assertTrue(shown("Pair with this laptop?"))
+        assertFalse(shown("QR code expired"))
+        activity.onBackPressed()
+        scan()(listOf(offer()))
+        activity.onBackPressed()
+        scan()
+        settleSetup()
+        assertTrue(CameraFixture.running)
+        assertFalse(shown("Pair with this laptop?"))
+        CameraFixture.frame(null)
+        assertTrue(shown("Camera unavailable"))
     }
 
     private fun settings() {

@@ -87,8 +87,16 @@
     <string name="setup_changes">What changes</string>
     <string name="setup_removed">Copies of Sessions from the old laptop will be removed.</string>
     <string name="setup_original">Your original recordings stay on this phone.</string>
-    <string name="setup_no_qr">No QR code found</string>
+    <string name="setup_camera_access">Camera access is off</string>
+    <string name="setup_camera_retry">Allow camera access to scan the code.</string>
+    <string name="setup_camera_settings">Open Permissions in app settings. Allow Camera, then scan again.</string>
+    <string name="setup_point">Point at the QR code on your laptop.</string>
+    <string name="setup_wrong_code">This is not a LouiseLM code.</string>
+    <string name="setup_cancel_scan">Cancel scan</string>
     <string name="setup_bad_qr">Couldn’t pair</string>
+    <string name="setup_camera_busy">Close other camera apps. Then scan again.</string>
+    <string name="setup_settings_missing">Open Settings on your phone and choose LouiseLM.</string>
+    <string name="setup_pair_again">Your laptop no longer knows this phone. In Neovim, choose Pair phone.</string>
     <string name="setup_camera">Camera unavailable</string>
     <string name="setup_pair_failed">Couldn’t pair this laptop</string>
     <string name="setup_scan_again">Check the laptop address and scan a fresh code.</string>

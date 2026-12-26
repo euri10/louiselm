@@ -86,8 +86,13 @@ physical checks remain necessary for hardware, pairing/Keystore and real
 background scheduling. Development rules are in
 [AGENTS.md](AGENTS.md).
 
-The app uses the system camera to take a full-resolution image of the terminal
-QR and bundled ML Kit to decode it offline. Pairing and uploads use HTTPS with
+Tap **Scan QR code** to allow the camera. Point it at the code in Neovim.
+CameraX shows a live preview inside the protected window. Bundled ML Kit
+reads QR codes on the phone. Frames are never saved or uploaded. Back,
+pause and lock stop scanning. If Android stops asking, allow Camera under
+**App settings** → **Permissions** and scan again.
+
+Pairing and uploads use HTTPS with
 the stable receiver public-key identity carried by the version-2 one-time QR;
 routine TLS certificate renewal with that key remains trusted. The long-lived
 device credential and receiver identity are encrypted by Android Keystore.
@@ -166,7 +171,7 @@ receiver and its local command first, then the plugin, then the phone.
    toggles a choice. The starting folder is Neovim’s working directory.
    **Read content** is required. **Operate Sessions** is separate. This
    covers current and future Sessions in those folders for the selected Agents.
-   Choose **Continue** to review. At the final review press `s` to start the two minutes. On an already paired
+   Choose **Continue** to review. Press `s` to start the two minutes. On a paired
    phone open **Settings** → **Phone access**. Tap **Continue** once.
 3. Compare all eight digits on the unlocked phone and laptop. Only for a
    match, type `approve` and press Enter in Neovim. Type `refuse` and press
