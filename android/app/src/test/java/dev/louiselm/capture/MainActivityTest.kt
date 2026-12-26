@@ -176,6 +176,8 @@ class MainActivityTest {
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         sessions = PausedExecutorService()
         ReflectionHelpers.setField(activity, "networkExecutor", sessions)
+        activity.removalExecutor.shutdown()
+        ReflectionHelpers.setField(activity, "removalExecutor", sessions)
         executor = PausedExecutorService()
         ReflectionHelpers.getField<ExecutorService>(activity, "captureExecutor").shutdown()
         ReflectionHelpers.setField(activity, "captureExecutor", executor)

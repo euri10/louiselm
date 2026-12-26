@@ -145,6 +145,8 @@ class PhoneReadActivityTest {
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         val executor = PausedExecutorService()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
+        activity.removalExecutor.shutdown()
+        ReflectionHelpers.setField(activity, "removalExecutor", executor)
         fun drain() = repeat(8) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
         try {
             screen.create()
