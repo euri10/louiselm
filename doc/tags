@@ -161,6 +161,8 @@ louiselm-config-capture	louiselm.txt	/*louiselm-config-capture*
 louiselm-config-capture-enabled	louiselm.txt	/*louiselm-config-capture-enabled*
 louiselm-config-capture-recorder	louiselm.txt	/*louiselm-config-capture-recorder*
 louiselm-config-capture-service	louiselm.txt	/*louiselm-config-capture-service*
+louiselm-config-chat	louiselm.txt	/*louiselm-config-chat*
+louiselm-config-chat-bubbles	louiselm.txt	/*louiselm-config-chat-bubbles*
 louiselm-config-context	louiselm.txt	/*louiselm-config-context*
 louiselm-config-context-instructions-file	louiselm.txt	/*louiselm-config-context-instructions-file*
 louiselm-config-keymaps	louiselm.txt	/*louiselm-config-keymaps*

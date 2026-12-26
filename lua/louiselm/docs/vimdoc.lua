@@ -524,6 +524,11 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "Submitted messages appear on the right when they fit. Long messages, tabs and messages after context stay on the left. Move onto a message to see its real columns. A click on shifted text may land at line end. Click again to position the cursor. Whole-line yanks include the > prefix. Selection and highlighted searches reveal all messages. Use :nohlsearch to restore bubbles. Set chat.bubbles = false to disable bubbles, Agent labels and activity summaries.",
+        context
+      )
+      append_prose(
+        lines,
         "Tool cards show the Agent’s tool name when supplied, then the title. ✓ means Completed, ⊘ Denied, ✗ Failed and ■ Cancelled. Plain successes hide the word Completed on screen. For screen readers or missing glyphs, use :setlocal conceallevel=0 in the chat. Yanks and transcript exports keep the outcome. A nonzero exit stays visible even on a completed call.",
         context
       )

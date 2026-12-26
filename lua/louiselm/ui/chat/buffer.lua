@@ -4,6 +4,7 @@ local Status = require("louiselm.ui.chat.status")
 local nvim = vim
 
 ---@class louiselm.ui.ChatBufferOptions
+---@field bubbles? louiselm.ui.Bubbles Optional window decorations.
 ---@field markdown_highlighting boolean Enable Markdown highlighting explicitly.
 ---@field on_prompt_edit fun() Observe changes to the private editable prompt.
 ---@field prompt_prefix fun(): string Current caller-owned visible context prefix.
@@ -13,9 +14,10 @@ local nvim = vim
 ---@class louiselm.ui.ChatBuffer
 ---@field buffer integer Scratch buffer for the session.
 ---@field window integer Window displaying the session.
+---@field package bubbles? louiselm.ui.Bubbles Optional window decorations.
 ---@field package prompt_line integer Zero-based prompt line.
 ---@field package prompt_mark integer Extmark tracking the prompt boundary through buffer edits.
----@field package prompt_namespace integer Extmark namespace for the prompt boundary.
+---@field prompt_namespace integer Extmark namespace for the prompt boundary.
 ---@field package transcript_tail integer? Zero-based last rendered transcript line.
 ---@field package response_tail integer? Zero-based last streamed response line.
 ---@field package response_started boolean Whether the assistant has rendered response text for this turn.
@@ -25,24 +27,24 @@ local nvim = vim
 ---@field package last_block_kind ("prose"|"tool"|"reasoning")? Kind of the most recently rendered transcript block; separates adjacent prose, reasoning, and tool blocks with a blank line.
 ---@field package trailing_blank boolean Whether the line at `transcript_tail` is already a blank separator, counted as part of `transcript_tail` itself; meaningful only while `last_block_kind == "prose"`, since a completed prose block is the only thing that always leaves one behind.
 ---@field package tool_indent string Four spaces for Markdown code blocks, empty for plain text.
----@field package tool_lines table<string, integer> Zero-based rendered tool lines by ID.
----@field package tool_ids table<integer, string> Tool-call IDs by zero-based rendered line.
----@field package tool_marks table<string, integer> Undo-restored tool row anchors by ID.
+---@field tool_lines table<string, integer> Zero-based rendered tool lines by ID.
+---@field tool_ids table<integer, string> Tool-call IDs by zero-based rendered line.
+---@field tool_marks table<string, integer> Undo-restored tool row anchors by ID.
 ---@field package compaction_lines table<string, integer> Compaction rows by ID, separate from tool IDs.
 ---@field package compaction_ids table<integer, string> Compaction IDs by zero-based rendered line.
 ---@field package compaction_marks table<string, integer> Undo-restored compaction row anchors by ID.
 ---@field package tool_labels table<string, string> Latest display label including any short reason.
----@field package tool_statuses table<string, string> Latest tool status by ID.
+---@field tool_statuses table<string, string> Latest tool status by ID.
 ---@field package tool_names table<string, string> Structured names can precede title and status updates.
----@field package tool_success table<string, boolean> Plain completions eligible for compact display and folding.
+---@field tool_success table<string, boolean> Plain completions eligible for compact display and folding.
 ---@field package tool_titles table<string, string> Tool titles by ID.
----@field package context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
+---@field context_folds louiselm.ui.ContextFold[] Submitted context fold ranges in this live buffer.
 ---@field package fold_counts table<integer, integer> Number of context folds installed in each window.
----@field package tool_folds louiselm.ui.ToolFold[] Completed tool-call fold ranges in this live buffer.
+---@field tool_folds louiselm.ui.ToolFold[] Completed tool-call fold ranges in this live buffer.
 ---@field package tool_fold_counts table<integer, integer> Number of tool folds installed in each window.
 ---@field package tool_fold_run louiselm.ui.ToolFoldRun? Contiguous rendered tool paragraph awaiting a boundary.
----@field package thought_folds louiselm.ui.ThoughtFold[] Reasoning fold ranges in this live buffer.
----@field package fold_namespace integer Undo-restored anchors for completed fold ranges.
+---@field thought_folds louiselm.ui.ThoughtFold[] Reasoning fold ranges in this live buffer.
+---@field fold_namespace integer Undo-restored anchors for completed fold ranges.
 ---@field package thought_run louiselm.ui.ThoughtFoldRun? Contiguous reasoning paragraph awaiting a boundary; first is its header line, last its final content line.
 ---@field package queue_mark integer? Extmark showing queued prompt state.
 ---@field package queue_namespace integer Extmark namespace for queued prompt state.
@@ -644,7 +646,10 @@ local function flush_terminal_completion(view, text)
   end
   nvim.list_extend(lines, nvim.split(text, "\n", { plain = true }))
   lines[#lines + 1] = ""
-  insert_transcript(view, lines)
+  local first = insert_transcript(view, lines)
+  if view.bubbles then
+    view.bubbles:answer(view.buffer, first + (lines[1] == "" and 1 or 0))
+  end
   view.last_block_kind = "prose"
   view.trailing_blank = true
 end
@@ -977,6 +982,9 @@ function Buffer:render(event, replay_active, continuing_prompt)
       local response_line_count = #lines
       lines[#lines + 1] = ""
       nvim.api.nvim_buf_set_lines(view.buffer, insertion_line, insertion_line, false, lines)
+      if view.bubbles then
+        view.bubbles:answer(view.buffer, insertion_line)
+      end
       view.response_tail = insertion_line + response_line_count - 1
       view.transcript_tail = view.response_tail + 1
       mark_prompt(view, view.prompt_line + separator + #lines)
@@ -1307,6 +1315,10 @@ function M.new(state, options)
     })
   end
   mark_prompt(view, view.prompt_line)
+  if options.bubbles then
+    view.bubbles = options.bubbles
+    options.bubbles:attach(view, state.agent)
+  end
   nvim.api.nvim_buf_attach(buffer, false, {
     on_lines = function(_, _, _, _, last_line)
       if last_line > view.prompt_line then

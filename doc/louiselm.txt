@@ -375,6 +375,14 @@ Workflow                                                   *louiselm-workflow*
   single-line tools, and thinking headers even while reasoning is streaming.
   Use za to toggle a completed fold.
 
+  Submitted messages appear on the right when they fit. Long messages, tabs
+  and messages after context stay on the left. Move onto a message to see its
+  real columns. A click on shifted text may land at line end. Click again to
+  position the cursor. Whole-line yanks include the > prefix. Selection and
+  highlighted searches reveal all messages. Use :nohlsearch to restore
+  bubbles. Set chat.bubbles = false to disable bubbles, Agent labels and
+  activity summaries.
+
   Tool cards show the Agent’s tool name when supplied, then the title. ✓
   means Completed, ⊘ Denied, ✗ Failed and ■ Cancelled. Plain successes
   hide the word Completed on screen. For screen readers or missing glyphs, use
@@ -1439,6 +1447,19 @@ capture.service                              *louiselm-config-capture-service*
     Type: array of string
     Default: {}
     Description: Capture-service argv prefix.
+
+------------------------------------------------------------------------------
+chat                                                    *louiselm-config-chat*
+    Type: table
+    Default: {}
+    Description: Neovim chat presentation.
+
+------------------------------------------------------------------------------
+chat.bubbles                                    *louiselm-config-chat-bubbles*
+    Type: boolean
+    Default: true
+    Description: Show submitted messages as bubbles, label replies and
+    summarize closed activity folds. Set false for plain chat.
 
 ------------------------------------------------------------------------------
 context                                              *louiselm-config-context*

@@ -540,6 +540,7 @@ function M.register()
       skill_paths = configured and configured.skills and configured.skills.paths or nil,
       instructions_file = configured and configured.context and configured.context.instructions_file or nil,
       workflow = workflow,
+      bubbles = configured and configured.chat and configured.chat.bubbles,
       attention = Config.enabled(configured, "attention"),
       attention_paste = attention_paste,
     })

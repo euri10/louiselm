@@ -29,6 +29,23 @@ end
 
 T["setup"] = MiniTest.new_set()
 
+T["setup"]["validates the original chat table and its strict bubble switch"] = function()
+  for _, config in ipairs({ {}, { chat = {} }, { chat = { bubbles = false } }, { chat = { bubbles = true } } }) do
+    local before = nvim.deepcopy(config)
+    MiniTest.expect.equality(capture_setup(config), true)
+    MiniTest.expect.equality(config, before)
+  end
+  local ok, report = capture_setup({ chat = { bubbles = "false", unknown = 1 } })
+  MiniTest.expect.equality(ok, false)
+  MiniTest.expect.equality(report.count, 2)
+  local paths = {}
+  for _, err in ipairs(report.errors) do
+    paths[err.path] = true
+  end
+  MiniTest.expect.equality(paths, { ["chat.bubbles"] = true, ["chat.unknown"] = true })
+  MiniTest.expect.equality(capture_setup({ chat = false }), false)
+end
+
 T["setup"]["rejects MCP references before registering configuration"] = function()
   local ok, report = capture_setup({
     agents = { agent = { provider = "test", command = "agent", mcp_servers = { "missing" } } },

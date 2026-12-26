@@ -3,6 +3,7 @@
 ---@field attention? louiselm.ConfigAttention Durable Attention integration; local Session status remains available independently.
 ---@field beads? louiselm.ConfigBeads Beads issue-inspector settings.
 ---@field capture? louiselm.ConfigCapture Durable speech-capture command settings.
+---@field chat? louiselm.ConfigChat Neovim chat presentation.
 ---@field context? louiselm.ConfigContext Project-context injection settings.
 ---@field keymaps? boolean Install LouiseLM's global default keymaps; false disables them.
 ---@field mcp? louiselm.ConfigMcp MCP servers supplied to ACP Agents; the Agent owns server connections and tools.
@@ -166,6 +167,9 @@
 ---@field enabled? boolean Enable desktop capture commands. Receiver, transcription and push require separate service opt-ins.
 ---@field recorder? string[] Recorder argv with one {output} placeholder.
 ---@field service? string[] Capture-service argv prefix.
+
+---@class louiselm.ConfigChat
+---@field bubbles? boolean Show submitted messages as bubbles, label replies and summarize closed activity folds. Set false for plain chat.
 
 ---@class louiselm.ConfigContext
 ---@field instructions_file? string Attach an existing file as a resource_link on the first model prompt in a new chat. Relative paths use the Session workspace. Absolute paths apply across workspaces. Empty disables the link.

@@ -41,6 +41,7 @@ local nvim = vim
 ---@field workflow? louiselm.routing.Coordinator Phase-aware routing coordinator.
 ---@field attention? boolean Explicit durable Attention opt-in; defaults to false.
 ---@field attention_paste? louiselm.ui.AttentionPaste Shared paste dispatcher required when Attention is enabled.
+---@field bubbles? boolean Decorate submitted prompts and replies. Defaults to true.
 ---@field markdown_highlighting? boolean Whether chat buffers start Markdown tree-sitter highlighting; defaults to true.
 ---@field start_insert_on_switch? boolean Whether switching to a chat starts Insert mode; defaults to true.
 ---@field decisions? louiselm.ui.Decisions Shared permission owner; the caller retains its lifecycle.
@@ -90,6 +91,7 @@ local nvim = vim
 ---@field skill_catalog? string Hidden catalog copied only into brand-new inject sessions.
 ---@field instructions_file? string Instructions path resolved for each new Session.
 ---@field instructions_context? louiselm.ui.ContextItem Explicit instructions overriding instructions_file.
+---@field bubbles? louiselm.ui.Bubbles Shared by the chat's renderers when enabled.
 ---@field markdown_highlighting boolean Whether chat buffers start Markdown tree-sitter highlighting.
 ---@field start_insert_on_switch boolean Whether switching to a chat starts Insert mode.
 ---@field attention? louiselm.ui.Attention Shared durable Attention controller when enabled.
@@ -1724,6 +1726,7 @@ function M.new(api, options)
         and key ~= "workflow"
         and key ~= "attention"
         and key ~= "attention_paste"
+        and key ~= "bubbles"
         and key ~= "markdown_highlighting"
         and key ~= "start_insert_on_switch"
         and key ~= "decisions"
@@ -1757,6 +1760,9 @@ function M.new(api, options)
   local skill_catalog = options and options.skill_catalog
   if skill_catalog ~= nil and (type(skill_catalog) ~= "string" or skill_catalog == "") then
     return nil, "chat skill catalog must be a non-empty string"
+  end
+  if options and options.bubbles ~= nil and type(options.bubbles) ~= "boolean" then
+    return nil, "chat bubbles must be a boolean"
   end
   local markdown_highlighting = options == nil or options.markdown_highlighting ~= false
   if options ~= nil and options.markdown_highlighting ~= nil and type(options.markdown_highlighting) ~= "boolean" then
@@ -1800,6 +1806,7 @@ function M.new(api, options)
     skill_catalog = skill_catalog,
     instructions_file = options and options.instructions_file,
     instructions_context = instructions_contexts[1],
+    bubbles = (not options or options.bubbles ~= false) and require("louiselm.ui.chat.bubbles").new() or nil,
     markdown_highlighting = markdown_highlighting,
     start_insert_on_switch = start_insert_on_switch,
     workflow = options and options.workflow,
@@ -2024,6 +2031,7 @@ local function attach_session(self, session, background)
     last_forensics_path = nil,
   }
   view.renderer = ChatBuffer.new(state, {
+    bubbles = self.bubbles,
     markdown_highlighting = self.markdown_highlighting,
     on_prompt_edit = function()
       if not view.suppress_input_revision then

@@ -272,6 +272,18 @@ M.schema = assert(Schema.define({
       },
     },
   },
+  chat = {
+    type = "table",
+    default = {},
+    description = "Neovim chat presentation.",
+    fields = {
+      bubbles = {
+        type = "boolean",
+        default = true,
+        description = "Show submitted messages as bubbles, label replies and summarize closed activity folds. Set false for plain chat.",
+      },
+    },
+  },
   attention = {
     type = "table",
     default = {},
