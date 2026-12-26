@@ -82,7 +82,11 @@ end
 local agents = { codex = definition(options), missing = definition(missing), queue = definition({}, "hold") }
 if nvim.env.LOUISELM_TEST_CLEANUP_OWNERS == "1" then
   agents.permission = definition({}, "permission")
-  agents.stop = definition({}, "hold")
+  agents.stop = {
+    provider = "test-service",
+    command = "python3",
+    args = { root .. "/tests/fixtures/session_progress_agent.py", "phone-stop" },
+  }
   agents.question = definition({})
   agents.question.env = { LOUISELM_MOCK_INTERACTION_FILE = root .. "/tests/fixtures/grok_ask_user_question.json" }
 end
@@ -185,7 +189,7 @@ then
   end
   assert(permission:prompt("permission cleanup fixture"))
   assert(question:prompt("question cleanup fixture"))
-  assert(stopping:prompt("stop cleanup fixture"))
+  assert(stopping:prompt("cancel"))
   assert(desktop_permission:prompt("desktop permission fixture"))
   assert(desktop_question:prompt("desktop question fixture"))
   assert(nvim.wait(10000, function()

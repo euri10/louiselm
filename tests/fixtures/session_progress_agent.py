@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import sys
 import time
 
@@ -63,6 +64,11 @@ for line in sys.stdin:
             if task == "lose reply":
                 break
         pending = msg["id"]
+        if task == "stream until stopped":
+            # Keep sending chunks until the owner's cancellation arrives on stdin.
+            while not select.select([sys.stdin], [], [], 0.01)[0]:
+                update("agent_message_chunk", content={"type": "text", "text": "."})
+            continue
         if task == "background limit":
             # Reduced sequence from 08:46–08:52 UTC on 2026-12-25 in
             # ~/.local/state/acp-llm-adapter/proxy/sessions/147e9534-7691-4a57-a4cb-952720d951f0/log.jsonl.
@@ -126,6 +132,7 @@ for line in sys.stdin:
         send(id=pending, result={"stopReason": "end_turn"})
         pending = None
     elif method == "session/cancel" and pending is not None:
-        wait_for("ack")
+        if sys.argv[1:] != ["phone-stop"]:
+            wait_for("ack")
         send(id=pending, result={"stopReason": "cancelled"})
         pending = None

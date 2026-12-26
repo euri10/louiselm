@@ -316,7 +316,7 @@ class PhoneQueueEndToEndTest {
             settle()
             settle()
             buttons(R.string.phone_reply).single().performClick()
-            views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }.setText("private replacement instruction")
+            views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }.setText("stream until stopped")
             settle()
             assertTrue(buttons(R.string.phone_send).single().isEnabled)
             buttons(R.string.phone_send).single().performClick()
@@ -403,6 +403,19 @@ class PhoneQueueEndToEndTest {
             assertTrue(requireNotNull(dispatchPage.queue).entries.any { it.id == waiting.id })
             assertEquals(1, stopAndSendPosts)
             assertEquals(1, replacementDispatchPosts)
+            // Keep the reviewed revision for signing. Observe output on the same turn first.
+            fun outputLength(page: PhoneControlReply.SessionPage) = page.entries
+                .filterIsInstance<PhoneControlEntry.Message>().filter { it.role == "assistant" }.sumOf { it.text.length }
+            val reviewedLength = outputLength(dispatchPage)
+            var writing = dispatchPage
+            for (attempt in 1..50) {
+                writing = background {
+                    (client.readSession(period, stopTarget, SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
+                }
+                if (outputLength(writing) > reviewedLength) break
+            }
+            assertEquals(replacementTurn, writing.stopTurnId)
+            assertTrue(writing.revision > dispatchPage.revision && outputLength(writing) > reviewedLength)
             val stop = background {
                 (client.stopTurn(actPeriod, stopTarget, dispatchPage.revision, replacementTurn, store,
                     SystemClock.elapsedRealtime()) { true } as PhoneControlResult.Value).value
