@@ -46,11 +46,17 @@ internal class PhoneSwipeRow(
                     event.rawX < rootView.width - maxOf(dp(24), edges?.right ?: 0) && startX >= initial
                 dragging = false
             }
-            MotionEvent.ACTION_MOVE -> if (tracking) {
+            MotionEvent.ACTION_MOVE -> {
+                // A drag starting on a revealed action or system edge must cancel
+                // the child click even when the pointer never leaves its bounds.
+                if (!tracking) return abs(event.x - startX) > slop || abs(event.y - startY) > slop
                 val dx = event.x - startX
                 val dy = abs(event.y - startY)
-                if (event.pointerCount != 1 || dy > slop && 2 * dy >= abs(dx)) tracking = false
-                else if (abs(dx) > slop && abs(dx) > 2 * dy && (dx > 0 || initial > 0)) {
+                if (event.pointerCount != 1 || dy > slop && 2 * dy >= abs(dx)) {
+                    tracking = false
+                    return true
+                }
+                if (abs(dx) > slop && abs(dx) > 2 * dy && (dx > 0 || initial > 0)) {
                     dragging = true
                     parent.requestDisallowInterceptTouchEvent(true)
                     slide(dx)

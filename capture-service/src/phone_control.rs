@@ -418,6 +418,7 @@ pub fn verify_phone_control_frame(
             | "dispatch_replacement"
             | "read_settings"
             | "set_setting"
+            | "close_session"
             | "list_controllers"
             | "list_sessions"
             | "list_selection"
@@ -455,6 +456,7 @@ pub fn verify_phone_control_frame(
                 | ("dispatch_replacement", 11)
                 | ("read_settings", 12)
                 | ("set_setting", 13)
+                | ("close_session", 14)
                 | ("list_controllers", 48)
                 | ("list_sessions", 49)
                 | ("list_selection", 50)
@@ -574,6 +576,18 @@ fn validate_controller_request(request: &Request) -> Result<(), PhoneControlErro
         9 => validate_stop_request_shape(request)?,
         10 | 11 => validate_replacement_request_shape(request)?,
         12 | 13 => validate_setting_request_shape(request)?,
+        14 => {
+            validate_common_request_shape(request)?;
+            if request.interaction != 1
+                || request.expected_revision == 0
+                || fixed::<16>(&request.controller_id)? == [0; 16]
+                || fixed::<16>(&request.subject_id)? == [0; 16]
+                || fixed::<16>(&request.operation_id)? == [0; 16]
+                || request.payload != "01"
+            {
+                return Err(PhoneControlError::Malformed);
+            }
+        }
         48..=50 => validate_discovery_request_shape(request)?,
         51 => validate_create_session_request_shape(request)?,
         81 | 82 => {

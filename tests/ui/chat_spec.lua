@@ -511,6 +511,52 @@ T["chat"]["discarding a failed background view preserves human drafts and focuse
   assert(chat.views.focused ~= nil)
 end
 
+T["chat"]["phone Disposal removes only empty views and keeps edits during shutdown"] = function()
+  local chat = assert(Chat.new(fake_api(), { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local function stop(session)
+    session.state.disposal_reason = "Closed from phone"
+    assert(session:dispose())
+    session:emit({ type = "state_changed", session_id = session.state.id, data = { status = "disposed" } })
+  end
+  local first, draft, staged =
+    fake_session("first", "mock"), fake_session("draft", "mock"), fake_session("staged", "mock")
+  assert(chat:attach(first))
+  assert(chat:attach(draft, { background = true }))
+  assert(chat:attach(staged, { background = true }))
+  chat.views.staged.draft.contexts = { { label = "context", text = "keep" } }
+  stop(staged)
+  stop(first)
+  stop(draft)
+  chat.views.draft.renderer:replace_prompt("typed during close")
+  assert(nvim.wait(1000, function()
+    return chat.views.first == nil
+  end))
+  MiniTest.expect.equality(chat.current_id, "draft")
+  MiniTest.expect.equality(chat.views.draft.renderer:prompt_text(), "typed during close")
+  assert(chat.views.staged)
+end
+
+T["chat"]["phone Close leaves a different buffer focused even when removing the final view"] = function()
+  local chat = assert(Chat.new(fake_api(), { start_insert_on_switch = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  local source = nvim.api.nvim_get_current_buf()
+  local last = fake_session("last", "mock")
+  assert(chat:attach(last))
+  nvim.api.nvim_set_current_buf(source)
+  last.state.disposal_reason = "Closed from phone"
+  assert(last:dispose())
+  last:emit({ type = "state_changed", session_id = "last", data = { status = "disposed" } })
+  assert(nvim.wait(1000, function()
+    return chat.views.last == nil
+  end))
+  MiniTest.expect.equality(nvim.api.nvim_get_current_buf(), source)
+end
+
 T["chat"]["schedules recording failures and ignores queued notices after Disposal"] = function()
   local session = fake_session("recording-ui", "claude")
   session.state.status = "prompting"
@@ -4904,6 +4950,30 @@ T["chat"]["discovered resume permission recovery retains both views and staged i
   MiniTest.expect.equality(chat.views[stopped_id], nil)
   MiniTest.expect.equality(loads[1].session.prompts, {})
   MiniTest.expect.equality(loads[2].session.prompts, {})
+end
+
+T["chat"]["a skill staged before phone Close survives in the stopped view and through laptop Resume"] = function()
+  local chat, source, loads = recovery_fixture()
+  source.state.disposal_reason = "Closed from phone"
+  local draft = chat.views.source.draft
+  draft:select_skill(
+    { name = "review", path = "/tmp/review/SKILL.md", description = "Review", explicit_only = false },
+    true
+  )
+  source:emit({ type = "state_changed", session_id = "source", data = { status = "disposed" } })
+  local settled
+  nvim.schedule(function()
+    settled = true
+  end)
+  assert(nvim.wait(1000, function()
+    return settled
+  end))
+  local bar = nvim.api.nvim_eval_statusline(nvim.wo.winbar, { use_winbar = true, maxwidth = 300 }).str
+  assert(bar:find("Closed from phone", 1, true))
+  assert(chat:resume_session())
+  finish_recovery(loads[1])
+  MiniTest.expect.equality(chat.views[loads[1].session.state.id].draft.pending_skill.name, "review")
+  MiniTest.expect.equality(loads[1].session.prompts, {})
 end
 
 T["chat"]["resumes a timed-out Session directly with its latest draft and no automatic prompt"] = function()

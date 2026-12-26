@@ -166,7 +166,15 @@ class PhoneActActivityTest {
                     when (request.getInt("action")) {
                         48 -> PhoneControlReply.ControllerList(operation, listOf(controller), "", PhoneEditorState.RUNNING, "ab".repeat(16))
                         49 -> PhoneControlReply.SessionList(controller, operation,
-                            listOf(PhoneControlSessionSummary(subject, "Act target", "codex", "/project", "ready", false, nameTruncated = false)), "", 1, false, 0)
+                            listOf(PhoneControlSessionSummary(listedSubject, "Act target", "codex", "/project",
+                                if (closeFixture && holdingTurn) "waiting_permission" else "ready", false, nameTruncated = false,
+                                localId = if (closeFixture) "session-3" else null)), "", 1, false, 0, operate)
+                        14 -> {
+                            closePosts++
+                            assertEquals(1, request.getInt("interaction"))
+                            assertEquals(subject, request.getString("subject_id"))
+                            PhoneControlReply.Failure(PhoneControlOutcome.UNAVAILABLE)
+                        }
                         1 -> {
                             pageReads++
                             val failure = pageFailure
@@ -176,8 +184,12 @@ class PhoneActActivityTest {
                                 if (holdingTurn) 6 else 1, if (holdingTurn) "prompting" else "ready",
                                 listOf(PhoneControlEntry.Message(1, "assistant", "Ready", false)), 0, true,
                                 PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false),
+                                currentPermission = if (closeFixture && holdingTurn) PhoneCurrentPermission("Read", listOf("Allow"), false) else null,
                                 queue = if (holdingTurn) PhoneSessionQueue(6, false, false, waiting,
-                                    PhoneQueueActive(PhoneQueueEntry("03".repeat(16), "held original", false), "dispatched"), null) else null,
+                                    PhoneQueueActive(PhoneQueueEntry("03".repeat(16), "held original", false), "dispatched"), null) else if (closeFixture)
+                                    PhoneSessionQueue(0, false, false, emptyList(), null, null) else null,
+                                unreadTurnId = turn.takeIf { closeFixture && !holdingTurn },
+                                answerSeq = 1L.takeIf { closeFixture && !holdingTurn },
                                 stopTurnId = turn.takeIf { holdingTurn }, operateSessions = operate)
                         }
                         2 -> historyFailure?.let { PhoneControlReply.Failure(it) }
@@ -226,7 +238,11 @@ class PhoneActActivityTest {
         open()
     }
 
-    private fun open() {
+    private var closePosts = 0
+    private var closeFixture = false
+    private var listedSubject = subject
+
+    private fun open(selectTarget: Boolean = true) {
         screen = Robolectric.buildActivity(PhoneControlActivity::class.java)
         activity = screen.get()
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
@@ -237,7 +253,198 @@ class PhoneActActivityTest {
         ReflectionHelpers.setField(activity, "pendingActionsStore", pending)
         screen.start().resume().visible()
         drain()
-        select()
+        if (selectTarget) select()
+    }
+
+    private fun homeCard(): PhoneSessionCard {
+        closeFixture = true
+        activity.returnToSessions()
+        drain()
+        return actCards().single()
+    }
+
+    private fun talkBackClose(card: PhoneSessionCard) {
+        val action = card.createAccessibilityNodeInfo().actionList.single { it.label == "Close session-3 (Act target)" }
+        assertTrue(card.performAccessibilityAction(action.id, null))
+        drain()
+    }
+
+    @Test
+    fun closeQuietUsesActOnlyAfterTapAndChecksWithoutReplay() {
+        val card = homeCard()
+        talkBackClose(card)
+        assertEquals(1, ActPrompt.count)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        requireNotNull(ActPrompt.failure).invoke(true)
+        drain()
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        talkBackClose(card)
+        authenticate()
+        assertEquals(1, closePosts)
+        val attempt = pending.pending().single()
+        assertEquals(14, attempt.action)
+        assertEquals(subject, attempt.subjectId)
+        assertTrue(actCards().any())
+        assertTrue(visible(activity.conversation).filterIsInstance<TextView>().any {
+            it.text.contains("Checking whether session-3 (Act target) closed")
+        })
+        talkBackClose(card)
+        assertEquals(1, closePosts)
+        val digest = "66".repeat(32)
+        records[attempt.operationId] = PhoneActionRecord(attempt.operationId, grant.receiverIdentity, controller,
+            subject, 14, attempt.payloadHash, grant.grantId, grant.revision, attempt.periodId, 1, 1, 2,
+            PhoneActionState.COMPLETED, digest, digest, "", digest)
+        screen.close()
+        executor.runAll()
+        executor.shutdownNow()
+        open(selectTarget = false)
+        assertEquals(1, closePosts)
+        assertTrue(visible(activity.conversation).filterIsInstance<TextView>().any { it.text.contains("closed.") })
+        assertTrue(actCards().any())
+    }
+
+    @Test
+    fun closeDoesNotMistakeFailedQueueOrShutdownForSuccess() {
+        val card = homeCard()
+        talkBackClose(card)
+        authenticate()
+        val attempt = pending.pending().single()
+        for ((part, message) in listOf("queue" to R.string.session_close_queue, "shutdown" to R.string.session_close_shutdown)) {
+            val text = "louiselm-phone-owner-accepted-v1:${attempt.operationId}:$subject:$part"
+            val digest = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
+            records[attempt.operationId] = PhoneActionRecord(attempt.operationId, grant.receiverIdentity, controller,
+                subject, 14, attempt.payloadHash, grant.grantId, grant.revision, attempt.periodId, 1, 1, 2,
+                PhoneActionState.UNKNOWN, "", digest, "", "")
+            activity.reconciliation.scheduleReconciliation(0)
+            drain()
+            assertTrue(visible(activity.conversation).filterIsInstance<TextView>().any {
+                it.text == activity.getString(message) && it.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+            talkBackClose(card)
+            assertEquals(1, closePosts)
+        }
+    }
+
+    @Test
+    fun closeLostBeforeEffectNeedsAFenceAndAnotherTap() {
+        val card = homeCard()
+        talkBackClose(card)
+        authenticate()
+        val attempt = pending.pending().single()
+        records[attempt.operationId] = PhoneActionRecord(attempt.operationId, grant.receiverIdentity, controller,
+            subject, 14, attempt.payloadHash, grant.grantId, grant.revision, attempt.periodId, 1, 1, 2,
+            PhoneActionState.FENCED_NO_EFFECT, "66".repeat(32), "", "", "")
+        activity.reconciliation.scheduleReconciliation(0)
+        drain()
+        assertTrue(visible(activity.conversation).filterIsInstance<TextView>().any {
+            it.text == activity.getString(R.string.session_close_refused)
+        })
+        assertEquals(1, closePosts)
+        val reads = pageReads
+        talkBackClose(card)
+        assertTrue(pageReads > reads)
+        assertEquals(2, closePosts)
+    }
+
+    @Test
+    fun closeConfirmationCannotFollowAReusedNumber() {
+        holdingTurn = true
+        val oldCard = homeCard()
+        talkBackClose(oldCard)
+        val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+        listedSubject = "ac".repeat(16)
+        activity.sessionScreen.sessionsChanged()
+        drain()
+        assertFalse(oldCard.isShown)
+        assertEquals(listedSubject, actCards().single().target.subjectId)
+        dialog.getButton(-1).performClick()
+        drain()
+        assertEquals(0, ActPrompt.count)
+        assertEquals(0, closePosts)
+    }
+
+    @Test
+    fun closeLockDuringProofCannotSubmit() {
+        talkBackClose(homeCard())
+        assertEquals(1, ActPrompt.count)
+        activity.lockWorkspace()
+        authenticate()
+        assertEquals(0, closePosts)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+    }
+
+    @Test
+    fun closeHiddenOnReadOnlyHome() {
+        operate = false
+        val card = homeCard()
+        assertFalse(card.createAccessibilityNodeInfo().actionList.any { it.label?.startsWith("Close ") == true })
+        assertFalse(card.parent is PhoneSwipeRow)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w390dp-h860dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun closeSwipeReviewsOnlyOnce() = checkCloseSwipe(1f)
+
+    @Test
+    @Config(qualifiers = "en-rUS-w390dp-h860dp-port-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun closeSwipeLargestText() = checkCloseSwipe(2f)
+
+    private fun checkCloseSwipe(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        try {
+            holdingTurn = true
+            val card = homeCard()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            activity.savedPicture("card")
+            val wrapper = card.parent as PhoneSwipeRow
+            fun drag(start: Float, dx: Float, dy: Float) {
+                for (event in 0..2) {
+                    val motion = android.view.MotionEvent.obtain(0, 0, intArrayOf(0, 2, 1)[event],
+                        if (event == 0) start else start + dx, if (event == 0) 30f else 30f + dy, 0)
+                    wrapper.dispatchTouchEvent(motion)
+                    motion.recycle()
+                }
+            }
+            drag(140f, 90f, 180f)
+            drag(2f, 240f, 0f)
+            assertEquals(0f, card.translationX)
+            drag(120f, 220f, 0f)
+            assertTrue(card.translationX > 0)
+            activity.savedPicture("swiped")
+            drag(210f, -180f, 0f)
+            assertEquals(0f, card.translationX)
+            drag(120f, 220f, 0f)
+            assertEquals(0, ActPrompt.count)
+            drain()
+            assertTrue(card.isShown)
+            val close = button("Close")
+            close.performClick()
+            close.performClick()
+            drain()
+            val dialog = requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+            assertTrue(dialog.isShowing)
+            val decor = requireNotNull(dialog.window).decorView
+            activity.savedPicture("confirmation", decor)
+            val message = visible(decor).filterIsInstance<TextView>().joinToString(" ") { it.text }
+            assertTrue(message.contains("2 waiting messages") && message.contains("permission request"))
+            dialog.getButton(-2).performClick()
+            drain()
+            assertEquals(0, ActPrompt.count)
+            talkBackClose(card)
+            ShadowAlertDialog.getLatestAlertDialog().cancel()
+            drain()
+            assertEquals(0, ActPrompt.count)
+            talkBackClose(card)
+            ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick()
+            drain()
+            assertTrue(pending.pendingForAdmission().isEmpty())
+            authenticate()
+            assertEquals(1, closePosts)
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
     }
 
     private fun select() {

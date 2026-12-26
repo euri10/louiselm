@@ -57,6 +57,7 @@ class PhoneControlDiscoveryReplyTest {
 
     private fun sessionPage() = requireNotNull(javaClass.getResourceAsStream("/session-list-v3.json"))
         .bufferedReader().use { it.readText() }
+        .let { JSONObject(it).put("v", 4).put("operate_sessions", true).toString() }
 
     @Test
     fun preservesTheSharedColourInputsAndExcludesDisposedSessions() {
@@ -81,7 +82,7 @@ class PhoneControlDiscoveryReplyTest {
     }
 
     @Test
-    fun requiresIntactSessionListV3BeforePublishingRows() {
+    fun requiresIntactSessionListV4BeforePublishingRows() {
         val text = sessionPage()
         val page = JSONObject(text)
         val row = page.getJSONArray("sessions").getJSONObject(0)
@@ -92,6 +93,8 @@ class PhoneControlDiscoveryReplyTest {
             false, "codex/prior-acp", "aa".repeat(16), "usage_limit", "session-5"), reply.sessions.single())
         val malformed = PhoneControlReply.Failure(PhoneControlOutcome.MALFORMED)
         val unsupported = PhoneControlReply.Failure(PhoneControlOutcome.UNSUPPORTED)
+        assertEquals(unsupported, parse(JSONObject(text).put("v", 3).apply { remove("operate_sessions") }.toString()))
+        assertEquals(malformed, parse(JSONObject(text).apply { remove("operate_sessions") }.toString()))
         assertFalse(reply.unchecked)
         assertEquals(0, reply.hiddenCount)
         assertEquals(reply.copy(hiddenCount = 65535), parse(JSONObject(text).put("hidden_count", 65535).toString()))

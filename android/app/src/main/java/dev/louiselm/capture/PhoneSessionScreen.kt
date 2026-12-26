@@ -43,6 +43,7 @@ private const val REFRESH_INTERVAL_MS = 5_000L
 
 /** Owns Session browsing, selected target, conversation pages and passive refresh for one Activity. */
 internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
+    val close = PhoneClose(activity)
     private val actionHistory get() = activity.actionHistory
     private val answers get() = activity.answers
     private val authority get() = activity.authority
@@ -781,7 +782,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         }
         listExpires = SystemClock.elapsedRealtime() + LIST_LIFETIME_MS
         if (sameList) return
-        val existing = if (reuse) container.children.filterIsInstance<PhoneSessionCard>().toList() else emptyList()
+        val existing = if (reuse) cards() else emptyList()
         val wanted = page.rows.mapTo(mutableSetOf()) { it.target }
         val anchor = returnPosition?.takeIf { it.grant == current.grant }
             ?: listPosition(current, existing.filter { it.target in wanted })
@@ -817,7 +818,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 })
             }
         }
-        for (card in existing) if (card.target !in wanted) container.removeView(card)
+        close.attach(panel)
+        for (card in existing) if (card.target !in wanted) container.removeView(card.rowView())
         bindCards(current, page.rows, existing)
         hiddenNotice?.let { container.removeView(it) }
         val count = page.hiddenCount
@@ -830,6 +832,16 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         hiddenNotice?.let { container.addView(it) }
         if (page.rows.isNotEmpty() && anchor != null) restoreListPosition(page, anchor)
     }
+
+    private fun PhoneSessionCard.rowView(): View = parent as? PhoneSwipeRow ?: this
+
+    private fun cards() = activity.conversation.children.mapNotNull {
+        when (it) {
+            is PhoneSessionCard -> it
+            is PhoneSwipeRow -> it.children.filterIsInstance<PhoneSessionCard>().firstOrNull()
+            else -> null
+        }
+    }.toList()
 
     private fun bindCards(current: PhoneControlPeriod, rows: List<PhoneSessionRow>, existing: List<PhoneSessionCard>) {
         val container = activity.conversation
@@ -844,11 +856,19 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                 (authority.currentStatus as? PhoneControlStatus.Granted)?.value == current.grant &&
                 binding != null && pairing.binding() == binding && grantUnchanged()
         }
-        val reordered = existing.map { it.target } != rows.map { it.target }
+        var reordered = existing.map { it.target } != rows.map { it.target }
         for ((index, row) in rows.withIndex()) {
             val target = row.target
-            val card = byTarget[target] ?: PhoneSessionCard(activity, target, ::canUse) { summary ->
-                returnPosition = listPosition(current, container.children.filterIsInstance<PhoneSessionCard>().toList())
+            val previous = byTarget[target]
+            val writable = row.operateSessions && row.summary.status != "disposing" && composer.destinationDraft == null
+            val replace = previous != null && ((previous.parent is PhoneSwipeRow) != writable ||
+                writable && previous.tag != row)
+            if (replace) {
+                reordered = true
+                container.removeView(previous.rowView())
+            }
+            val card = previous?.takeUnless { replace } ?: PhoneSessionCard(activity, target, ::canUse) { summary ->
+                returnPosition = listPosition(current, cards())
                 selectTarget(target, PhoneOfflineSource(current.grant.receiverIdentity, target,
                     summary.name, summary.agent, summary.project))
                 container.removeAllViews()
@@ -856,14 +876,19 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
             }
             card.bind(row, sessionState(row.summary.status), index + 1, rows.size)
             // Move attached children without detaching the accessibility or touch target.
-            if (card.parent == null) container.addView(card) else if (reordered) card.bringToFront()
+            if (card.parent == null) {
+                card.tag = row
+                container.addView(if (writable) close.wrap(card, row) {
+                    canUse() && browsePage?.rows?.contains(row) == true && card.isShown
+                } else card)
+            } else if (reordered) card.rowView().bringToFront()
         }
     }
 
     private fun restoreListPosition(page: PhoneSessionList, anchor: ListPosition) {
         activity.scroll.doOnNextLayout { scroll ->
             if (browsePage !== page || !activity.foreground) return@doOnNextLayout
-            val cards = activity.conversation.children.filterIsInstance<PhoneSessionCard>()
+            val cards = cards()
             val card = cards.firstOrNull { it.target == anchor.target }
             scroll.scrollTo(0, if (card == null) anchor.scrollY else viewTop(card) - anchor.offset)
         }
@@ -904,6 +929,7 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
     }
 
     fun leaveList() {
+        close.leave()
         if (busyScanToken == activity.generation.get()) activity.busy = false
         busyScanToken = null
         activeScan = null

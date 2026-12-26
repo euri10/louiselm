@@ -1,0 +1,25 @@
+<resources>
+    <string name="session_close">Close</string>
+    <string name="session_close_label">%1$s (%2$s)</string>
+    <string name="session_close_action">Close %1$s</string>
+    <string name="session_close_title">Close %1$s?</string>
+    <string name="session_close_keep">Keep open</string>
+    <string name="session_close_work">This stops the current work.</string>
+    <string name="session_close_permission">This cancels the permission request.</string>
+    <string name="session_close_question">This cancels pending questions.</string>
+    <string name="session_close_plan">This cancels the plan review.</string>
+    <string name="session_close_replacement">The replacement will stay in Neovim for review.</string>
+    <string name="session_close_changes">Changes already made will stay.</string>
+    <plurals name="session_close_waiting">
+        <item quantity="one">This drops %1$d waiting message.</item>
+        <item quantity="other">This drops %1$d waiting messages.</item>
+    </plurals>
+    <string name="session_close_check">Checking whether %1$s closed</string>
+    <string name="session_close_done">%1$s closed.</string>
+    <string name="session_close_refused">Close did not run. Review the Session again.</string>
+    <string name="session_close_queue">Removal of waiting messages is unconfirmed. Check Neovim.</string>
+    <string name="session_close_shutdown">Shutdown is unconfirmed. Check Neovim.</string>
+    <string name="session_close_unknown">Shutdown and waiting message removal are unconfirmed. Check Neovim.</string>
+    <string name="session_close_target">the Session</string>
+    <string name="session_close_changed">The Session changed. Review it again.</string>
+</resources>

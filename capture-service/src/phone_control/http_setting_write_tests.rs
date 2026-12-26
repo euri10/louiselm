@@ -34,11 +34,21 @@ impl Drop for Owner {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires built capture, headless Neovim and the isolated Android fixture"]
+async fn personal_android_changes_advertised_session_setting() {
+    android_session_write(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires built capture, headless Neovim and the isolated Android fixture"]
+async fn personal_android_closes_quiet_and_working_sessions() {
+    android_session_write(true).await;
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one personal grant joins the Android view, receiver and Session owner"
 )]
-async fn personal_android_changes_advertised_session_setting() {
+async fn android_session_write(close: bool) {
     let project = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).unwrap();
     let android = std::env::var_os("LOUISELM_TEST_ANDROID_ROOT")
         .map_or_else(|| project.join("android"), PathBuf::from);
@@ -112,6 +122,7 @@ async fn personal_android_changes_advertised_session_setting() {
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", root.path())
             .env("LANG", "C.UTF-8")
+            .env("LOUISELM_TEST_CLOSE", if close { "1" } else { "0" })
             .env("LOUISELM_CAPTURE_STATE_DIR", root.path())
             .env("LOUISELM_TEST_PROJECT", &project)
             .env("LOUISELM_TEST_USAGE", root.path().join("usage"))
@@ -141,6 +152,9 @@ async fn personal_android_changes_advertised_session_setting() {
     let coordinator = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let coordination_port = coordinator.local_addr().unwrap().port();
     let control = tokio::spawn(async move {
+        if close {
+            return input;
+        }
         let (mut socket, _) = tokio::time::timeout(Duration::from_secs(180), coordinator.accept())
             .await
             .unwrap()
@@ -176,24 +190,60 @@ async fn personal_android_changes_advertised_session_setting() {
             .serve(app.into_make_service()),
     );
     let status = tokio::task::spawn_blocking(move || {
-        let status = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "--rerun-tasks", "-PlouiselmFirebase=false",
-                "testDebugUnitTest", "--tests", "dev.louiselm.capture.PhoneSettingWriteEndToEndTest"])
-            .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
+        let test = if close {
+            "PhoneCloseEndToEndTest"
+        } else {
+            "PhoneSettingWriteEndToEndTest"
+        };
+        let status = Command::new(android.join("gradlew"))
+            .current_dir(&android)
+            .args([
+                "--no-daemon",
+                "--max-workers=1",
+                "--rerun-tasks",
+                "-PlouiselmFirebase=false",
+                "testDebugUnitTest",
+                "--tests",
+                &format!("dev.louiselm.capture.{test}"),
+            ])
+            .env(
+                "LOUISELM_E2E_URL",
+                format!("https://localhost:{}", address.port()),
+            )
             .env("LOUISELM_E2E_RECEIVER", receiver)
             .env("LOUISELM_E2E_CREDENTIAL", phone.credential)
             .env("LOUISELM_E2E_DEVICE", phone.device_id)
             .env("LOUISELM_E2E_GRANT", grant.grant_id)
-            .env("LOUISELM_E2E_CONTROLLER", target["controller_id"].as_str().unwrap())
-            .env("LOUISELM_E2E_SUBJECT", target["subject_id"].as_str().unwrap())
+            .env(
+                "LOUISELM_E2E_CONTROLLER",
+                target["controller_id"].as_str().unwrap(),
+            )
+            .env(
+                "LOUISELM_E2E_SUBJECT",
+                target["subject_id"].as_str().unwrap(),
+            )
+            .env(
+                "LOUISELM_E2E_BUSY",
+                target["queue_subject_id"].as_str().unwrap(),
+            )
             .env("LOUISELM_E2E_SETTING_PORT", coordination_port.to_string())
-            .status().unwrap();
-        let report = std::fs::read_to_string(android.join("app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneSettingWriteEndToEndTest.xml")).unwrap();
-        assert!(report.contains("tests=\"1\"") && report.contains("skipped=\"0\"")
-            && report.contains("failures=\"0\"") && report.contains("errors=\"0\""));
+            .status()
+            .unwrap();
+        let report = std::fs::read_to_string(android.join(format!(
+            "app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.{test}.xml"
+        )))
+        .unwrap();
+        assert!(
+            report.contains("tests=\"1\"")
+                && report.contains("skipped=\"0\"")
+                && report.contains("failures=\"0\"")
+                && report.contains("errors=\"0\"")
+        );
         status
-    }).await.unwrap();
-    assert!(status.success(), "Android setting integration failed");
+    })
+    .await
+    .unwrap();
+    assert!(status.success(), "Android Session write integration failed");
     control.await.unwrap().write_all(b"stop\n").unwrap();
     assert!(
         tokio::task::spawn_blocking(move || owner.0.wait().unwrap())

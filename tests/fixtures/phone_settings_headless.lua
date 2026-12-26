@@ -321,6 +321,15 @@ assert(nvim.wait(300000, function()
   return closed
 end))
 input:close()
+if nvim.env.LOUISELM_TEST_CLOSE == "1" then
+  assert(session:inspect().status == "disposed")
+  assert(queued:inspect().status == "disposed")
+  assert(queued:queue_inspect().disposed)
+  assert(other:inspect().status == "ready")
+  local view = assert(chat.views[queued:inspect().id])
+  assert(view.renderer:prompt_text() == "PRIVATE QUEUE DRAFT")
+  assert(#view.draft.contexts == 1)
+end
 if desktop_timer ~= nil then
   desktop_timer:stop()
   desktop_timer:close()

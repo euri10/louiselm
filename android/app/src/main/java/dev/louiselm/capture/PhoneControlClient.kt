@@ -647,6 +647,14 @@ internal class PhoneControlClient(
             pendingStore, nowMs, null, maySend, textDrafts)
     }
 
+    /** Reserve and send one reviewed Close on the network worker after Act authentication. */
+    fun closeSession(
+        period: PhoneControlPeriod, target: PhoneControlTarget, revision: Long,
+        pendingStore: PendingPhoneActionStore, nowMs: Long, maySend: () -> Boolean,
+    ): PhoneControlResult<PhoneActionAttempt> = guarded {
+        submitAction(period, target, revision, { byteArrayOf(1) }, 14, pendingStore, nowMs, null, maySend)
+    }
+
     private fun submitAction(
         period: PhoneControlPeriod, target: PhoneControlTarget, expectedRevision: Long, payload: () -> ByteArray, action: Int,
         pendingStore: PendingPhoneActionStore, nowMs: Long, draft: PhoneSubmittedDraft?, maySend: () -> Boolean,
@@ -657,7 +665,7 @@ internal class PhoneControlClient(
         if (!maySend()) return unavailable()
         val config = pairingStore.load() ?: return unavailable()
         if (currentGrant(config) != period.grant) return PhoneControlResult.Failure(PhoneControlOutcome.REVOKED)
-        if (action in 5..11 || action in setOf(3, 13, 51)) when (period.sendSupported) {
+        if (action in 5..11 || action in setOf(3, 13, 14, 51)) when (period.sendSupported) {
             false -> return PhoneControlResult.Failure(PhoneControlOutcome.UNSUPPORTED)
             null -> return unavailable()
             true -> Unit

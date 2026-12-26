@@ -163,6 +163,13 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     other.operationId != action.operationId && matches(other) && later?.state == state &&
                         (later.updatedAtMs > record.updatedAtMs || later.updatedAtMs == record.updatedAtMs && other.operationId > action.operationId)
                 }
+            // Close has no draft. Retire only after showing terminal proof on Home.
+            if (failure == null) for (action in pending.orEmpty()) {
+                if (action.action != 14 || action.operationId !in reviewed) continue
+                val record = prior[action.operationId] ?: continue
+                if (record.state == PhoneActionState.COMPLETED || record.state == PhoneActionState.FENCED_NO_EFFECT)
+                    resolved.add(action to record)
+            }
             if (failure == null && local != null && inspectDrafts) {
                 for (record in records) {
                     // Action 10 completes at cancellation acknowledgement. Only the
@@ -250,6 +257,7 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 }
                 for (action in pending.orEmpty()) {
                     val record = prior[action.operationId] ?: continue
+                    if (action.action == 14) continue
                     if ((action.operationId in reviewed && record.state == PhoneActionState.FENCED_NO_EFFECT ||
                             record.state == PhoneActionState.INTERRUPTED) && !retainsSubmission(action)) {
                         resolved.add(action to record)
@@ -353,6 +361,10 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     actionEvidence.keys.retainAll(retained)
                     reviewedFences.retainAll(retained)
                     for (record in result.records) if (record.operationId in retained) actionEvidence[record.operationId] = record
+                }
+                sessionScreen.close.update()
+                if (result.records.any { it.action == 14 && prior[it.operationId]?.state != it.state }) {
+                    sessionScreen.sessionsChanged()
                 }
                 val confirmedSetting = settingControls.relatedSettings().any {
                     prior[it.operationId]?.state != PhoneActionState.COMPLETED &&
