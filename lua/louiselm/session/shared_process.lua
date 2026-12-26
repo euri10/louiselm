@@ -161,7 +161,9 @@ function M.start(session, options, initialized)
   local first = process == nil
   if not process then
     local pending = { members = {} }
-    local client, err = Acp.connect(session.definition, handlers(pending, session.state.working_dir))
+    local callbacks = handlers(pending, session.state.working_dir)
+    callbacks.terminal_output = options.terminal_output
+    local client, err = Acp.connect(session.definition, callbacks)
     if not client then
       return false, err
     end

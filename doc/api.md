@@ -448,6 +448,7 @@ string|table
 - `stderr_buffer: string` -- Recent stderr output from the agent process, most-recent-last.
 - `stop: fun(self: louiselm.session.Session, turn_id: string):boolean, string?` -- Stop an exact reviewed turn.
 - `stop_and_send: fun(self: louiselm.session.Session, turn_id: string, prompt: string|table, callback: fun(id?: string, error_message?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, contexts?: table[]):boolean, string?` -- Reserve one replacement and stop the exact turn.
+- `terminal_output: (louiselm.session.TerminalOutput)?` -- Negotiated command output owned by this Session.
 - `transcript: louiselm.session.Transcript` -- Conversation owned for this Session's lifetime.
 - `transcript_turn: integer` -- Observed replay turns plus locally dispatched prompts, excluding unsent attempts.
 - `turn_config_id: string?` -- Identity of the last dispatched turn.
@@ -1736,6 +1737,7 @@ louiselm.permission.Lifetime:
 - `reader: (louiselm.session.ReaderPolicy)?`
 - `share_delegated_process: boolean?` -- Allow compatible ordinary delegated workers to share a process when this Agent supports concurrent ACP Sessions and advertises session/close. Off by default.
 - `skills: (louiselm.agent.SkillConfig)?` -- Effective Agent Skills policy after normalization.
+- `terminal_output: boolean?` -- Request bounded Codex ACP v1 shell output for the tool inspector and transcript. Off by default.
 - `transcript_layout: string?` -- Optional Provenance integration for locating this Agent's historical transcripts on disk; live chat transcripts need no configuration.
 - `upgrade: (string|string[])?` -- Upgrade executable and arguments, or nonblank manual update instructions. Displayed only, never executed by LouiseLM; only argv can join the combined upgrade command.
 - `version: (louiselm.agent.CommandCheck)?` -- Optional override for querying the installed version, when `command args... --version` is not the right invocation (e.g. a subcommand-based CLI).

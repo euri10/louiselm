@@ -147,6 +147,7 @@ louiselm-config-agents-name-reader-workload	louiselm.txt	/*louiselm-config-agent
 louiselm-config-agents-name-share-delegated-process	louiselm.txt	/*louiselm-config-agents-name-share-delegated-process*
 louiselm-config-agents-name-skills	louiselm.txt	/*louiselm-config-agents-name-skills*
 louiselm-config-agents-name-skills-policy	louiselm.txt	/*louiselm-config-agents-name-skills-policy*
+louiselm-config-agents-name-terminal-output	louiselm.txt	/*louiselm-config-agents-name-terminal-output*
 louiselm-config-agents-name-transcript-layout	louiselm.txt	/*louiselm-config-agents-name-transcript-layout*
 louiselm-config-agents-name-upgrade	louiselm.txt	/*louiselm-config-agents-name-upgrade*
 louiselm-config-agents-name-version	louiselm.txt	/*louiselm-config-agents-name-version*

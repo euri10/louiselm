@@ -12,8 +12,8 @@
 ---    separate from the answer it precedes.
 ---  - "tool_call": one ACP tool call, with every field the agent ever sent across
 ---    its `tool_call`/`tool_call_update` notifications merged together (a later
----    value for the same field wins), so the exported command/result is never
----    truncated.
+---    value for the same field wins). Negotiated shell output arrives once
+---    as bounded text on exit. Stream metadata and stdin are excluded.
 ---Consecutive events of the same kind merge into one block; a different kind (or a
 ---tool call with a different id) always starts a new block, so tool calls
 ---interleaved with assistant text render as separate, ordered blocks.

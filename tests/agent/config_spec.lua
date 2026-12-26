@@ -5,6 +5,19 @@ local T = MiniTest.new_set()
 
 T["validate"] = MiniTest.new_set()
 
+T["validate"]["terminal output requires an explicit boolean in setup and headless APIs"] = function()
+  local agents = { worker = { command = "agent", provider = "test-service", terminal_output = "true" } }
+  local definitions, errors = Config.normalize(agents)
+  MiniTest.expect.equality(definitions, nil)
+  local schema = require("louiselm.config").schema
+  for _, issues in ipairs({ errors, require("louiselm.schema").validate(schema, { agents = agents }) }) do
+    MiniTest.expect.equality(issues[1].path, "agents.worker.terminal_output")
+    MiniTest.expect.equality(issues[1].type, "wrong_type")
+  end
+  agents.worker.terminal_output = true
+  MiniTest.expect.equality(require("louiselm.schema").validate(schema, { agents = agents }), {})
+end
+
 T["validate"]["sharing a delegated process requires a per-Agent opt-in"] = function()
   local agents = {
     plain = { command = "agent", provider = "test-service" },

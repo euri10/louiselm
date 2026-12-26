@@ -8,6 +8,7 @@ local nvim = vim
 ---@class louiselm.acp.ClientOptions
 ---@field cwd? string Working directory for the agent process.
 ---@field env? table<string, string> Per-Session process environment overrides.
+---@field terminal_output? boolean The Session consumer handles Codex v1 terminal output deltas.
 ---@field identity_handle? string Dedicated Session launch handle. Omit for shared processes and discovery.
 ---@field identity_agent? string Configured Agent key for offline attribution on a dedicated launch.
 ---@field on_notification? fun(message: louiselm.acp.JsonRpcNotification) Called for agent notifications.
@@ -216,6 +217,7 @@ function Client:initialize(params, callback)
       clientCapabilities = {
         fs = { readTextFile = false, writeTextFile = false },
         _meta = {
+          terminal_output_delta = self.options.terminal_output or nil,
           ["io.github.euri10.louiselm.sessionActivity"] = { version = 1 },
           jetbrains = {
             air = { version = 1, capabilities = { "sessionFailure" } },

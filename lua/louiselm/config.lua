@@ -46,6 +46,11 @@ M.schema = assert(Schema.define({
         command = { type = "string", description = "Executable to start." },
         provider = Provider.schema.fields.provider,
         mcp_servers = MCP.selection_schema.fields.mcp_servers,
+        terminal_output = {
+          type = "boolean",
+          optional = true,
+          description = "Request Codex ACP v1 shell output in :LouiselmInspectTool and transcript exports. Off by default. Review proxy logging first. Unredacted logs can retain complete output before the 64 KiB per command and 4 MiB per Session limits apply.",
+        },
         share_delegated_process = {
           type = "boolean",
           optional = true,

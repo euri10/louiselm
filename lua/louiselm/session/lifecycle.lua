@@ -7,6 +7,7 @@ local PhoneInteractionPayload = require("louiselm.phone_control.interaction_payl
 local Permission = require("louiselm.permission")
 local Events = require("louiselm.session.events")
 local Rewind = require("louiselm.session.rewind")
+local TerminalOutput = require("louiselm.session.terminal_output")
 local Transcript = require("louiselm.session.transcript")
 local History = require("louiselm.session.history")
 local Validation = require("louiselm.session.validation")
@@ -139,6 +140,7 @@ local nvim = vim
 ---@field edit_resend fun(self: louiselm.session.Session, choice: louiselm.session.EditablePrompt, text: string, callback: fun(outcome: louiselm.session.EditOutcome)): boolean, string?
 ---@field cursors louiselm.session.Cursors
 ---@field editable_prompts fun(self: louiselm.session.Session): louiselm.session.EditablePrompt[]
+---@field terminal_output? louiselm.session.TerminalOutput Negotiated command output owned by this Session.
 ---@field transcript louiselm.session.Transcript Conversation owned for this Session's lifetime.
 ---@field history louiselm.session.History Bounded projection of this Session's owned conversation.
 ---@field client louiselm.acp.Client? ACP client.
@@ -418,6 +420,9 @@ local function emit(self, event_type, data, respond)
     return
   end
   if event_type == "tool_call_finished" and type(data) == "table" then
+    if self.terminal_output and type(data.toolCallId) == "string" then
+      self.terminal_output.streams[data.toolCallId] = nil
+    end
     self.emitter:emit({
       type = event_type,
       session_id = self.state.id,
@@ -1026,6 +1031,12 @@ local function handle_notification(self, message)
   end
 
   local update_type = update.sessionUpdate
+  if update_type == "tool_call_update" or update_type == "tool_call" then
+    update = TerminalOutput.consume(self, update)
+    if not update then
+      return
+    end
+  end
   local is_agent_progress = update_type == "agent_message_chunk"
     or update_type == "agent_thought_chunk"
     or update_type == "tool_call"
@@ -2067,6 +2078,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
     emitter = Events.new(),
     cursors = { prior = {}, positions = {}, seen = {}, removed_tools = {} },
     transcript = Transcript.new(),
+    terminal_output = definition.terminal_output and { streams = {}, bytes = 0 } or nil,
     rejected_tools = {},
     recent = { turns = {} },
     owner = owner,
@@ -2128,6 +2140,7 @@ function Session:start()
   local options = {
     cwd = self.state.working_dir,
     env = self.options.env,
+    terminal_output = self.terminal_output ~= nil,
     on_notification = function(message)
       if self.state.status ~= "disposing" then
         handle_notification(self, message)

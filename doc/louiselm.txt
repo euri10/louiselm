@@ -1362,6 +1362,14 @@ agents.<name>.skills.policy        *louiselm-config-agents-name-skills-policy*
     omission inherits the global policy.
 
 ------------------------------------------------------------------------------
+agents.<name>.terminal_output    *louiselm-config-agents-name-terminal-output*
+    Type: boolean
+    Description: Request Codex ACP v1 shell output in |:LouiselmInspectTool|
+    and transcript exports. Off by default. Review proxy logging first.
+    Unredacted logs can retain complete output before the 64 KiB per command
+    and 4 MiB per Session limits apply.
+
+------------------------------------------------------------------------------
                                *louiselm-config-agents-name-transcript-layout*
 agents.<name>.transcript_layout
     Type: string

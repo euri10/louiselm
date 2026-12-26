@@ -241,6 +241,179 @@ local function start_ready_session(api, processes, name, cwd, agent_capabilities
   return session, process
 end
 
+-- Codex ACP 2.18.0 src/__tests__/scenarios/data/air/{command-output-stdin,
+-- history-replay,command-failed}.jsonl, session-1. Replacement and combined
+-- exit captured in memory on f516dc8bd66d617a, 01a2b45b-e92d-7e41-b940-2745cd828a9c.
+-- Interleaving, malformed frames, controls and sizes below are synthetic.
+local function terminal_tool(process, session_id, id)
+  return function(status, text, code, replacement, terminal_id)
+    local meta = {}
+    local data = { sessionUpdate = "tool_call_update", toolCallId = id, _meta = meta, status = status }
+    if status == "in_progress" or status == "replay" then
+      data.sessionUpdate, data.title = "tool_call", "shell " .. id
+      data.status = status == "replay" and "completed" or status
+      data.content = { { type = "terminal", terminalId = id } }
+      meta.terminal_info = { terminal_id = id, cwd = "/tmp" }
+    elseif text == false then
+      meta.terminal_input = { terminal_id = id, data = "private-input" }
+    elseif text ~= nil then
+      meta.terminal_output_delta = { terminal_id = terminal_id or id, data = text }
+    end
+    if code then
+      meta.terminal_exit = { terminal_id = id, exit_code = code, signal = nvim.NIL }
+    end
+    if replacement then
+      data.content = { { type = "content", content = { type = "text", text = replacement } } }
+    end
+    notification(process, "session/update", { sessionId = session_id, update = data })
+  end
+end
+
+T["terminal output"] = MiniTest.new_set()
+
+T["terminal output"]["Agent opt-in preserves failure reporting without terminal execution"] = function()
+  local processes = fake_processes()
+  for _, enabled in ipairs({ false, true }) do
+    local api = assert(new_api({ test = { provider = "test", command = "agent", terminal_output = enabled } }))
+    local _, process = start_ready_session(api, processes, "test", "/tmp")
+    local caps = assert(Protocol.decode(process.writes[1]:sub(1, -2))).params.clientCapabilities
+    MiniTest.expect.equality(caps._meta.terminal_output_delta, enabled or nil)
+    MiniTest.expect.equality(caps.terminal, false)
+    MiniTest.expect.equality(caps._meta.jetbrains.air.capabilities, { "sessionFailure" })
+  end
+end
+
+T["terminal output"]["concurrent and replayed exits appear once in the transcript and Chat inspector"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ test = { provider = "test", command = "agent", terminal_output = true } }))
+  local session, process = start_ready_session(api, processes, "test", "/tmp")
+  local chat =
+    assert(require("louiselm.ui.chat").new(api, { start_insert_on_switch = false, markdown_highlighting = false }))
+  MiniTest.finally(function()
+    chat:dispose()
+  end)
+  assert(chat:attach(session))
+  local finishes = 0
+  session:on(function(event)
+    if event.type == "tool_call_finished" then
+      finishes = finishes + 1
+    end
+  end)
+  local a, b = terminal_tool(process, "test-acp", "a"), terminal_tool(process, "test-acp", "b")
+  local c, d = terminal_tool(process, "test-acp", "c"), terminal_tool(process, "test-acp", "d")
+  a("in_progress")
+  b("in_progress")
+  a(nil, "last")
+  b(nil, "first")
+  b(nil, false)
+  b(nil, "ignored", nil, nil, "a")
+  b(nil, 99)
+  b(nil, "second")
+  a("completed", nil, 0, "early\nerror\nlast")
+  b("failed", nil, 7)
+  c("replay")
+  c(nil, "replayed", 0)
+  d("in_progress")
+  d("failed", "immediate", 2)
+  assert(nvim.wait(2000, function()
+    return table.concat(nvim.api.nvim_buf_get_lines(assert(chat:buffer()), 0, -1, false)):find("shell d", 1, true)
+      ~= nil
+  end))
+  local entries = session.transcript:snapshot()
+  MiniTest.expect.equality(#entries, 4)
+  MiniTest.expect.equality(finishes, 4)
+  for i, words in ipairs({ { "early", "error", "last" }, { "firstsecond" }, { "replayed" }, { "immediate" } }) do
+    local entry = entries[i]
+    MiniTest.expect.equality(entry.tool_result.exit_code, ({ 0, 7, 0, 2 })[i])
+    local buffer = assert(chat:buffer())
+    local row = assert(nvim.fn.bufwinid(buffer))
+    nvim.api.nvim_set_current_win(row)
+    local found = 0
+    for line, value in ipairs(nvim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
+      if value:find("shell " .. entry.id, 1, true) then
+        found = found + 1
+        if entry.id == "b" then
+          assert(value:find("Failed · Exit 7", 1, true))
+        end
+        nvim.api.nvim_win_set_cursor(row, { line, 0 })
+      end
+      assert(not value:find(words[1], 1, true))
+    end
+    MiniTest.expect.equality(found, 1)
+    assert(chat:inspect_tool())
+    local inspector = table.concat(nvim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    for _, rendered in ipairs({ nvim.inspect(entry.raw), inspector }) do
+      assert(not rendered:find("private-input") and not rendered:find("ignored"))
+      for _, word in ipairs(words) do
+        local _, count = rendered:gsub(word, "")
+        MiniTest.expect.equality(count, 1)
+      end
+    end
+    nvim.api.nvim_win_close(0, true)
+  end
+end
+
+T["terminal output"]["bounded, isolated streams keep longer or equal text and ignore late cancellation data"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ test = { provider = "test", command = "agent", terminal_output = true } }))
+  local session, p = start_ready_session(api, processes, "test", "/tmp")
+  local other, q = start_ready_session(api, processes, "test", "/tmp")
+  local a, b = terminal_tool(p, "test-acp", "same"), terminal_tool(q, "test-acp", "same")
+  a("in_progress")
+  b("in_progress")
+  a(nil, "ab")
+  terminal_tool(p, "foreign", "same")(nil, "ignored")
+  b(nil, "ab")
+  a(nil, "cd")
+  b("completed", nil, 0, "xx")
+  a("completed", nil, 0, "界界")
+  local function output(owner, id)
+    return owner.transcript.finished_tool_calls[id].raw.content[1].content.text
+  end
+  MiniTest.expect.equality(output(session, "same"), "abcd")
+  MiniTest.expect.equality(output(other, "same"), "ab")
+  local large = terminal_tool(p, "test-acp", "large")
+  large("in_progress")
+  large(nil, "a\027[31m\000\r\n")
+  for _ = 1, 200 do
+    large(nil, "x")
+  end
+  large("completed", string.rep("界", 30000), 0)
+  local text = output(session, "large")
+  assert(#text < 66000 and text:find("truncated") and not text:find("[%z\027\r]"))
+  assert(nvim.str_utfindex(text, "utf-16") > 200)
+  local request = assert(submit(session, "cancel"))
+  local late = terminal_tool(p, "test-acp", "late")
+  late("in_progress")
+  late(nil, "before")
+  assert(session:cancel())
+  respond(p, request, { stopReason = "cancelled" })
+  late(nil, "after")
+  MiniTest.expect.equality(session:inspect().activity, nil)
+  local entry = session.transcript.finished_tool_calls.late
+  MiniTest.expect.equality(entry.raw.status, "cancelled")
+  assert(not nvim.inspect(entry.raw):find("after"))
+end
+
+T["terminal output"]["Session cap is independent and applies to full replacements too"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ test = { provider = "test", command = "agent", terminal_output = true } }))
+  local session, p = start_ready_session(api, processes, "test", "/tmp")
+  local other, q = start_ready_session(api, processes, "test", "/tmp")
+  for i = 1, 65 do
+    local tool = terminal_tool(p, "test-acp", tostring(i))
+    tool("in_progress")
+    tool("completed", nil, 0, string.rep("x", 65536))
+  end
+  local last = terminal_tool(q, "test-acp", "65")
+  last("in_progress")
+  last("completed", "visible", 0)
+  local entries = session.transcript:snapshot()
+  MiniTest.expect.equality(#entries[64].raw.content[1].content.text, 65536)
+  MiniTest.expect.equality(entries[65].raw.content[1].content.text, "\n[output truncated]")
+  MiniTest.expect.equality(other.transcript:snapshot()[1].raw.content[1].content.text, "visible")
+end
+
 T["delegated processes"] = MiniTest.new_set()
 
 local function shared_api()
