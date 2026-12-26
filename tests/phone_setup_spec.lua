@@ -218,6 +218,29 @@ T["a long scope is shown in full, keeps folder identities and can be approved"] 
   assert(text():find("Operate Sessions", 1, true))
 end
 
+T["Turn off names the next key and reviews only the previous choices"] = function()
+  local dir = open({ codex = {}, other = {} }, { { "/srv/kept", string.rep("ab", 16) } })
+  local scope = { projects = { "/srv/kept" }, agents = { "codex" }, groups = { "read", "operate_sessions" } }
+  n.fn.writefile({ "1" }, dir .. "/revision")
+  n.fn.writefile({ n.json.encode(scope) }, dir .. "/grant")
+  see("Pocket")
+  press("j<CR>")
+  see("Turn off Session access")
+  press("j<CR>off<CR>")
+  see("Session access is off")
+  assert(text():match("New approval%s+Not started"))
+  assert(text():match("Enter%s+Continue to a new approval"))
+  press("<CR>")
+  see("Review choices")
+  press("jjj<CR>")
+  see("Start approval now")
+  for _, choice in ipairs({ "/srv/kept", "codex", "Operate Sessions" }) do
+    assert(text():find(choice, 1, true), choice)
+  end
+  assert(not text():find("other", 1, true))
+  assert(n.fn.filereadable(dir .. "/grant") == 0)
+end
+
 T["a scope that cannot be shown in full cannot be approved"] = function()
   local agents = {}
   for i = 1, 200 do
