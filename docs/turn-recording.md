@@ -1,13 +1,25 @@
 # Durable turn recording
 
-Every production Session, including headless Sessions, records turn metadata in
-`$XDG_STATE_HOME/louiselm/usage/turns.sqlite3`, falling back to
-`~/.local/state/louiselm/usage/turns.sqlite3` when the variable is unset or empty.
-This is shared across Neovim profiles (`NVIM_APPNAME`). There is no opt-out. Headless
-owners may choose an absolute private directory with `Session.new`'s third
-argument, `{ usage_directory = path }`.
+Open `:LouiselmUsage` to see recorded turns. Use `:LouiselmQueue` to review
+a held instruction before sending it again. A missing result means LouiseLM
+did not observe completion. The Agent may already have acted.
 
-All shared LouiseLM state uses the same root, independently of the editor profile:
+Every production Session records metadata indefinitely, including headless
+Sessions. There is no opt-out or lossy rollup. The turn database excludes prompt text, tool
+payloads, environments and raw errors. The separate private queue can hold
+your instruction and context.
+
+**Withdrawal does not erase an import.** The plugin hides withdrawn facts.
+The standalone `louiselm-usage` reader can still count them. Its separate
+index can also retain them.
+
+## Where the files live
+
+Profiles share `$XDG_STATE_HOME/louiselm` regardless of `NVIM_APPNAME`.
+An empty or unset state base means `~/.local/state`. Explicit headless store
+paths take precedence. To change the usage directory, pass
+`{ usage_directory = path }` as the third argument to `Session.new`.
+Use an absolute private path.
 
 | Relative path | Owner and purpose |
 | --- | --- |
@@ -17,104 +29,33 @@ All shared LouiseLM state uses the same root, independently of the editor profil
 | `forensics/` | Session registry: immutable Forensics records |
 | `permissions.json` | Permission store: remembered rules |
 | `abandoned.json`, `routing-evidence.json` | Neovim: abandonment breadcrumb and routing evidence |
+| `routing-evidence.json.qualifications.json` | Session registry: qualification decisions |
 | `capture-recordings/` | Neovim: private recording scratch, removed after successful ingestion |
 | `capture/`, `workflow/` | Capture service: pairing/TLS, uploads and Attention |
 
-Explicit headless store paths take precedence. `LOUISELM_CAPTURE_STATE_DIR`
-overrides the Capture service's state base.
-Configuration stays in its existing configuration directory, and canonical
-capture audio stays beneath `$XDG_DATA_HOME/louiselm/captures`.
+`LOUISELM_CAPTURE_STATE_DIR` overrides the service state base.
+The service stores audio under `louiselm/captures` and voice input under
+`louiselm/voice-captures`, relative to `LOUISELM_CAPTURE_DATA_DIR`,
+`XDG_DATA_HOME` or `~/.local/share`, in that order. Configuration stays separate.
 
-Older builds used `stdpath("state")/louiselm` for Neovim-owned state. Moving
-existing records is an explicit operator action, never an import/setup side
-effect. Settle all old writers before transferring their state, preserve
-private permissions and a recoverable backup, and resolve existing destination
-files before copying. A running editor retains its existing store paths until
-its owners are disposed or explicitly transferred; installing updated files
-does not change live objects. Do not turn QA backups into active permission rules.
+To move records from `stdpath("state")/louiselm`, first stop all old writers.
+Back up the files, resolve destination conflicts and preserve private permissions.
+Never activate QA copies of permission rules. Setup does no migration between
+directories. Live owners keep their paths until Disposal or explicit transfer.
 
-`sqlite3` >= 3.38 with JSON support is required on `PATH`. CI installs it and
-tests use real temporary databases. Each connection verifies the version, JSON
-functions, foreign keys, schema version, DELETE journal mode, and synchronous
-EXTRA. The development executable tested initially was SQLite 3.50.6. WAL is
-not used. [SQLite's synchronous documentation](https://sqlite.org/pragma.html#pragma_synchronous)
-describes the additional directory synchronization provided by EXTRA with DELETE
-journals; the [WAL documentation](https://sqlite.org/wal.html#the_wal_reset_bug)
-records the separate WAL reset defect affecting that installed version.
+## Recover a held instruction
 
-## Admission and lifecycle
+Chat freezes the text and selected context before admitting an instruction.
+After the queue saves it, the next draft is separate. Each Session can hold
+20 waiting instructions. In `:LouiselmQueue`, review, cancel, replace or reorder
+them. A text-only replacement gets a new identity. Choose Continue to restart
+a paused queue after review.
 
-`session:prompt(content, callback)` returns a random 128-bit hexadecimal turn
-ID, or `nil, message` for immediate validation/Provider/identity failures. The
-ID is **not an ACP request ID or evidence of peer receipt**. Once accepted, the
-Session is `preparing` and rejects another prompt/configuration request until
-admission ends. The callback runs once on completion or asynchronous failure;
-Disposal suppresses later prompt callbacks as before.
-
-Before dispatch, the registry's recorder commits all earlier queued facts and
-the new immutable start row. Only its successful acknowledgement permits the
-ACP prompt write. A failed admission leaves the Session `ready`, calls the
-callback with an error, and sends no prompt. Accepted attempts advance the local
-turn ordinal even if admission fails; consumers must use the durable ID for
-identity. Chat retains an unsent instruction in the paused Session queue and
-shows the error. Replacing it creates a new instruction identity.
-
-A Handoff bypasses the queue. A successful `Chat:submit_handoff` starts
-admission and locks the review. Only a matching `admission_settled` result
-of `dispatched` closes it. Immediate refusal, `not_sent` and `cancelled`
-leave the edited brief available for an explicit retry with `<C-s>`.
-An `uncertain` result preserves the text but blocks resubmission from that
-review. Check the target Session before sending another prompt.
-
-An Agent configured with `auto = { model = "<advertised value>", effort = "<advertised value>" }`
-opts new Sessions into baseline Auto admission. Omit `effort` only when the Agent
-advertises no thought-level option. Set `auto.default = false` to start new
-Sessions with the current pair pinned while keeping explicit Auto available.
-Unset Agents use the ordinary path. Auto
-holds the Session in `admitting` while it confirms the Model, re-reads the
-Agent's effort choices, confirms the effort, and checks the effective pair.
-It then enters the same durable `preparing` barrier. The operator can pin the
-whole confirmed pair by changing either option with `set_config_option`, and
-`session:set_auto(true, callback)` explicitly returns to Auto; `false` pins the
-current pair. Model/effort selection and pin/Auto changes keep the Session
-`configuring` until the private writer durably acknowledges the choice. The
-optional callback receives a save error, if any, on the main loop. Disposal
-suppresses late callbacks. The Chat options picker, header and winbar show Auto
-or Pinned beside the effective pair; the picker offers an explicit mode change.
-
-Schema version 4 adds mutable `routing_preferences`, keyed by configured Agent
-and exact ACP Session ID, without rewriting historical facts or Forensics.
-Resumed Sessions retain their saved mode despite a changed Agent default.
-An older Session without preference data stays manual; it never inherits a
-newly enabled Auto default. Saved pins are restored Model first, then effort
-against the refreshed choices, before `ready` is published. Unsupported pins,
-corrupt state and failed persistence are actionable errors; they never silently
-select another pair or enable Auto. A saved Auto choice requires the Agent's
-baseline to remain configured. These controls do not change reading workers.
-
-Schema version 5 adds mutable `session_names`, keyed by configured Agent and
-ACP Session ID. Explicit `options.name` values and `session:set_name(name)`
-renames are saved through the same private asynchronous writer. Names supplied
-before the Agent assigns an ID are saved during startup. Rename persistence
-uses `recording_changed`/`recording_pending`/`recording_error`; failed writes
-remain queued for `flush_recording`. Loading restores a saved name before
-publishing `ready`, unless an explicit name was supplied or set during loading.
-Generated local handles and ACP-ID display fallbacks are never saved as custom
-names. Pre-feature stores have no recoverable name unless it was saved elsewhere;
-set that name again after updating. Older plugin processes cannot read schema 5,
-so restart all editors sharing this store when updating.
-
-A failed or unknown configuration never triggers a resend. Chat first freezes
-the visible text and selected context in the Session queue; after durable queue
-admission, the next draft is separate. Each Session accepts up to 20 waiting
-instructions. `:LouiselmQueue` reviews, cancels, replaces or reorders waiting
-entries and continues a paused queue. Replacement from that picker is text only
-and gives the replacement a new identity. Stop pauses waiting work, including
-instructions added before the result arrives. An empty queue resumes after
-a confirmed cancellation, normal completion or a known local stop before
-dispatch. Failures, uncertainty and replacements still need review.
-Unsent, dispatched and uncertain work remain distinct; neither an
-unknown write nor an interrupted turn is automatically retried.
+Stop pauses waiting work, even instructions added before the result arrives.
+An empty queue resumes after confirmed cancellation, normal completion or
+a known local stop before dispatch. Failures, uncertainty and replacements
+need review. LouiseLM never automatically retries an interrupted turn or an
+unknown write.
 
 `:LouiselmStopAndSend` reserves one frozen replacement outside those 20 places.
 Its reservation callback confirms durable admission, not cancellation or
@@ -126,28 +67,23 @@ started is unsent; one that might have started remains uncertain and is not
 replayed. Headless callers can target a turn with `session:stop(turn_id)` or
 `session:stop_and_send(turn_id, prompt, callback)` and inspect queue state.
 
-Queue payloads are stored separately from the payload-free turn record in the
-private `queues/queues.sqlite3` file. With a headless `usage_directory`, the
-queue file is `<usage_directory>/queues/queues.sqlite3`. Restoring requires the
-same Agent, ACP Session ID and workspace plus evidence that the former owner and
-recorded turns have settled. Restored work is paused until explicit Continue;
-missing evidence leaves it unavailable for execution. Closing a Session fences
-its queue before confirming Disposal. If the fence fails after local shutdown,
-the callback reports failure and may offer a `release_unfenced` function to
-release the local Session without claiming the saved queue was disposed. Chat
-uses it to close the local view and warns that queue disposal is unconfirmed;
-the fallback does not modify or retry the saved queue. Exiting the editor
-retains saved work for review.
+### Restore the queue
+
+Headless `usage_directory` puts the queue at
+`<usage_directory>/queues/queues.sqlite3`. Restore requires the same Agent,
+ACP Session ID and workspace. The former owner and recorded turns must have
+settled. Missing evidence blocks execution. Restored work waits for Continue.
+
+Exiting Neovim preserves saved work. Closing a Session fences its queue before
+confirming Disposal. If fencing fails after local shutdown, the callback reports
+failure and may offer `release_unfenced`. Chat uses it to close locally and
+warns that queue disposal is unconfirmed. This leaves the saved queue alone.
 
 If you resume before the old Neovim exits, close it and send again in the
 new editor. Send reloads the queue and checks who owns it. Only one editor
 can take over the saved revision. A refused Send leaves your draft in place.
 An exited editor's background activity alone does not block a settled empty
 queue. Missing turn results still block it.
-
-The headless `session:prompt` contract above
-remains immediate; owners that want queued admission use `session:enqueue` and
-its asynchronous callback.
 
 When a fenced former owner left an active turn with a recorded Disposal but no
 peer response, `:LouiselmQueue` offers **Settled, drop it** and **Resend once**.
@@ -167,300 +103,18 @@ the prompt. The decision and queue transition commit together. A lost write
 acknowledgement never authorizes a resend; another restart never repeats one.
 A new authorized phone Send can proceed without resolving the interrupted entry.
 
-`admission_events` is in the same private SQLite store. It records one
-payload-free `decision` and one terminal `settlement` keyed by the returned
-admission ID for every submission, including attempts with no `turns` row.
-A dispatched admission uses that ID as its prepared turn ID. Decision metadata names the pair, origin
-and reason. Ordinary and pinned submissions use `manual` / `current_pair`,
-without selecting or changing their configuration. Auto also records payload-free
-`selection` provenance: baseline
-and requested pairs, resolved rule/workload, exact approval and global revisions,
-labelled economic basis and allowance, or a typed fallback reason. These
-figures describe approved comparisons, never factual billing or usage. See
-[routing qualification](https://github.com/euri10/louiselm/blob/main/docs/routing-qualification.md) for `auto.rules` and explicit
-submission metadata. The Session rechecks approvals and configuration after
-confirmation and immediately before the ACP write; stale selection rejects
-admission without retrying.
-Continuation decisions also retain `recovery = { turn_id, reason }` for the
-failed economical attempt; the requested pair and confirmed settlement show
-whether baseline or a later manual pin was used.
-A headless helper may pass `{ parent_turn_id = id }` as the third
-argument to `session:prompt`, even when its Agent has no Auto baseline. This
-explicitly correlated attempt uses the same admission record and may name a
-parent that never dispatched.
-Settlement metadata names the result, confirmed pair, complete option tuple,
-configuration request IDs, reason code, and elapsed milliseconds. Request IDs
-correlate changed option rows without requiring a prepared turn. The same facts
-are emitted as typed `admission_decided` and `admission_settled` events. No prompt content or tool
-payload is recorded there.
-
-Immediately before the ACP write, the Session checks the options, Model,
-resolved Provider, and cumulative-cost baseline against the committed snapshot.
-A change during admission rejects the attempt with `prompt_rejected` rather
-than sending under stale attribution. Chat renders that event as “Prompt not
-sent”; the operator can submit again using the current configuration.
-
-The lifecycle publishes `preparing` only after queuing its start row. An observer
-may synchronously Cancel or Dispose there: the terminal observation follows
-the start row, and the pending callback cannot dispatch or revive the Session.
-Cancellation after dispatch is a request, not proof of completion. A terminal
-ACP response supplies completion/failed/cancelled evidence; transport loss and
-Disposal explicitly record that no terminal response was observed. Prompt silence
-alone never ends a turn or produces a failed outcome; it remains active until
-the peer responds, an explicit error occurs, or the operator disposes it.
-
-Agent-reported terminal failures (AIR `sessionFailure` metadata on the prompt
-response) record `failed` with `peer_response=true`, including any reported
-usage. The prompt callback receives `nil, message`; an `error` event replaces
-`turn_done`. The ACP connection stays available, and the Session returns to
-`ready` once the Agent is idle and permission requests are settled. Chat keeps
-the diagnostic visible. Failures pause accepted follow-ups for review; the
-operator can inspect the queue, choose another Model and explicitly Continue.
-
-A failed qualified economical attempt instead persists local
-`routing_recovery = { turn_id, reason }`, with reason `not_sent`, `turn_failed`
-or `delivery_unknown`. In Auto, the next authorized submission confirms the
-configured baseline before dispatch, bypassing economical rule selection.
-An explicitly queued follow-up is a separate authorized submission. After a
-failure it continues only after operator review and explicit Continue, when the
-Session is safe and idle. No original failed request is
-replayed, no tool is rerun and no workspace change is undone. Queue replacement,
-editing and captured-context ownership still apply. The header shows pending
-baseline recovery, including after supported `session/load` resume.
-
-A later manual Model/effort change or pin stays authoritative; its continuation
-records the recovery source and actual pair. Recovery remains pending through
-rejected admission, cancellation and further failures, and clears when a
-continuation completes. Completion clears local recovery only: it neither
-proves correctness nor changes qualification approvals. If baseline cannot be
-confirmed, input remains a draft; restore baseline availability or select a
-manual pin and submit explicitly. A dead Session requires operator restore and
-resume or explicit Handoff; it never changes Agents or claims prompt delivery.
-
-When Codex sends `systemError`, LouiseLM waits for the prompt response before
-settling the failed turn. Even an `end_turn` response can carry an AIR v1
-error. The callback, `error` event, `Session:inspect().session_failure.title`
-and Chat share one diagnostic. LouiseLM replaces runs of ASCII control
-characters with a space and limits the title to 256 Unicode characters,
-including the ellipsis when truncated. If the Model is at capacity, wait
-and retry or select another Model in the same Session.
-
-After `systemError`, a response without a detailed error still reports the
-generic Codex turn error. Malformed AIR v1 `sessionFailure` on a prompt
-response, including an explicit `false`, is a protocol failure. Protocol
-and process failures terminate the Session.
-
-Recording failures publish `recording_changed` with a typed, sanitized error and
-pending-write state. `Session:inspect()` exposes the same fields. Active work
-continues; subsequent prompt admission must first flush the failed queue.
-After dispatch, a recording failure preserves the Agent's terminal result and
-ACP connection, including when saving or clearing economical recovery metadata.
-The completion callback and terminal event still describe the Agent's outcome.
-Startup and explicit Model/effort or Auto/pin changes retain their durable-save
-requirement; a failed admission still sends no prompt.
-`api:flush_recording(function(err) ... end)` retries without starting work and
-also supports acknowledging final facts after registry Disposal. It never blocks
-Neovim. Do not quit the editor before its callback if final-write confirmation
-is required.
-
-Each SQLite process has a 1-second lock wait and a 5-second process bound.
-Acknowledgements and recording observers run on Neovim's main loop. Disposal
-does not kill an already queued final write: the bounded operation drains
-independently, and its callbacks cannot revive a removed Session. If the editor
-exits or storage remains broken, only committed facts survive. A missing
-terminal fact means **completion unobserved**, including after resume; loading
-history never invents a completion or reuses an old turn ID.
-
-## Schema version 2
-
-The writer upgrades version 1 transactionally by adding `option_events`; existing
-turn facts remain untouched. Older writers refuse version 2. Restart other
-editors using an older plugin before continuing to record into this database.
-
-`turns` contains immutable initial records:
-
-| Column | Meaning |
-| --- | --- |
-| `id` | Durable turn ID; primary key |
-| `agent`, `provider`, `acp_session_id` | Explicit prompt-start attribution |
-| `prepared_at` | UTC preparation timestamp |
-| `options` | Canonical JSON object with typed string/boolean values |
-| `model` | JSON string/boolean, or SQL NULL if unadvertised |
-| `cost_baseline` | Last reported cumulative `{amount,currency}`, or SQL NULL |
-
-`turn_events` contains immutable ordered observations, keyed by
-`(turn_id, sequence)` with a foreign key to `turns`. Sequence starts at 1.
-`observed_at` is UTC; sequence establishes order even when timestamps tie.
-
-| `kind` | JSON `data` |
-| --- | --- |
-| `dispatch` | `request_id`: the locally accepted ACP write; `transcript_turn`: observed replay position; neither proves peer receipt |
-| `cost` | `cost`: normalized cumulative amount/currency, or explicit JSON null |
-| `cancel_requested` | Empty object; local cancellation request succeeded |
-| `outcome` | `outcome`, `peer_response`, optional `usage` |
-
-Outcomes are `completed`, `cancelled`, `failed`, `disposed`, or `not_sent`.
-`peer_response` distinguishes a received terminal ACP response from local
-termination/admission failure. There can be at most one outcome per turn.
-Prepared rows alone are attempts, not proven started work. A dispatched turn
-without a terminal observation has unknown completion. Neither timestamp nor
-process disappearance proves successful completion.
-
-`usage` preserves every supported reported token field: `total_tokens`,
-`input_tokens`, `output_tokens`, `thought_tokens`, `cached_read_tokens`, and
-`cached_write_tokens`. Zero is retained when reported; missing fields remain
-absent. Context occupancy is never substituted for consumption.
-
-Cost observations preserve the baseline, every accepted active-turn cumulative
-reading, currency changes, decreases/resets, and explicit clearing. No per-turn
-price is guessed. Consumers can derive a complete delta only from an observed
-baseline, at least one in-turn reading, and an uninterrupted same-currency,
-nondecreasing sequence. First
-readings, a reset, clearing, or currency switch make a whole-turn delta
-unavailable; do not treat a later partial delta as the whole turn or sum
-currencies. Late idle readings can become the next turn's baseline but are not
-retroactively attributed to a finished turn.
-
-## Confirmed option history
-
-`option_events` records each accepted change to the complete typed option tuple,
-including changes made without any prompt. It records additions and removals as
-well as value changes. Display-name changes and unchanged advertisements add no
-events. Initial configuration and notifications during `session/load` establish
-the baseline; replay never recollects historical transitions.
-
-| Column | Meaning |
-| --- | --- |
-| `id` | Stable observation ID, unchanged when a failed write is retried |
-| `observer_id`, `sequence` | Random live Session stream identity and its increasing observation order |
-| `agent`, `acp_session_id` | Session whose confirmed configuration changed |
-| `observed_at` | UTC observation time; sequence orders ties within one stream |
-| `previous_options`, `options` | Canonical JSON objects before and after the accepted replacement |
-| `source` | `notification` or `response`, describing the observed ACP source |
-| `request` | JSON `{id,option,value}` for a matched response; otherwise SQL NULL |
-| `turn_id` | Affected active attempt, or SQL NULL while idle |
-
-Every resumed/live observer gets a distinct stream identity. Stream sequence
-states observed order; it does not impose a global causal order on independent
-editors. Both snapshots are captured and queued before Session events publish
-the accepted state, so later mutable state and reentrant callbacks cannot
-rewrite or overtake an observation.
-
-A response records only its explicitly requested option/value as requested.
-Additional changed options remain observations. A notification has no request
-link, even while a request is pending. If a notification already confirmed the
-whole change, an identical response adds no event or retrospective request link.
-Failed requests do not themselves create transitions. No timing-based cause or
-operator motive is inferred.
-
-An active attempt retains its immutable prompt-start tuple. Any associated
-`option_events` row makes that attempt unsuitable for comparisons claiming one
-fixed option combination, even if the values later return to their starting
-values. `Session:inspect().turn_options_changed` exposes the same fact for the
-current/latest attempt and resets on the next attempt. Consumers exclude these
-turns from fixed-combination comparisons with `NOT EXISTS (SELECT 1 FROM
-option_events o WHERE o.turn_id = turns.id)`; they remain in overall usage and
-outcome counts. Do not estimate how consumption splits across configurations.
-
-Option-write failures use the existing durable retry/admission barrier and do
-not undo the configuration the Agent actually accepted. An unresolved Provider
-adds a Session-local `recording_error` with code `attribution`; successful storage
-alone cannot clear it. A confirmed valid configuration clears that error, and
-prompt admission still requires all earlier writes to commit. Other Sessions
-are unaffected by this attribution error. Option events carry no guessed
-Provider: resolved Provider attribution remains part of each turn's start row.
-
-## Integrity and scope
-
-The recorder is owned by the Session registry. It serializes local writes;
-SQLite transactions coordinate independent registries/editors. Duplicate
-acknowledgements retry the same encoded ID/sequence/content. Identical facts
-are idempotent; conflicting facts fail the transaction and never overwrite
-history. Failed writes stay queued. Invalid metadata fences that writer rather
-than allowing a successful admission with no start row.
-
-The directory must be owned and mode 0700; the database must be an owned regular
-0600 file with one link; existing SQLite sidecars must meet the same checks.
-SQL values are hex-encoded text literals; caller
-strings never become SQL identifiers, SQL grammar, shell text, or CLI commands.
-The CLI receives an argument array and SQL on stdin, with user startup scripts
-disabled. Errors contain neither SQL nor record contents. No prompt, tool,
-environment, or raw error payload is stored. Facts have no automatic expiry or
-lossy rollup.
-
-## Replay annotations
-
-The Session lifecycle counts historical user turns during `session/load`, grouping
-consecutive user chunks, including non-text content. Intermediate historical state
-updates do not end replay. Each successful local prompt dispatch records its
-`transcript_turn` after the observed history; failed admission and cancellation
-before dispatch consume no transcript position. The random durable turn ID remains
-the identity of the fact. Loading the same Session never records its history again.
-
-`session:usage_history(callback)` asynchronously reads committed associations for
-exactly that Agent and ACP Session, returning `{id, turn, usage?}` records on the
-main loop. The known ACP ID is available before load initialization finishes.
-It first acknowledges any pending writes owned by this registry, so an immediate
-reload cannot outrun the previous completion. The underlying store read creates
-no database and migrates no history; missing storage returns an empty list and
-other failures return a typed error.
-
-Chat waits for this read before presenting queued replay events, preserving their
-immutable status and order. It shows exact SQLite usage beside the associated
-turn and uses exact entries from the pre-rollout `usage.json` only where no new
-association exists. A new unmeasured turn or several durable IDs at one position
-suppresses fallback rather than guessing. A read failure is visible and does not
-prevent rendering the available history. Queued callbacks cannot revive a disposed
-view; live completion snapshots retain their own measurements even if a later turn
-has already started before the UI callback runs.
-
-Old SQLite dispatches that lack `transcript_turn` remain unassociated; timestamps
-and attempt counts cannot reconstruct that evidence. External changes to an Agent's
-history (truncation/reordering, or concurrently prompting the same ACP Session)
-cannot be made lossless by client ordinals. No prompt content is stored or matched.
-
-`usage.json` is read-only: its write APIs are removed. Exact legacy annotations
-remain readable; legacy marginal buckets never enter the Session options picker
-or SQLite analytics.
-
-## Exact option cohorts
-
-`session:option_usage(option_id, callback)` snapshots the confirmed configuration
-and resolves Provider for each advertised candidate with every other typed option
-unchanged. It acknowledges pending recorder writes before querying committed
-history. A candidate with unresolved Provider returns an attribution error; a
-storage failure remains distinct from an empty cohort. Callbacks run on the main
-loop. The picker discards pending results after configuration changes, Session
-switching, a newer picker, or Disposal.
-
-`store:usage_summaries(cohorts, callback)` is the shared typed SQL query boundary.
-Each closed filter specifies Agent, Provider, and the complete option tuple. One
-read-only transaction queries all candidates; it creates no store and migrates no
-history. SQL excludes unsent attempts and turns with associated option changes.
-No match returns zero turns and absent measurements, never a broader fallback.
-
-Summaries return dispatched turn counts, outcome counts (including `unobserved`),
-each reported token field's mean and measurement count, and complete cost deltas
-with separate means and counts per currency. Cost coverage requires a terminal
-peer response and the uninterrupted baseline/readings described above. Zero is
-a measurement; absent telemetry is not. The picker names total turns and the
-denominator for each displayed metric, or shows `No matching history`.
-
 ## Interactive usage history
 
-`:LouiselmUsage` opens committed history without requiring a live Session. It
-starts with totals across all recorded dispatched turns. There is no optional
-configuration gate. Each refresh queries SQLite asynchronously; closing the
-buffer or replacing the query cancels its reader. Pending recorder writes are
-not flushed by exploration. Refresh after a turn finishes to include new facts.
-Pressing `q` returns to the buffer that opened the explorer when it still exists,
-including an unlisted chat. Disposing from another active buffer keeps its focus.
-Pressing `p` while a next page loads returns to the previous page.
-Completed queries select the first result while the explorer is active, so
-Enter inspects that result immediately after paging or returning to a list.
-The explorer uses Markdown headings, emphasized labels and literal values with
-Neovim's built-in Markdown syntax highlighting. Its filetype stays
-`louiselm_usage`; no Markdown renderer or Tree-sitter parser is required.
+`:LouiselmUsage` starts with all visible committed dispatches. It needs no
+live Session or configuration. Each page is a fresh asynchronous SQLite
+snapshot. Recording can move rows or change totals. Refresh after a turn
+finishes. Exploration does not flush pending writes.
+
+Closing or replacing a query cancels its reader. The active explorer selects
+the first result after paging or going back. Press `p` even while the next
+page loads. Closing returns to the opening buffer if available, even an
+unlisted chat. Closing from elsewhere preserves focus. The filetype is
+`louiselm_usage`. Highlighting uses built-in Markdown syntax.
 
 | Key | Action |
 | --- | --- |
@@ -479,40 +133,28 @@ Neovim's built-in Markdown syntax highlighting. Its filetype stays
 Dimension names are `agent`, `provider`, `model`, `session` (the ACP Session ID),
 `attribution` (`machine` or `human`), and `option:<recorded option ID>`. For example,
 `{"agent":"codex","model":"astra","option:reasoning":"medium","option:enabled":false}`
-is one joint filter. Boolean `false` differs from string `"false"`; JSON `null`
-matches an absent dimension. Strings match their decoded values even when the
-recorder and SQLite use different JSON escapes. Filters always use recorded
-attribution and the immutable starting tuple. Unknown query fields and invalid
-values are errors.
-Dimension values reflect matching recorded turns, not current Agent settings.
-Use `f` and `{"attribution":"machine"}` to restrict results to
-machine-observed attribution. Turn rows and their inspection show the source;
-human attribution includes its declaration, batch identity, selection and
-evidence references. Default queries and picker comparisons include both.
+is one joint filter. Boolean `false` differs from string `"false"`. Strings
+match decoded values across JSON escapes. JSON `null` matches absence except
+for `attribution`, which accepts only `human` or `machine`.
 
-Turn ranges and buckets use the recorded `prepared_at` timestamp. Event ranges
-use `observed_at`. UTC is explicit throughout; ranges include their start and
-exclude their end. Hour/day buckets follow UTC clock/calendar boundaries, with
-no local-time or daylight-saving conversion. Opening a bucket retains any
-narrower outer time range. Ordering within an observation stream uses sequence
-numbers to break timestamp ties; ordering across streams does not imply causality.
+Filters use recorded attribution and starting options. Unknown fields and
+invalid values fail. Use `f` and `{"attribution":"machine"}` for machine
+observations alone. Queries and picker comparisons normally include human
+imports too. Inspect a turn for its declaration, batch, selection and sources.
 
-Overall and Agent/Session totals retain mixed turns. A summary filtered or grouped
-by Provider, Model, or options excludes mixed turns and reports the exclusion
-count. This conservative rule never allocates a mixed turn's measurements to a
-fixed configuration. Turn listings still support starting-value filters and
-`mixed = "only"`, so excluded evidence remains inspectable. Details show the
-starting tuple, cost baseline, recorded usage/outcome, changed-during-turn state,
-option replacements, observed source, and request links only where established.
-Between-turn transitions are available in the Session timeline; a configuration
-filter cannot attribute those transitions to an unrecorded Provider.
+Ranges include the start and exclude the end. Use UTC `prepared_at` for turns
+and hour/day buckets, `observed_at` for events. Opening a bucket preserves
+narrower bounds. Sequence orders ties only within one observation stream.
 
-Each token field and currency has its own sum, mean, and measured-turn coverage.
-Unreported metrics remain absent; zero remains a measurement. Costs use the
-picker's complete-delta rules above and never combine currencies or estimate
-prices. The display bounds pages to 25 rows; the API permits 1–100 rows. Facts
-are retained indefinitely. Each page is a fresh snapshot; concurrent recording
-can change totals or page positions, so refresh to restart an inspection.
+Overall and Agent/Session totals include mixed turns. Filtering or grouping
+a summary by Provider, Model or option excludes them and reports the count.
+Use starting filters and `mixed = "only"` to inspect them. Details show
+the initial tuple, cost baseline, usage, outcome, option changes, source
+and known request links. The Session timeline includes between-turn changes
+without assuming a Provider.
+
+Each token field and currency has its own sum, mean and coverage. Pages
+show up to 25 rows. The API accepts 1–100 rows.
 
 ### Headless query API
 
@@ -555,43 +197,344 @@ database. Invalid filters, corrupt metadata, permissions and query/storage
 failures return typed sanitized errors. A cancelled query has no callback;
 otherwise it completes once. The private reader keeps its bounded timeout.
 
-On-demand advisory reflection is provided by the maintainer's
-`louiselm-usage-reflect` skill. It consumes this structured query API, reports
-coverage and source references, and separates hypotheses from measured facts.
-It does not change configuration, authorize actions, or access transcript/tool
-content. Its source and installation belong to the maintainer's skill catalog;
-collection and exploration remain independent of it.
+The [louiselm-usage-reflect skill](https://github.com/euri10/louiselm/tree/main/skills/louiselm-usage-reflect)
+uses these queries for optional advice. It reports coverage and sources,
+separates hypotheses from measurements and never reads transcript or tool
+content, changes configuration or authorizes actions. See the
+[catalog pin instructions](https://github.com/euri10/louiselm/blob/main/skills/README.md).
+
+## Admission and lifecycle
+
+`session:prompt(content, callback)` returns a random 128-bit hexadecimal turn ID.
+Immediate validation, Provider or identity errors return `nil, message`.
+Use `session:enqueue` with its asynchronous callback for queued admission.
+A turn ID proves neither ACP dispatch nor peer receipt. Use it for identity
+because even a failed admission advances the local ordinal.
+
+1. Manual admission enters `preparing` directly. Auto and parent-correlated
+   helpers enter `admitting` first. Both states block other prompts and
+   configuration requests.
+2. The recorder queues the immutable start row before publishing `preparing`.
+   Earlier writes and the start row must commit before dispatch. Cancelling
+   or disposing synchronously at this point queues the terminal observation
+   after the start. The pending callback cannot send or revive the Session.
+3. Before writing to ACP, LouiseLM rechecks the options, Model, Provider and
+   cumulative-cost baseline against the snapshot. A change emits
+   `prompt_rejected` (“Prompt not sent”). Review the current configuration
+   before submitting again.
+
+Failed admission sends no prompt. Chat pauses the queue with the unsent
+instruction and shows the error. The Session usually returns to `ready`.
+A wake can leave it `running`. Uncertain Auto configuration can leave it in
+`error`. The callback runs once on completion or asynchronous failure.
+Disposal suppresses late prompt callbacks.
+
+A Handoff bypasses the queue. A successful `Chat:submit_handoff` starts
+admission and locks the review. Only a matching `admission_settled` result
+of `dispatched` closes it. Immediate refusal, `not_sent` and `cancelled`
+leave the edited brief available for an explicit retry with `<C-s>`.
+An `uncertain` result preserves the text but blocks resubmission from that
+review. Check the target Session before sending another prompt.
+
+### Auto and saved choices
+
+Set `auto = { model = "<advertised value>", effort = "<advertised value>" }`
+on an Agent to start new Sessions in Auto. Omit effort only if the Agent
+advertises no thought level. Set `auto.default = false` to start pinned while
+allowing explicit Auto. Without a baseline, prompts use ordinary admission.
+
+Auto confirms the Model, refreshes effort choices, confirms effort and checks
+the effective pair before preparation. Use `set_config_option` on either option
+to pin the whole pair. Use `session:set_auto(true, callback)` to return to Auto
+or `false` to pin. Chat shows the mode and pair in the header, winbar and
+options picker. The picker can switch modes. The Session stays `configuring`
+until the private writer acknowledges the change. The optional main-loop
+callback reports save errors. Disposal suppresses late callbacks.
+
+`routing_preferences` (schema 4) and `session_names` (schema 5) are mutable,
+keyed by configured Agent and ACP Session ID. Changes leave historical facts
+and Forensics intact.
+
+- Resume restores the saved mode before `ready`. Without saved preferences,
+  older Sessions stay manual. A saved Auto choice needs a configured baseline.
+  Pins restore Model first, then effort from refreshed choices. Unsupported
+  pins, corrupt state or failed persistence raise errors. No silent substitution
+  or switch to Auto occurs. These settings leave reading workers alone.
+- `options.name` and `session:set_name(name)` save asynchronously, including
+  names set before startup assigns an ID. An explicit name during loading wins
+  over the name restored before `ready`. Generated handles and display fallbacks
+  are never saved. Set unsaved names again. Failed renames stay queued for
+  `flush_recording`.
+
+### Admission records
+
+`admission_events` in the turn database stores a payload-free `decision` and
+terminal `settlement` by admission ID, even for attempts without a `turns`
+row. Dispatch uses that ID as the prepared turn ID. The decision records the
+pair, origin and reason.
+
+- Ordinary and pinned requests use `manual` / `current_pair`.
+- A helper can pass `{ parent_turn_id = id }` as the third argument to
+  `session:prompt`, even if the parent never dispatched. Without Auto the
+  origin and reason are `helper` / `parent_correlation`.
+- Auto records baseline and requested pairs, rule and workload, approval and
+  global revisions, economic basis and allowance or a typed fallback reason.
+  This `selection` describes approved comparisons, never actual billing. See
+  [routing qualification](https://github.com/euri10/louiselm/blob/main/docs/routing-qualification.md)
+  for `auto.rules` and submission metadata. Stale approvals or configuration
+  after confirmation or just before the ACP write reject admission without retry.
+
+Settlements include the result, confirmed pair, full option tuple, configuration
+request IDs, reason code and elapsed milliseconds. Request IDs link option rows
+even without a prepared turn. The Session emits `admission_decided` and
+`admission_settled` with the same facts.
+
+### Failures after dispatch
+
+Cancellation requests do not prove completion. Silence never ends a turn.
+A terminal ACP response supplies evidence. Transport loss and Disposal record
+that no terminal response was observed.
+
+Agent-reported terminal failures (AIR `sessionFailure` metadata on the prompt
+response) record `failed` with `peer_response=true`, including any reported
+usage. The prompt callback receives `nil, message`; an `error` event replaces
+`turn_done`. The ACP connection stays available, and the Session returns to
+`ready` once the Agent is idle and permission requests are settled. Chat keeps
+the diagnostic visible. Failures pause accepted follow-ups for review; the
+operator can inspect the queue, choose another Model and explicitly Continue.
+
+When Codex sends `systemError`, LouiseLM waits for the prompt response before
+settling the failed turn. Even an `end_turn` response can carry an AIR v1
+error. The callback, `error` event, `Session:inspect().session_failure.title`
+and Chat share one diagnostic. LouiseLM replaces runs of ASCII control
+characters with a space and limits the title to 256 Unicode characters,
+including the ellipsis when truncated. If the Model is at capacity, wait
+and retry or select another Model in the same Session.
+
+After `systemError`, a response without a detailed error still reports the
+generic Codex turn error. Malformed AIR v1 `sessionFailure` on a prompt
+response, including an explicit `false`, is a protocol failure. Protocol
+and process failures terminate the Session.
+
+### Recovery after an economical attempt
+
+After a failed qualified attempt, LouiseLM saves
+`routing_recovery = { turn_id, reason }`. Reasons are `not_sent`, `turn_failed`
+and `delivery_unknown`. The header shows pending recovery, including after
+supported `session/load` resume. The next authorized Auto submission confirms
+the baseline and skips economical rules. A queued follow-up counts separately
+and requires review, a safe idle Session and Continue after failure. This does
+not replay requests, rerun tools or undo changes.
+
+A later manual pin or Model/effort change wins. The continuation decision's
+`recovery = { turn_id, reason }`, requested pair and confirmed settlement show
+what happened. Rejection, cancellation and further failures keep recovery
+pending. Completion clears local recovery without proving correctness or
+changing approvals. If baseline confirmation fails, keep the draft, restore
+availability or pin manually, then submit explicitly. For a dead Session,
+restore and resume or use Handoff. A Session cannot switch Agents.
+
+## Integrity and scope
+
+Install `sqlite3` 3.38 or newer with JSON support on `PATH`. Connections check
+the version, JSON functions, foreign keys, schema, DELETE journal mode and
+synchronous EXTRA. Avoid WAL. See [SQLite synchronization](https://sqlite.org/pragma.html#pragma_synchronous)
+and the [WAL reset defect](https://sqlite.org/wal.html#the_wal_reset_bug).
+
+The directory must be owned and mode 0700. The database and existing SQLite
+sidecars must be owned regular files with one link and mode 0600. Startup
+scripts are disabled. The writer encodes text as hex literals. Caller strings
+never become SQL grammar, identifiers, shell text or CLI commands. Errors
+omit SQL and record contents.
+
+The registry serializes local writes. SQLite coordinates editors. Retries reuse
+the encoded ID, sequence and content. Identical facts are idempotent. Conflicts
+fail the transaction. Invalid metadata fences the writer.
+
+Ordinary SQLite processes get SQL on stdin, a one-second lock wait and a
+five-second process timeout. **At editor exit**, a detached writer can save
+pending normalized outcomes for dispatched turns. It passes SQL as a process
+argument that may be visible to process inspection. The same lock wait
+applies without a five-second process timeout. Only committed facts survive.
+
+Recording failures publish `recording_changed` with a typed, sanitized error and
+`recording_pending` state. `Session:inspect()` exposes the same fields. Active work
+continues; subsequent prompt admission must first flush the failed queue.
+After dispatch, a recording failure preserves the Agent's terminal result and
+ACP connection, including when saving or clearing economical recovery metadata.
+The completion callback and terminal event still describe the Agent's outcome.
+Startup and explicit Model/effort or Auto/pin changes retain their durable-save
+requirement; a failed admission still sends no prompt.
+`api:flush_recording(function(err) ... end)` retries without starting work and
+also supports acknowledging final facts after registry Disposal. It never blocks
+Neovim. Do not quit the editor before its callback if final-write confirmation
+is required.
+
+Acknowledgements and observers run on the main loop. Queued final writes can
+finish after Disposal without reviving a removed Session. Resume never invents
+a completion or reuses a turn ID.
+
+## Schema version 7
+
+Writers upgrade the private database to schema 7 in the write transaction.
+Older writers reject that schema. Current readers can inspect older stores
+without migrating them. Update and restart all editors sharing the store before using it again.
+The version 1 to 2 upgrade adds `option_events` without changing existing
+turn facts. `reader_events` stores selected-content decisions by turn and
+sequence, including route, limits, status and available helper IDs. Count
+distinct `helper_turn_id` values. The parent record omits the selected content
+and helper metering.
+
+`import_batches` holds the selection, declaration, digest and sources.
+`import_turns` and `import_options` link evidence to its owning batch.
+`import_withdrawals` holds the first withdrawal receipt per batch.
+
+`turns` contains immutable initial records:
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Durable turn ID; primary key |
+| `agent`, `provider`, `acp_session_id` | Explicit prompt-start attribution |
+| `prepared_at` | UTC preparation timestamp |
+| `options` | Canonical JSON object with typed string/boolean values |
+| `model` | JSON string/boolean, or SQL NULL if unadvertised |
+| `cost_baseline` | Last reported cumulative `{amount,currency}`, or SQL NULL |
+
+`turn_events` contains immutable ordered observations, keyed by
+`(turn_id, sequence)` with a foreign key to `turns`. Sequence starts at 1.
+`observed_at` is UTC; sequence establishes order even when timestamps tie.
+
+| `kind` | JSON `data` |
+| --- | --- |
+| `dispatch` | `request_id`: the locally accepted ACP write; `transcript_turn`: observed replay position; neither proves peer receipt |
+| `cost` | `cost`: normalized cumulative amount/currency, or explicit JSON null |
+| `cancel_requested` | Empty object; local cancellation request succeeded |
+| `outcome` | `outcome`, `peer_response`, optional `usage` |
+
+A prepared row alone proves no dispatch. Each turn has at most one outcome,
+`completed`, `cancelled`, `failed`, `disposed` or `not_sent`. Only
+`peer_response` identifies an observed terminal ACP response. Neither a
+timestamp nor process exit proves success.
+
+`usage` preserves reported `total_tokens`, `input_tokens`, `output_tokens`,
+`thought_tokens`, `cached_read_tokens` and `cached_write_tokens`. Zero counts.
+Missing fields stay absent. Context occupancy measures something else.
+
+A complete cost delta requires a terminal peer response, an observed baseline
+and at least one active-turn reading. All cumulative readings must form an
+unbroken, nondecreasing sequence in one currency. The store preserves resets,
+clearing and currency switches. Any of them invalidates the delta. Never
+estimate a price or combine currencies. Idle readings can supply only a later
+baseline.
+
+## Confirmed option history
+
+`option_events` records each accepted change to the complete typed option tuple,
+including changes made without any prompt. It records additions and removals as
+well as value changes. Display-name changes and unchanged advertisements add no
+events. Initial configuration and notifications during `session/load` establish
+the baseline; replay never recollects historical transitions.
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Stable observation ID, unchanged when a failed write is retried |
+| `observer_id`, `sequence` | Random live Session stream identity and its increasing observation order |
+| `agent`, `acp_session_id` | Session whose confirmed configuration changed |
+| `observed_at` | UTC observation time; sequence orders ties within one stream |
+| `previous_options`, `options` | Canonical JSON objects before and after the accepted replacement |
+| `source` | `notification` or `response`, describing the observed ACP source |
+| `request` | JSON `{id,option,value}` for a matched response; otherwise SQL NULL |
+| `turn_id` | Affected active attempt, or SQL NULL while idle |
+
+Every resumed/live observer gets a distinct stream identity. Stream sequence
+states observed order; it does not impose a global causal order on independent
+editors. Both snapshots are captured and queued before Session events publish
+the accepted state, so later mutable state and reentrant callbacks cannot
+rewrite or overtake an observation.
+
+A matched response records the requested option and value even if an earlier
+notification confirmed the same tuple. The notification stays independent.
+Other changes carry no inferred intent. Failed requests alone add no event.
+
+The start tuple is immutable. `Session:inspect().turn_options_changed` tracks
+actual changes during the current or latest attempt and resets at the next.
+Fixed comparisons use a stricter rule. Plugin queries first exclude turns and
+option events whose owning batch appears in `import_withdrawals`. This includes
+between-turn events. They then require a dispatch and apply this predicate to
+the temporary `usage_turns` view, where `import_mixed` is the imported mixed
+flag or zero.
+
+```sql
+t.import_mixed = 0 AND NOT EXISTS (
+  SELECT 1 FROM active_options e WHERE e.turn_id = t.id
+)
+```
+
+Even a change back to the original values leaves a mixed turn. Do not divide
+its consumption across configurations.
+
+Option-write failure leaves the accepted configuration in place. Retry the
+queued write before admission. Only a confirmed valid configuration clears
+a Session's `recording_error` with code `attribution` for unresolved Provider.
+Option events omit Provider. The start row records it.
+
+## Replay annotations
+
+During `session/load`, consecutive user chunks, including non-text chunks,
+count as one turn. Historical state updates do not end replay. Loading does
+not record history again. Only dispatch advances `transcript_turn` beyond
+that history. Timestamps and ordinals cannot repair missing positions,
+truncation, reordering or concurrent prompts. No prompt text is matched.
+
+`session:usage_history(callback)` waits for this registry's pending writes.
+The ACP ID is available during load. The main-loop callback returns committed
+`{id, turn, usage?}` records for that Agent and Session, an empty list for
+missing storage or a typed error. Reading never creates or migrates storage.
+
+Chat waits for this read, then renders immutable events in order, even after
+a visible read error. Late callbacks cannot revive a disposed view or change
+a live completion's measurements. Only positions without SQLite associations
+can use exact read-only `usage.json` annotations. An unmeasured turn or
+multiple IDs at one position block fallback. Legacy marginal buckets never
+enter the picker or analytics.
+
+## Exact option cohorts
+
+`session:option_usage(option_id, callback)` resolves Provider for each candidate,
+holding all other confirmed options fixed. It waits for pending recorder writes.
+An unresolved Provider gives an attribution error, distinct from storage failure
+or an empty result. Callbacks run on the main loop. Changing configuration,
+switching Sessions, opening another picker or disposing invalidates results.
+
+`store:usage_summaries(cohorts, callback)` queries exact Agent, Provider and
+typed option tuples together in one read-only transaction. It creates and
+migrates nothing. Only visible dispatches with a fixed configuration qualify.
+No match gives zero turns and absent measurements (`No matching history`).
+The picker shows totals and metric denominators. Summaries count outcomes
+including `unobserved` and give means and sample counts by token field
+and currency.
 
 ## Historical ACP import preview
 
-Historical import starts with an explicit dry run. It reads only selected ACP
-wire JSONL files and never opens or changes the usage store. Native-only
-histories, including Codex rollouts, are reported as
-unsupported. Source selection does not establish that older or evicted data is
-complete.
+Preview only the ACP wire JSONL files you select. This dry run leaves the
+usage store unopened. There is no discovery or guarantee of completeness.
+Native-only histories such as Codex rollouts are unsupported.
 
-For each connection, select its `connections/<connection-id>.jsonl` file and
-the inclusive line range belonging to that connection in the paired Session's
-`log.jsonl`. The Session range must start with the `session/new` response or
-the `session/load` request. A new Session response must match a request at
-or before the response time. A load cannot share a connection with a new
-Session request. A range starting after line 1 requires an observed exit on
-the preceding line and cannot predate that exit. Multiple ranges from the
-same Session file must be adjacent, and each new binding must follow the
-preceding exit. The preview excludes missing or ambiguous boundaries.
-Use exact paths and line ranges already identified by the operator; the preview
-does not discover or scan histories. The connection ID is the selected filename
-without `.jsonl`; it is not a claim about a renamed file's origin.
-
-The selection requires an inclusive `from`, an exclusive `until_time`, and
-explicit file and byte limits. Timestamps are UTC with up to millisecond
-precision. Full file bytes count against the limit even when only a line range
-is selected; the digest covers those bytes and the complete selection. Values
-before `from` can establish starting options and the cost baseline for a
-selected dispatch. A response at or after `until_time` is outside the preview,
-so that dispatch remains without an observed outcome. Agent and Provider are
-human proposals, always marked `unconfirmed`; no Model name or current
-configuration establishes them.
+- Pair each `connections/<connection-id>.jsonl` with an inclusive line range
+  in that Session's `log.jsonl`. The ID comes from the filename. A renamed
+  file has no proven origin.
+- Start at the `session/new` response or `session/load` request. Match new
+  requests at or before their response. A load cannot share a connection
+  with a new request.
+- After line 1, the preceding line must show an exit no later than the new
+  binding. Keep ranges from the same file adjacent. Missing or ambiguous
+  boundaries exclude evidence.
+- Set UTC `from` (inclusive), `until_time` (exclusive) to at most millisecond
+  precision. Earlier values can establish options and cost baselines.
+  A response outside the upper bound leaves completion unobserved.
+- Specify file and byte limits. Entire files count toward the limit and
+  digest. Proposed Agent and Provider stay `unconfirmed`, regardless of
+  Model or current settings.
 
 Prompt and option requests must identify the selected Session. Responses
 match request IDs by type and exact value within the connection. Numeric IDs
@@ -601,31 +544,28 @@ marks it `options_uncertain` and `mixed`. Its dispatch still counts in overall
 statistics. Fixed-configuration comparisons omit it, and later dispatches
 need a new complete option snapshot.
 
-The report contains the exact selection, a proposed attribution batch for each
-ACP source segment, per-file status and digest, candidate dispatches and option
-replacements, source/line references, bounded exclusions and counts, and a
-selection digest. Supported option tuples are taken from full
-validated `configOptions`; missing, malformed, or unsupported options do not
-become a guessed tuple. Matched responses identify their request, but do not
-attribute other changes to it. Missing completion and token fields stay absent;
-cost readings retain explicit clearing, resets, and currency changes without
-calculating a price. A malformed or truncated cost stream has `telemetry_gap`;
-do not derive a complete cost from it. The report omits prompt, tool,
-environment, replay-content and error-message payloads.
+Check the returned selection and digest, proposed attribution per segment,
+file status and digests, candidate dispatches, option replacements, line
+references and exclusions. Only full validated `configOptions` establish a
+tuple. Responses link only the requested change. Missing usage stays absent.
+A malformed or truncated cost stream sets `telemetry_gap` and prevents a
+complete delta. The report excludes prompt, tool, environment, replay and
+error-message payloads.
 
-The preview limits a selection to 16 source segments, 32 distinct files, 8 MiB
-total, 10,000 Session lines per segment, 50,000 lines per file, and 256 KiB per
-record. At most 1,000 candidates, 1,000 transitions, 128 cost readings per turn
-and 256 exclusion details are returned; the exclusion count includes reasons beyond the detail
-limit. Limits and incomplete, changed, unreadable, missing, or unsupported
-sources are visible in the report. Each read checks file identity, size and
-timestamps before and after reading. A five-second operation bound and
-scheduled parsing keep the editor responsive. Re-run the same selection and
-compare its digest before any future confirmation: the digest describes the
-bytes read, not a continuing watch on the source files.
+| Preview limit | Maximum |
+| --- | --- |
+| Source segments / distinct files / total bytes | 16 / 32 / 8 MiB |
+| Session lines per segment / lines per file / bytes per record | 10,000 / 50,000 / 256 KiB |
+| Candidates / transitions / cost readings per turn | 1,000 / 1,000 / 128 |
+| Exclusion details | 256, with all exclusions counted |
+| Scheduled operation | 5 seconds |
 
-For example, after substituting an actual connection ID, exact paths and line
-range, run the explicit JSON report consumer:
+The report flags limits and incomplete, changed, unreadable, missing or
+unsupported sources. Reads compare file identity, size and timestamps
+before and after. Repeat preview and compare digests before confirming.
+A digest covers only the selection and bytes read.
+
+Substitute the exact IDs, paths and line range.
 
 ```sh
 selection='{
@@ -744,10 +684,12 @@ import.withdraw(store, batch_id, {
 end)
 ```
 
-Subsequent statistics, picker comparisons, event timelines, attribution filters
-and replay reads exclude withdrawn evidence. The private database retains the
-declaration, source references, normalized turns, events and option observations.
-Inspect the audit locally with a read-only SQLite connection to `turns.sqlite3`.
+Subsequent **plugin** statistics, picker comparisons, event timelines,
+attribution filters and replay reads exclude withdrawn evidence. The standalone
+`louiselm-usage` reader reads `turns` and checks `option_events` without
+consulting withdrawals. Withdrawn turns can still count there. Withdrawal
+does not clean its index or delete database rows. Inspect the declaration and
+audit locally with a read-only SQLite connection to `turns.sqlite3`.
 
 ```sql
 SELECT b.id, CASE WHEN w.batch_id IS NULL THEN 'active' ELSE 'withdrawn' END AS status,
@@ -766,7 +708,3 @@ exclusions. A withdrawn declaration cannot be reactivated, and an earlier
 overlapping declaration cannot acquire its facts on retry. Active evidence
 still prevents double counting. Live overlap and conflicting active attribution
 still produce exclusions.
-
-Writers upgrade the private database to schema 7 in the write transaction.
-Older writers reject that schema. Current readers can inspect older stores
-without migrating them. Update all writers before using the upgraded store.
