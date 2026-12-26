@@ -149,7 +149,7 @@ class PhoneSendUpgradeEndToEndTest {
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick()
             drain()
-            controls().filterIsInstance<Button>().single { it.text.startsWith(name) && it.text.contains("Offline copy") }.performClick()
+            activity.savedRows("Offline").single { it.contentDescription.startsWith(name) }.performClick()
             drain()
             return controls().filterIsInstance<EditText>().single()
         }
@@ -170,7 +170,7 @@ class PhoneSendUpgradeEndToEndTest {
             // Reproduce the old reserve-before-transport client as a fixture. These
             // are real signed requests to the read-only receiver, not fabricated
             // history or a claim that its unsupported reply proves no effect.
-            button(activity, controls, R.string.phone_sessions).performClick(); drain()
+            activity.returnHomeIfNeeded(drain)
             select(controls, "Second phone Session"); drain()
             val period = requireNotNull(activity.authority.actPeriod)
             val revision = ReflectionHelpers.getField<PhoneControlReply.SessionPage>(activity.sessionScreen, "sessionPage").revision
@@ -204,7 +204,7 @@ class PhoneSendUpgradeEndToEndTest {
             assertEquals(oldText, oldInput.text.toString())
             assertTrue("an unknown instruction remains editable", oldInput.isEnabled)
             assertFalse(button(activity, controls, R.string.phone_send).isEnabled)
-            button(activity, controls, R.string.phone_sessions).performClick(); drain()
+            activity.returnHomeIfNeeded(drain)
             select(controls, "Phone Send target"); drain()
             assertEquals(text, editCopy(activity, drain, controls, "Phone Send target").text.toString())
             assertEquals(originalBytes, snapshot.readBytes().toList())
@@ -233,15 +233,15 @@ class PhoneSendUpgradeEndToEndTest {
             activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
-            controls().filterIsInstance<Button>().single {
-                it.contentDescription?.toString().orEmpty().contains(oldController) && it.contentDescription?.toString().orEmpty().contains(oldOtherSubject)
+            controls().filterIsInstance<PhoneSavedRow>().single {
+                it.source.target == PhoneControlTarget(oldController, oldOtherSubject)
             }.performClick(); drain()
             assertEquals("ambiguous instruction remains editable", oldText, controls().filterIsInstance<EditText>().single().text.toString())
             activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
-            controls().filterIsInstance<Button>().single {
-                it.contentDescription?.toString().orEmpty().contains(oldController) && it.contentDescription?.toString().orEmpty().contains(oldSubject)
+            controls().filterIsInstance<PhoneSavedRow>().single {
+                it.source.target == PhoneControlTarget(oldController, oldSubject)
             }.performClick(); drain()
             savedText = controls().filterIsInstance<EditText>().single().text.toString()
             assertEquals(text, savedText)
@@ -329,8 +329,8 @@ class PhoneSendUpgradeEndToEndTest {
             activity.returnHomeIfNeeded(drain)
             button(activity, controls, R.string.phone_tools_more).performClick()
             button(activity, controls, R.string.phone_saved).performClick(); drain()
-            controls().filterIsInstance<Button>().single {
-                it.contentDescription?.toString().orEmpty().contains(oldController) && it.contentDescription?.toString().orEmpty().contains(oldOtherSubject)
+            controls().filterIsInstance<PhoneSavedRow>().single {
+                it.source.target == PhoneControlTarget(oldController, oldOtherSubject)
             }.performClick(); drain()
             assertEquals(oldText, controls().filterIsInstance<EditText>().single().text.toString())
         }

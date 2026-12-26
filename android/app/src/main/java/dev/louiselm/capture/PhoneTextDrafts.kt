@@ -46,6 +46,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
 
     val available: Boolean get() = activity.deviceUsable() && activity.composer.draftsReady &&
         activity.composer.draftKey?.isAvailable() == true
+    val hasUnsavedEdits get() = edits.values.any { it.notice != null }
     val hasQueueEdits: Boolean get() = submissions.values.any { it.editor?.kind == PhoneDraftInput.QUEUE } ||
         edits.values.any { it.draft.editor?.kind == PhoneDraftInput.QUEUE }
 
@@ -333,14 +334,9 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
     private fun editorSources(): Map<String, PhoneDraft> =
         submissions.entries.associate { (reference, draft) -> reference.id to draft } + edits.mapValues { it.value.draft }
 
-    fun addRows(add: (PhoneOfflineSource, View) -> Unit) {
-        for ((id, draft) in editorSources()) {
-            add(draft.source, Button(activity).apply {
-                text = sourceLabel(draft)
-                setOnClickListener { if (activity.saved.canOpen(this)) editorSources()[id]?.let { showEditor(it) } }
-            })
-        }
-    }
+    fun hasPrevious(draft: PhoneDraft) = submissions.keys.any { it.id == id(draft) }
+
+    fun current(draft: PhoneDraft): PhoneDraft? = edits[id(draft)]?.takeIf { it.notice == null }?.draft
 
     fun recoverQueue() {
         val items = editorSources().filterValues { it.editor?.kind == PhoneDraftInput.QUEUE }
@@ -357,7 +353,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         }
     }
 
-    private fun kindLabel(draft: PhoneDraft): String {
+    fun kindLabel(draft: PhoneDraft): String {
         val editor = requireNotNull(draft.editor)
         return activity.getString(when (editor.kind) {
             PhoneDraftInput.QUEUE -> R.string.phone_text_draft_queue
@@ -366,7 +362,7 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
         }, editor.targetId)
     }
 
-    private fun sourceLabel(draft: PhoneDraft): String {
+    fun sourceLabel(draft: PhoneDraft): String {
         val source = draft.source
         return activity.getString(R.string.phone_text_draft_source, kindLabel(draft), source.name, source.agent,
             source.project, source.receiver, source.target.controllerId, source.target.subjectId)
@@ -576,8 +572,10 @@ internal class PhoneTextDrafts(private val activity: PhoneControlActivity) {
                 setPadding(padding, 0, padding, 0)
                 addView(panel)
             })
-            .setNegativeButton(R.string.phone_draft_discard) { _, _ -> discard(draftId) }
             .setNeutralButton(if (submit == null) R.string.phone_recovery_close else R.string.phone_queue_keep, null)
+        if (!activity.composer.showingDrafts) {
+            builder.setNegativeButton(R.string.phone_draft_discard) { _, _ -> discard(draftId) }
+        }
         if (submit != null) {
             builder.setMessage(sourceLabel(draft))
             builder.setPositiveButton(if (queue) R.string.phone_queue_replace else android.R.string.ok) { _, _ ->

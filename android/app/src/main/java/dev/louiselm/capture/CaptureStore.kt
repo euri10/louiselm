@@ -38,11 +38,29 @@ internal data class CaptureRecord(
     val audio: File,
 )
 
-internal class CaptureStore(context: Context, voice: Boolean = false) {
+internal class CaptureStore(context: Context, private val voice: Boolean = false) {
     private val root = File(context.applicationContext.filesDir, if (voice) "voice-captures-v1" else "captures")
 
     init {
         check(root.mkdirs() || root.isDirectory) { "capture directory could not be created" }
+    }
+
+    /** Idempotent removal after the voice metadata journal commits. Never accepts home captures. */
+    fun deleteVoice(id: String) {
+        require(voice && UUID.fromString(id).toString() == id)
+        if (Files.isSymbolicLink(root.toPath())) throw IOException("invalid capture path")
+        for (dir in listOf(File(root, id), File(root, ".incoming-$id"))) {
+            if (Files.isSymbolicLink(dir.toPath())) throw IOException("invalid recording path")
+            if (!dir.exists()) continue
+            for (entry in dir.listFiles() ?: throw IOException("recording unavailable")) {
+                if (entry.name !in setOf(AUDIO_NAME, MANIFEST_NAME, STATE_NAME)) throw IOException("unknown recording file")
+                Files.deleteIfExists(entry.toPath())
+            }
+            Files.delete(dir.toPath())
+        }
+        Files.deleteIfExists(File(root, ".recording-$id.m4a").toPath())
+        Files.deleteIfExists(File(root, ".recording-$id.json").toPath())
+        syncPendingDirectory(root)
     }
 
     fun begin(): PendingRecording {
@@ -137,6 +155,23 @@ internal class CaptureStore(context: Context, voice: Boolean = false) {
             .map(::load)
             .sortedBy { it.id }
             .toList()
+    }
+
+    /** Page by recording time without reading or hashing audio outside the requested page. */
+    fun voiceTime(id: String): Long? {
+        require(voice && UUID.fromString(id).toString() == id)
+        val directory = File(root, id)
+        val manifest = File(directory, MANIFEST_NAME)
+        if (Files.isSymbolicLink(directory.toPath()) || Files.isSymbolicLink(manifest.toPath()) ||
+            !manifest.isFile || manifest.length() !in 1..8192) return null
+        return try {
+            val value = JSONObject(manifest.readText())
+            value.getLong("recorded_at_ms").takeIf { it > 0 && value.getString("id") == id }
+        } catch (_: IOException) {
+            null
+        } catch (_: org.json.JSONException) {
+            null
+        }
     }
 
     fun find(id: String): CaptureRecord? {

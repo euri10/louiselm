@@ -137,6 +137,7 @@ class PhoneOfflineScreenTest {
         executor = OfflineBackground()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
         controller.create()
+        activity.pendingActionsStore = PendingPhoneActionStore(activity, { null })
         ReflectionHelpers.setField(activity, "offlineKeyStore", PhoneLocalKeyStore(activity, File(activity.filesDir, "phone-offline-v1")) {
             OfflineScreenFixture.wrapper
         })
@@ -184,6 +185,340 @@ class PhoneOfflineScreenTest {
         return activity.voiceStore.finish(pending, 1000, false).id
     }
 
+    private fun seedSaved(count: Int): List<PhoneDraft> {
+        val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val names = listOf("Phone home screen design", "Feature reality check", "Offline maps", "Trail search",
+            "Export to PDF", "", "Reading list", "Maps for the weekend", "Recent routes")
+        val texts = listOf("Make the cards a little smaller, and move the copy button closer to the message.",
+            "On the session list I want to swipe right on a card and then press a button to close the Session.",
+            "Add the lake loop to my trip.")
+        val now = System.currentTimeMillis()
+        val drafts = mutableListOf<PhoneDraft>()
+        val needsNinthCopy = activity.offlineStore.listAll(key).copies.isEmpty()
+        for (i in 0 until count.coerceAtLeast(9)) {
+            val source = original.copy(name = names.getOrElse(i) { if (i == 9) "" else "Long Session name ".repeat(9) },
+                target = original.target.copy(subjectId = "%032x".format(i + 1)), agent = if (i % 2 == 0) "codex" else "claude",
+                project = when (i) { 0, 1 -> "louiselm"; 5 -> ""; else -> "atlas" })
+            if (i < count) {
+                val draft = PhoneDraft(source, texts.getOrElse(i) { "A long draft with a second line. ".repeat(80) }, emptyList())
+                assertEquals(PhoneDraftSave.SAVED, activity.draftStore.save(draft, key) { true })
+                val file = File(activity.filesDir, "phone-drafts-v1/${activity.draftStore.id(source)}.draft")
+                assertTrue(file.setLastModified(now - i * 86_400_000L))
+                drafts.add(draft)
+            }
+            if (i in 1..8 || i == 0 && needsNinthCopy) {
+                val page = PhoneControlReply.SessionPage(source.target.controllerId, source.target.subjectId, "33".repeat(16),
+                    1, "ready", listOf(PhoneControlEntry.Message(1, "assistant", "Saved reply", false)), 0, true,
+                    PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
+                val refreshed = now - (9 - i) * 86_400_000L
+                val fence = activity.offlineStore.sourceFence(source)
+                check(activity.offlineStore.allowSource(source, fence))
+                assertEquals(PhoneOfflineSave.SAVED, activity.offlineStore.save(source, sequenceOf(page), i == 2,
+                    refreshed, refreshed, 1_000_000, key) { true })
+                if (i == 0) continue
+                val pending = activity.voiceStore.begin(source, activity.draftStore.id(source), "33".repeat(32))
+                pending.recording.file.writeBytes(byteArrayOf(1, 2, 3))
+                val timed = pending.copy(recording = pending.recording.copy(recordedAtMs = refreshed))
+                val audio = activity.voiceStore.finish(timed, 17_000L + i * 1000, i == 8)
+                if (i == 8) {
+                    assertTrue(activity.voiceStore.markSubmitted(audio.id) { true })
+                    assertTrue(activity.voiceStore.markReady(audio.id, texts[1]) { true })
+                }
+            }
+        }
+        controller.close()
+        drain()
+        create()
+        return drafts
+    }
+
+    private fun swipe(row: PhoneSavedRow, start: Float, dx: Float, dy: Float) {
+        val wrapper = row.parent as PhoneSwipeRow
+        fun event(action: Int, x: Float, y: Float) {
+            val motion = android.view.MotionEvent.obtain(0, 0, action, x, y, 0)
+            wrapper.dispatchTouchEvent(motion)
+            motion.recycle()
+        }
+        event(android.view.MotionEvent.ACTION_DOWN, start, 30f)
+        event(android.view.MotionEvent.ACTION_MOVE, start + dx, 30f + dy)
+        event(android.view.MotionEvent.ACTION_UP, start + dx, 30f + dy)
+    }
+
+    @Test fun selectedGroupSkipsLockedDraftAndUndoRestoresExactlyThatGroup() {
+        val drafts = seedSaved(3)
+        val secret = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        val first = drafts.first()
+        val actions = pendingSend(first, secret)
+        activity.pendingActionsStore = actions
+        openSaved()
+        assertTrue(contains("Still checking"))
+        fun rows() = activity.savedRows("Drafts")
+        assertFalse(rows().first().performLongClick())
+        rows()[1].performLongClick()
+        rows()[0].performClick()
+        rows()[2].performClick()
+        assertTrue(contains("2 selected"))
+        button(R.string.saved_delete).performClick()
+        drain()
+        assertEquals(listOf(first), activity.draftStore.list(secret).drafts)
+        assertEquals(1, actions.pending().size)
+        button(R.string.saved_undo).performClick()
+        drain()
+        assertEquals(drafts.toSet(), activity.draftStore.list(secret).drafts.toSet())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(9))
+        drain()
+        assertEquals(drafts.toSet(), activity.draftStore.list(secret).drafts.toSet())
+    }
+
+    private fun pendingSend(first: PhoneDraft, secret: SecretKeySpec): PendingPhoneActionStore {
+        var installed = false
+        val actions = PendingPhoneActionStore(activity, {
+            if (it) installed = true
+            if (installed) OfflineScreenFixture.wrapper else null
+        })
+        val request = PhoneControlRequest("11".repeat(16), 1, "77".repeat(16), first.source.receiver,
+            first.source.target.controllerId, first.source.target.subjectId, phoneControlSendPayload(first.text), "98".repeat(16), 1, true, 3)
+        assertEquals(PendingReservation.NEW, actions.reserve(request, PhoneSubmittedDraft(activity.draftStore.id(first.source),
+            requireNotNull(activity.draftStore.revision(first, secret)))))
+        return actions
+    }
+
+    @Test fun largeSavedListKeepsLongDraftsAndRealCounts() {
+        val drafts = seedSaved(128)
+        openSaved()
+        assertTrue(contains("Drafts 128"))
+        assertTrue(contains("Offline 9"))
+        assertTrue(contains("Voice 8"))
+        val rows = activity.savedRows("Drafts")
+        assertEquals(128, rows.size)
+        assertTrue(rows.first().contentDescription.startsWith(drafts.first().source.name))
+        assertTrue(rows.any { it.contentDescription.startsWith("Unnamed Session") })
+        rows.last().performClick()
+        assertEquals(drafts.last().text, views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
+        assertFalse(button(R.string.phone_send).isShown)
+    }
+
+    @Test fun voiceGroupRequiresConfirmationAndHasNoUndo() {
+        seedSaved(3)
+        openSaved()
+        fun rows() = activity.savedRows("Voice")
+        rows()[0].performLongClick()
+        rows()[1].performClick()
+        button(R.string.saved_delete).performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(shadowOf(dialog).message.toString().contains("only copy"))
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        drain()
+        assertEquals(8, activity.voiceStore.list().records.size)
+        button(R.string.saved_delete).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        drain()
+        assertEquals(6, rows().size)
+        assertFalse(contains("Undo"))
+    }
+
+    @Test fun rightDragOnlyRevealsDeleteAndUndoExpires() {
+        seedSaved(3)
+        openSaved()
+        val root = activity.window.decorView
+        root.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 800, 1600)
+        val row = activity.savedRows("Drafts")[1]
+        val labels = row.createAccessibilityNodeInfo().actionList.mapNotNull { it.label?.toString() }
+        assertTrue(labels.containsAll(listOf("Delete", "Select")))
+        swipe(row, 2f, 260f, 0f)
+        assertEquals(0f, row.translationX, 0f)
+        swipe(row, 150f, 100f, 200f)
+        assertEquals(0f, row.translationX, 0f)
+        swipe(row, 150f, 260f, 0f)
+        assertTrue(row.translationX > 0)
+        assertEquals(3, activity.savedRows("Drafts").size)
+        views(row.parent as ViewGroup).filterIsInstance<Button>().single { it.isShown }.performClick()
+        drain()
+        assertEquals(2, activity.savedRows("Drafts").size)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(9))
+        drain()
+        assertFalse(contains("Undo"))
+        assertEquals(2, activity.savedRows("Drafts").size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun savedGallery() {
+        if (System.getenv("LOUISELM_SAVED_GALLERY") == null) return
+        val drafts = seedSaved(3)
+        val secret = SecretKeySpec(OfflineScreenFixture.material, "AES")
+        fun picture(name: String) {
+            activity.scroll.scrollTo(0, 0)
+            activity.savedPicture(name)
+        }
+        fun rows() = activity.savedRows("Drafts")
+        fun delete() {
+            views(activity.window.decorView).filterIsInstance<Button>().single { it.isShown && it.text == "Delete" }.performClick()
+            drain()
+        }
+        fun screens(draw: () -> Unit) {
+            for (width in listOf(412, 320)) for (scale in listOf(1f, 2f)) {
+                controller.close()
+                drain()
+                val height = if (width == 320) 640 else 860
+                RuntimeEnvironment.setQualifiers("en-rUS-w${width}dp-h${height}dp-port-xhdpi")
+                RuntimeEnvironment.setFontScale(scale)
+                create()
+                openSaved()
+                draw()
+            }
+        }
+        screens {
+            picture("drafts")
+            val second = rows()[1]
+            swipe(second, 140f, 320f, 0f)
+            picture("swipe")
+            check(second.translationX > 0)
+            delete()
+            picture("undo")
+            button(R.string.saved_undo).performClick()
+            drain()
+            rows()[0].performLongClick()
+            rows()[2].performClick()
+            picture("selection")
+            delete()
+            picture("group-undo")
+            button(R.string.saved_undo).performClick()
+            drain()
+            rows()[1].performClick()
+            picture("detail")
+            button(R.string.phone_sessions).performClick()
+            drain()
+            activity.savedRows("Offline")
+            picture("offline")
+            activity.savedRows("Offline").first().performClick()
+            drain()
+            picture("offline-detail")
+            button(R.string.phone_sessions).performClick()
+            drain()
+            check(activity.savedRows("Offline").size == 9)
+            activity.savedRows("Offline").first().performLongClick()
+            delete()
+            picture("offline-undo")
+            button(R.string.saved_undo).performClick()
+            drain()
+            activity.savedRows("Voice")
+            picture("voice")
+            activity.savedRows("Voice")[1].performClick()
+            picture("choices")
+            delete()
+            val confirm = ShadowAlertDialog.getLatestAlertDialog()
+            activity.savedPicture("confirm", requireNotNull(confirm.window).decorView)
+            confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+            drain()
+            button(R.string.saved_menu).performClick()
+            picture("menu")
+            activity.closeMenu()
+        }
+        val store = activity.draftStore
+        for (draft in drafts) check(store.discard(draft.source, secret) { true })
+        val edits = drafts.zip(PhoneDraftInput.entries).mapIndexed { index, (draft, kind) ->
+            draft.copy(editor = PhoneDraftEditor(kind, if (kind == PhoneDraftInput.QUEUE) "ab".repeat(16) else (index + 1).toString()))
+        }
+        for (edit in edits) check(store.save(edit, secret) { true } == PhoneDraftSave.SAVED)
+        screens {
+            picture("answers")
+            rows().first { it.source == edits[1].source }.performClick()
+            picture("feedback")
+        }
+        for (edit in edits) check(store.discard(edit.source, secret, edit.editor) { true })
+        for (copy in activity.offlineStore.listAll(secret).copies) activity.offlineStore.remove(copy.source)
+        check(activity.voiceStore.deleteSaved(activity.voiceStore.list().records.map { it.id }) { true })
+        screens {
+            picture("empty-drafts")
+            activity.savedRows("Offline")
+            picture("empty-offline")
+            activity.savedRows("Voice")
+            picture("empty-voice")
+        }
+        val badCopy = File(activity.filesDir, "phone-offline-v1").listFiles().orEmpty().single { it.isDirectory }
+            .resolve("aa".repeat(32) + ".meta")
+        badCopy.writeBytes(byteArrayOf(1))
+        val damaged = File(activity.filesDir, "phone-drafts-v1/${store.id(original)}.draft")
+        damaged.writeBytes(byteArrayOf(1, 2, 3))
+        val badVoice = File(activity.filesDir, "phone-voice-v1/damaged.voice")
+        badVoice.writeBytes(byteArrayOf(1))
+        screens {
+            picture("damaged-drafts")
+            activity.savedRows("Offline")
+            picture("damaged-offline")
+            views(activity.conversation).filterIsInstance<Button>().single { it.text.startsWith("Remove unreadable") }.performClick()
+            val confirm = ShadowAlertDialog.getLatestAlertDialog()
+            activity.savedPicture("damaged-confirm", requireNotNull(confirm.window).decorView)
+            confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+            activity.savedRows("Voice")
+            picture("damaged-voice")
+        }
+        check(damaged.delete() && badVoice.delete() && badCopy.delete())
+        seedSaved(128)
+        screens {
+            picture("many")
+            rows().last().performClick()
+            picture("long")
+        }
+        for (draft in store.list(secret).drafts) check(store.discard(draft.source, secret) { true })
+        drafts.forEach { check(store.save(it, secret) { true } == PhoneDraftSave.SAVED) }
+        val actions = pendingSend(drafts[1], secret)
+        screens {
+            activity.pendingActionsStore = actions
+            activity.saved.show()
+            drain()
+            picture("locked")
+            rows().single { it.source == drafts.first().source }.performLongClick()
+            picture("locked-selection")
+        }
+        repeat(43) { index ->
+            val source = original.copy(name = "Trail notes ${index + 1}")
+            val recording = activity.voiceStore.begin(source, store.id(source), "33".repeat(32))
+            recording.recording.file.writeBytes(byteArrayOf(1, 2, 3))
+            val time = System.currentTimeMillis() - (10 + index) * 86_400_000L
+            activity.voiceStore.finish(recording.copy(recording = recording.recording.copy(recordedAtMs = time)), 12_000, false)
+        }
+        val busy = activity.voiceStore.begin(original, activity.draftStore.id(original), "33".repeat(32))
+        busy.recording.file.writeBytes(byteArrayOf(1, 2, 3))
+        activity.voiceStore.finish(busy.copy(recording = busy.recording.copy(recordedAtMs = System.currentTimeMillis())), 17_000, true)
+        screens {
+            check(activity.savedRows("Voice").size == 50)
+            picture("voice-busy")
+            activity.savedPicture("voice-more", bottom = true)
+            button(R.string.phone_voice_next).performClick()
+            drain()
+            check(activity.savedRows("Voice").size == 52)
+            activity.savedPicture("voice-expanded", bottom = true)
+        }
+        RuntimeEnvironment.setFontScale(1f)
+    }
+
+    @Test fun offlineDeletionCanBeUndoneUntilLock() {
+        openSaved()
+        assertTrue(contains("Offline 1"))
+        fun delete() {
+            val row = views(activity.conversation).single { it.contentDescription?.startsWith("saved session") == true }
+            assertTrue(row.performLongClick())
+            assertTrue(contains("1 selected"))
+            views(activity.window.decorView).filterIsInstance<Button>().single { it.text.startsWith("Delete 1") }.performClick()
+            drain()
+            assertTrue(contains("Offline 0"))
+        }
+        delete()
+        views(activity.window.decorView).single { it is TextView && it.text == "Undo" }.performClick()
+        drain()
+        assertTrue(contains("Offline 1"))
+        delete()
+        activity.suspendScreen()
+        drain()
+        assertFalse(contains("Undo"))
+        assertTrue(activity.offlineStore.listAll(SecretKeySpec(OfflineScreenFixture.material, "AES")).copies.isEmpty())
+    }
+
     @Test
     fun savedGroupsByOriginalIdentityAcrossRenamesAndOpensOnlyDetachedWork() {
         val key = SecretKeySpec(OfflineScreenFixture.material, "AES")
@@ -201,21 +536,14 @@ class PhoneOfflineScreenTest {
         drain()
         create()
         openSaved()
-        val rows = views(activity.conversation).filterIsInstance<Button>().filter { it.contentDescription?.toString().orEmpty().contains("Source ") }.toList()
+        val rows = views(activity.conversation).filterIsInstance<PhoneSavedRow>().toList()
         assertEquals(4, rows.size)
-        assertTrue(rows.all { it.text == "Draft" })
         assertEquals(4, rows.map { it.parent }.distinct().size)
-        val group = rows.single { it.contentDescription?.toString().orEmpty().contains("later name") }.parent as ViewGroup
-        val details = views(group).filterIsInstance<TextView>().single { it.text.startsWith("Draft ·") }
-        assertFalse(details.isShown)
-        views(group).filterIsInstance<Button>().single { it.text == "Source details" }.performClick()
-        assertTrue(details.isShown && details.isTextSelectable)
-        assertEquals(rows.single { it.parent === group }.contentDescription, details.text.toString())
-        val items = views(group).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(items.any { it.contains("saved session") && it.contains("Saved:") })
-        assertTrue(items.any { it.contains("earlier name") })
-        assertTrue(items.any { it.contains(id.take(8)) })
-        rows.single { it.contentDescription?.toString().orEmpty().contains(sources.last().target.subjectId) }.performClick()
+        assertTrue(rows.any { it.contentDescription.startsWith("later name\nlocal 0") })
+        assertTrue(activity.savedRows("Offline").single().contentDescription.startsWith("saved session"))
+        val voice = activity.savedRows("Voice").single().contentDescription
+        assertTrue(voice.contains("earlier name") && voice.contains(id.take(8)))
+        activity.savedRows("Drafts").single { it.source == sources.last() }.performClick()
         assertEquals("local 3", views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
         assertFalse(button(R.string.phone_send).isEnabled)
         assertNull(activity.sessionScreen.target)
@@ -229,12 +557,12 @@ class PhoneOfflineScreenTest {
         activity.voiceStore = PhoneVoiceStore(activity) { throw java.security.GeneralSecurityException("unavailable") }
         openSaved()
         assertTrue(contains(activity.getString(R.string.phone_voice_load_failed)))
-        assertTrue(contains("Saved:"))
+        assertEquals(1, activity.savedRows("Offline").size)
         assertFalse(contains(id.take(8)))
         activity.voiceStore = store
         button(R.string.phone_local_data_retry).performClick()
         drain()
-        assertTrue(contains(id.take(8)))
+        assertTrue(activity.savedRows("Voice").any { it.contentDescription.contains(id.take(8)) })
         assertFalse(contains(activity.getString(R.string.phone_voice_load_failed)))
     }
 
@@ -243,14 +571,13 @@ class PhoneOfflineScreenTest {
         val missing = original.copy(receiver = "00".repeat(32))
         val ids = listOf(seedVoice(missing), seedVoice(missing))
         openSaved()
-        val rows = views(activity.conversation).filterIsInstance<TextView>()
-            .filter { it.text.startsWith("Recording ") }.map { it.parent as ViewGroup }.toList()
+        val rows = activity.savedRows("Voice")
         assertEquals(2, rows.size)
         assertFalse(rows[0].parent === rows[1].parent)
         for (row in rows) {
-            val label = views(row).filterIsInstance<TextView>().single { it.text.startsWith("Recording ") }
-            val id = ids.single { label.text.contains(it.take(8)) }
-            views(row).filterIsInstance<Button>().single { it.text == activity.getString(R.string.phone_voice_details) }.performClick()
+            val id = ids.single { row.contentDescription.contains(it.take(8)) }
+            row.performClick()
+            button(R.string.phone_voice_details).performClick()
             val details = ShadowAlertDialog.getLatestAlertDialog()
             assertTrue(requireNotNull(details.findViewById<TextView>(android.R.id.message)).text.contains(id))
             details.dismiss()
@@ -261,20 +588,14 @@ class PhoneOfflineScreenTest {
     fun savedPagesRecordingsWithTheSameCopyAndRejectsRetiredRows() {
         repeat(51) { seedVoice(original) }
         openSaved()
-        val stale = views(activity.conversation).filterIsInstance<Button>()
-            .first { it.text == activity.getString(R.string.phone_voice_details) }
-        assertEquals(50, views(activity.conversation).filterIsInstance<Button>()
-            .count { it.text == activity.getString(R.string.phone_voice_play) })
+        val rows = activity.savedRows("Voice")
+        assertEquals(50, rows.size)
         button(R.string.phone_voice_next).performClick()
         drain()
-        stale.performClick()
-        assertNull(ShadowAlertDialog.getLatestAlertDialog())
-        val copy = views(activity.conversation).filterIsInstance<Button>().single { it.text.contains("Saved:") }
-        val last = button(R.string.phone_voice_details)
-        assertTrue(views(copy.parent as ViewGroup).any { it === last })
-        button(R.string.phone_voice_first).performClick()
-        drain()
-        assertTrue(button(R.string.phone_voice_next).isShown)
+        rows.first().performClick()
+        assertFalse(views(activity.window.decorView).filterIsInstance<Button>().any { it.isShown && it.text == "Details" })
+        assertEquals(51, activity.savedRows("Voice").size)
+        assertEquals(1, activity.savedRows("Offline").size)
     }
 
     @Test
@@ -287,13 +608,13 @@ class PhoneOfflineScreenTest {
         OfflineScreenFixture.temporaryDraftFailure = true
         activity.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT).setPackage(activity.packageName))
         drain()
-        assertTrue(contains("Saved:"))
-        assertTrue(contains(id.take(8)))
+        assertEquals(1, activity.savedRows("Offline").size)
+        assertTrue(activity.savedRows("Voice").any { it.contentDescription.contains(id.take(8)) })
         assertTrue(contains(activity.getString(R.string.phone_draft_unavailable)))
         OfflineScreenFixture.temporaryDraftFailure = false
         button(R.string.phone_local_data_retry).performClick()
         drain()
-        assertTrue(contains(id.take(8)))
+        assertTrue(activity.savedRows("Voice").any { it.contentDescription.contains(id.take(8)) })
         assertFalse(contains(activity.getString(R.string.phone_draft_unavailable)))
     }
 
@@ -319,7 +640,7 @@ class PhoneOfflineScreenTest {
 
     private fun openCopy() {
         openSaved()
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.contains("saved session") && it.text.contains("Saved:") }.performClick()
+        activity.savedRows("Offline").single().performClick()
         drain()
     }
 
@@ -337,7 +658,7 @@ class PhoneOfflineScreenTest {
         create()
 
         openSaved()
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.contains("saved session") && it.text.contains("Saved:") }.performClick()
+        activity.savedRows("Offline").single().performClick()
         drain()
         assertTrue(contains("protected offline text"))
         val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
@@ -492,8 +813,13 @@ class PhoneOfflineScreenTest {
     @Test
     fun offlineBudgetShowsASecureDialog() {
         openCopy()
-        assertTrue(button(R.string.phone_offline_budget).isShown)
-        button(R.string.phone_offline_budget).performClick()
+        assertFalse(contains(activity.getString(R.string.setup_budget)))
+        activity.returnHomeIfNeeded { drain() }
+        button(R.string.phone_tools_more).performClick()
+        button(R.string.home_settings).performClick()
+        button(R.string.setup_storage).performClick()
+        drain()
+        button(R.string.setup_budget).performClick()
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(dialog.isShowing)
         assertTrue(requireNotNull(dialog.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
@@ -563,20 +889,21 @@ class PhoneOfflineScreenTest {
         create()
         assertFalse(contains("offline private instruction"))
         openSaved()
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.contentDescription?.toString().orEmpty().contains("saved session") && it.contentDescription?.toString().orEmpty().contains("Source ") }.performClick()
+        views(activity.window.decorView).filterIsInstance<PhoneSavedRow>()
+            .single { it.contentDescription?.toString().orEmpty().contains("saved session") }.performClick()
         drain()
         assertEquals("offline private instruction", views(activity.window.decorView).filterIsInstance<EditText>().single().text.toString())
         assertFalse(views(activity.window.decorView).filterIsInstance<EditText>().single().isSaveEnabled)
         assertTrue(contains("protected offline text"))
         assertTrue(contains(activity.getString(R.string.phone_draft_detached)))
-        button(R.string.phone_draft_discard).performClick()
-        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
-        assertTrue(contains("offline private instruction"))
-        button(R.string.phone_draft_discard).performClick()
-        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        button(R.string.saved_delete).performClick()
         drain()
         assertFalse(contains("offline private instruction"))
+        button(R.string.saved_undo).performClick()
+        drain()
+        activity.savedRows("Drafts").single().performClick()
+        assertTrue(contains("offline private instruction"))
+        assertTrue(contains("protected offline text"))
         assertTrue(recording.audio.readBytes().contentEquals(audio))
     }
 
@@ -621,8 +948,10 @@ class PhoneOfflineScreenTest {
         assertEquals(oldBytes, draftFile.readBytes().toList())
         assertEquals(0, OfflineScreenFixture.resets)
         openSaved()
-        assertTrue(contains(voiceOriginal.id.take(8)))
+        val row = activity.savedRows("Voice").single()
+        assertTrue(row.contentDescription.contains(voiceOriginal.id.take(8)))
         assertTrue(button(R.string.phone_voice_play).isShown)
+        row.performClick()
         button(R.string.phone_voice_details).performClick()
         val details = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(requireNotNull(details.findViewById<TextView>(android.R.id.message)).text.toString().contains(voiceOriginal.id))
@@ -716,8 +1045,8 @@ class PhoneOfflineScreenTest {
         input.setText("detached draft")
         drain()
         openSaved()
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.contentDescription?.toString().orEmpty().contains("saved session") && it.contentDescription?.toString().orEmpty().contains("Source ") }.performClick()
+        views(activity.window.decorView).filterIsInstance<PhoneSavedRow>()
+            .single { it.contentDescription?.toString().orEmpty().contains("saved session") }.performClick()
         input.setText("latest detached draft")
         // The screen-off event itself is a fence even if the device-state query lags it.
         activity.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF).setPackage(activity.packageName))
@@ -728,7 +1057,7 @@ class PhoneOfflineScreenTest {
         drain()
         assertEquals("latest detached draft", input.text.toString())
         assertTrue(input.isShown && input.isEnabled)
-        assertTrue(contains(activity.getString(R.string.phone_draft_detached)))
+        assertTrue(contains(activity.getString(R.string.phone_next_draft_saved)))
     }
 
     @Test
@@ -778,7 +1107,7 @@ class PhoneOfflineScreenTest {
         drain()
         create()
         openSaved()
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("context source") }.performClick()
+        views(activity.window.decorView).filterIsInstance<PhoneSavedRow>().single { it.contentDescription?.toString().orEmpty().contains("context source") }.performClick()
         assertTrue(contains("excerpt 1"))
         assertFalse(contains("excerpt 9"))
         button(R.string.phone_draft_context_next).performClick()

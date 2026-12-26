@@ -267,6 +267,45 @@ class PhoneVoiceActivityTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun laptopHistoryGallery() {
+        if (System.getenv("LOUISELM_SAVED_GALLERY") == null) return
+        for (width in listOf(412, 320)) for (scale in listOf(1f, 2f)) {
+            screen.close()
+            drain()
+            val height = if (width == 320) 640 else 860
+            RuntimeEnvironment.setQualifiers("en-rUS-w${width}dp-h${height}dp-port-xhdpi")
+            RuntimeEnvironment.setFontScale(scale)
+            create()
+            prepareArchivedEmptyDraft()
+            activity.pendingActionsStore = PendingPhoneActionStore(activity, { null })
+            activity.returnHomeIfNeeded { drain() }
+            button(activity.getString(R.string.phone_tools_more)).performClick()
+            button("Saved").performClick()
+            drain()
+            button("Saved options").performClick()
+            activity.savedPicture("online-menu")
+            button("Laptop voice history").performClick()
+            drain()
+            activity.savedPicture("history")
+            button("Review transcript").performClick()
+            drain()
+            activity.savedPicture("transcript")
+            activity.returnHomeIfNeeded { drain() }
+            button(activity.getString(R.string.phone_tools_more)).performClick()
+            button("Saved").performClick()
+            drain()
+            activity.savedRows("Drafts").single().performClick()
+            activity.savedPicture("live")
+            button("Open Session").performClick()
+            drain()
+            assertEquals(VoiceScreenFixture.browsedTarget, activity.sessionScreen.target)
+        }
+        RuntimeEnvironment.setFontScale(1f)
+    }
+
     @Test fun stopSavesTheExactSessionWithoutSending() {
         assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("OpenAI") })
         val start = button("Record voice instruction")
@@ -341,7 +380,8 @@ class PhoneVoiceActivityTest {
             record.draftRevision, 0, null, PhoneVoicePage(0, 0, ""))
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         assertEquals(0, VoiceScreenFixture.voiceRetries)
         button("Retry transcription").performClick()
@@ -443,7 +483,7 @@ class PhoneVoiceActivityTest {
         details.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         drain()
         assertEquals(VoiceScreenFixture.target, recordings().single().source.target)
-        button("Request transcription when available").performClick()
+        voiceRowButton(recordings().single().id, "Request transcription when available").performClick()
         drain()
         assertEquals(PhoneVoiceIntent.REQUESTED, recordings().single().intent)
         assertTrue(views().filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains("no job was submitted") })
@@ -559,13 +599,15 @@ class PhoneVoiceActivityTest {
         assertTrue(button("Saved").isShown && button("Saved").isEnabled)
         button("Saved").performClick()
         drain()
+        voiceRow(recordings().single().id)
         assertTrue(button("Keep without transcription").isShown && button("Keep without transcription").isEnabled)
         assertTrue(views().filterIsInstance<TextView>().any {
             it.isShown && it.text.toString().contains(activity.getString(R.string.phone_voice_choose))
         })
-        assertTrue(button("Play original").isShown && button("Play original").isEnabled)
+        val playback = voiceRowButton(recordings().single().id, "Play original")
+        assertTrue(playback.isShown && playback.isEnabled)
         ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(original.absolutePath), ShadowMediaPlayer.MediaInfo(10_000, 0))
-        button("Play original").performClick()
+        playback.performClick()
         drain()
         assertTrue(button(activity.getString(R.string.phone_voice_stop_playback)).isShown)
         assertTrue(recordMetadata.contentEquals(metadata.readBytes()))
@@ -629,10 +671,10 @@ class PhoneVoiceActivityTest {
         drain()
         button("Saved").performClick()
         drain()
-        button("Keep without transcription").performClick()
+        voiceRowButton(recordings().single().id, "Keep without transcription").performClick()
         drain()
         assertEquals(PhoneVoiceIntent.KEPT, recordings().single().intent)
-        button("Request transcription when available").performClick()
+        voiceRowButton(recordings().single().id, "Request transcription when available").performClick()
         drain()
         assertEquals(PhoneVoiceIntent.REQUESTED, recordings().single().intent)
         assertEquals(0, VoiceScreenFixture.sends)
@@ -765,6 +807,7 @@ class PhoneVoiceActivityTest {
         try {
             button("Saved").performClick()
             drain()
+            activity.savedRows("Voice")
             button("Play original").performClick()
             drain()
             assertEquals(ShadowMediaPlayer.State.STARTED, requireNotNull(player).state)
@@ -853,7 +896,8 @@ class PhoneVoiceActivityTest {
         val store = prepareArchivedEmptyDraft()
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         drain()
@@ -872,7 +916,8 @@ class PhoneVoiceActivityTest {
         drain()
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         drain()
@@ -898,7 +943,8 @@ class PhoneVoiceActivityTest {
         assertTrue(store.list(key).drafts.isEmpty())
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         drain()
@@ -917,7 +963,8 @@ class PhoneVoiceActivityTest {
         val store = prepareArchivedEmptyDraft()
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         executor.runQueued() // Deliver the read only after another owner changes the durable draft.
@@ -934,7 +981,8 @@ class PhoneVoiceActivityTest {
         val store = prepareArchivedEmptyDraft()
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         executor.runQueued()
@@ -950,7 +998,8 @@ class PhoneVoiceActivityTest {
         val store = prepareArchivedEmptyDraft()
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(6))
@@ -969,7 +1018,8 @@ class PhoneVoiceActivityTest {
         VoiceScreenFixture.nextArchivePage = PhoneVoicePage(5, 0, "protected second")
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         drain()
@@ -991,7 +1041,8 @@ class PhoneVoiceActivityTest {
         VoiceScreenFixture.archivePageFailure = PhoneControlOutcome.OUT_OF_SCOPE
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         drain()
@@ -1015,7 +1066,8 @@ class PhoneVoiceActivityTest {
         assertTrue(store.list(key).drafts.single().text == prior)
         button("Saved").performClick()
         drain()
-        button("Desktop voice history").performClick()
+        button("Saved options").performClick()
+        button("Laptop voice history").performClick()
         drain()
         button("Review transcript").performClick()
         drain()
@@ -1043,10 +1095,11 @@ class PhoneVoiceActivityTest {
         button("Saved").performClick()
         drain()
 
+        val cards = activity.savedRows("Voice")
         val defaultText = views(activity.conversation).filterIsInstance<TextView>().filter { it.isShown }
             .joinToString("\n") { it.text.toString() }
         for ((original, source) in listOf(first to firstSource, second to secondSource)) {
-            assertTrue(defaultText.contains(original.id.take(8)))
+            assertTrue(cards.any { it.contentDescription.contains(original.id.take(8)) })
             for (identity in listOf(original.id, source.receiver, source.project, source.target.controllerId, source.target.subjectId)) {
                 assertFalse("Full identity belongs in details, not the default row: $identity", defaultText.contains(identity))
             }
@@ -1157,6 +1210,7 @@ class PhoneVoiceActivityTest {
         try {
             button("Saved").performClick()
             drain()
+            activity.savedRows("Voice")
             assertTrue(views(activity.conversation).filterIsInstance<TextView>().any {
                 it.isShown && it.text.toString() == activity.getString(R.string.phone_voice_damaged)
             })
@@ -1209,8 +1263,17 @@ class PhoneVoiceActivityTest {
         return activity.voiceStore.finish(pending, durationMs, requested)
     }
 
-    private fun voiceRow(id: String): ViewGroup = views(activity.conversation).filterIsInstance<TextView>()
-        .single { it.isShown && it.text.toString().startsWith("Recording ${id.take(8)}") }.parent as ViewGroup
+    private fun voiceRow(id: String): ViewGroup {
+        val existing = views().filterIsInstance<TextView>().singleOrNull {
+            it.isShown && it.text.toString().startsWith("Recording ${id.take(8)}")
+        }
+        if (existing != null) return existing.parent as ViewGroup
+        activity.closeMenu()
+        activity.savedRows("Voice").single { it.contentDescription.contains(id.take(8)) }.performClick()
+        return views().filterIsInstance<TextView>().single {
+            it.isShown && it.text.toString().startsWith("Recording ${id.take(8)}")
+        }.parent as ViewGroup
+    }
 
     private fun voiceRowButton(id: String, text: String): Button = views(voiceRow(id)).filterIsInstance<Button>()
         .single { it.text.toString() == text }

@@ -90,7 +90,8 @@ class PhoneVoiceArchiveEndToEndTest {
             button(activity.getString(R.string.phone_tools_more)).performClick()
             button("Saved").performClick()
             drain()
-            button("Desktop voice history").performClick()
+            button("Saved options").performClick()
+            button("Laptop voice history").performClick()
             drain()
         }
         try {
@@ -106,7 +107,7 @@ class PhoneVoiceArchiveEndToEndTest {
             button(activity.getString(R.string.phone_tools_more)).performClick()
             button("Saved").performClick()
             drain()
-            views().filterIsInstance<Button>().single { it.isShown && it.text.contains("Offline copy") }.performClick()
+            activity.savedRows("Offline").single().performClick()
             drain()
             val input = views().filterIsInstance<EditText>().single { it.isShown }
             input.setText("temporary")

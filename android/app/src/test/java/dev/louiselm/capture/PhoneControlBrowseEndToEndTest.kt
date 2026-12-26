@@ -93,7 +93,7 @@ class PhoneControlBrowseEndToEndTest {
             assertEquals("You: other fixture request", firstMessage)
             fun buttons() = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }
             fun openRow(target: PhoneControlTarget) {
-                buttons().single { it.text == activity.getString(R.string.phone_sessions) }.performClick()
+                activity.returnHomeIfNeeded { repeat(6) { drain() } }
                 repeat(6) { drain() }
                 views(activity.window.decorView).filterIsInstance<PhoneSessionCard>().single { it.isShown && it.target == target }.performClick()
                 repeat(6) { drain() }
@@ -105,10 +105,8 @@ class PhoneControlBrowseEndToEndTest {
                 buttons().single { it.text == activity.getString(R.string.phone_tools_more) }.performClick()
                 buttons().single { it.text == activity.getString(R.string.phone_saved) }.performClick()
                 repeat(5) { drain() }
-                buttons().single { row ->
-                    row.text.contains("Offline copy") && views(row.parent as ViewGroup).filterIsInstance<Button>()
-                        .none { it.contentDescription?.toString().orEmpty().startsWith("Draft ·") }
-                }.performClick()
+                val drafts = activity.savedRows("Drafts").map { it.source.receiver to it.source.target }
+                activity.savedRows("Offline").single { (it.source.receiver to it.source.target) !in drafts }.performClick()
                 repeat(5) { drain() }
                 return views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }
             }

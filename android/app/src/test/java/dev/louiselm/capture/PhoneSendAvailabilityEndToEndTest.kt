@@ -88,8 +88,8 @@ class PhoneSendAvailabilityEndToEndTest {
                     views(activity.window.decorView).filterIsInstance<Button>()
                         .single { it.text.toString() == activity.getString(R.string.phone_saved) }.performClick()
                     repeat(10) { drain() }
-                    views(activity.window.decorView).filterIsInstance<Button>()
-                        .single { it.contentDescription?.toString().orEmpty().contains(controller) && it.contentDescription?.toString().orEmpty().contains(subject) }.performClick()
+                    views(activity.window.decorView).filterIsInstance<PhoneSavedRow>()
+                        .single { it.source.target == PhoneControlTarget(controller, subject) }.performClick()
                     drain()
                 } else {
                     arrangeFixtureAct(activity, ::drain)
@@ -116,7 +116,7 @@ class PhoneSendAvailabilityEndToEndTest {
             buttons().single { it.text == activity.getString(R.string.phone_tools_more) }.performClick()
             buttons().single { it.text == activity.getString(R.string.phone_saved) }.performClick()
             repeat(6) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
-            buttons().single { it.text.contains("Offline copy") }.performClick()
+            activity.savedRows("Offline").single().performClick()
             repeat(6) { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
             return views(activity.window.decorView).filterIsInstance<EditText>().single { it.isShown }
         }

@@ -35,7 +35,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
     private lateinit var offlineNewerButton: Button
     private lateinit var offlineUnpinButton: Button
     private lateinit var offlineRemoveButton: Button
-    private lateinit var offlineBudgetButton: Button
     private lateinit var pinWarningView: TextView
     private var displayedPinWarning = PhonePinWarning.CLEAR
     var offlineKey: PhoneLocalKey? = null
@@ -149,19 +148,14 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         add(offlineNewerButton)
         offlineUnpinButton = Button(activity).apply {
             text = activity.getString(R.string.phone_offline_unpin)
-            setOnClickListener { updateOfflineCopy(remove = false) }
+            setOnClickListener { selectedOffline?.let(::toggle) }
         }
         add(offlineUnpinButton)
         offlineRemoveButton = Button(activity).apply {
             text = activity.getString(R.string.phone_offline_remove)
-            setOnClickListener { updateOfflineCopy(remove = true) }
+            setOnClickListener { selectedOffline?.let { activity.saved.deleteCopies(listOf(it)) } }
         }
         add(offlineRemoveButton)
-        offlineBudgetButton = Button(activity).apply {
-            text = activity.getString(R.string.phone_offline_budget)
-            setOnClickListener { changeOfflineBudget() }
-        }
-        add(offlineBudgetButton)
     }
 
     fun renderOfflineControls(unlocked: Boolean, offlineAvailable: Boolean) {
@@ -175,8 +169,6 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         offlineUnpinButton.isEnabled = !activity.busy
         offlineRemoveButton.visibility = if (offlineAvailable && showingOffline && selectedOffline != null) View.VISIBLE else View.GONE
         offlineRemoveButton.isEnabled = !activity.busy
-        offlineBudgetButton.visibility = if (offlineAvailable && (activity.showingSettings || showingOffline || composer.showingSaved)) View.VISIBLE else View.GONE
-        offlineBudgetButton.isEnabled = !activity.busy
     }
 
     /** Restore only the recorded identity and page after reloading the unlocked store. */
@@ -193,6 +185,7 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
 
     private fun openCopy(copy: PhoneOfflineCopy, restore: LockedCopy? = null) {
         if (offlineKey?.isAvailable() != true) return
+        activity.conversation.pad(0, 0)
         voice.stopVoicePlayback()
         composer.closeDraftList()
         showingOffline = true
@@ -202,21 +195,15 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         openOfflinePage(offlinePageIndex, restore == null, restore)
     }
 
-    fun addCopyRows(listing: PhoneOfflineListing, add: (PhoneOfflineSource, View) -> Unit) {
-        updatePinWarning(pinWarning(listing))
-        for (copy in listing.copies) {
-            add(copy.source, Button(activity).apply {
-                text = activity.getString(R.string.phone_offline_row, copy.source.name, copy.source.agent, copy.source.project,
-                    DateFormat.getDateTimeInstance().format(Date(copy.refreshedAtMs)),
-                    if (copy.pinned) activity.getString(R.string.phone_offline_pinned) else "",
-                    if (copy.incomplete || copy.refreshFailed) activity.getString(R.string.phone_offline_incomplete) else "")
-                setOnClickListener { if (activity.saved.canOpen(this)) openCopy(copy) }
-            })
-        }
+    fun updateListing(listing: PhoneOfflineListing) = updatePinWarning(pinWarning(listing))
+
+    fun openSaved(copy: PhoneOfflineCopy) = openCopy(copy)
+
+    fun addDamaged(listing: PhoneOfflineListing) {
         for (id in listing.damaged.distinct()) {
             activity.conversation.addView(Button(activity).apply {
                 text = activity.getString(R.string.phone_offline_remove_damaged, id.take(12))
-                setOnClickListener { if (activity.saved.canOpen(this)) confirmRemoveDamaged(id) }
+                setOnClickListener { if (isShown && composer.showingSaved && !activity.busy && activity.deviceUsable()) confirmRemoveDamaged(id) }
             })
         }
     }
@@ -252,11 +239,13 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
             if (!activity.foreground || !mayContinue() || !current.isAvailable()) {
                 return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
             }
-            if (markOpened) activity.offlineStore.markOpened(copy.source, System.currentTimeMillis(), key)
-            PhoneControlResult.Value(page)
-        } }, { if (activity.foreground) activity.render(R.string.phone_offline_failed) }) { page, _ ->
+            val opened = if (markOpened) System.currentTimeMillis() else copy.openedAtMs
+            if (markOpened) activity.offlineStore.markOpened(copy.source, opened, key)
+            PhoneControlResult.Value(page to copy.copy(openedAtMs = maxOf(copy.openedAtMs, opened)))
+        } }, { if (activity.foreground) activity.render(R.string.phone_offline_failed) }) { (page, opened), _ ->
             activity.busy = false
             if (!activity.foreground || offlineKey !== current || !current.isAvailable()) return@task
+            selectedOffline = opened
             offlinePageIndex = index
             visibleOfflinePage = page
             activity.render()
@@ -281,13 +270,12 @@ internal class PhoneOfflineCopies(private val activity: PhoneControlActivity) {
         activity.conversation.visibility = View.VISIBLE
     }
 
-    private fun updateOfflineCopy(remove: Boolean) {
+    fun toggle(copy: PhoneOfflineCopy) {
         val current = offlineKey ?: return
-        val copy = selectedOffline ?: return
         authority.task({ mayContinue -> offlineResult {
             val key = current.key() ?: return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.EXPIRED)
             if (!activity.foreground || !mayContinue()) return@offlineResult PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
-            if (remove) activity.offlineStore.remove(copy.source) else activity.offlineStore.setPinned(copy.source, false, key)
+            activity.offlineStore.setPinned(copy.source, !copy.pinned, key)
             PhoneControlResult.Value(Unit)
         } }, { if (activity.foreground) activity.render(R.string.phone_offline_failed) }) { _, _ ->
             activity.busy = false

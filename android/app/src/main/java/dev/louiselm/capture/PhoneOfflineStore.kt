@@ -35,6 +35,62 @@ internal enum class PhoneOfflineSave { SAVED, BYTE_LIMIT, SESSION_LIMIT, DAMAGED
 
 /** Encrypted app-private downloads. Call on a background thread with the device-unlocked download key. */
 internal class PhoneOfflineStore(private val root: File) {
+    private val batch = SavedBatch(root) { name ->
+        val parent = name.substringBefore('_')
+        val child = name.substringAfter('_')
+        require(parent.matches(DIRECTORY_NAME) && (child.matches(METADATA_NAME) || child.matches(DATA_NAME)))
+        val dir = File(root, parent)
+        if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) throw IOException("invalid download path")
+        File(dir, child)
+    }
+    private var undoFences = emptyMap<File, String>()
+    private var undoKey: String? = null
+
+    private fun restoreFence(file: File) {
+        if (file.name.endsWith(".meta")) {
+            val dir = requireNotNull(file.parentFile)
+            if (hasMarker(revocationFile(dir))) throw SecurityException("downloads were revoked")
+            deleteFile(denialFile(dir, file.name.removeSuffix(".meta")))
+        }
+    }
+
+    fun deleteSaved(copies: List<PhoneOfflineCopy>, key: SecretKey, permitted: () -> Boolean): Boolean = locked {
+        val names = mutableListOf<String>()
+        val fences = mutableMapOf<File, String>()
+        for (copy in copies) {
+            val dir = directory(copy.source.receiver)
+            val id = copyId(copy.source)
+            if (readMetadata(metadataFile(dir, id), id, copy.source.receiver, key) != copy) return@locked false
+            names.add("${dir.name}_$id.meta")
+            names.add("${dir.name}_$id.${copy.version}.data")
+        }
+        val removed = batch.delete(names, permitted) {
+            for (copy in copies) {
+                val marker = denialFile(directory(copy.source.receiver), copyId(copy.source))
+                writeMarker(marker)
+                fences[marker] = requireNotNull(markerValue(marker))
+            }
+        }
+        if (removed) {
+            undoFences = fences
+            undoKey = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(key.encoded))
+        }
+        removed
+    }
+
+    fun undoSaved(key: SecretKey, permitted: () -> Boolean): Boolean = locked {
+        if (phoneControlHex(MessageDigest.getInstance("SHA-256").digest(key.encoded)) != undoKey || undoFences.any { (file, value) ->
+                hasMarker(revocationFile(requireNotNull(file.parentFile))) || markerValue(file) != value
+            }) return@locked false
+        batch.undo(permitted, ::restoreFence)
+    }
+
+    fun forgetDeleted() = locked {
+        undoFences = emptyMap()
+        undoKey = null
+        batch.forget()
+    }
+
     /** M2 discards only old downloaded content, not observed receiver/source fences. */
     fun dropLegacyCopies() = locked {
         val directories = root.listFiles() ?: throw IOException("downloads unavailable")
@@ -441,7 +497,7 @@ internal class PhoneOfflineStore(private val root: File) {
     private fun <T> locked(block: () -> T): T = synchronized(PhoneOfflineStore::class.java) {
         ensureDirectory(root)
         FileOutputStream(File(root, ".lock"), true).channel.use { channel ->
-            channel.lock().use { block() }
+            channel.lock().use { batch.recover(::restoreFence); block() }
         }
     }
 

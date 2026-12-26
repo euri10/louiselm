@@ -487,13 +487,24 @@ journal carries the text record IDs and ciphertext revisions.
 
 ### Saved
 
-Open **Saved** from the Sessions menu on an unlocked phone, even offline. Each group holds drafts, offline copies and voice
-recordings from one original Session. A rename can leave different labels in
-one group. Matching names on different computers, controllers or Sessions stay
-separate. Ended Sessions can still have local work. Use **More voice recordings**
-to page through the remaining entries. If one source fails, the others remain available.
-Use **Retry loading saved data** to try again. Ordinary voice notes and upload
-status stay on the capture screen.
+Open **Saved** from the Sessions menu on an unlocked phone, even offline.
+**Drafts**, **Offline** and **Voice** show how many items are on this phone.
+The first tab with work opens first. Back from an item returns to that tab.
+Drafts include question notes, plan feedback and queue edits. A draft can
+outlive a Session. Opening a draft leaves it unsent.
+
+Swipe right and tap **Delete**, or hold a row and select several in one tab.
+TalkBack offers **Select** and **Delete** on the row. Drafts tied to pending
+actions stay locked. Removing a submitted copy never removes action history.
+For drafts and downloads, **Undo** restores the last group, including context
+and bookmarks. It lasts about eight seconds, longer with some accessibility
+settings. Opening another item, changing tabs, deleting again, leaving the
+screen or locking the phone ends Undo. Restarting never undoes a deletion.
+
+Tap a bookmark to keep an offline copy or release it. Change the limit in
+**Settings → Offline storage**. Use **More voice recordings** to load another
+page. If a store fails, the others remain available. Try **Retry loading saved
+data**. Ordinary notes and upload status stay on the capture screen.
 
 The composer keeps a separate phone draft for each receiver and exact
 controller/Session. Tap **Reply** to open the saved draft, keyboard and
@@ -521,8 +532,8 @@ Use a plus button (**Add to draft**) to freeze
 that entry and its source in the current draft. Later refreshes and removal of a
 downloaded copy do not change the selection. **Saved** reopens saved work
 offline, including work detached from a missing or revoked source. Detached
-context can contain sensitive excerpts; use **Choose destination** to select a
-currently authorized Session and review before sending. When a draft includes
+context can contain sensitive excerpts. Tap **Use in another Session** to
+choose an authorized Session. Review the text and context before sending. When a draft includes
 context, the phone displays the complete text and selected excerpts as they will
 be sent, including their source labels. The complete Send is limited to 4095
 UTF-8 bytes. Reopening or changing computers never resends an uncertain action.
@@ -552,9 +563,9 @@ playback, reconnect, or transcription request sends a Session prompt.
 
 Locking the phone or leaving the Activity stops an active recording. On the
 unlocked phone, **Saved** shows each recording's Session name,
-short recording ID, local recording time and duration (when available), and status.
-Open **Details** to review the exact recording UUID and original receiver, project,
-Agent, controller and Session identifiers. Interrupted recordings ask whether to
+date, duration, status and any saved preview. Tap the row, then **Details**
+to review the recording UUID and the original receiver, project, Agent,
+controller and Session identifiers. Interrupted recordings ask whether to
 request transcription or keep them without requesting transcription.
 Keeping an original does not prevent explicitly requesting transcription later.
 The list works offline after restart and can play a saved original; playback stops
@@ -571,7 +582,12 @@ key. Android 15 and later enforce unlocked-device use in Keystore for voice
 metadata; on earlier Android releases the existing voice key is retained and the
 store checks the device lock, avoiding loss of recording associations.
 
-With current workspace read access, **Desktop voice history** in **Saved** reads
+Delete a Session recording only if you no longer need it. This phone may hold
+the only copy. Confirm once for the selection. There is no Undo. Recording,
+saving, uploading and transcription block deletion. Deleting here leaves
+laptop history and independent drafts alone.
+
+With current workspace read access, **Saved → ⋮ → Laptop voice history** reads
 already archived recordings within the current Read content grant. It labels
 the original controller, Session, project and Agent, even if that Session has
 ended. A result fills its original draft only if the exact recorded revision is
@@ -582,8 +598,9 @@ archived audio and original transcript remain unchanged. History requires an
 online receiver and is unavailable when read authority ends.
 Failed transcription jobs expose an explicit Retry in that protected history;
 each retry starts a bounded cycle. Finish recording before discarding its draft.
-Discarding a pending draft requests cancellation,
-which waits for current authority and connectivity. An in-flight result can still
+Clearing a draft in the Session composer requests cancellation of its voice
+job. This needs an active connection and permission. Deleting the draft from
+**Saved** only removes the local draft. An in-flight result can still
 arrive in history without recreating the discarded draft.
 Review the original in bounded pages. If the entire transcript and its selected
 context cannot fit the available draft storage, Insert and Replace leave the

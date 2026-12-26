@@ -710,10 +710,7 @@ class PhoneControlActivityTest {
         .single { it.isShown && it.text.toString() == text }
     private fun openWorkspaceTool(text: String) {
         val tool = buttonText(text)
-        if (!button(R.string.phone_tools_more).isShown) {
-            button(R.string.phone_sessions).performClick()
-            repeat(4) { drainBackground() }
-        }
+        activity.returnHomeIfNeeded { repeat(4) { drainBackground() } }
         if (!tool.isShown) button(R.string.phone_tools_more).performClick()
         if (text == activity.getString(R.string.phone_action_history)) button(R.string.home_settings).performClick()
         assertTrue(tool.isShown)
@@ -1343,8 +1340,7 @@ class PhoneControlActivityTest {
 
         openWorkspaceTool(activity.getString(R.string.phone_saved))
         repeat(5) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.contains("QA A") && it.text.contains("Saved:") }.performClick()
+        activity.savedRows("Offline").single().performClick()
         repeat(3) { drainBackground() }
         assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.isShown && it.text.toString().contains("existing protected copy") })
@@ -2388,12 +2384,11 @@ class PhoneControlActivityTest {
         repeat(6) { drainBackground() }
         openWorkspaceTool("Saved")
         repeat(3) { drainBackground() }
-        val rows = views(activity.window.decorView).filterIsInstance<Button>().filter { it.isShown }.toList()
-        val detached = rows.single { it.text.toString().contains("Question notes") && it.text.toString().contains("13") }
-        assertTrue(detached.text.toString().contains("bb".repeat(16)))
+        val rows = activity.savedRows("Drafts")
+        val detached = rows.single { it.contentDescription.toString().contains("Question notes") && it.contentDescription.toString().contains("13") }
+        assertTrue(detached.source.target.subjectId == "bb".repeat(16))
         detached.performClick()
-        val recovery = ShadowAlertDialog.getLatestAlertDialog()
-        assertEquals("saved question 1", views(requireNotNull(recovery.window).decorView).filterIsInstance<EditText>().single().text.toString())
+        assertEquals("saved question 1", views(activity.conversation).filterIsInstance<EditText>().single().text.toString())
         assertEquals(expected, durableEditorTexts())
         assertEquals(0, PhoneScreenFixture.queueCalls)
         assertEquals(0, PhoneScreenFixture.answerCalls)
@@ -2466,8 +2461,8 @@ class PhoneControlActivityTest {
     private fun recoverAnswer(label: String): AlertDialog {
         openWorkspaceTool("Saved")
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.isShown && it.text.toString().startsWith(label) && it.text.toString().contains("bb".repeat(16))
+        views(activity.window.decorView).filterIsInstance<PhoneSavedRow>().single {
+            it.isShown && it.contentDescription.contains(label.substringBefore('\n')) && it.source.target.subjectId == "bb".repeat(16)
         }.performClick()
         return requireNotNull(ShadowAlertDialog.getLatestAlertDialog()).also {
             assertTrue(it.isShowing)
@@ -2501,7 +2496,7 @@ class PhoneControlActivityTest {
         val close = dialog.getButton(DialogInterface.BUTTON_NEUTRAL)
         assertEquals("Close", close.text.toString())
         assertTouchControl(close, "Close")
-        assertTouchControl(dialog.getButton(DialogInterface.BUTTON_NEGATIVE), "Clear text")
+        assertFalse(dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isShown)
         assertNull(dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.takeIf { it.isShown })
         val input = queueDialogInput(dialog)
         assertTouchControl(input, hint)
@@ -2517,9 +2512,8 @@ class PhoneControlActivityTest {
         assertEquals(input.id, label.labelFor)
         assertTrue(ordered.indexOf(label) < ordered.indexOf(input))
         assertTrue(ordered.indexOf(input) < ordered.indexOf(close))
-        val clear = dialog.getButton(DialogInterface.BUTTON_NEGATIVE)
         val actions = ordered.filter { it is Button && it.isEnabled || it is EditText }
-        assertEquals(listOf(input, close, clear), actions.takeLast(3))
+        assertEquals(listOf(input, close), actions.takeLast(2))
         assertForwardFocus(dialog, *actions.toTypedArray())
         return input
     }
@@ -2618,10 +2612,11 @@ class PhoneControlActivityTest {
         copy.performClick()
         repeat(4) { drainBackground() }
         assertEquals(original, input.text.toString())
-        second.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        assertFalse(second.getButton(DialogInterface.BUTTON_NEGATIVE).isShown)
+        second.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
         repeat(5) { drainBackground() }
         val after = durableDraftListing()
-        assertTrue(after.drafts.isEmpty())
+        assertEquals(original, after.drafts.single().text)
         assertEquals(listing.drafts.single(), after.submissions.getValue(reference).copy(submitted = null))
         assertEquals(listOf(pending), restarted.pending())
         assertTrue(bytes.contentEquals(pendingCiphertext()))
@@ -2662,10 +2657,10 @@ class PhoneControlActivityTest {
         fun recover() {
             openWorkspaceTool("Saved")
             repeat(3) { drainBackground() }
-            views(activity.window.decorView).filterIsInstance<Button>().single {
-                it.isShown && it.contentDescription?.toString().orEmpty().contains("Source ") && !it.contentDescription?.toString().orEmpty().contains("Queue replacement")
+            views(activity.window.decorView).filterIsInstance<PhoneSavedRow>().single {
+                it.isShown && !it.contentDescription?.toString().orEmpty().contains("Queue replacement")
             }.performClick()
-            assertTrue(visibleText(activity.getString(R.string.phone_draft_detached)))
+            assertTrue(visibleText(activity.getString(R.string.phone_next_draft_saved)))
             val picker = recoverQueueDialog().listView
             assertEquals(2, picker.count)
             val index = (0 until picker.count).single { picker.getItemAtPosition(it).toString() == label }
@@ -3329,10 +3324,10 @@ class PhoneControlActivityTest {
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
         openWorkspaceTool("Saved")
         repeat(3) { drainBackground() }
-        val row = views(activity.window.decorView).filterIsInstance<Button>().single {
-            it.isShown && it.text.toString().contains("Queue replacement") && it.text.toString().contains(target.id)
+        val row = views(activity.window.decorView).filterIsInstance<PhoneSavedRow>().single {
+            it.isShown && it.contentDescription.toString().contains("Queue replacement") && it.contentDescription.toString().contains(target.id)
         }
-        assertTrue(row.text.toString().contains(pending.subjectId))
+        assertTrue(row.source.target.subjectId == pending.subjectId)
         row.performClick()
         val reopened = ShadowAlertDialog.getLatestAlertDialog()
         val previous = previousQueueChange(reopened, text, "Not sure if the change was made.")
@@ -3358,14 +3353,15 @@ class PhoneControlActivityTest {
         assertTrue(durableDraftListing().submissions.isEmpty())
         assertEquals(setOf("newer edit just before lock"), durableEditorTexts())
         assertEquals("newer edit just before lock", queueDialogInput(afterLock).text.toString())
-        assertEquals("Clear text", afterLock.getButton(DialogInterface.BUTTON_NEGATIVE).text.toString())
-        afterLock.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        assertFalse(afterLock.getButton(DialogInterface.BUTTON_NEGATIVE).isShown)
+        afterLock.getButton(DialogInterface.BUTTON_NEUTRAL).performClick()
         repeat(5) { drainBackground() }
-        assertTrue(durableEditorTexts().isEmpty())
+        assertEquals(setOf("newer edit just before lock"), durableEditorTexts())
 
         restartTextDraftSession(intent)
         assertFalse(button(R.string.phone_queue_manage).isEnabled)
-        assertFalse(buttonText("Recover queue replacement").isShown)
+        assertTrue(buttonText("Recover queue replacement").isShown)
+        assertEquals("newer edit just before lock", queueDialogInput(recoverQueueDialog()).text.toString())
         assertEquals(listOf(pending), restarted.pending())
         assertTrue(bytes.contentEquals(pendingCiphertext()))
         assertEquals(queue, PhoneScreenFixture.sessionQueue)
@@ -6436,10 +6432,10 @@ class PhoneControlActivityTest {
         button(R.string.phone_tools_more).performClick()
         button(R.string.phone_saved).performClick()
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Old Session") }.performClick()
+        views(activity.window.decorView).filterIsInstance<PhoneSavedRow>().single { it.contentDescription?.toString().orEmpty().contains("Old Session") }.performClick()
         assertEquals("detached work", replyInput().text.toString())
         assertFalse(button(R.string.phone_send).isEnabled)
-        buttonText("Choose destination").performClick()
+        buttonText("Use in another Session").performClick()
         repeat(3) { drainBackground() }
         card("Chosen Session").performClick()
         repeat(5) { drainBackground() }
@@ -6489,10 +6485,10 @@ class PhoneControlActivityTest {
         button(R.string.phone_tools_more).performClick()
         button(R.string.phone_saved).performClick()
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>().single { it.contentDescription?.toString().orEmpty().contains("Old Session") }.performClick()
+        views(activity.window.decorView).filterIsInstance<PhoneSavedRow>().single { it.contentDescription?.toString().orEmpty().contains("Old Session") }.performClick()
         replyInput().setText("edited later")
         repeat(3) { drainBackground() }
-        buttonText("Choose destination").performClick()
+        buttonText("Use in another Session").performClick()
         repeat(3) { drainBackground() }
         card("Chosen Session").performClick()
         repeat(5) { drainBackground() }
@@ -7313,8 +7309,7 @@ class PhoneControlActivityTest {
         button(R.string.phone_tools_more).performClick()
         button(R.string.phone_saved).performClick()
         repeat(4) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.contains("Saved:") }.performClick()
+        activity.savedRows("Offline").single().performClick()
         repeat(4) { drainBackground() }
         assertTrue(activity.offline.showingOffline)
         layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)
@@ -8282,8 +8277,7 @@ class PhoneControlActivityTest {
 
         openWorkspaceTool(activity.getString(R.string.phone_saved))
         repeat(3) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.toString().startsWith("partial pin") }.performClick()
+        activity.savedRows("Offline").single { it.source == source }.performClick()
         repeat(3) { drainBackground() }
         button(R.string.phone_offline_unpin).performClick()
         repeat(5) { drainBackground() }
@@ -8291,8 +8285,8 @@ class PhoneControlActivityTest {
         assertFalse(unpinned.pinned)
         assertTrue(unpinned.incomplete)
         assertFalse("The workspace warning concerns kept copies", visibleText(warning))
-        assertTrue("Unpinning must not hide the copy's own incomplete status", views(activity.window.decorView)
-            .filterIsInstance<Button>().any { it.isShown && it.text.toString().contains("partial pin") && it.text.toString().contains(warning) })
+        assertTrue("Unpinning must not hide the copy's own incomplete status", activity.savedRows("Offline")
+            .any { it.isShown && it.source == source && it.contentDescription.contains(warning) })
         assertEquals(draft, draftStore.list(key).drafts.single())
 
         button(R.string.phone_sessions).performClick()
@@ -8494,11 +8488,11 @@ class PhoneControlActivityTest {
         button(R.string.phone_tools_more).performClick()
         button(R.string.phone_saved).performClick()
         repeat(3) { drainBackground() }
-        val row = views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains(activity.getString(R.string.phone_open_session)) }
+        val row = views(activity.window.decorView).filterIsInstance<PhoneSavedRow>()
+            .single { it.contentDescription?.toString().orEmpty().contains(activity.getString(R.string.phone_open_session)) }
         shadowOf(Looper.getMainLooper()).idle()
-        assertSame(row, views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.contentDescription?.toString().orEmpty().contains("Source ") && it.contentDescription?.toString().orEmpty().contains(activity.getString(R.string.phone_open_session)) })
+        assertSame(row, views(activity.window.decorView).filterIsInstance<PhoneSavedRow>()
+            .single { it.contentDescription?.toString().orEmpty().contains(activity.getString(R.string.phone_open_session)) })
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("new update") })
     }
 
@@ -9273,8 +9267,7 @@ class PhoneControlActivityTest {
         button(R.string.phone_tools_more).performClick()
         button(R.string.phone_saved).performClick()
         repeat(4) { drainBackground() }
-        views(activity.window.decorView).filterIsInstance<Button>()
-            .single { it.isShown && it.text.contains("Saved:") }.performClick()
+        activity.savedRows("Offline").single().performClick()
         repeat(4) { drainBackground() }
         assertTrue(activity.offline.showingOffline)
         layoutSessionScroll(Configuration.ORIENTATION_PORTRAIT)

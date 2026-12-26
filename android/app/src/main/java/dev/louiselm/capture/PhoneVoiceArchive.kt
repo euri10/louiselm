@@ -3,6 +3,7 @@ package dev.louiselm.capture
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 
 /** Owns the online voice archive, transcript review and explicit draft edits while the screen is open. */
@@ -44,36 +45,54 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             activity.render()
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
-            if (page.records.isEmpty()) activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_voice_archive_empty) })
+            if (page.records.isEmpty()) activity.conversation.addView(note(R.string.phone_voice_archive_empty))
             for (row in page.records) {
-                activity.conversation.addView(TextView(activity).apply {
-                    text = activity.getString(R.string.phone_voice_archive_row, row.agent, row.project,
-                        row.target.controllerId, row.target.subjectId, row.id)
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = shape(PALE, 20)
+                    pad(16, 14)
+                }
+                card.addView(TextView(activity).apply {
+                    label(18, true)
+                    text = listOf(row.project.trimEnd('/').substringAfterLast('/'), row.agent.agentLabel())
+                        .filter { it.isNotBlank() }.joinToString(activity.getString(R.string.saved_metadata_separator))
                 })
-                activity.conversation.addView(TextView(activity).apply { setText(when (row.state) {
+                card.addView(note(when (row.state) {
                     "pending", "running" -> R.string.phone_voice_state_pending
                     "retrying" -> R.string.phone_voice_state_retrying
                     "completed" -> R.string.phone_voice_state_completed
                     "failed" -> R.string.phone_voice_state_failed
                     else -> R.string.phone_voice_job_cancelled
-                }) })
-                if (row.failure.isNotEmpty()) activity.conversation.addView(TextView(activity).apply {
-                    text = activity.getString(R.string.phone_voice_state_failure_detail, row.failure)
-                })
-                if (row.hasResult) activity.conversation.addView(Button(activity).apply {
+                }))
+                if (row.failure.isNotEmpty()) card.addView(note(R.string.phone_voice_state_failure_detail, row.failure))
+                activity.addDetails(card, label = R.string.home_source).addView(note(R.string.phone_voice_archive_row,
+                    row.agent, row.project, row.target.controllerId, row.target.subjectId, row.id))
+                if (row.hasResult) card.addView(Button(activity).apply {
+                    pill()
                     setText(R.string.phone_voice_archive_review)
                     setOnClickListener { reviewArchivedVoice(row) }
-                }) else activity.conversation.addView(TextView(activity).apply { setText(R.string.phone_voice_archive_pending) })
-                if (row.state == "failed") activity.conversation.addView(Button(activity).apply {
+                }) else card.addView(note(R.string.phone_voice_archive_pending))
+                if (row.state == "failed") card.addView(Button(activity).apply {
+                    pill(outline = true)
                     setText(R.string.phone_voice_job_retry)
                     setOnClickListener { retryArchivedVoice(row) }
                 })
+                activity.conversation.addView(card, LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = card.dp(10)
+                })
             }
             if (page.nextAfter.isNotEmpty()) activity.conversation.addView(Button(activity).apply {
+                pill(outline = true)
                 setText(R.string.phone_voice_archive_next)
                 setOnClickListener { showVoiceArchive(page.nextAfter) }
             })
         }
+    }
+
+    private fun note(label: Int, vararg args: Any) = TextView(activity).apply {
+        label(16, ink = MUTED)
+        pad(0, 8)
+        text = activity.getString(label, *args)
     }
 
     private fun retryArchivedVoice(row: PhoneVoiceRow) {
@@ -189,23 +208,31 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
         activity.conversation.removeAllViews()
         activity.conversation.visibility = View.VISIBLE
         activity.conversation.addView(TextView(activity).apply {
+            label(16, ink = MUTED)
+            pad(8, 8)
             text = activity.getString(R.string.phone_voice_archive_original, result.row.agent, result.row.project,
                 result.row.target.controllerId, result.row.target.subjectId)
         })
         activity.conversation.addView(TextView(activity).apply {
+            label(16, ink = MUTED)
+            pad(8, 8)
             text = activity.getString(R.string.phone_voice_archive_page, page.offset + 1,
                 page.offset + page.text.toByteArray(Charsets.UTF_8).size, result.totalBytes)
         })
-        activity.conversation.addView(TextView(activity).apply { text = page.text; setTextIsSelectable(true) })
+        activity.conversation.addView(TextView(activity).apply { label(16, ink = MUTED); pad(8, 8); text = page.text; setTextIsSelectable(true) })
         if (page.offset > 0) activity.conversation.addView(Button(activity).apply {
+            pill(outline = true)
             setText(R.string.phone_voice_archive_first_page)
             setOnClickListener { readVoiceReviewPage(0) }
         })
         if (page.nextOffset != 0) activity.conversation.addView(Button(activity).apply {
+            pill(outline = true)
             setText(R.string.phone_voice_archive_next_page)
             setOnClickListener { readVoiceReviewPage(page.nextOffset) }
         })
         activity.conversation.addView(TextView(activity).apply {
+            label(16, ink = MUTED)
+            pad(8, 8)
             setText(message ?: when {
                 result.text == null -> R.string.phone_voice_archive_limit
                 voiceReviewedDraft != null -> R.string.phone_voice_archive_filled
@@ -213,25 +240,27 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             })
         })
         voiceReviewedDraft?.let { source -> activity.conversation.addView(Button(activity).apply {
+            pill(outline = true)
             setText(R.string.phone_voice_archive_open)
             setOnClickListener {
                 voice.showingVoice = false
-                composer.openDetachedDraft(source)
-                activity.conversation.removeAllViews()
-                activity.render()
+                activity.saved.show(reopen = source)
             }
         }) }
         activity.conversation.addView(Button(activity).apply {
+            pill(outline = true)
             setText(R.string.phone_voice_archive_choose)
             setOnClickListener { chooseVoiceDestination() }
         })
         voiceDestination?.let { destination ->
             activity.conversation.addView(TextView(activity).apply {
+                label(16, ink = MUTED)
+                pad(8, 8)
                 text = activity.getString(R.string.phone_voice_archive_destination, destination.summary.name, destination.summary.agent,
                     destination.summary.project, destination.target.controllerId, destination.target.subjectId)
             })
-            activity.conversation.addView(Button(activity).apply { setText(R.string.phone_voice_archive_insert); setOnClickListener { applyVoiceReview(false) } })
-            activity.conversation.addView(Button(activity).apply { setText(R.string.phone_voice_archive_replace); setOnClickListener { applyVoiceReview(true) } })
+            activity.conversation.addView(Button(activity).apply { pill(outline = true); setText(R.string.phone_voice_archive_insert); setOnClickListener { applyVoiceReview(false) } })
+            activity.conversation.addView(Button(activity).apply { pill(outline = true); setText(R.string.phone_voice_archive_replace); setOnClickListener { applyVoiceReview(true) } })
         }
     }
 
@@ -269,9 +298,10 @@ internal class PhoneVoiceArchive(private val activity: PhoneControlActivity) {
             activity.conversation.removeAllViews()
             activity.conversation.visibility = View.VISIBLE
             sessionScreen.listNotice(page, online)?.let { notice ->
-                activity.conversation.addView(TextView(activity).apply { text = notice })
+                activity.conversation.addView(TextView(activity).apply { label(16, ink = MUTED); pad(8, 8); text = notice })
             }
             for (row in page.rows.filterNot { it.summary.truncated }) activity.conversation.addView(Button(activity).apply {
+                pill(outline = true)
                 isAllCaps = false
                 text = activity.getString(R.string.phone_session_row, row.summary.name, row.summary.agent, row.summary.project,
                     sessionScreen.sessionState(row.summary.status))

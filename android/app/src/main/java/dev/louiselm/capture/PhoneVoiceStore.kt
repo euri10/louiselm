@@ -34,9 +34,13 @@ internal data class PhoneVoiceRecord(
     val intent: PhoneVoiceIntent,
     val audio: CaptureRecord?,
     val retryOperation: String? = null,
-)
+    val preview: String? = null,
+) {
+    val jobActive get() = intent in setOf(PhoneVoiceIntent.REQUESTED, PhoneVoiceIntent.ACCEPTED,
+        PhoneVoiceIntent.RETRY_PENDING, PhoneVoiceIntent.CANCEL_PENDING)
+}
 
-internal data class PhoneVoiceListing(val records: List<PhoneVoiceRecord>, val damaged: Int, val next: String?)
+internal data class PhoneVoiceListing(val records: List<PhoneVoiceRecord>, val damaged: Int, val next: String?, val total: Int = records.size + damaged)
 
 internal data class PendingPhoneVoice(
     val recording: PendingRecording,
@@ -60,6 +64,36 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
     private val app = context.applicationContext as CaptureApplication
     private val captures by lazy { CaptureStore(app, voice = true) }
     private val drafts = PhoneDraftStore(File(context.applicationContext.filesDir, "phone-drafts-v1"))
+
+    private val batch = SavedBatch(root) { name ->
+        require(name.endsWith(".voice"))
+        file(name.removeSuffix(".voice"))
+    }
+
+    private fun deleteAudio(name: String) {
+        require(name.endsWith(".voice"))
+        captures.deleteVoice(name.removeSuffix(".voice"))
+    }
+
+    /** Lease before metadata lock, as in choose(). No active recorder or job can be removed. */
+    fun deleteSaved(ids: List<String>, permitted: () -> Boolean): Boolean {
+        val leases = mutableListOf<PhoneVoiceLease>()
+        try {
+            for (id in ids) leases.add(recordingLease(id) ?: return false)
+            return locked {
+                val key = unlockedMetadataKey(false)
+                for (id in ids) {
+                    val record = decode(id, readBytes(id), key)
+                    if (record.jobActive) return@locked false
+                }
+                if (!batch.delete(ids.map { "$it.voice" }, permitted)) return@locked false
+                batch.purge(::deleteAudio)
+                true
+            }
+        } finally {
+            leases.forEach { it.close() }
+        }
+    }
 
     private fun unlockedMetadataKey(create: Boolean): SecretKey {
         if (!phoneLocalDeviceUsable(app)) throw GeneralSecurityException("device is locked")
@@ -120,13 +154,15 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
         if (after != null) file(after)
         val metadata = locked {
             val files = root.listFiles() ?: throw IOException("voice directory unavailable")
-            val records = files.filter { it.name.endsWith(".voice") }.sortedBy { it.name }
-            val valid = records.filter { validId(it.name.removeSuffix(".voice")) }
-            var damaged = records.size - valid.size
-            val remaining = valid.filter { after == null || it.name.removeSuffix(".voice") > after }
+            val records = files.filter { it.name.endsWith(".voice") }
+            val times = records.filter { validId(it.name.removeSuffix(".voice")) }
+                .associateWith { captures.voiceTime(it.name.removeSuffix(".voice")) }
+            val valid = times.keys.sortedWith(compareByDescending<File> { times[it] }.thenBy { it.name })
+            var damaged = if (after == null) records.size - valid.size else 0
+            val remaining = if (after == null) valid else valid.dropWhile { it.name != "$after.voice" }.drop(1)
             val page = remaining.take(PAGE_SIZE)
             val next = if (remaining.size > PAGE_SIZE) page.last().name.removeSuffix(".voice") else null
-            if (page.isEmpty()) return@locked PhoneVoiceListing(emptyList(), damaged, next)
+            if (page.isEmpty()) return@locked PhoneVoiceListing(emptyList(), damaged, next, records.size)
             val key = unlockedMetadataKey(false)
             val decoded = mutableListOf<PhoneVoiceRecord>()
             for (entry in page) {
@@ -137,7 +173,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
                 catch (_: IllegalArgumentException) { damaged++ }
                 catch (_: JSONException) { damaged++ }
             }
-            PhoneVoiceListing(decoded, damaged, next)
+            PhoneVoiceListing(decoded, damaged, next, records.size)
         }
         var damaged = metadata.damaged
         val records = mutableListOf<PhoneVoiceRecord>()
@@ -148,7 +184,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             catch (_: IllegalStateException) { damaged++ }
             catch (_: JSONException) { damaged++ }
         }
-        return PhoneVoiceListing(records, damaged, metadata.next)
+        return PhoneVoiceListing(records.sortedByDescending { it.audio?.recordedAtMs }, damaged, metadata.next, metadata.total)
     }
 
     /** An interrupted recording can be changed only by an unlocked operator choice. */
@@ -178,8 +214,8 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
         if (record.intent == PhoneVoiceIntent.REQUESTED) record.copy(intent = PhoneVoiceIntent.ACCEPTED) else null
     }
 
-    fun markReady(id: String, mayCommit: () -> Boolean): Boolean = change(id, mayCommit) { record ->
-        if (record.intent == PhoneVoiceIntent.ACCEPTED) record.copy(intent = PhoneVoiceIntent.READY) else null
+    fun markReady(id: String, preview: String? = null, mayCommit: () -> Boolean): Boolean = change(id, mayCommit) { record ->
+        if (record.intent == PhoneVoiceIntent.ACCEPTED) record.copy(intent = PhoneVoiceIntent.READY, preview = preview?.take(240)) else null
     }
 
     /** Persist the explicit retry's identity before transport so a lost reply cannot create a second cycle. */
@@ -280,6 +316,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             .put("controller", source.target.controllerId).put("subject", source.target.subjectId)
             .put("name", source.name).put("agent", source.agent).put("project", source.project)
             .put("draft", record.draftId).put("revision", record.draftRevision).put("intent", record.intent.name)
+            .put("preview", record.preview)
             .put("retry", record.retryOperation ?: JSONObject.NULL)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         // AndroidKeyStore requires the provider to choose the IV on encryption.
@@ -311,7 +348,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             phoneControlHex(retry, 16)
             require(retry != "00".repeat(16))
         }
-        return PhoneVoiceRecord(id, source, draftId, revision, intent, null, retry)
+        return PhoneVoiceRecord(id, source, draftId, revision, intent, null, retry, json.optString("preview").takeIf { it.isNotBlank() })
     }
 
     private fun <T> locked(block: () -> T): T {
@@ -322,7 +359,7 @@ internal class PhoneVoiceStore(context: Context, private val metadataKey: (Boole
             FileOutputStream(lockFile, true).channel.use { channel ->
                 val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
                     ?: throw IOException("voice store busy")
-                lock.use { block() }
+                lock.use { batch.recover(voiceCleanup = ::deleteAudio); block() }
             }
         }
     }
