@@ -124,7 +124,7 @@ end
 ---@field session louiselm.session.Session Live Session represented by this verdict.
 ---@field agent string Configured Agent name.
 ---@field acp_session_id? string Agent-side Session identifier, once initialized.
----@field recoverable boolean Whether the Agent advertises ACP session/load.
+---@field recoverable boolean Whether this Session can use ACP session/load.
 ---@field unread_turn_id? string Unseen answer at the exit boundary, before abandonment.
 ---@field turn_active boolean Whether a prompt or autonomous agent processing is still active.
 
@@ -145,7 +145,15 @@ end
 ---@return louiselm.agent.Definitions? normalized
 ---@return louiselm.agent.ConfigError[] errors
 local function normalize_definitions(definitions, default_skills_policy)
-  return Agent.normalize(definitions, default_skills_policy)
+  local normalized, errors = Agent.normalize(definitions, default_skills_policy)
+  -- Session metadata is validated before asynchronous initialization. Nested
+  -- caller edits must not change the lifetime or permissions sent afterwards.
+  for _, definition in pairs(normalized or {}) do
+    if definition.options then
+      definition.options._meta = nvim.deepcopy(definition.options._meta)
+    end
+  end
+  return normalized, errors
 end
 
 ---@param value unknown
@@ -231,6 +239,7 @@ local function valid_options(value)
       and key ~= "start_timeout_ms"
       and key ~= "selected_content"
       and key ~= "resume_mode"
+      and key ~= "temporary"
       and key ~= "disable_mcp"
     then
       return false
@@ -248,6 +257,7 @@ local function valid_options(value)
   end
   return (value.cwd == nil or type(value.cwd) == "string")
     and (value.delegated == nil or type(value.delegated) == "boolean")
+    and (value.temporary == nil or type(value.temporary) == "boolean")
     and (value.disable_mcp == nil or type(value.disable_mcp) == "boolean")
     and (value.name == nil or (type(value.name) == "string" and value.name ~= ""))
 end
@@ -371,7 +381,7 @@ function M.exit_verdict()
       session = session,
       agent = state.agent,
       acp_session_id = session.acp_session_id,
-      recoverable = capabilities.loadSession == true,
+      recoverable = not state.temporary and capabilities.loadSession == true,
       unread_turn_id = state.unread_turn_id,
       turn_active = state.status == "admitting"
         or state.status == "preparing"
@@ -784,6 +794,24 @@ local function start_session(self, agent_name, options, ready_callback, load_id)
     end
   end
   local configured_meta = definition.options and definition.options._meta
+  local codex = type(configured_meta) == "table" and configured_meta.codex or nil
+  if type(codex) == "table" and codex.ephemeral == true then
+    return nil, "remove _meta.codex.ephemeral from Agent defaults and request temporary on a new Session"
+  end
+  if options.temporary then
+    if load_id ~= nil then
+      return nil, "temporary requires a new Session and cannot change saved history"
+    end
+    if
+      configured_meta ~= nil
+      and (
+        type(configured_meta) ~= "table"
+        or (configured_meta.codex ~= nil and type(configured_meta.codex) ~= "table")
+      )
+    then
+      return nil, "temporary requires object metadata in Agent options._meta.codex"
+    end
+  end
   if type(configured_meta) == "table" and configured_meta[ResumePermissions.key] ~= nil then
     return nil, "replacement permissions require an explicit load_session resume_mode, not Agent defaults"
   end
@@ -823,6 +851,7 @@ local function start_session(self, agent_name, options, ready_callback, load_id)
     name = options.name,
     on_event = options.on_event,
     selected_content = options.selected_content and nvim.deepcopy(options.selected_content) or nil,
+    temporary = options.temporary,
     resume_mode = options.resume_mode,
     disable_mcp = options.disable_mcp,
     permission_policy = permission_policy,

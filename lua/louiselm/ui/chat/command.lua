@@ -852,15 +852,28 @@ function M.register()
     report_error(decisions_error)
   end, { desc = "Show the Provenance Decision index", force = true })
 
-  nvim.api.nvim_create_user_command("LouiselmSessionNew", function()
-    if chat == nil then
-      open_chat()
+  nvim.api.nvim_create_user_command("LouiselmSessionNew", function(arguments)
+    if arguments.args ~= "" and arguments.args ~= "temporary" then
+      report_error("use :LouiselmSessionNew [temporary]")
       return
     end
-    check_agent_staleness(require_configured_agents() or {})
-    local _, session_error = chat:new_session()
+    if chat ~= nil then
+      check_agent_staleness(require_configured_agents() or {})
+    end
+    local current = ensure_chat()
+    if current == nil then
+      return
+    end
+    local _, session_error = current:new_session(nil, { temporary = arguments.args == "temporary" })
     report_error(session_error)
-  end, { desc = "Create a separate louiselm session", force = true })
+  end, {
+    nargs = "?",
+    complete = function()
+      return { "temporary" }
+    end,
+    desc = "Create a Session, optionally temporary without Codex history or Resume",
+    force = true,
+  })
 
   nvim.api.nvim_create_user_command(
     "LouiselmResume",

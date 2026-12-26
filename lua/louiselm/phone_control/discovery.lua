@@ -143,7 +143,7 @@ end
 
 ---@return louiselm.phone_control.SessionSummary?
 local function summary(id, state, canonical)
-  local name, name_short = label(state.name)
+  local name, name_short = label(state.temporary and "Temporary (no Resume) · " .. state.name or state.name)
   local agent, agent_short = label(state.agent)
   local project, project_short = label(canonical)
   if not name or not agent or agent == "" or not project or not statuses[state.status] then

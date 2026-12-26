@@ -1374,7 +1374,8 @@ local function handle_event(self, view, event, completed_state)
   if event.type == "state_changed" and event.data.status == "disposed" then
     view.renderer:close_reasoning()
     view.renderer:reset_response()
-    local reason = view.session:inspect().disposal_reason
+    local state = view.session:inspect()
+    local reason = state.disposal_reason
     if reason == "Closed from phone" then
       -- Reconcile the editable prompt after the terminal event, including late typing.
       nvim.schedule(function()
@@ -1384,7 +1385,9 @@ local function handle_event(self, view, event, completed_state)
       end)
     end
     if reason ~= nil then
-      view.renderer:append({ reason .. ". Use :LouiselmResume to resume this Session; your draft is retained." })
+      local guidance = state.temporary and "Temporary Sessions cannot be resumed. Your draft is retained."
+        or "Use :LouiselmResume to resume this Session; your draft is retained."
+      view.renderer:append({ reason .. ". " .. guidance })
     end
   end
 
@@ -1486,7 +1489,8 @@ local function handle_event(self, view, event, completed_state)
       })
       if not can_continue then
         view.renderer:append({
-          "Session cannot continue safely. Restore the Agent and resume this Session, or choose an explicit Handoff; unsent input remains a draft.",
+          state.temporary and "Temporary Sessions cannot be resumed. Unsent input remains a draft."
+            or "Session cannot continue safely. Restore the Agent and resume this Session, or choose an explicit Handoff; unsent input remains a draft.",
         })
       end
     end
@@ -2774,8 +2778,10 @@ function Chat:discard_empty_background(session_id)
   close_view(self, view, nil, true)
 end
 
+local TEMPORARY_LOSS = "Conversation and Staged context will be lost. No Resume."
+
 ---Dispose Sessions and remove their chat buffers. Explicit IDs always use one
----Close/Keep confirmation; without IDs, only an active or queued Session prompts.
+---Close/Keep confirmation. Active, queued and temporary Sessions also prompt individually.
 ---@param self louiselm.ui.Chat
 ---@param session_ids? string[] Non-empty list of attached local IDs; duplicates close once.
 ---@return boolean started True also when the operator keeps the Sessions.
@@ -2803,6 +2809,9 @@ function Chat:close_session(session_ids)
         selected[#selected + 1] = { id = id, view = view }
         local state = view.session:inspect()
         local label = id
+        if state.temporary then
+          label = label .. " [Temporary] " .. TEMPORARY_LOSS
+        end
         if state.name ~= nil and state.name ~= "" and state.name ~= id then
           label = label .. " · " .. state.name:gsub("%c", " ")
         end
@@ -2849,11 +2858,20 @@ function Chat:close_session(session_ids)
   if view == nil then
     return false, "no chat session is attached"
   end
-  local status = view.session:inspect().status
+  local state = view.session:inspect()
+  local status = state.status
   local has_queued_prompt = has_queued_work(view.session)
-  if has_queued_prompt or session_is_active(status) then
+  if state.temporary or has_queued_prompt or session_is_active(status) then
     local prompt
-    if view.session:queue_inspect().uncertain then
+    local uncertain = view.session:queue_inspect().uncertain
+    if state.temporary then
+      prompt = "Close temporary Session? " .. TEMPORARY_LOSS
+      if uncertain then
+        prompt = prompt .. " The unreconciled saved queue may remain for review."
+      elseif session_is_active(status) or has_queued_prompt then
+        prompt = prompt .. " Active work stops and queued prompts are discarded."
+      end
+    elseif uncertain then
       prompt = "close local louiselm Session? The unreconciled saved queue may remain for review. "
     else
       prompt = has_queued_prompt and "close active louiselm session and discard queued prompt? "
@@ -3383,7 +3401,10 @@ function Chat:new_session(agent_name, options)
       end
       Picker.select(self.agents, { prompt = "louiselm agent: " }, function(choice)
         if choice ~= nil then
-          self:new_session(choice, options)
+          local _, err = self:new_session(choice, options)
+          if err then
+            nvim.notify("louiselm: " .. err, nvim.log.levels.ERROR)
+          end
         end
       end)
       return nil
@@ -3561,6 +3582,9 @@ resume_current_session = function(self, resume_mode)
     return false, "no chat session is attached"
   end
   local state = view.session:inspect()
+  if state.temporary then
+    return false, "Temporary Sessions cannot be resumed. Use :LouiselmSessionNew temporary to start another."
+  end
   if state.status ~= "disposed" and state.status ~= "error" then
     return false, "current Session is still active"
   end

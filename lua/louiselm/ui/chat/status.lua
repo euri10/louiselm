@@ -737,7 +737,9 @@ end
 ---@return boolean resume_visible
 function M.session_winbar(state, limits, available)
   local options = state.config_options or {}
-  local resume_visible = (state.status == "disposed" or state.status == "error") and state.acp_session_id ~= nil
+  local resume_visible = not state.temporary
+    and (state.status == "disposed" or state.status == "error")
+    and state.acp_session_id ~= nil
   local completed_compactions = 0
   for _, entity in ipairs(state.compactions or {}) do
     if entity.status == "completed" then
@@ -772,7 +774,9 @@ function M.session_winbar(state, limits, available)
         fields[#fields + 1] = target and clickable_winbar_segment(target, group, text) or winbar_segment(group, text)
       end
     end
-    if resume_visible then
+    if state.temporary then
+      add("Temporary", "Normal")
+    elseif resume_visible then
       add("Resume this Session", "LouiselmStatusReady", RESUME_CLICK_TARGET)
     end
     if stage < 7 then

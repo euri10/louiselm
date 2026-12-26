@@ -1253,7 +1253,9 @@ function M.new(state, options)
     nvim.treesitter.start(buffer, "markdown")
   end
   local header = Status.session_header(state)
-  local initial_lines = nvim.list_extend(header, { "", "> " })
+  local notice = state.temporary and "Temporary · No Codex transcript or Resume · Other records and files may remain"
+    or ""
+  local initial_lines = nvim.list_extend(header, { notice, "> " })
   nvim.api.nvim_buf_set_lines(buffer, 0, -1, false, initial_lines)
 
   local view = setmetatable({

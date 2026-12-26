@@ -42,7 +42,8 @@ local nvim = vim
 ---@field name string User-facing session name.
 ---@field source "new"|"loaded" Whether the session was created or restored.
 ---@field agent string Named agent definition.
----@field acp_session_id? string Agent-side persistent conversation identifier, once available.
+---@field acp_session_id? string Agent-side conversation identifier, once available.
+---@field temporary? boolean True for a live-only conversation requested without a Codex transcript.
 ---@field status louiselm.session.Status Lifecycle state.
 ---@field disposal_reason? string Operator-facing reason retained after explicit disposal.
 ---@field working_dir string ACP working directory.
@@ -87,7 +88,8 @@ local nvim = vim
 ---@field delegated? boolean Mark an ordinary worker eligible for the Agent's opt-in process sharing.
 ---@field cwd? string Working directory for the ACP session.
 ---@field env? table<string, string> Per-Session Agent process environment overrides. LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE are reserved.
----@field name? string Explicit persistent display name; loading without one restores the saved name.
+---@field name? string Display name. Saved locally except on temporary Sessions.
+---@field temporary? boolean Only for creation. Require advertised Codex ephemeral support and omit the Codex transcript. No Resume.
 ---@field on_event? louiselm.session.EventCallback Initial event listener.
 ---@field selected_content? louiselm.session.SelectedContentLimits Immutable tool-less one-attempt contract; unsupported Agents fail before session/new.
 ---@field resume_mode? string Explicit replacement permission mode for a load only; the Agent must acknowledge it. Never inferred from defaults.
@@ -294,16 +296,16 @@ end
 local CLAUDE_THINKING_DEFAULT = { type = "adaptive", display = "summarized" }
 
 ---@param definition louiselm.agent.Definition
----@return table? meta
+---@return table meta
 local function session_meta(definition)
   local options = definition.options
   local meta = type(options) == "table" and options._meta or nil
-  local claude_code = type(meta) == "table" and meta.claudeCode or nil
+  local result = nvim.deepcopy(meta) or {}
+  local claude_code = result.claudeCode
   local claude_options = type(claude_code) == "table" and claude_code.options or nil
   if type(claude_options) == "table" and claude_options.thinking ~= nil then
-    return meta
+    return result
   end
-  local result = nvim.deepcopy(meta) or {}
   result.claudeCode = result.claudeCode or {}
   result.claudeCode.options = result.claudeCode.options or {}
   result.claudeCode.options.thinking = CLAUDE_THINKING_DEFAULT
@@ -1609,7 +1611,7 @@ local function initialize_name(self, ready)
   if self.state.status ~= "starting" then
     return
   end
-  if self.custom_name ~= nil then
+  if self.custom_name ~= nil and not self.state.temporary then
     self.owner.recording:save_session_name(self.state.agent, self.acp_session_id, self.custom_name, function(err)
       if self.state.status ~= "starting" then
         return
@@ -1695,6 +1697,15 @@ local function handle_initialized(self, result, rpc_error)
     local caps = client.agent_capabilities.sessionCapabilities
     if type(caps) ~= "table" or type(caps.close) ~= "table" or nvim.islist(caps.close) then
       fail_local(self, "Agent must advertise session/close for share_delegated_process")
+      return
+    end
+  end
+  if self.state.temporary then
+    local caps = client.agent_capabilities.sessionCapabilities
+    local meta = type(caps) == "table" and caps._meta
+    local ephemeral = type(meta) == "table" and meta.ephemeral
+    if type(ephemeral) ~= "table" or nvim.islist(ephemeral) then
+      fail_local(self, "Agent does not advertise temporary Sessions. Choose an Agent with Codex ephemeral support.")
       return
     end
   end
@@ -1830,26 +1841,22 @@ local function handle_initialized(self, result, rpc_error)
     on_session_ready = Shared.opening(member, on_session_ready)
   end
   local meta = session_meta(self.definition)
+  if self.state.temporary then
+    meta.codex = meta.codex or {}
+    meta.codex.ephemeral = true
+  end
   if self.options.resume_mode ~= nil then
-    meta = nvim.deepcopy(meta or {})
     meta[ResumePermissions.key] = { version = 1, modeId = self.options.resume_mode }
   end
   if selected_content ~= nil then
-    meta = nvim.deepcopy(meta or {})
     meta[SelectedContent.key] = nvim.deepcopy(selected_content)
   end
+  local params = { cwd = self.state.working_dir, mcpServers = self.mcp_servers, _meta = meta }
   if self.load_session_id == nil then
-    local params = { cwd = self.state.working_dir, mcpServers = self.mcp_servers }
-    if meta ~= nil then
-      params._meta = meta
-    end
     request_id, request_error = client:new_session(params, on_session_ready)
   else
     self.acp_session_id = self.load_session_id
-    local params = { sessionId = self.load_session_id, cwd = self.state.working_dir, mcpServers = self.mcp_servers }
-    if meta ~= nil then
-      params._meta = meta
-    end
+    params.sessionId = self.load_session_id
     request_id, request_error = client:load_session(params, on_session_ready)
   end
   if request_id == nil then
@@ -1991,6 +1998,7 @@ function M.new(owner, id, agent_name, definition, options, ready_callback, load_
       mcp = { servers = mcp_summaries, status = #mcp_servers == 0 and "disabled" or "configured" },
       id = id,
       name = options.name or load_session_id or id,
+      temporary = options.temporary,
       source = load_session_id == nil and "new" or "loaded",
       agent = agent_name,
       status = "starting",
@@ -2598,7 +2606,7 @@ function Session:option_usage(option_id, callback)
 end
 
 ---Set the display name and queue its persistence without changing the ACP session.
----Names set before the ACP identity arrives are saved during startup. Persistence
+---Temporary names stay in memory. Other names set before the ACP identity arrives are saved during startup. Persistence
 ---completion/failure is reported through recording_changed; failed writes remain retryable.
 ---@param self louiselm.session.Session
 ---@param name string New non-empty session name.
@@ -2613,7 +2621,7 @@ function Session:set_name(name)
   end
   self.state.name = name
   self.custom_name = name
-  if self.acp_session_id ~= nil then
+  if self.acp_session_id ~= nil and not self.state.temporary then
     self.owner.recording:save_session_name(self.state.agent, self.acp_session_id, name)
   end
   emit(self, "state_changed", { status = self.state.status, activity = self.state.activity })

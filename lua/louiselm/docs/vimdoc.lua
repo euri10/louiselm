@@ -234,6 +234,11 @@ end
 local function emit_api(lines, context)
   append_prose(
     lines,
+    "Use api:create_session(agent, { temporary = true }) for one conversation without Codex history. Check session:inspect().temporary. Only an advertised ACP sessionCapabilities._meta.ephemeral object permits this request. Unsupported Agents fail before session/new. Never set _meta.codex.ephemeral=true in Agent defaults. A load cannot change a saved Session to temporary.",
+    context
+  )
+  append_prose(
+    lines,
     "Pass the shared MCP catalog with Session.new(agents, nil, { mcp = mcp_config }). Session creation/loading accepts disable_mcp=true to suppress supplied servers for replay-only consumers. session:inspect().mcp contains server names/transports and configured/sent/rejected/disabled status, without connection settings. sent confirms ACP forwarding, not successful server connection. MCP startup errors retain safe context and numeric protocol codes; raw Agent errors and process stderr are withheld because they may contain credentials.",
     context
   )
@@ -347,6 +352,16 @@ local SECTIONS = {
       )
       append_prose(
         lines,
+        "For a one-off question use :LouiselmSessionNew temporary and select a Codex Agent. Follow-ups share context until Close. Codex saves no transcript. Resume, fork, rewind and persistent titles are unavailable. Close warns before losing the conversation and Staged context. Choose Keep to continue. An unsupported Agent stops without starting a saved Session. Omit temporary for ordinary history.",
+        context
+      )
+      append_prose(
+        lines,
+        "Temporary only controls Codex history. Proxy logs, Recall, Provider records, Usage and files changed by tools may remain. Permissions stay the same. The phone list marks a visible temporary Session as Temporary (no Resume).",
+        context
+      )
+      append_prose(
+        lines,
         "Use :LouiselmReviewAssignments [operation] to review pending initial instructions in this editor. A approves every listed initial assignment once, R rejects the whole list and q leaves it pending. Check the coordinator and each worker’s issue, scope and exact inputs. The desktop and declared Session ID are trusted. Scope changes no permissions. See docs/session-delegation.md.",
         context
       )
@@ -367,7 +382,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Use :LouiselmSessionClose with no arguments to close the current Session, confirming when active or holding a queued prompt. Supply local IDs, for example :LouiselmSessionClose session-3 session-4, to confirm the whole group once. Tab completes attached IDs. The confirmation lists names and flags active work or queued prompts; Keep is the default. Unknown IDs refuse the whole group; duplicate IDs close once. Closing stops those Agent processes and discards their chat buffers and drafts. If the saved queue cannot be fenced, the local view can still close after local shutdown; a warning says queue disposal is unconfirmed. The fallback does not modify or retry the saved queue.",
+        "Use :LouiselmSessionClose with no arguments to close the current Session, confirming for temporary Sessions, active work or a queued prompt. Supply local IDs, for example :LouiselmSessionClose session-3 session-4, to confirm the whole group once. Tab completes attached IDs. The confirmation lists names and flags active work or queued prompts; Keep is the default. Unknown IDs refuse the whole group; duplicate IDs close once. Closing stops those Agent processes and discards their chat buffers and drafts. If the saved queue cannot be fenced, the local view can still close after local shutdown; a warning says queue disposal is unconfirmed. The fallback does not modify or retry the saved queue.",
         context
       )
       append_prose(
@@ -412,7 +427,7 @@ local SECTIONS = {
       )
       append_prose(
         lines,
-        "Custom Session names set with :LouiselmSessionRename or supplied at creation are saved locally, shown first in the Resume picker, and restored on Resume after an editor restart. Generated Session handles are not saved as names. Names lost before persistence was available must be set again.",
+        "Except in temporary Sessions, custom Session names set with :LouiselmSessionRename or supplied at creation are saved locally, shown first in the Resume picker, and restored on Resume after an editor restart. Generated Session handles are not saved as names. Names lost before persistence was available must be set again.",
         context
       )
       append_prose(

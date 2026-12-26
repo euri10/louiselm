@@ -258,7 +258,7 @@ string|table
 
 ### louiselm.session.State
 
-- `acp_session_id: string?` -- Agent-side persistent conversation identifier, once available.
+- `acp_session_id: string?` -- Agent-side conversation identifier, once available.
 - `activity: string?` -- Current generic tool activity.
 - `agent: string` -- Named agent definition.
 - `auto_available: boolean?` -- Whether this Agent configures a baseline for explicit return to Auto.
@@ -287,6 +287,7 @@ string|table
 - `skills_policy: "inject"|"native"|"off"` -- Effective session-static Agent Skills policy.
 - `source: "loaded"|"new"` -- Whether the session was created or restored.
 - `status: "admitting"|"cancelling"|"configuring"|"disposed"|"disposing"...(+7)` -- Lifecycle state.
+- `temporary: boolean?` -- True for a live-only conversation requested without a Codex transcript.
 - `turn_id: string?` -- Durable identity of the latest accepted prompt attempt; independent of local turn ordinal.
 - `turn_identity: (louiselm.session.TurnIdentity)?` -- Owned identity for the latest accepted attempt; later option changes never rewrite it.
 - `turn_options_changed: boolean` -- Whether the current/last attempt had confirmed value changes; unsuitable for fixed-option comparisons.
@@ -312,7 +313,7 @@ string|table
 - `delegated: boolean?` -- Mark an ordinary worker eligible for the Agent's opt-in process sharing.
 - `disable_mcp: boolean?` -- Suppress LouiseLM-supplied MCP servers, for example during transcript replay. Does not control Agent-native configuration.
 - `env: table<string, string>?` -- Per-Session Agent process environment overrides. LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE are reserved.
-- `name: string?` -- Explicit persistent display name; loading without one restores the saved name.
+- `name: string?` -- Display name. Saved locally except on temporary Sessions.
 - `on_event: fun(event: louiselm.session.AdmissionDecisionEvent|louiselm.session.AdmissionSettlementEvent|louiselm.session.AnswerSeenEvent|louiselm.session.ClassifierChangedEvent|louiselm.session.CommandsChangedEvent...(+17))?` -- Initial event listener.
 - `permission_policy: (louiselm.permission.Policy)?` -- Policy for agent-requested operations.
 - `permission_store: (louiselm.permission.Store)?` -- Remembered-permission owner.
@@ -320,6 +321,7 @@ string|table
 - `schedule: fun(delay_ms: integer, callback: fun())?` -- Testable scheduling boundary; defaults to `vim.defer_fn`.
 - `selected_content: (louiselm.session.SelectedContentLimits)?` -- Immutable tool-less one-attempt contract; unsupported Agents fail before session/new.
 - `start_timeout_ms: integer?` -- Startup inactivity-check interval in milliseconds; defaults to 20000. A full interval without progress fails startup.
+- `temporary: boolean?` -- Only for creation. Require advertised Codex ephemeral support and omit the Codex transcript. No Resume.
 
 ### louiselm.session.PermissionEntry
 
@@ -707,7 +709,7 @@ fun(sessions: louiselm.session.DiscoveredSession[], errors: louiselm.session.Dis
 
 - `acp_session_id: string?` -- Agent-side Session identifier, once initialized.
 - `agent: string` -- Configured Agent name.
-- `recoverable: boolean` -- Whether the Agent advertises ACP session/load.
+- `recoverable: boolean` -- Whether this Session can use ACP session/load.
 - `session: louiselm.session.Session` -- Live Session represented by this verdict.
 - `turn_active: boolean` -- Whether a prompt or autonomous agent processing is still active.
 - `unread_turn_id: string?` -- Unseen answer at the exit boundary, before abandonment.
