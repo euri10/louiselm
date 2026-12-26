@@ -1410,7 +1410,12 @@ class PhoneControlActivityTest {
         assertFalse(shownButtonText("Create Session").isEnabled)
         assertFalse(visibleText("Neovim window"))
         choice("Project. Choose a project").performClick()
-        for (project in projects) assertTrue(choice("${project.path.substringAfterLast('/')}. ${project.path}").isFocusable)
+        for (project in projects) {
+            val name = project.path.substringAfterLast('/')
+            val row = choice("$name. ${project.path}")
+            assertTrue(row.isFocusable)
+            assertEquals("$name\n${project.path}", row.text.toString())
+        }
         choice("atlas. ${projects.last().path}").performClick()
         choice("Agent. Choose an Agent").performClick()
         assertEquals(9, agents.count { visibleText(it) })
@@ -1523,6 +1528,7 @@ class PhoneControlActivityTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
         repeat(3) { drainBackground() }
         assertTrue(hasText(R.string.phone_selection_read_only))
+        assertTrue(activity.sheetVisible)
         old.performClick()
         assertFalse(visibleText("Choose a project"))
         assertFalse(visibleText("Create Session"))
@@ -1531,6 +1537,7 @@ class PhoneControlActivityTest {
         shownButtonText("Try again").performClick()
         repeat(3) { drainBackground() }
         assertTrue(hasText(R.string.phone_selection_empty))
+        assertTrue(activity.sheetVisible)
         PhoneScreenFixture.selectionProjects = projects
         shownButtonText("Try again").performClick()
         repeat(3) { drainBackground() }
@@ -1607,6 +1614,9 @@ class PhoneControlActivityTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
         repeat(2) { drainBackground() }
         assertEquals(false, PhoneScreenFixture.selectionInteractions.last())
+        assertTrue(activity.sheetVisible)
+        assertTrue(visibleText("Could not load choices."))
+        assertTrue(shownButtonText("Try again").isEnabled)
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains("/fixture/project") })
         screenOff()

@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.TextView
 import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import org.junit.Assert.assertFalse
@@ -61,15 +62,29 @@ class PhoneCreateScreenTest {
             fun display() = activity.sessionSelection.displaySelection(page)
             fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>()
                 .single { it.text.toString() == text }
+            fun notice(id: Int) = views(activity.window.decorView).filterIsInstance<TextView>()
+                .any { it.isShown && it.text.toString() == activity.getString(id) }
             display()
+            assertTrue(activity.sheetVisible)
+            assertTrue(notice(R.string.phone_selection_create_pending))
             assertTrue(views(activity.window.decorView).any { it.contentDescription == "Project. project. ${project.path}" })
             assertTrue(views(activity.window.decorView).any { it.contentDescription == "Agent. mock" })
             assertFalse(button(activity.getString(R.string.phone_selection_create)).isEnabled)
             val record = PhoneActionRecord(pending.operationId, pending.receiverIdentity, controller, pending.subjectId,
                 51, hash, grant.grantId, 1, pending.periodId, 0, 1, 2, PhoneActionState.ACCEPTED, "bb".repeat(32),
                 "bb".repeat(32), "", "")
-            ReflectionHelpers.getField<MutableMap<String, PhoneActionRecord>>(activity.reconciliation, "actionEvidence")[pending.operationId] = record
+            val evidence = ReflectionHelpers.getField<MutableMap<String, PhoneActionRecord>>(
+                activity.reconciliation, "actionEvidence")
+            evidence[pending.operationId] = record.copy(state = PhoneActionState.REJECTED)
             display()
+            assertTrue(activity.sheetVisible)
+            assertTrue(notice(R.string.phone_selection_create_failed))
+            assertFalse(notice(R.string.phone_selection_open_created))
+            evidence[pending.operationId] = record
+            display()
+            assertTrue(activity.sheetVisible)
+            assertFalse(notice(R.string.phone_selection_create_failed))
+            assertTrue(notice(R.string.phone_selection_open_created))
             assertTrue(button(activity.getString(R.string.phone_selection_create)).isEnabled)
             assertTrue(button(activity.getString(R.string.phone_selection_open_created)).isEnabled)
         } finally {
