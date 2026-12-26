@@ -94,6 +94,8 @@ class PhoneActActivityTest {
     private var readOpens = 0
     private var actOpens = 0
     private var pageReads = 0
+    private var unlockFailure: PhoneControlOutcome? = null
+    private var historyFailure: PhoneControlOutcome? = null
     private var pageFailure: PhoneControlOutcome? = null
     private var actFailure: PhoneControlOutcome? = null
     private var afterReservation: (() -> Unit)? = null
@@ -146,6 +148,7 @@ class PhoneActActivityTest {
                 "challenge" -> PhoneControlReply.Challenge(grant.grantId, grant.revision, grant.receiverIdentity,
                     "33".repeat(16), "44".repeat(32), 1000)
                 "unlock" -> {
+                    unlockFailure?.let { return@PhoneControlClient PhoneControlReply.Failure(it) }
                     val read = body.getJSONObject("proof").getString("enrolled_key_hash") == grant.readKeyHash
                     val id = if (read) (++readOpens).toString(16).padStart(32, '0')
                         else (++actOpens + 100).toString(16).padStart(32, '0')
@@ -177,7 +180,8 @@ class PhoneActActivityTest {
                                     PhoneQueueActive(PhoneQueueEntry("03".repeat(16), "held original", false), "dispatched"), null) else null,
                                 stopTurnId = turn.takeIf { holdingTurn }, operateSessions = operate)
                         }
-                        2 -> records[request.getString("payload").removePrefix("00")]?.let { PhoneControlReply.ActionHistory(operation, it) }
+                        2 -> historyFailure?.let { PhoneControlReply.Failure(it) }
+                            ?: records[request.getString("payload").removePrefix("00")]?.let { PhoneControlReply.ActionHistory(operation, it) }
                             ?: PhoneControlReply.ActionHistoryPage(operation, emptyList(), "")
                         3 -> {
                             assertEquals((actOpens + 100).toString(16).padStart(32, '0'), period)
@@ -651,6 +655,80 @@ class PhoneActActivityTest {
     }
 
     @Test
+    fun restartDuringLiveReadKeepsApprovalAndRefreshOpensNewReadingOnly() {
+        send("before restart")
+        authenticate()
+        val read = requireNotNull(activity.authority.period)
+        val act = requireNotNull(activity.authority.actPeriod)
+        pageFailure = PhoneControlOutcome.UNAUTHENTICATED
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+        drain()
+        assertFalse(read.isActive(SystemClock.elapsedRealtime()))
+        assertFalse(act.isActive(SystemClock.elapsedRealtime()))
+        assertEquals(grant, PhoneControlStore(activity).grant())
+        assertEquals(PhoneControlStatus.Granted(grant), activity.authority.currentStatus)
+        refreshReading()
+        assertTrue(activity.authority.period !== read)
+        assertNull(activity.authority.actPeriod)
+        assertEquals(1, sentPeriods.size)
+        assertEquals(1, ActPrompt.count)
+    }
+
+    @Test
+    fun restartDuringHistoryPollOffersRefreshWithoutReplayingTheSend() {
+        actFailure = PhoneControlOutcome.UNAVAILABLE
+        send("check history")
+        authenticate()
+        val attempt = pending.pending().single()
+        historyFailure = PhoneControlOutcome.UNAUTHENTICATED
+        activity.reconciliation.scheduleReconciliation(0)
+        drain()
+        assertNull(activity.authority.period)
+        assertNull(activity.authority.actPeriod)
+        assertEquals(grant, PhoneControlStore(activity).grant())
+        assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text.contains("Tap Refresh") })
+        historyFailure = null
+        refreshReading()
+        assertEquals(attempt.operationId, pending.pending().single().operationId)
+        assertEquals(1, sentPeriods.size)
+    }
+
+    @Test
+    fun restartDuringActProofDoesNotReserveOrSend() {
+        send("needs review")
+        unlockFailure = PhoneControlOutcome.UNAUTHENTICATED
+        authenticate()
+        assertEquals(grant, PhoneControlStore(activity).grant())
+        assertNull(activity.authority.period)
+        assertTrue(pending.pendingForAdmission().isEmpty())
+        assertTrue(sentPeriods.isEmpty())
+        button("Refresh").performClick()
+        drain()
+        assertNull(activity.authority.period)
+        assertTrue(visible(activity.window.decorView).filterIsInstance<TextView>()
+            .any { it.text.contains(":LouiselmPhone") })
+        unlockFailure = null
+        refreshReading()
+        assertTrue(sentPeriods.isEmpty())
+        assertEquals(1, ActPrompt.count)
+    }
+
+    @Test
+    fun restartDuringSendPreservesUncertainAttemptWithoutResending() {
+        actFailure = PhoneControlOutcome.UNAUTHENTICATED
+        send("held across restart")
+        authenticate()
+        assertEquals(grant, PhoneControlStore(activity).grant())
+        assertNull(activity.authority.actPeriod)
+        assertNull(activity.authority.period)
+        val original = pending.pending().single()
+        refreshReading()
+        assertEquals(original.operationId, pending.pending().single().operationId)
+        assertEquals(1, sentPeriods.size)
+    }
+
+    @Test
     fun revokedReadDropsActKeyImmediately() {
         send("before revocation")
         authenticate()
@@ -661,6 +739,8 @@ class PhoneActActivityTest {
         assertFalse(act.isActive(SystemClock.elapsedRealtime()))
         assertNull(activity.authority.actPeriod)
         assertNull(PhoneControlStore(activity).grant())
+        assertEquals(PhoneControlStatus.Disabled, activity.authority.currentStatus)
+        assertTrue(button("Set up access").isEnabled)
         assertTrue(endedPeriods.isEmpty()) // The grant is no longer valid for End.
         assertEquals(1, sentPeriods.size)
     }

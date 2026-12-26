@@ -339,7 +339,9 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                     return@runOnUiThread
                 }
                 if (result.failure != null) {
-                    activity.lockWorkspace(preserveAct = result.failure == PhoneControlOutcome.EXPIRED)
+                    if (result.failure == PhoneControlOutcome.UNAUTHENTICATED) {
+                        activity.showFailure(result.failure)
+                    } else activity.lockWorkspace(preserveAct = result.failure == PhoneControlOutcome.EXPIRED)
                     return@runOnUiThread
                 }
                 reconciliationLoaded = true

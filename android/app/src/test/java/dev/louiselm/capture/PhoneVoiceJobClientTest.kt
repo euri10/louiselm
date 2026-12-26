@@ -43,7 +43,7 @@ class PhoneVoiceJobClientTest {
             if (late) period.lock()
             if (late) PhoneVoiceJobResponse.Failure(PhoneControlOutcome.REVOKED)
             else PhoneVoiceJobResponse.Accepted(if (mismatched) "99".repeat(16) else request.operationId, audio.id, "pending")
-        }, { 1L }, { appliedRefusals++ })
+        }, { 1L }, { _, outcome -> appliedRefusals++; outcome })
         assertTrue(client.submit(period, record) { true } is PhoneControlResult.Value)
         mismatched = true
         assertEquals(PhoneControlResult.Failure(PhoneControlOutcome.MALFORMED), client.submit(period, record) { true })

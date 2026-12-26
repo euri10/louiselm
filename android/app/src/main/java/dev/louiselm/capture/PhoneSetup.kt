@@ -803,7 +803,13 @@ internal class PhoneSetup(private val activity: PhoneControlActivity) {
 
     fun readFailed(outcome: PhoneControlOutcome) {
         when (outcome) {
-            PhoneControlOutcome.REVOKED, PhoneControlOutcome.UNAUTHENTICATED -> {
+            PhoneControlOutcome.UNAUTHENTICATED -> {
+                activity.showFailure(outcome)
+                reset(R.string.phone_locked, 4)
+                hero(R.drawable.ic_lock, R.string.phone_locked, R.string.phone_refresh_access)
+                action(text(R.string.phone_refresh)) { authority.initializeStatus() }
+            }
+            PhoneControlOutcome.REVOKED -> {
                 activity.showFailure(outcome)
                 reset(R.string.phone_revoked, 2)
                 hero(R.drawable.ic_lock, R.string.phone_revoked, R.string.setup_inspect)
