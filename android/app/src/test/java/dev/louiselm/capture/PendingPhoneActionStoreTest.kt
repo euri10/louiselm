@@ -76,6 +76,22 @@ class PendingPhoneActionStoreTest {
     )
 
     @Test
+    fun interruptedReplacementCanRetireAfterReviewOnlyWithDispatchEvidence() {
+        val store = PendingPhoneActionStore(context, keys)
+        val request = PhoneControlRequest("06".repeat(16), 1, "07".repeat(16), "02".repeat(32),
+            "03".repeat(16), "04".repeat(16), phoneControlReplacementDispatchPayload(
+                "11".repeat(16), "12".repeat(16), "13".repeat(16)), "14".repeat(16), 2, false, 11)
+        assertEquals(PendingReservation.NEW, store.reserve(request))
+        val reopened = PendingPhoneActionStore(context, keys)
+        val action = reopened.pending().single()
+        val record = completed(action).copy(state = PhoneActionState.INTERRUPTED, acceptedEvidence = "", completedEvidence = "")
+        assertThrows(PendingPhoneActionStoreException::class.java) {
+            reopened.retireResolved(listOf(action to record.copy(dispatchedEvidence = "")))
+        }
+        assertTrue(reopened.retireResolved(listOf(action to record)).isEmpty())
+    }
+
+    @Test
     fun requestReservationUsesExactBindingsWithoutRetainingPayload() {
         val payload = phoneControlSendPayload("sensitive test instruction")
         val expectedHash = phoneControlHex(MessageDigest.getInstance("SHA-256").digest(payload))

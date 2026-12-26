@@ -452,7 +452,7 @@
     <string name="phone_stop_confirm_turn">The Agent must confirm cancellation of the current turn shown above.</string>
     <string name="phone_stop_recheck">The computer checks your permission to act again.</string>
     <string name="phone_stop_next">If permission still holds, only this new instruction goes next.</string>
-    <string name="phone_stop_empty_queue">Nothing is waiting. After this replacement, choose Continue queue to send more.</string>
+    <string name="phone_stop_empty_queue">Nothing is waiting. If this finishes normally and the queue is still empty, it resumes.</string>
     <plurals name="phone_stop_paused">
         <item quantity="one">The waiting instruction stays paused until you choose Continue queue.</item>
         <item quantity="other">Earlier instructions stay paused until you choose Continue queue.</item>

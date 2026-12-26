@@ -464,6 +464,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
             }
             11 -> when (record?.state) {
                 PhoneActionState.COMPLETED -> R.string.phone_replacement_completed
+                PhoneActionState.INTERRUPTED -> R.string.phone_send_interrupted
                 PhoneActionState.DISPATCHED -> if (uncertainReplacement) R.string.phone_replacement_dispatched_unknown
                     else R.string.phone_replacement_dispatched
                 PhoneActionState.ACCEPTED -> R.string.phone_replacement_dispatch_pending
@@ -491,7 +492,7 @@ internal class PhoneComposer(private val activity: PhoneControlActivity) {
         // The editor's durable state and the reason Send cannot act are different
         // facts. In particular, saving the next text must not hide an older unknown.
         val hasNextText = sendInput.text.isNotEmpty() || draftContexts[currentDraftKey].orEmpty().isNotEmpty()
-        val savedLabel = if (sends.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.INTERRUPTED })
+        val savedLabel = if (related.any { reconciliation.evidence[it.operationId]?.state == PhoneActionState.INTERRUPTED })
             R.string.phone_send_saved_for_review else R.string.phone_next_draft_saved
         val localMessage = sendNotice.takeIf { it == R.string.phone_draft_limit } ?: draftSaveNotice ?: savedLabel.takeIf {
             hasNextText && saved && !activity.busy && (reconciliation.reconciliationLoaded || !unlocked)

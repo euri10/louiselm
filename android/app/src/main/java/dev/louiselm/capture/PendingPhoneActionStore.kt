@@ -119,8 +119,9 @@ internal class PendingPhoneActionStore(
                 PhoneActionState.COMPLETED -> record.completedEvidence.isNotEmpty() && record.evidence == record.completedEvidence
                 PhoneActionState.FENCED_NO_EFFECT -> record.evidence.isNotEmpty() && record.acceptedEvidence.isEmpty() &&
                     record.dispatchedEvidence.isEmpty() && record.completedEvidence.isEmpty()
-                PhoneActionState.INTERRUPTED -> action.action == 3 && record.evidence.isNotEmpty() &&
-                    record.acceptedEvidence.isNotEmpty() && record.dispatchedEvidence.isNotEmpty() && record.completedEvidence.isEmpty()
+                PhoneActionState.INTERRUPTED -> record.evidence.isNotEmpty() && record.dispatchedEvidence.isNotEmpty() &&
+                    record.completedEvidence.isEmpty() && (action.action == 3 && record.acceptedEvidence.isNotEmpty() ||
+                        action.action == 11 && record.acceptedEvidence.isEmpty())
                 PhoneActionState.REMOVED -> action.action == 3 && record.evidence.isNotEmpty() && record.acceptedEvidence.isNotEmpty() &&
                     record.dispatchedEvidence.isEmpty() && record.completedEvidence.isEmpty()
                 else -> false

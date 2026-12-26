@@ -183,6 +183,10 @@ class PhoneControlReplyTest {
             .digest(phoneControlReplacementDispatchPayload(target, entry, original)))
         val evidence = "05".repeat(32)
         val response = """{"v":2,"type":"action_history","request_id":"${"01".repeat(16)}","record":{"operation_id":"${"01".repeat(16)}","receiver_identity":"${"02".repeat(32)}","controller_id":"${"03".repeat(16)}","subject_id":"${"04".repeat(16)}","action":11,"payload_hash":"$hash","grant_id":"${"07".repeat(16)}","grant_revision":1,"period_id":"${"09".repeat(16)}","expected_revision":2,"recorded_at_ms":1,"updated_at_ms":2,"state":"dispatched","evidence":"$evidence","accepted_evidence":"","dispatched_evidence":"$evidence","completed_evidence":"","replacement":{"target_turn_id":"$target","entry_id":"$entry","original_operation_id":"$original"}}}"""
+        val interrupted = response.replace("\"state\":\"dispatched\"", "\"state\":\"interrupted\"")
+        assertEquals(PhoneActionState.INTERRUPTED, (parse(interrupted) as PhoneControlReply.ActionHistory).record.state)
+        assertTrue(parse(interrupted.replace("\"dispatched_evidence\":\"$evidence\"", "\"dispatched_evidence\":\"\"")) is PhoneControlReply.Failure)
+        assertTrue(parse(interrupted.replace("\"completed_evidence\":\"\"", "\"completed_evidence\":\"$evidence\"")) is PhoneControlReply.Failure)
         val link = requireNotNull((parse(response) as PhoneControlReply.ActionHistory).record.replacement)
         assertEquals(target, link.targetTurnId)
         assertEquals(entry, link.entryId)
