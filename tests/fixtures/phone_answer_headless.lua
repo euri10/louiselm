@@ -57,7 +57,7 @@ end
 local api = assert(Session.new({ codex = agent }, nil, { usage_directory = nvim.env.LOUISELM_TEST_USAGE }))
 ---@type louiselm.session.InteractionRequestedEvent?
 local interaction, original
-local completed
+local completed, permission
 ---@return louiselm.session.InteractionRequestedEvent?
 local function current_interaction()
   return interaction
@@ -69,6 +69,8 @@ local session = assert(api:create_session("codex", {
     if event.type == "interaction_requested" then
       interaction = event
       original = original or event
+    elseif event.type == "permission_requested" then
+      permission = event
     end
   end,
 }))
@@ -95,7 +97,7 @@ assert(session:prompt("fixture request", function(_, err)
   completed = true
 end))
 assert(nvim.wait(10000, function()
-  return interaction ~= nil and decisions:has_request(session, interaction.data.request_id, true)
+  return permission ~= nil or (interaction ~= nil and decisions:has_request(session, interaction.data.request_id, true))
 end))
 io.stdout:write(nvim.json.encode(assert(Louise.phone_control_subject(session))), "\n")
 io.stdout:flush()
@@ -191,6 +193,12 @@ input:read_start(function(err, data)
         end),
         "original prompt did not complete"
       )
+      if permission ~= nil then
+        assert(not permission.respond({ outcome = { outcome = "selected", optionId = "allow-test" } }))
+        io.stdout:write("verified\n")
+        io.stdout:flush()
+        return
+      end
       local current = assert(current_interaction())
       assert(not decisions:has_request(session, current.data.request_id, true), "desktop question still current")
       assert(not current.respond({ outcome = "accepted", answers = { ["Which QA color?"] = { "Green" } } }))

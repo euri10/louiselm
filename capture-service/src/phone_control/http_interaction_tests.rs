@@ -216,6 +216,8 @@ async fn pinned_android_and_desktop_answer_the_same_question_once() {
         "desktopQuestionSetWins",
         "phonePartialQuestionWins",
         "phoneCancelQuestionWins",
+        "rejectPermissionLast",
+        "rejectPermissionFirst",
     ];
     let selected = std::env::var("LOUISELM_TEST_ANSWER_CASE").ok();
     assert!(
@@ -365,6 +367,8 @@ async fn answer_case(case: &'static str) {
             "questions"
         }
         "phonePartialQuestionWins" => "interview",
+        "rejectPermissionLast" => "permission_last",
+        "rejectPermissionFirst" => "permission_first",
         _ => "single",
     };
     let mut child = answer_editor(&project, root.path(), fault, port, false, interaction);
@@ -491,24 +495,54 @@ async fn answer_case(case: &'static str) {
             .serve(app.into_make_service()),
     );
     let android = project.join("android");
+    let class = if interaction.starts_with("permission_") {
+        "PhonePermissionEndToEndTest"
+    } else {
+        "PhoneAnswerEndToEndTest"
+    };
     let (status, report_ok) = tokio::task::spawn_blocking(move || {
-        let result = Command::new(android.join("gradlew")).current_dir(&android)
-            .args(["--no-daemon", "--max-workers=1", "-PlouiselmFirebase=false",
-                "testDebugUnitTest", "--rerun", "--tests", &format!("dev.louiselm.capture.PhoneAnswerEndToEndTest.{case}")])
-            .env("LOUISELM_E2E_URL", format!("https://localhost:{}", address.port()))
+        let result = Command::new(android.join("gradlew"))
+            .current_dir(&android)
+            .args([
+                "--no-daemon",
+                "--max-workers=1",
+                "-PlouiselmFirebase=false",
+                "testDebugUnitTest",
+                "--rerun",
+                "--tests",
+                &format!("dev.louiselm.capture.{class}.{case}"),
+            ])
+            .env(
+                "LOUISELM_E2E_URL",
+                format!("https://localhost:{}", address.port()),
+            )
             .env("LOUISELM_E2E_RECEIVER", tls.public_key_sha256())
-            .env("LOUISELM_E2E_CREDENTIAL", phone.credential).env("LOUISELM_E2E_DEVICE", phone.device_id)
-            .env("LOUISELM_E2E_GRANT", grant.grant_id).env("LOUISELM_E2E_ANSWER_PORT", port.to_string())
-            .env("LOUISELM_E2E_SUBJECT", target["subject_id"].as_str().unwrap()).status().unwrap();
-        let report_file = android.join("app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.PhoneAnswerEndToEndTest.xml");
+            .env("LOUISELM_E2E_CREDENTIAL", phone.credential)
+            .env("LOUISELM_E2E_DEVICE", phone.device_id)
+            .env("LOUISELM_E2E_GRANT", grant.grant_id)
+            .env("LOUISELM_E2E_ANSWER_PORT", port.to_string())
+            .env(
+                "LOUISELM_E2E_SUBJECT",
+                target["subject_id"].as_str().unwrap(),
+            )
+            .status()
+            .unwrap();
+        let report_file = android.join(format!(
+            "app/build/test-results/testDebugUnitTest/TEST-dev.louiselm.capture.{class}.xml"
+        ));
         let report = std::fs::read_to_string(&report_file).unwrap();
         let reports = android.join("app/build/test-results/answer-acceptance");
         std::fs::create_dir_all(&reports).unwrap();
         std::fs::copy(report_file, reports.join(format!("{case}.xml"))).unwrap();
-        let valid = report.contains("tests=\"1\"") && report.contains("skipped=\"0\"")
-            && report.contains("failures=\"0\"") && report.contains("errors=\"0\"") && report.contains(case);
+        let valid = report.contains("tests=\"1\"")
+            && report.contains("skipped=\"0\"")
+            && report.contains("failures=\"0\"")
+            && report.contains("errors=\"0\"")
+            && report.contains(case);
         (result, valid)
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let active_controllers = service.controllers.list_after("", 50).unwrap();
     eprintln!(
         "Answer fixture controllers: active={}, initial_still_connected={}",
@@ -550,6 +584,9 @@ async fn answer_case(case: &'static str) {
         .filter(|frame| frame.get("method").is_none())
         .collect();
     let expected = match case {
+        "rejectPermissionLast" | "rejectPermissionFirst" => {
+            Some(serde_json::json!({"outcome":{"outcome":"selected","optionId":"deny-test"}}))
+        }
         "phoneFirstAnswerWins"
         | "interruptedReplyReconcilesAfterReopen"
         | "missingOwnerProofRemainsUnknownAfterRestart" => Some(

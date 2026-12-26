@@ -19,6 +19,18 @@ if interaction == "single":
 if interaction == "interview":
     # Captured fields, with synthetic plan mode for partial outcomes.
     question["params"]["mode"] = "plan"
+if interaction in ("permission_first", "permission_last"):
+    # Synthetic permission and order. The displayed label differs from the ACP ID.
+    options = [
+        {"optionId": "allow-test", "kind": "allow_once", "name": "Allow once"},
+        {"optionId": "deny-test", "kind": "reject_once", "name": "Reject"},
+    ]
+    if interaction == "permission_first":
+        options.reverse()
+    question = {"jsonrpc": "2.0", "method": "session/request_permission", "params": {
+        "toolCall": {"kind": "execute", "title": "Run tests", "rawInput": {"command": ["synthetic"]}},
+        "options": options,
+    }}
 question["params"]["sessionId"] = "mock-session-1"
 question["params"]["toolCallId"] = "mock-interaction-1001"
 question["id"] = 1001

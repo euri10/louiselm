@@ -7,10 +7,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.RadioButton
 import android.widget.TextView
 import java.net.Socket
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.FutureTask
+import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -37,8 +41,17 @@ class PhonePermissionEndToEndTest {
     }
 
     @Test
-    fun currentRequestRetiresAfterDesktopResolution() {
-        assumeTrue(System.getenv("LOUISELM_E2E_PERMISSION_PORT") != null)
+    fun currentRequestRetiresAfterDesktopResolution() = permission(null)
+
+    @Test
+    fun rejectPermissionLast() = permission(listOf("Allow once", "Reject"))
+
+    @Test
+    fun rejectPermissionFirst() = permission(listOf("Reject", "Allow once"))
+
+    private fun permission(rejectOrder: List<String>?) {
+        val port = System.getenv(if (rejectOrder == null) "LOUISELM_E2E_PERMISSION_PORT" else "LOUISELM_E2E_ANSWER_PORT")
+        assumeTrue(port != null)
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions("${app.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(true)
@@ -53,7 +66,12 @@ class PhonePermissionEndToEndTest {
         ReflectionHelpers.getField<ExecutorService>(activity, "networkExecutor").shutdown()
         val executor = PausedExecutorService()
         ReflectionHelpers.setField(activity, "networkExecutor", executor)
-        fun drain() { executor.runAll(); shadowOf(Looper.getMainLooper()).idle() }
+        fun drain() {
+            val work = FutureTask { executor.runAll() }
+            Thread(work).start()
+            work.get()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
         fun button(text: String) = views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == text }
         fun visible(text: String) = views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == text }
         fun choice(label: String) = views(activity.window.decorView).filterIsInstance<TextView>().any {
@@ -68,7 +86,16 @@ class PhonePermissionEndToEndTest {
         }
         try {
             screen.setup()
+            if (rejectOrder != null) {
+                val storageKey = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+                var initialized = false
+                ReflectionHelpers.setField(activity, "pendingActionsStore", PendingPhoneActionStore(app, key = { create ->
+                    if (create) initialized = true
+                    if (initialized) storageKey else null
+                }))
+            }
             drain()
+            if (rejectOrder != null) arrangeFixtureAct(activity, ::drain)
 
             repeat(12) { drain() }
             views(activity.window.decorView).filterIsInstance<PhoneSessionCard>()
@@ -76,6 +103,30 @@ class PhonePermissionEndToEndTest {
             repeat(3) { drain() }
             repeat(8) { drain() }
             assertTrue(requestVisible())
+            if (rejectOrder != null) {
+                val options = views(activity.window.decorView).filterIsInstance<RadioButton>().filter { it.isShown }.toList()
+                assertEquals(rejectOrder, options.map { it.text.toString() })
+                assertTrue(rejectOrder.all { choice(it) })
+                val reject = options.single { it.text.toString() == "Reject" }
+                val answer = button(activity.getString(R.string.phone_answer))
+                assertTrue(reject.isEnabled && answer.isShown)
+                assertFalse(answer.isEnabled)
+                reject.performClick()
+                assertTrue(reject.isChecked && answer.isEnabled)
+                assertTrue(answer.performClick())
+                repeat(12) { drain() }
+                // Rust verifies the exact reply in the mock's ACP input before teardown.
+                Socket("127.0.0.1", requireNotNull(port).toInt()).use { socket ->
+                    socket.soTimeout = 30_000
+                    socket.getOutputStream().write("verify\n".toByteArray())
+                    assertEquals("verified", socket.getInputStream().bufferedReader().readLine())
+                }
+                button(activity.getString(R.string.phone_refresh)).performClick()
+                repeat(12) { drain() }
+                assertFalse(requestVisible())
+                assertFalse(choice("Reject"))
+                return
+            }
             val facts = sharedFacts().getJSONObject("permission")
             assertTrue(visible("Command\n" + facts.getString("command")))
             assertTrue(visible("Reason\n" + facts.getString("reason")))
@@ -111,7 +162,7 @@ class PhonePermissionEndToEndTest {
             repeat(3) { drain() }
             repeat(8) { drain() }
             assertTrue(choice("Allow once"))
-            Socket("127.0.0.1", requireNotNull(System.getenv("LOUISELM_E2E_PERMISSION_PORT")).toInt()).use { socket ->
+            Socket("127.0.0.1", requireNotNull(port).toInt()).use { socket ->
                 socket.soTimeout = 30_000
                 socket.getOutputStream().write("resolve\n".toByteArray())
                 assertTrue(socket.getInputStream().bufferedReader().readLine() == "resolved")
