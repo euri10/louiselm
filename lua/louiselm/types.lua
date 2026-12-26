@@ -14,6 +14,7 @@
 ---@field auto? louiselm.ConfigAgentsValueAuto Opt in to submission-time Auto routing for this Agent with an explicit baseline pair. Omit to keep existing submission behavior.
 ---@field capabilities? string[] Capability tags this agent declares support for (e.g. "image-generation"), matched against `needs-capability:*` beads labels by the agent selecting work; louiselm does not read beads or route work itself.
 ---@field command string Executable to start.
+---@field comparison_prices? table<string, louiselm.ConfigAgentsValueComparisonPricesValue> Estimate missing coding comparison costs by exact Model at report time. Invented example for one Model: { small = { currency = 'USD', unit = 1000000, uncached_input = 2, cached_input = 0.5, output = 6, source = 'invented' } }. Does not enable enrollment.
 ---@field delegation_defaults? louiselm.ConfigAgentsValueDelegationDefaults Child launch choices by declared task_phase. Explicit options win. Omitted choices inherit Agent settings.
 ---@field env? table<string, string> Environment variables passed to the process. LouiseLM reserves LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE for ACP launches.
 ---@field latest? louiselm.ConfigAgentsValueLatest Optional command that resolves the agent's latest available version, e.g. `npm view <pkg> version`; omission disables the staleness check.
@@ -56,6 +57,14 @@
 ---@field model string Candidate advertised Model value.
 ---@field policy_revision string Exact approved comparison policy revision.
 ---@field require_traits? string[] Configured Agent capabilities required for this rule; they never establish Model quality.
+
+---@class louiselm.ConfigAgentsValueComparisonPricesValue
+---@field cached_input number Price per unit of cache reads.
+---@field currency string Three uppercase currency letters, as for reported costs.
+---@field output number Price per unit of output.
+---@field source string Price source shown with the estimate. Use public text only.
+---@field uncached_input number Price per unit of fresh input, including cache writes.
+---@field unit number Number of tokens per quoted price, for example 1000000.
 
 ---@class louiselm.ConfigAgentsValueDelegationDefaults
 ---@field design? louiselm.ConfigAgentsValueDelegationDefaultsDesign Defaults for delegated design tasks.

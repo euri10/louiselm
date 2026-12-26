@@ -38,7 +38,7 @@ INSERT INTO history_guard SELECT NOT EXISTS (
   OR json_type(cost,'$.currency') IS NOT 'text'
   OR json_extract(cost,'$.currency') NOT GLOB '[A-Z][A-Z][A-Z]'
  ));
-CREATE TEMP TABLE metrics AS
+CREATE TEMP TABLE reported_costs AS
 WITH ordered_costs AS (
  SELECT *,json_extract(cost,'$.amount') AS amount,json_extract(cost,'$.currency') AS currency,
  lag(json_extract(cost,'$.amount')) OVER (PARTITION BY candidate,id ORDER BY sequence) AS previous,
@@ -49,7 +49,10 @@ WITH ordered_costs AS (
  FROM ordered_costs GROUP BY candidate,id
  HAVING count(*)>1 AND count(amount)=count(*)
  AND sum(CASE WHEN sequence>0 AND (previous IS NULL OR amount<previous OR currency IS NOT previous_currency) THEN 1 ELSE 0 END)=0
-), metrics AS (
+)
+SELECT d.* FROM deltas d JOIN cohort_turns t ON t.candidate=d.candidate AND t.id=d.id
+WHERE json_extract(t.outcome_data,'$.peer_response')=1 AND t.telemetry_gap=0;
+CREATE TEMP TABLE metrics AS
  SELECT candidate,'turns' AS kind,'' AS name,count(*) AS samples,NULL AS average,NULL AS total FROM cohort_turns GROUP BY candidate
  UNION ALL
  SELECT candidate,'outcome',coalesce(json_extract(outcome_data,'$.outcome'),'unobserved'),count(*),NULL,NULL
@@ -58,11 +61,7 @@ WITH ordered_costs AS (
  SELECT t.candidate,'token',u.key,count(*),avg(u.value),sum(u.value)
  FROM cohort_turns t,json_each(t.outcome_data,'$.usage') u GROUP BY t.candidate,u.key
  UNION ALL
- SELECT d.candidate,'cost',d.currency,count(*),avg(d.amount),sum(d.amount) FROM deltas d
- JOIN cohort_turns t ON t.candidate=d.candidate AND t.id=d.id
- WHERE json_extract(t.outcome_data,'$.peer_response')=1 AND t.telemetry_gap=0 GROUP BY d.candidate,d.currency
-)
-SELECT * FROM metrics;
+ SELECT candidate,'cost',currency,count(*),avg(amount),sum(amount) FROM reported_costs GROUP BY candidate,currency;
 
 ]]
 
@@ -340,6 +339,13 @@ SELECT arm,
   'model',json(t.model),'options',json(t.options),'mixed',t.mixed,'started',r.started,'graded',r.graded,
   'elapsed_ms',round((julianday(r.graded)-julianday(r.started))*86400000)))
   FROM roots r LEFT JOIN cohort_turns t ON t.id=r.turn_id WHERE r.arm=a.arm) AS attempts,
+ (SELECT json_group_array(json_object('turn_id',t.id,'agent',t.agent,'model',json(t.model),
+  'usage',json_extract(t.outcome_data,'$.usage'),'currency',d.currency,'amount',d.amount,
+  'estimable',t.mixed=0 AND t.telemetry_gap=0 AND json_extract(t.outcome_data,'$.peer_response')=1
+    AND NOT EXISTS(SELECT 1 FROM turn_events e WHERE e.turn_id=t.id AND e.kind='cost'
+      AND json_extract(e.data,'$.cost.amount') IS NOT NULL)))
+  FROM cohort_turns t LEFT JOIN reported_costs d ON d.candidate=t.candidate AND d.id=t.id
+  WHERE t.candidate=a.arm) AS charges,
  ]] .. summary_sql("a.arm") .. [[ AS usage FROM arms a;
 ]]
 

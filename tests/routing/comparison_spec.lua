@@ -246,4 +246,161 @@ INSERT INTO option_events VALUES('change','observer',1,'mock','session4','2027-0
   MiniTest.expect.equality(report.result, "no clear result")
 end
 
+local function rate(input)
+  return { currency = "USD", unit = 10, source = "invented", uncached_input = input, cached_input = 1, output = 5 }
+end
+
+local function read_report(store, prices)
+  return assert(await(function(cb)
+    store:comparison_report(cb, prices)
+  end))
+end
+
+-- Synthetic counts following recorded turns.sqlite3 shapes, Bead 2yqts.1 #9963.
+-- Only counts were inspected. No peer frame or event order is assumed.
+T["a complete study reprices existing turns, but never mixes currencies or bases"] = function()
+  local store = recorder()
+  assert(enroll(store, 1, 0))
+  execute(
+    store,
+    [[
+DELETE FROM coding_trials;
+INSERT INTO coding_trials(id,agent,provider,normal,cheaper,task,check_id,arm,turn_id,grade)
+ WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<40)
+ SELECT 'op'||i,'mock','service','normal','cheap','task'||i,'spec',
+ CASE WHEN i<=20 THEN 'baseline' ELSE 'candidate' END,'t'||i,'pass' FROM n;
+INSERT INTO turns SELECT turn_id,agent,provider,id,started,json_object('model',m),json_quote(m),
+ '{"currency":"USD","amount":0}' FROM (SELECT *,CASE arm WHEN 'baseline' THEN normal ELSE cheaper END m FROM coding_trials);
+INSERT INTO turn_events SELECT turn_id,1,'dispatch',started,'{}' FROM coding_trials;
+INSERT INTO turn_events SELECT turn_id,3,'outcome',started,json_object('outcome','completed','peer_response',json('true'),
+ 'usage',json_object('input_tokens',2,'cached_read_tokens',8,'output_tokens',2,'thought_tokens',1,'total_tokens',12))
+ FROM coding_trials;
+]]
+  )
+  local prices = { mock = { normal = rate(6), cheap = rate(1) } }
+  MiniTest.expect.equality(read_report(store).candidate.unknown_cost, 20)
+  local report = read_report(store, prices)
+  MiniTest.expect.equality(report.result, "lower estimated cost per accepted task on candidate")
+  MiniTest.expect.equality(report.candidate.cost_basis, "computed")
+  MiniTest.expect.equality(report.candidate.tokens, { uncached_input = 40, cached_input = 160, output = 40 })
+  MiniTest.expect.equality(report.candidate.charges[1].price, prices.mock.cheap)
+  MiniTest.expect.equality(report.candidate.cost_per_accepted_task, { currency = "USD", amount = 2 })
+  prices.mock.cheap.uncached_input = 11
+  MiniTest.expect.equality(read_report(store, prices).result, "lower estimated cost per accepted task on baseline")
+  prices.mock.cheap.currency = "EUR"
+  MiniTest.expect.equality(read_report(store, prices).result, "no clear result")
+  prices.mock.cheap = nil
+  MiniTest.expect.equality(read_report(store, prices).result, "no clear result")
+  MiniTest.expect.equality(read_report(store).baseline.unknown_cost, 20)
+  prices.mock.cheap = rate(1)
+  execute(
+    store,
+    [[INSERT INTO turn_events SELECT turn_id,2,'cost',started,'{"cost":{"currency":"USD","amount":0}}'
+ FROM coding_trials WHERE arm='candidate';]]
+  )
+  report = read_report(store, prices)
+  MiniTest.expect.equality(report.candidate.cost_basis, "reported")
+  MiniTest.expect.equality(report.candidate.cost_per_accepted_task.amount, 0)
+  MiniTest.expect.equality(report.candidate.charges[1].price, nil)
+  MiniTest.expect.equality(report.result, "no clear result")
+  execute(store, "DELETE FROM turn_events WHERE turn_id='t21' AND kind='cost';")
+  report = read_report(store, prices)
+  MiniTest.expect.equality(report.candidate.cost_basis, "mixed")
+  MiniTest.expect.equality(report.candidate.cost_per_accepted_task, nil)
+  MiniTest.expect.equality(report.result, "no clear result")
+
+  -- Twenty charges of 0.2 and ten each of 0.4 and 0 must tie.
+  execute(
+    store,
+    [[
+DELETE FROM turn_events WHERE kind='cost';
+UPDATE turn_events SET data=json_set(data,'$.usage',json_object('input_tokens',n,'total_tokens',n,
+ 'cached_read_tokens',0,'output_tokens',0)) FROM (
+ SELECT turn_id AS ref,CASE WHEN arm='baseline' THEN 2 WHEN rowid<=30 THEN 4 ELSE 0 END AS n FROM coding_trials
+) WHERE turn_id=ref AND kind='outcome';
+]]
+  )
+  prices.mock.normal = rate(1)
+  MiniTest.expect.equality(read_report(store, prices).result, "no clear result")
+end
+
+T["cache writes, inclusive input, linked helpers and rescues charge only once"] = function()
+  local store = recorder()
+  assert(enroll(store, 1, 0))
+  dispatch(store, 1)
+  execute(
+    store,
+    [[
+UPDATE coding_trials SET arm='candidate',grade='fail';
+UPDATE turns SET model='"cheap"',options='{"model":"cheap"}';
+INSERT INTO turn_events VALUES('t1',2,'outcome','2027-01-01T00:01:02Z','{"outcome":"completed","peer_response":true,"usage":{"input_tokens":2,"cached_read_tokens":8,"cached_write_tokens":4,"output_tokens":2,"total_tokens":16}}');
+]]
+  )
+  assert(enroll(store, 2, 0, nil, 1))
+  dispatch(store, 2)
+  execute(
+    store,
+    [[
+UPDATE coding_trials SET grade='pass' WHERE id='op2';
+INSERT INTO turns SELECT 'helper','other',provider,'other',prepared_at,options,model,NULL FROM turns WHERE id='t2';
+INSERT INTO admission_events VALUES('helper','decision','other','other','2027-01-01T00:01:00Z','{"parent_turn_id":"t1"}');
+INSERT INTO turn_events VALUES('helper',1,'dispatch','2027-01-01T00:01:00Z','{}');
+INSERT INTO turn_events VALUES('helper',2,'outcome','2027-01-01T00:01:02Z','{"outcome":"completed","peer_response":true,"usage":{"input_tokens":14,"cached_read_tokens":8,"cached_write_tokens":4,"output_tokens":2,"total_tokens":16}}');
+INSERT INTO turn_events VALUES('t2',2,'outcome','2027-01-01T00:01:02Z','{"outcome":"completed","peer_response":true,"usage":{"input_tokens":10,"cached_read_tokens":0,"output_tokens":0,"total_tokens":10}}');
+]]
+  )
+  local prices = { mock = { normal = rate(0), cheap = rate(2) } }
+  MiniTest.expect.equality(read_report(store, prices).candidate.unknown_cost, 1)
+  prices.other = { normal = rate(7) }
+  local arm = read_report(store, prices).candidate
+  MiniTest.expect.equality(arm.tokens, { uncached_input = 22, cached_input = 16, output = 4 })
+  MiniTest.expect.equality(arm.cost_per_accepted_task, { currency = "USD", amount = 9 })
+  prices.other.normal.currency = "EUR"
+  MiniTest.expect.equality(read_report(store, prices).candidate.cost_per_accepted_task, nil)
+end
+
+T["unreconciled, incomplete, unconfirmed or conflicting measurements cannot supply an estimate"] = function()
+  local store = recorder()
+  assert(enroll(store, 1, 0))
+  dispatch(store, 1)
+  execute(
+    store,
+    [[
+UPDATE coding_trials SET grade='pass';
+INSERT INTO turn_events VALUES('t1',3,'outcome','2027-01-01T00:01:02Z','{"outcome":"completed","peer_response":true,"usage":{"input_tokens":2,"cached_read_tokens":8,"output_tokens":2,"total_tokens":12}}');
+]]
+  )
+  local prices = { mock = { normal = rate(2) } }
+  for _, sql in ipairs({
+    "json_remove(data,'$.usage.cached_read_tokens')",
+    "json_remove(data,'$.usage.total_tokens')",
+    "json_remove(data,'$.usage.output_tokens')",
+    "json_remove(data,'$.usage.input_tokens')",
+    "json_set(data,'$.usage.total_tokens',4)",
+    "json_set(data,'$.usage.total_tokens',13)",
+    "json_set(data,'$.usage.thought_tokens',3)",
+    "json_set(data,'$.peer_response',json('false'))",
+  }) do
+    execute(store, "UPDATE turn_events SET data=" .. sql .. " WHERE sequence=3")
+    local arm = read_report(store, prices).baseline
+    MiniTest.expect.equality(arm.unknown_cost, 1)
+    MiniTest.expect.equality(arm.cost_per_accepted_task, nil)
+    execute(
+      store,
+      [[UPDATE turn_events SET data='{"outcome":"completed","peer_response":true,"usage":{"input_tokens":2,"cached_read_tokens":8,"output_tokens":2,"total_tokens":12}}' WHERE sequence=3]]
+    )
+  end
+  execute(
+    store,
+    [[INSERT INTO turn_events VALUES('t1',2,'cost','2027-01-01T00:01:01Z','{"cost":{"amount":1,"currency":"EUR"}}');]]
+  )
+  MiniTest.expect.equality(read_report(store, prices).baseline.unknown_cost, 1)
+  execute(
+    store,
+    [[DELETE FROM turn_events WHERE sequence=2;
+INSERT INTO option_events VALUES('change','observer',1,'mock','session1','2027-01-01T00:00:01Z','{}','{}','notification',NULL,'t1');]]
+  )
+  MiniTest.expect.equality(read_report(store, prices).baseline.unknown_cost, 1)
+end
+
 return T

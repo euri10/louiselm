@@ -92,6 +92,7 @@ louiselm.SessionControlPhase:
 
 - `action: "discover"`
 - `agent: string?` -- Select a configured Agent; omit to list every live Session.
+- `comparison_prices: true?` -- Request configured comparison prices alone. Excludes Session selectors.
 - `option_id: string?` -- Return only this advertised option; requires session_id.
 - `session_id: string?` -- Select an existing local Session of that Agent; never starts a probe.
 
@@ -101,6 +102,7 @@ louiselm.SessionControlPhase:
 - `assignment_review: string` -- Editor command for pending initial assignments.
 - `availability: "available"|"select_session"|"unavailable"` -- Option advertisements, not editor health: select_session means Sessions are listed; unavailable means none exist or the selected one advertises nothing.
 - `coding_comparison: boolean` -- Support for declared tested coding tasks.
+- `comparison_prices: table<string, table<string, louiselm.ConfigAgentsValueComparisonPricesValue>>?` -- Current Agent and Model prices, only on explicit request.
 - `coordination_control: string` -- Editor command for appointment changes and handback by launch ID.
 - `delegation_defaults: boolean` -- Supports task_phase on start and batch.
 - `followup_review: string` -- Editor command for one pending proposal ID.
@@ -1689,6 +1691,7 @@ louiselm.permission.Lifetime:
 - `auto: { model: string, effort: string?, default: boolean?, classifier: (louiselm.routing.ClassifierPolicy)?, rules: table<string, louiselm.routing.SelectionRule>? }?` -- Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
 - `capabilities: string[]?` -- Declared Agent traits, matched against `needs-capability:*` beads labels by the Agent selecting work and explicit Auto rule constraints by LouiseLM. Never Model-quality evidence; LouiseLM does not read Beads or choose work.
 - `command: string` -- Executable to start.
+- `comparison_prices: table<string, louiselm.ConfigAgentsValueComparisonPricesValue>?` -- Report-only estimates by Model.
 - `delegation_defaults: table<string, { model: string?, effort: string?, mode: string?, trial_model: string? }>?` -- Configured child launch choices by task phase.
 - `env: table<string, string>?` -- Environment variables for the process. ACP launches reserve LOUISELM_AGENT_NAME and LOUISELM_SESSION_HANDLE.
 - `latest: (louiselm.agent.CommandCheck)?` -- Optional command that resolves the latest available version.

@@ -75,6 +75,13 @@ louiselm-config-agents-name-auto-rules-name-policy-revision	louiselm.txt	/*louis
 louiselm-config-agents-name-auto-rules-name-require-traits	louiselm.txt	/*louiselm-config-agents-name-auto-rules-name-require-traits*
 louiselm-config-agents-name-capabilities	louiselm.txt	/*louiselm-config-agents-name-capabilities*
 louiselm-config-agents-name-command	louiselm.txt	/*louiselm-config-agents-name-command*
+louiselm-config-agents-name-comparison-prices	louiselm.txt	/*louiselm-config-agents-name-comparison-prices*
+louiselm-config-agents-name-comparison-prices-name-cached-input	louiselm.txt	/*louiselm-config-agents-name-comparison-prices-name-cached-input*
+louiselm-config-agents-name-comparison-prices-name-currency	louiselm.txt	/*louiselm-config-agents-name-comparison-prices-name-currency*
+louiselm-config-agents-name-comparison-prices-name-output	louiselm.txt	/*louiselm-config-agents-name-comparison-prices-name-output*
+louiselm-config-agents-name-comparison-prices-name-source	louiselm.txt	/*louiselm-config-agents-name-comparison-prices-name-source*
+louiselm-config-agents-name-comparison-prices-name-uncached-input	louiselm.txt	/*louiselm-config-agents-name-comparison-prices-name-uncached-input*
+louiselm-config-agents-name-comparison-prices-name-unit	louiselm.txt	/*louiselm-config-agents-name-comparison-prices-name-unit*
 louiselm-config-agents-name-delegation-defaults	louiselm.txt	/*louiselm-config-agents-name-delegation-defaults*
 louiselm-config-agents-name-delegation-defaults-design	louiselm.txt	/*louiselm-config-agents-name-delegation-defaults-design*
 louiselm-config-agents-name-delegation-defaults-design-effort	louiselm.txt	/*louiselm-config-agents-name-delegation-defaults-design-effort*

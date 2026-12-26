@@ -254,16 +254,56 @@ for the JSON report. It reads recorded turns without starting a Session.
 For each arm check first attempts, subsequent attempts, grades, time from
 reservation to grading, actual option tuples, mixed turns, outcomes, linked
 descendants and sample counts. Retry and rescue costs stay with the
-original assignment. Costs are observed deltas by currency. Missing metrics
-are unknown. Tokens, including cache readings, cannot measure money or
-quota. Mixed configurations contribute spend only. Unlinked verification
-and coordinator overhead remain unknown. `first_passes` excludes rescues,
-while `accepted_tasks` includes them. With 20 accepted tasks on both sides,
-one initial tuple per side, complete costs in the same currency and no
-mixed or mismatched turns, the report can identify a lower observed API
-cost per accepted task. Otherwise it returns **no clear result**. Different
-real tasks cannot establish causal savings. The operator decides on defaults
-and separately on the existing routing engine.
+original assignment. Unlinked verification and coordinator overhead remain
+unknown. `first_passes` excludes rescues, while `accepted_tasks` includes them.
+
+### Estimate missing costs
+
+Add `comparison_prices` inside the existing Agent entry in `setup()`. Use
+exact advertised Model IDs. These **invented prices** use synthetic IDs.
+
+```lua
+comparison_prices = {
+  large = { currency = "USD", unit = 1000000, uncached_input = 4,
+    cached_input = 1, output = 12, source = "invented" },
+  small = { currency = "USD", unit = 1000000, uncached_input = 2,
+    cached_input = 0.5, output = 6, source = "invented" },
+},
+```
+
+`unit` is the positive whole number of tokens each price covers. Supply all
+three nonnegative prices, a three-letter uppercase currency and a nonblank
+source safe to show in the report. Prices alone never enroll work. LouiseLM
+ships no rates and makes no price requests.
+
+With `NVIM` pointing to the configured owner, the helper requests its current
+prices over read-only discovery. A fresh owner with different prices can
+reprice the same records. The report never writes estimates to history.
+With `NVIM` unset the report works offline using reported money alone.
+
+A valid reported cost delta wins, even zero. Otherwise each turn uses its
+own recorded Agent and Model, including helpers and rescues. The estimate
+adds the three token counts multiplied by their respective prices and
+divides by `unit`. For example, 600 fresh input tokens, 800 cache reads and
+200 output tokens on `small` give an estimated USD 0.0028. Cache writes
+count as fresh input. If total equals input plus output, cache reads are
+already in input. If total also includes separate cache reads and writes,
+add writes to fresh input. Never add thought tokens again. Missing counts,
+unreconciled totals, missing prices or conflicting cost readings leave a
+turn unpriced.
+
+Check each side’s `cost_basis`, `unknown_cost` count and `tokens` totals
+(only present for a complete split). Each entry in `charges` identifies the
+turn, Agent, Model, basis, available counts and amount. Computed entries
+include the full `price` with its source. `usage.costs` retains reported
+deltas alone. Estimates cannot establish the plan bill or quota.
+
+With 20 accepted tasks on both sides, one initial tuple per side and no
+mixed or mismatched turns, the report can identify a lower cost per accepted
+task. All costs must be known, in one currency, and either all reported or
+all computed. Otherwise it returns **no clear result**. Different real tasks
+cannot establish causal savings. The operator decides on defaults and
+separately on the existing routing engine.
 
 ## Sharing a Codex process
 

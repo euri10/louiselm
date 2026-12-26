@@ -42,6 +42,7 @@ local MCP = require("louiselm.mcp")
 ---@field command string Executable to start.
 ---@field args string[] Arguments passed after the command.
 ---@field provider louiselm.agent.Provider Explicit access/quota service, exact option routes, or literal option prefixes; required before prompting.
+---@field comparison_prices? table<string, louiselm.ConfigAgentsValueComparisonPricesValue> Report-only estimates by Model.
 ---@field delegation_defaults? table<string, louiselm.agent.DelegationDefaults> Configured child launch choices by task phase.
 ---@field reader? louiselm.session.ReaderPolicy
 ---@field auto? { model: string, effort?: string, default?: boolean, classifier?: louiselm.routing.ClassifierPolicy, rules?: table<string, louiselm.routing.SelectionRule> } Baseline pair and qualified rules; new Sessions default to Auto unless default=false. Resumed choices are retained.
@@ -79,6 +80,7 @@ local M = {}
 local allowed_keys = {
   args = true,
   auto = true,
+  comparison_prices = true,
   delegation_defaults = true,
   reader = true,
   capabilities = true,
@@ -467,25 +469,30 @@ function M.normalize(definitions, default_skills_policy)
         end
       end
 
-      local defaults
-      if definition.delegation_defaults ~= nil then
+      local defaults, prices
+      if definition.delegation_defaults ~= nil or definition.comparison_prices ~= nil then
         local problems = Schema.validate(require("louiselm.agent.delegation").schema, {
           delegation_defaults = definition.delegation_defaults,
+          comparison_prices = definition.comparison_prices,
         })
         for _, problem in ipairs(problems) do
           add_error(
             errors,
             child_path(path, problem.path),
             provider_error_types[problem.type],
-            problem.message or "invalid delegation default",
+            problem.message or "invalid delegation setting",
             problem.expected,
             problem.got
           )
         end
         if #problems == 0 then
-          defaults = {}
-          for phase, choices in pairs(definition.delegation_defaults) do
+          defaults = definition.delegation_defaults and {}
+          for phase, choices in pairs(definition.delegation_defaults or {}) do
             defaults[phase] = copy_options(choices)
+          end
+          prices = definition.comparison_prices and {}
+          for model, price in pairs(definition.comparison_prices or {}) do
+            prices[model] = copy_options(price)
           end
         end
       end
@@ -684,6 +691,7 @@ function M.normalize(definitions, default_skills_policy)
         command = process.command,
         provider = provider,
         auto = auto,
+        comparison_prices = prices,
         delegation_defaults = defaults,
         reader = reader,
         args = process.args,

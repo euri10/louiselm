@@ -77,4 +77,93 @@ SELECT arm, CASE WHEN arm='candidate' AND retry_of IS NULL THEN cheaper ELSE nor
 ]]
 end
 
+---@alias louiselm.routing.ComparisonPrices table<string, table<string, louiselm.ConfigAgentsValueComparisonPricesValue>>
+
+-- Reconcile each turn independently. Reads can be inside or outside input.
+-- New cache writes are fresh input. Thought tokens are never added to output.
+---@param usage? louiselm.session.TurnUsage
+local function split(usage)
+  if not usage then
+    return
+  end
+  local input, output, total = usage.input_tokens, usage.output_tokens, usage.total_tokens
+  local read, written = usage.cached_read_tokens, usage.cached_write_tokens or 0
+  if not input or not output or not total or not read then
+    return
+  end
+  if usage.thought_tokens and usage.thought_tokens > output then
+    return
+  end
+  if total == input + output then
+    if read + written > input then
+      return
+    end
+  elseif total ~= input + read + written + output then
+    return
+  end
+  return { uncached_input = total - output - read, cached_input = read, output = output }
+end
+
+---Price one decoded arm in place. Incomplete or incompatible charges cannot rank it.
+---@param row table Comparison arm including validated turn measurements.
+---@param prices? louiselm.routing.ComparisonPrices Current configured prices by Agent and Model.
+function M.price_arm(row, prices)
+  local total, currency, basis = 0, nil, nil
+  local counts = { uncached_input = 0, cached_input = 0, output = 0 }
+  local complete = row.unobserved == 0 and row.usage.turns > 0
+  row.unknown_cost = row.unobserved
+  for _, charge in ipairs(row.charges) do
+    local tokens = split(charge.usage)
+    charge.tokens = tokens
+    if tokens then
+      for key, value in pairs(tokens) do
+        counts[key] = counts[key] + value
+      end
+    else
+      complete = false
+    end
+    local rates = prices and prices[charge.agent]
+    local price = rates and rates[charge.model]
+    if charge.amount then
+      charge.basis = "reported"
+    elseif tokens and price and charge.estimable == 1 then
+      local amount = (
+        tokens.uncached_input * price.uncached_input
+        + tokens.cached_input * price.cached_input
+        + tokens.output * price.output
+      ) / price.unit
+      if amount < math.huge then
+        charge.basis, charge.price, charge.amount, charge.currency = "computed", price, amount, price.currency
+      end
+    end
+    charge.usage, charge.estimable = nil, nil
+    if charge.amount then
+      currency = currency and currency ~= charge.currency and "mixed" or charge.currency
+      basis = basis and basis ~= charge.basis and "mixed" or charge.basis
+      if currency ~= "mixed" and basis ~= "mixed" then
+        total = total + charge.amount
+      end
+    else
+      charge.basis = "unknown"
+      row.unknown_cost = row.unknown_cost + 1
+    end
+  end
+  row.cost_basis = basis or "unknown"
+  row.tokens = complete and counts or nil
+  if
+    row.unknown_cost == 0
+    and row.accepted_tasks == row.tasks
+    and row.tasks > 0
+    and row.mixed == 0
+    and row.initial_tuples == 1
+    and row.mismatches == 0
+    and currency
+    and currency ~= "mixed"
+    and basis ~= "mixed"
+    and total < math.huge
+  then
+    row.cost_per_accepted_task = { currency = currency, amount = total / row.tasks }
+  end
+end
+
 return M

@@ -146,6 +146,9 @@ function M.validate(value)
     return M.PROTECTION_BLOCKER
   end
   if value.action == "discover" then
+    if value.comparison_prices == true then
+      return fields(value, { action = true, comparison_prices = true }, "request")
+    end
     local err = fields(value, { action = true, agent = true, session_id = true, option_id = true }, "request")
     if err then
       return err
@@ -353,7 +356,7 @@ local FOLLOWUP_REVIEW = ":LouiselmReviewFollowup"
 
 ---Read existing advertisements only; never construct a Session, change options or open UI.
 ---@param api? louiselm.session.Api Existing configured owner, if already initialized.
----@param definitions table Configured Agent definitions; only their names are returned.
+---@param definitions table Configured Agent definitions. Price requests exclude Session data.
 ---@param request louiselm.SessionControlDiscoveryRequest Validated selectors.
 ---@return louiselm.SessionControlDiscovery? discovery Bounded metadata, not a guarantee of future choices.
 ---@return string? error_message Unknown selector or oversized advertisement.
@@ -373,6 +376,19 @@ function M.discover(api, definitions, request)
     followup_review = FOLLOWUP_REVIEW,
     coordination_control = ":LouiselmCoordinate",
   }
+  if request.comparison_prices then
+    local prices = {}
+    for name, agent in pairs(definitions) do
+      if agent.comparison_prices then
+        prices[name] = nvim.deepcopy(agent.comparison_prices)
+      end
+    end
+    result.comparison_prices = prices
+    if #nvim.json.encode(result) > 65536 then
+      return nil, "comparison prices exceed the 64 KiB discovery limit"
+    end
+    return result
+  end
   for name in pairs(definitions) do
     if not request.agent or name == request.agent then
       result.agents[#result.agents + 1] = name

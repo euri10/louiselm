@@ -379,13 +379,15 @@ T["coding comparison is visible, durable and never silently reassigns a failure"
       args = { "--headless", "--noplugin", "-i", "NONE", "--cmd", "set runtimepath^=" .. vim.fn.fnameescape(root),
         "-u", root .. "/tests/mock/init.lua", "-l", root .. "/tests/mock/session_control.lua" },
       delegation_defaults = {implementation = {model="sol",effort="low",trial_model="small"}},
+      comparison_prices = {sol = {currency="USD",unit=10,uncached_input=2,cached_input=1,output=5,source="invented"}},
     }}}))
   ]],
     { root, directory }
   )
   local function local_call(...)
     local command = { root .. "/scripts/session-control", ... }
-    return records(nvim.system(command, { text = true, env = { XDG_STATE_HOME = directory } }):wait(10000))[1]
+    local env = { XDG_STATE_HOME = directory, NVIM = directory .. "/editor.sock" }
+    return records(nvim.system(command, { text = true, env = env }):wait(10000))[1]
   end
   local task =
     { id = "trial", prompt = "private task", comparison = { task = "issue", check = "suite", kind = "tested_coding" } }
@@ -417,6 +419,18 @@ T["coding comparison is visible, durable and never silently reassigns a failure"
   assert(launch().error:find("conflict", 1, true))
   local report = local_call("comparison")
   MiniTest.expect.equality(report.baseline.retries, 1)
+  MiniTest.expect.equality(report.baseline.cost_basis, "computed")
+  MiniTest.expect.equality(report.baseline.charges[1].price.source, "invented")
+  MiniTest.expect.equality(report.baseline.cost_per_accepted_task.amount, 6)
+  local offline = records(
+    nvim
+      .system(
+        { root .. "/scripts/session-control", "comparison" },
+        { text = true, env = { XDG_STATE_HOME = directory, NVIM = "" } }
+      )
+      :wait(10000)
+  )[1]
+  MiniTest.expect.equality(offline.baseline.unknown_cost, 2)
   MiniTest.expect.equality(report.baseline.tasks, 1)
   assert(not nvim.inspect(report):find("private task", 1, true))
   task.id, task.comparison.retry_of = "chosen", nil

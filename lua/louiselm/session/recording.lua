@@ -82,7 +82,7 @@ local UsageQuery = require("louiselm.session.usage_query")
 ---@field apply_import fun(self: louiselm.session.RecordingStore, selection: louiselm.session.ImportSelection, declaration: louiselm.session.ImportDeclaration, callback: louiselm.session.ImportApplyCallback): fun()
 ---@field withdraw_import fun(self: louiselm.session.RecordingStore, batch_id: string, audit: louiselm.session.ImportWithdrawal, callback: louiselm.session.ImportWithdrawalCallback)
 ---@field grade_comparison fun(self: louiselm.session.RecordingStore, id:string, grade:string, callback:louiselm.routing.TrialCallback)
----@field comparison_report fun(self: louiselm.session.RecordingStore, callback:louiselm.routing.TrialCallback)
+---@field comparison_report fun(self: louiselm.session.RecordingStore, callback:louiselm.routing.TrialCallback, prices?:louiselm.routing.ComparisonPrices)
 ---@field reserve_comparison fun(self: louiselm.session.RecordingStore, item: louiselm.routing.ComparisonReservation, callback: louiselm.routing.TrialCallback)
 ---@field bind_comparison fun(self: louiselm.session.RecordingStore, id:string, turn_id:string)
 ---@field save_routing_preference fun(self: louiselm.session.RecordingStore, agent: string, acp_session_id: string, preference: louiselm.session.RoutingPreference, callback: louiselm.session.RecordingCallback)
@@ -1772,7 +1772,8 @@ end
 
 ---Read measured costs and coverage by original task assignment, including retries.
 ---@param callback louiselm.routing.TrialCallback Main-loop report or sanitized storage error.
-function Store:comparison_report(callback)
+---@param prices? louiselm.routing.ComparisonPrices Validated prices for this read only.
+function Store:comparison_report(callback, prices)
   read(self, "SELECT name FROM sqlite_schema WHERE type='table' AND name='coding_trials';", function(tables, err)
     if not tables then
       callback(nil, err)
@@ -1795,7 +1796,7 @@ function Store:comparison_report(callback)
         return
       end
       for _, row in ipairs(rows) do
-        for _, name in ipairs({ "attempts", "usage" }) do
+        for _, name in ipairs({ "attempts", "usage", "charges" }) do
           local ok, data = pcall(nvim.json.decode, row[name], { luanil = { object = true } })
           if not ok or type(data) ~= "table" then
             callback(nil, failure("corrupt"))
@@ -1803,22 +1804,7 @@ function Store:comparison_report(callback)
           end
           row[name] = data
         end
-        row.unknown_cost = row.unobserved + row.usage.turns
-        for _, cost in ipairs(row.usage.costs) do
-          row.unknown_cost = row.unknown_cost - cost.samples
-        end
-        if
-          row.unknown_cost == 0
-          and row.accepted_tasks == row.tasks
-          and row.tasks > 0
-          and row.mixed == 0
-          and row.initial_tuples == 1
-          and row.mismatches == 0
-          and #row.usage.costs == 1
-        then
-          local cost = row.usage.costs[1]
-          row.cost_per_accepted_task = { currency = cost.currency, amount = cost.total / row.tasks }
-        end
+        Comparison.price_arm(row, prices)
         report[row.arm] = row
       end
       if not report.baseline or not report.candidate then
@@ -1831,10 +1817,15 @@ function Store:comparison_report(callback)
         and report.candidate.tasks == 20
         and baseline
         and candidate
+        and report.baseline.cost_basis == report.candidate.cost_basis
         and baseline.currency == candidate.currency
-        and baseline.amount ~= candidate.amount
+        -- Different summation orders can differ below the precision of the JSON report.
+        and nvim.json.encode(baseline.amount) ~= nvim.json.encode(candidate.amount)
       then
-        report.result = "lower observed API cost per accepted task on "
+        local kind = report.baseline.cost_basis == "computed" and "estimated" or "observed API"
+        report.result = "lower "
+          .. kind
+          .. " cost per accepted task on "
           .. (baseline.amount < candidate.amount and "baseline" or "candidate")
       end
       callback(report)

@@ -866,6 +866,51 @@ agents.<name>.delegation_defaults.design.mode
     unchanged.
 
 ------------------------------------------------------------------------------
+                               *louiselm-config-agents-name-comparison-prices*
+agents.<name>.comparison_prices
+    Type: string-keyed map of table
+    Description: Estimate missing coding comparison costs by exact Model at
+    report time. Invented example for one Model: { small = { currency = 'USD',
+    unit = 1000000, uncached_input = 2, cached_input = 0.5, output = 6, source
+    = 'invented' } }. Does not enable enrollment.
+
+------------------------------------------------------------------------------
+             *louiselm-config-agents-name-comparison-prices-name-cached-input*
+agents.<name>.comparison_prices.<name>.cached_input
+    Type: number
+    Description: Price per unit of cache reads.
+
+------------------------------------------------------------------------------
+                 *louiselm-config-agents-name-comparison-prices-name-currency*
+agents.<name>.comparison_prices.<name>.currency
+    Type: string
+    Description: Three uppercase currency letters, as for reported costs.
+
+------------------------------------------------------------------------------
+                   *louiselm-config-agents-name-comparison-prices-name-output*
+agents.<name>.comparison_prices.<name>.output
+    Type: number
+    Description: Price per unit of output.
+
+------------------------------------------------------------------------------
+                   *louiselm-config-agents-name-comparison-prices-name-source*
+agents.<name>.comparison_prices.<name>.source
+    Type: string
+    Description: Price source shown with the estimate. Use public text only.
+
+------------------------------------------------------------------------------
+           *louiselm-config-agents-name-comparison-prices-name-uncached-input*
+agents.<name>.comparison_prices.<name>.uncached_input
+    Type: number
+    Description: Price per unit of fresh input, including cache writes.
+
+------------------------------------------------------------------------------
+                     *louiselm-config-agents-name-comparison-prices-name-unit*
+agents.<name>.comparison_prices.<name>.unit
+    Type: number
+    Description: Number of tokens per quoted price, for example 1000000.
+
+------------------------------------------------------------------------------
                 *louiselm-config-agents-name-delegation-defaults-design-model*
 agents.<name>.delegation_defaults.design.model
     Type: string

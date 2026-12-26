@@ -74,7 +74,10 @@ if rpc_worker then
   table.remove(arguments, 1)
 end
 local action, target = arguments[1], arguments[2]
-if (action == "comparison" and #arguments == 1) or (action == "grade" and #arguments == 3) then
+local socket = nvim.env.NVIM
+local comparison = action == "comparison" and #arguments == 1
+
+local function trial(prices)
   nvim.opt.runtimepath:prepend(nvim.fs.dirname(nvim.fs.dirname(nvim.fs.abspath(arg[0]))))
   local path = nvim.fs.joinpath(require("louiselm.paths").state(), "usage")
   local store, err = require("louiselm.session.recording").new(path, function() end)
@@ -92,16 +95,19 @@ if (action == "comparison" and #arguments == 1) or (action == "grade" and #argum
   if action == "grade" then
     store:grade_comparison(target, arguments[3], result)
   else
-    store:comparison_report(result)
+    store:comparison_report(result, prices)
   end
   if not nvim.wait(15000, function()
     return done
   end) then
     fail("comparison result unknown; inspect the report before retrying")
   end
-  return
 end
-if action ~= "discover" and (target == nil or target == "") then
+
+if (action == "grade" and #arguments == 3) or (comparison and (not socket or socket == "")) then
+  return trial()
+end
+if not comparison and action ~= "discover" and (target == nil or target == "") then
   return fail(USAGE)
 end
 local request
@@ -146,6 +152,8 @@ if is_file and (#arguments == 2 or (is_batch and #arguments == 4 and arguments[3
       end
     end
   end
+elseif comparison then
+  request = { action = "discover", comparison_prices = true }
 elseif action == "discover" and #arguments <= 4 then
   request = { action = "discover", agent = target, session_id = arguments[3], option_id = arguments[4] }
 elseif action == "inspect" and (#arguments == 2 or (#arguments == 3 and arguments[3] == "--result")) then
@@ -205,7 +213,6 @@ local function now_ms()
   return nvim.uv.hrtime() / 1000000
 end
 
-local socket = nvim.env.NVIM
 if socket == nil or socket == "" then
   fail("NVIM must name the hosting editor's RPC socket")
 end
@@ -312,8 +319,12 @@ if not rpc_worker then
     end
     os.exit((missing or output_error ~= nil or partial ~= "" or result.code ~= 0) and 1 or 0)
   end
-  local result =
-    process:wait(action == "watch" and watch_timeout or is_batch and watch_timeout + REPORT_GRACE_MS or RPC_TIMEOUT_MS)
+  local result = process:wait(
+    comparison and 15000 + REPORT_GRACE_MS
+      or action == "watch" and watch_timeout
+      or is_batch and watch_timeout + REPORT_GRACE_MS
+      or RPC_TIMEOUT_MS
+  )
   if batch_requests then
     local missing = false
     for index, child in ipairs(batch_requests) do
@@ -575,8 +586,11 @@ end
 
 if action ~= "watch" then
   local snapshot = inspect_or_apply(request)
-  emit(snapshot)
   nvim.fn.chanclose(channel)
+  if comparison and not snapshot.error then
+    return trial(snapshot.comparison_prices)
+  end
+  emit(snapshot)
   os.exit(snapshot.error and 1 or 0)
 end
 

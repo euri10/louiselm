@@ -39,11 +39,13 @@ local Mcp = require("louiselm.mcp")
 
 ---@class louiselm.SessionControlDiscoveryRequest
 ---@field action "discover"
+---@field comparison_prices? true Request configured comparison prices alone. Excludes Session selectors.
 ---@field agent? string Select a configured Agent; omit to list every live Session.
 ---@field session_id? string Select an existing local Session of that Agent; never starts a probe.
 ---@field option_id? string Return only this advertised option; requires session_id.
 
 ---@class louiselm.SessionControlDiscovery
+---@field comparison_prices? louiselm.routing.ComparisonPrices Current Agent and Model prices, only on explicit request.
 ---@field coding_comparison boolean Support for declared tested coding tasks.
 ---@field delegation_defaults boolean Supports task_phase on start and batch.
 ---@field followup_review string Editor command for one pending proposal ID.

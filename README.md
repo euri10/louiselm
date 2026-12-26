@@ -134,6 +134,25 @@ ambiguous active routes leave the Session ready and report how to fix attributio
 and the complete supported option tuple at prompt start; later option changes
 do not rewrite it. Durable turn recording preserves this attribution with usage history.
 
+### Optional coding comparison prices
+
+Inside an Agent entry in `setup()`, set `comparison_prices` by exact advertised
+Model ID to estimate missing costs in `scripts/session-control comparison`.
+These **invented prices** are per million tokens.
+
+```lua
+comparison_prices = {
+  small = { currency = "USD", unit = 1000000, uncached_input = 2,
+    cached_input = 0.5, output = 6, source = "invented" },
+},
+```
+
+Supply prices for both Models and any helpers. Reported costs take precedence.
+The report uses the current editor’s prices each time you read it. Estimates
+do not measure your bill or quota. Enrollment stays off until you configure
+`delegation_defaults.implementation.trial_model`. See `docs/session-delegation.md`
+for the comparison rules.
+
 ### MCP servers
 
 Define a shared server catalog and select the defaults to send to ordinary

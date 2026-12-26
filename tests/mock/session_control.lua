@@ -1,5 +1,6 @@
 -- Offline, fixed advertised choices for the real configured-owner batch gate.
 require("louiselm.dev.mock_agent").run({
+  usage = { inputTokens = 6, cachedReadTokens = 8, outputTokens = 2, totalTokens = 16 },
   config_options = {
     {
       id = "model",

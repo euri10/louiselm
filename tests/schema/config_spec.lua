@@ -67,4 +67,35 @@ T["delegation validates every phase and field at both configuration boundaries"]
   MiniTest.expect.equality(#errors, 5)
 end
 
+T["comparison prices are optional, owned and validated for each exact Model"] = function()
+  local agent = require("louiselm.agent.config")
+  local definition = { command = "agent", provider = "service" }
+  local config = { agents = { mock = definition } }
+  MiniTest.expect.equality(assert(agent.normalize(config.agents)).mock.comparison_prices, nil)
+  local rate =
+    { currency = "USD", unit = 1000, source = "invented", uncached_input = 1.5, cached_input = 0, output = 4 }
+  definition.comparison_prices = { sol = rate }
+  MiniTest.expect.equality(Schema.validate(Config.schema, config), {})
+  local normalized = assert(agent.normalize(config.agents))
+  normalized.mock.comparison_prices.sol.output = 7
+  MiniTest.expect.equality(rate.output, 4)
+  definition.comparison_prices.sol = {
+    currency = "usd",
+    unit = 0.5,
+    source = " ",
+    uncached_input = -1,
+    cached_input = math.huge,
+    typo = 3,
+  }
+  local ok, report = require("louiselm").setup(config)
+  assert(not ok and report)
+  for _, key in ipairs({ "currency", "unit", "source", "uncached_input", "cached_input", "output", "typo" }) do
+    assert(report.text:find("agents.mock.comparison_prices.sol." .. key, 1, true), report.text)
+  end
+  local bad, errors = agent.normalize(config.agents)
+  assert(not bad and #errors == 7)
+  definition.comparison_prices = { [" "] = rate }
+  MiniTest.expect.equality(#Schema.validate(Config.schema, config), 1)
+end
+
 return T

@@ -37,7 +37,60 @@ phases.implementation.validator = function(value)
     "trial_model requires a distinct normal implementation model"
 end
 
+local function rate(description)
+  return {
+    type = "number",
+    description = description,
+    validator = function(value)
+      return value >= 0 and value < math.huge, "expected a finite nonnegative price"
+    end,
+  }
+end
+
 M.schema = assert(Schema.define({
+  comparison_prices = {
+    type = "map-of",
+    optional = true,
+    description = "Estimate missing coding comparison costs by exact Model at report time. Invented example for one Model: { small = { currency = 'USD', unit = 1000000, uncached_input = 2, cached_input = 0.5, output = 6, source = 'invented' } }. Does not enable enrollment.",
+    validator = function(prices)
+      for model in pairs(prices) do
+        if type(model) == "string" and (not model:find("%S") or model:find("%c")) then
+          return false, "expected nonblank Model IDs without control characters"
+        end
+      end
+      return true
+    end,
+    items = {
+      type = "table",
+      fields = {
+        currency = {
+          type = "string",
+          description = "Three uppercase currency letters, as for reported costs.",
+          validator = function(value)
+            return value:match("^[A-Z][A-Z][A-Z]$") ~= nil, "expected three uppercase currency letters"
+          end,
+        },
+        unit = {
+          type = "number",
+          description = "Number of tokens per quoted price, for example 1000000.",
+          validator = function(value)
+            return value > 0 and value % 1 == 0, "expected a positive whole number of tokens"
+          end,
+        },
+        source = {
+          type = "string",
+          description = "Price source shown with the estimate. Use public text only.",
+          validator = function(value)
+            return value:find("%S") ~= nil and not value:find("%c"),
+              "expected nonblank source without control characters"
+          end,
+        },
+        uncached_input = rate("Price per unit of fresh input, including cache writes."),
+        cached_input = rate("Price per unit of cache reads."),
+        output = rate("Price per unit of output."),
+      },
+    },
+  },
   delegation_defaults = {
     type = "table",
     optional = true,
