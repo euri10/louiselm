@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.isVisible
 import java.security.MessageDigest
 
 private data class PhoneStopCard(
@@ -129,8 +130,7 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
         val page = sessionScreen.sessionPage
         val live = page != null && page.operateSessions && !offline.showingOffline &&
             !composer.showingDrafts && !voice.showingVoice && activity.foreground
-        row.visibility = if (send.visibility == View.VISIBLE || activity.sessionDock.visibility == View.VISIBLE)
-            View.VISIBLE else View.GONE
+        row.isVisible = send.isVisible || activity.sessionDock.isVisible
         // Reserve the same width when work ends. A replacement veto stays in the menu.
         stop.visibility = when {
             !live -> View.GONE
