@@ -9,11 +9,15 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 
 /**
- * Wrap a clickable card and a separate action. A right drag reveals the action.
+ * A right drag reveals the action or explains why the card is locked.
  * A drag never activates it. Leave system edges and vertical drags to the parent.
  */
 @SuppressLint("ViewConstructor") // Built in code with bound controls and actions.
-internal class PhoneSwipeRow(private val card: View, private val action: View) : FrameLayout(card.context) {
+internal class PhoneSwipeRow(
+    private val card: View,
+    private val action: View?,
+    private val explainLock: (() -> Unit)? = null,
+) : FrameLayout(card.context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val reveal = dp(if (resources.configuration.fontScale > 1.4f) 136 else 112)
     private var startX = 0f
@@ -23,9 +27,11 @@ internal class PhoneSwipeRow(private val card: View, private val action: View) :
     private var dragging = false
 
     init {
-        action.visibility = INVISIBLE
-        action.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        addView(action, reveal + dp(20), -1)
+        if (action != null) {
+            action.visibility = INVISIBLE
+            action.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(action, reveal + dp(20), -1)
+        }
         addView(card, -1, -2)
     }
 
@@ -56,6 +62,7 @@ internal class PhoneSwipeRow(private val card: View, private val action: View) :
     }
 
     private fun slide(dx: Float) {
+        if (action == null) return
         card.translationX = (initial + dx).coerceIn(0f, reveal.toFloat())
         action.visibility = if (card.translationX > 0) VISIBLE else INVISIBLE
     }
@@ -67,6 +74,7 @@ internal class PhoneSwipeRow(private val card: View, private val action: View) :
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> slide(event.x - startX)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (event.actionMasked == MotionEvent.ACTION_UP && event.x - startX >= reveal / 2) explainLock?.invoke()
                 val open = event.actionMasked == MotionEvent.ACTION_UP && card.translationX >= reveal / 2
                 slide(if (open) reveal.toFloat() else -reveal.toFloat())
                 dragging = false

@@ -25,8 +25,8 @@
     <string name="saved_voice_warning">This phone may hold the only copy. You cannot undo this. Nothing on the laptop will be deleted.</string>
     <string name="saved_voice_recovery">Delete is off until the recording is safe to open.</string>
     <string name="saved_voice_busy">Wait until recording, saving, upload or transcription finishes.</string>
-    <string name="saved_pending">Still checking this action. You can delete the draft after that.</string>
-    <string name="saved_submitted">Submitted copy. Open it to check the action.</string>
+    <string name="saved_pending">Still checking this action. Open Sessions to check again.</string>
+    <string name="saved_submitted">This copy was submitted. Open it to check the result or remove the copy.</string>
     <string name="saved_unavailable">Cannot check pending actions. Try again later.</string>
     <string name="saved_open">Open Session</string>
     <string name="saved_choose">Choose Session</string>

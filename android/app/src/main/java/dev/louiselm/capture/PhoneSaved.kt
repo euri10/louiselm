@@ -46,6 +46,11 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     private var undo: SavedTab? = null
     private val expire = Runnable { clearUndo() }
     private var footer: View? = null
+    private var feedback: TextView? = null
+    private val hideFeedback = Runnable {
+        feedback?.let(activity.sendDock::removeView)
+        feedback = null
+    }
     private lateinit var button: Button
     private lateinit var action: Button
     private val sheetCreated = lazy { activity.menuPanel() }
@@ -370,8 +375,33 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
                     display()
                 }
             }, remove)
-        val view = if (reason == null && selected.isEmpty()) card.swipe(remove) else card
+        val view = when {
+            selected.isNotEmpty() -> card
+            reason == null -> card.swipe(remove)
+            else -> PhoneSwipeRow(card, null) { if (canOpen(card)) explainLock(reason) }
+        }
         content.addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = content.dp(10) })
+    }
+
+    private fun explainLock(reason: Int) {
+        clearFeedback()
+        val message = TextView(activity).apply {
+            label(17, ink = Color.WHITE)
+            background = shape(INK, 18)
+            pad(16, 12)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        feedback = message
+        activity.sendDock.addView(message, -1, -2)
+        message.setText(reason)
+        val manager = activity.getSystemService(AccessibilityManager::class.java)
+        activity.handler.postDelayed(hideFeedback, manager.getRecommendedTimeoutMillis(4000,
+            AccessibilityManager.FLAG_CONTENT_TEXT).toLong())
+    }
+
+    private fun clearFeedback() {
+        activity.handler.removeCallbacks(hideFeedback)
+        hideFeedback.run()
     }
 
     private fun open(draft: PhoneDraft) {
@@ -635,6 +665,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     }
 
     private fun clearUndo() {
+        clearFeedback()
         val kind = undo ?: return
         activity.handler.removeCallbacks(expire)
         undo = null
