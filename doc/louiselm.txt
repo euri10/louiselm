@@ -160,10 +160,11 @@ Sessions                                                   *louiselm-sessions*
   |:LouiselmStopAndSend| freezes the current draft and context in a separate
   replacement place and requests cancellation of the active turn. The
   replacement is sent only after that exact turn acknowledges cancellation.
-  |:LouiselmCancel| before dispatch stops the replacement. Older waiting
-  instructions remain paused until explicit Continue. Normal completion, a
-  lost response or restart never authorizes a replay. Inspect unsent or
-  uncertain replacements with |:LouiselmQueue|. Headless callers may use
+  |:LouiselmCancel| before dispatch stops the replacement. When the
+  replacement finishes normally, an empty queue with no uncertainty resumes.
+  Waiting instructions still need Continue. Normal completion, a lost response
+  or restart never authorizes a replay. Inspect unsent or uncertain
+  replacements with |:LouiselmQueue|. Headless callers may use
   session:stop(turn_id) and session:stop_and_send(turn_id, prompt, callback).
 
   The Session picker uses vim.ui.select with kind louiselm_session and plain

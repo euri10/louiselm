@@ -177,8 +177,8 @@ local nvim = vim
 ---@field usage_history fun(self: louiselm.session.Session, callback: louiselm.session.UsageHistoryCallback)
 ---@field option_usage fun(self: louiselm.session.Session, option_id: string, callback: louiselm.session.OptionUsageCallback)
 ---@field set_name fun(self: louiselm.session.Session, name: string): boolean, string? Rename the session.
----@field prompt fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback?: fun(result: unknown, error?: string), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, before_dispatch?: fun(turn_id: string): boolean, string?): string?, string?
----@field prompt_phone fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string), identity?: table): string?, string? Admit phone text through the registered one-use gate.
+---@field prompt fun(self: louiselm.session.Session, prompt: louiselm.session.Prompt, callback?: fun(result: unknown, error?: string, peer_ended?: boolean), correlation?: louiselm.routing.SubmissionMetadata, display_text?: string, before_dispatch?: fun(turn_id: string): boolean, string?): string?, string?
+---@field prompt_phone fun(self: louiselm.session.Session, text: string, gate: table, callback?: fun(result: unknown, error?: string, peer_ended?: boolean), identity?: table): string?, string? Admit phone text through the registered one-use gate.
 ---@field phone_subjects? table<string, string> Every phone subject and controller bound to this live Session.
 ---@field phone_queue_authorizers? table<table, fun(entry: table, deliver: fun(gate: table?, done?: fun(sent: boolean))): boolean> Live receiver checks for an admitted phone queue entry.
 ---@field answer_phone fun(self: louiselm.session.Session, subject: string, revision: integer, sequence: integer, option_index: integer|string, gate: table): string, string? Answer an exact displayed interaction through the registered gate. Success means local transport acceptance only.
@@ -1853,7 +1853,7 @@ local function handle_prompt_result(self, result, rpc_error)
     local message = "ACP session/prompt failed: " .. error_message(rpc_error)
     fail(self, message, true)
     return
-  elseif type(result) ~= "table" then
+  elseif Validation.prompt_outcome(result) == "unknown" then
     fail(self, "ACP session/prompt returned a malformed result", true)
     return
   else
@@ -3160,7 +3160,7 @@ end
 ---Every submission settles under the returned ID even if no turn dispatches.
 ---@param self louiselm.session.Session
 ---@param prompt louiselm.session.Prompt Text or ACP prompt content table.
----@param callback? fun(result: unknown, error?: string) Called once on completion or failure; suppressed after Disposal.
+---@param callback? fun(result: unknown, error?: string, peer_ended?: boolean) Called once unless disposed. Only an Agent error reply sets peer_ended.
 ---@param correlation? louiselm.routing.SubmissionMetadata Optional helper ancestry and explicit routing metadata; the parent need not have dispatched.
 ---@param display_text? string Caller-owned visible prompt text, excluding attached context; defaults to a string prompt.
 ---@param before_dispatch? fun(turn_id: string): boolean, string? Synchronous read-only veto immediately before transport. Only true permits dispatch.
@@ -3176,7 +3176,7 @@ end
 ---Admit the exact phone text through its one-use registered gate.
 ---@param text string Phone-authored text without desktop draft or context.
 ---@param gate table Gate bound to this Session, revision, payload and live receiver.
----@param callback? fun(result: unknown, error?: string) Called once on completion or failure.
+---@param callback? fun(result: unknown, error?: string, peer_ended?: boolean) Called once on completion or failure. Only an Agent error reply sets peer_ended.
 ---@return string? turn_id Stable local admission ID.
 ---@return string? error_message Immediate refusal.
 function Session:prompt_phone(text, gate, callback, identity)

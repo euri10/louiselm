@@ -58,6 +58,25 @@ local function non_empty_string(value)
   return type(value) == "string" and value ~= ""
 end
 
+---Classify one prompt callback. Callers must verify dispatch for that exact turn.
+---@param result unknown ACP prompt result.
+---@param turn_error? string Local or Agent failure.
+---@param peer_ended? boolean True only for a confirmed Agent error reply.
+---@return "completed"|"interrupted"|"unknown" outcome
+function M.prompt_outcome(result, turn_error, peer_ended)
+  if turn_error ~= nil then
+    return peer_ended == true and "interrupted" or "unknown"
+  end
+  local reason = type(result) == "table" and result.stopReason
+  if reason == "cancelled" then
+    return "interrupted"
+  end
+  if reason == "end_turn" or reason == "max_tokens" or reason == "max_turn_requests" or reason == "refusal" then
+    return "completed"
+  end
+  return "unknown"
+end
+
 ---Check an import identity, path or audit field without changing its bytes.
 ---@param value unknown
 ---@param limit integer Maximum bytes.

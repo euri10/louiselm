@@ -5,6 +5,7 @@ local nvim = vim
 local ActionPhases = require("louiselm.phone_control.action_phases")
 local AdmissionGate = require("louiselm.phone_control.admission_gate")
 local Projection = require("louiselm.phone_control.projection")
+local Validation = require("louiselm.session.validation")
 local M = {}
 local Action = {}
 Action.__index = Action
@@ -497,7 +498,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
         end
         transitioning, self.queued = true, true
         local released
-        local function settled(outcome)
+        local function settled(outcome, turn_id)
           transitioning = false
           if self.disposed then
             return
@@ -526,7 +527,7 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
                 end
               end)
             else
-              report("dispatched", "")
+              report("dispatched", "", turn_id)
             end
           end
         end
@@ -586,9 +587,8 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
             report("queued", "")
           end
         else
-          local completed = { end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true }
-          local reason = err == nil and type(result) == "table" and result.stopReason
-          phases:completed(completed[reason] == true, reason == "cancelled" or peer_ended == true)
+          local outcome = Validation.prompt_outcome(result, err, peer_ended)
+          phases:completed(outcome == "completed", outcome == "interrupted")
         end
       end, identity)
       if turn_id == "queued" then

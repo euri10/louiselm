@@ -53,7 +53,7 @@ local function outcome_name(outcome)
   return nil
 end
 
-local function parse(output, version)
+local function parse(output, version, action)
   if version ~= 1 and version ~= 2 then
     return nil
   end
@@ -117,7 +117,9 @@ local function parse(output, version)
         return nil
       end
     elseif name == "interrupted" then
-      if value.accepted_evidence == "" or value.dispatched_evidence == "" or value.completed_evidence ~= "" then
+      local admitted = (action == 3 and value.accepted_evidence ~= "")
+        or (action == 11 and value.accepted_evidence == "")
+      if not admitted or value.dispatched_evidence == "" or value.completed_evidence ~= "" then
         return nil
       end
     elseif name == "removed" then
@@ -173,6 +175,7 @@ function Journal:run(message, callback)
     return
   end
   local version = type(message) == "table" and message.v or nil
+  local action = version and type(message.identity) == "table" and message.identity.action
   local encoded, input = pcall(nvim.json.encode, message)
   if not encoded or #input + 1 > 262144 then
     nvim.schedule(unavailable)
@@ -193,7 +196,7 @@ function Journal:run(message, callback)
       if self.disposed then
         return
       end
-      local value = response.code == 0 and parse(response.stdout, version) or nil
+      local value = response.code == 0 and parse(response.stdout, version, action) or nil
       callback(value or { v = 1, type = "error", code = "unavailable" })
     end)
   end)

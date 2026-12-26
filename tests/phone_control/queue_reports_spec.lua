@@ -143,7 +143,7 @@ T["queue reports retry after restart without blocking independent Sends"] = func
   MiniTest.expect.equality(reports:find("private", 1, true), nil)
 end
 
-T["restart marks a dead owner's active phone Send unknown without reopening its Session"] = function()
+local function abandoned_dispatch(replacement)
   local root, directory = nvim.fn.getcwd(), nvim.fn.tempname()
   assert(nvim.fn.mkdir(directory, "p") == 1)
   local previous = nvim.env.LOUISELM_CAPTURE_STATE_DIR
@@ -194,6 +194,20 @@ T["restart marks a dead owner's active phone Send unknown without reopening its 
     active_status = "dispatched",
     active_turn_id = string.rep("38", 16),
   }
+  if replacement then
+    action.action = 11
+    local entry = state.active
+    entry.phone_origin = nil
+    state.replacement = {
+      entry = entry,
+      turn_id = state.active_turn_id,
+      target_turn_id = string.rep("40", 16),
+      status = "dispatched",
+      cancellation = "acknowledged",
+      dispatch_identity = action,
+    }
+    state.active, state.active_turn_id, state.active_status = nil, nil, nil
+  end
   local saved
   store:save(string.rep("39", 16), 0, {
     queue_id = string.rep("39", 16),
@@ -240,6 +254,14 @@ T["restart marks a dead owner's active phone Send unknown without reopening its 
   )
   local report_text = table.concat(nvim.fn.readfile(directory .. "/owner-reports.jsonl"), "\n")
   MiniTest.expect.equality(report_text:find(text, 1, true), nil)
+end
+
+T["restart marks a dead owner's active phone Send unknown without reopening its Session"] = function()
+  abandoned_dispatch(false)
+end
+
+T["restart marks a dead owner's dispatched replacement unknown without replay"] = function()
+  abandoned_dispatch(true)
 end
 
 return T

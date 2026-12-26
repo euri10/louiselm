@@ -364,7 +364,7 @@ local function stop_and_send(with_waiting)
   MiniTest.expect.equality(#session:queue_inspect().entries, 20)
   MiniTest.expect.equality(session:queue_inspect().paused, true)
   assert(dispatched ~= next_target)
-  local replacement_turn = dispatched
+  local replacement_turn, dispatch_operation = dispatched, dispatch.request.operation_id
   local late = nvim.deepcopy(request)
   late.request.operation_id = string.rep("15", 16)
   late.request.expected_revision = controller.subjects[subject].projection.revision
@@ -561,16 +561,35 @@ local function stop_and_send(with_waiting)
       for _, report in ipairs(owner_reports(directory)) do
         if
           report.identity.operation_id == queued_phone.phone_origin.action_identity.operation_id
-          and report.outcome == "unknown"
+          and type(report.outcome) == "table"
+          and report.outcome.interrupted
+          and report.outcome.interrupted.evidence
+            == nvim.fn.sha256(
+              "louiselm-phone-owner-interrupted-v1:" .. report.identity.operation_id .. ":" .. already_dispatched
+            )
         then
           return true
         end
       end
       return false
     end),
-    "cancelled queued Send did not retain its uncertain terminal outcome"
+    "confirmed cancellation did not interrupt the exact queued Send"
   )
   assert(nvim.fn.writefile({}, directory .. "/queue-helper-release") == 0)
+  local interrupted
+  for _, report in ipairs(owner_reports(directory)) do
+    if
+      report.identity.operation_id == dispatch_operation
+      and type(report.outcome) == "table"
+      and report.outcome.interrupted
+    then
+      interrupted = report.outcome.interrupted.evidence
+    end
+  end
+  MiniTest.expect.equality(
+    interrupted,
+    nvim.fn.sha256("louiselm-phone-owner-interrupted-v1:" .. dispatch_operation .. ":" .. replacement_turn)
+  )
 end
 
 T["a registered phone Stops the exact turn and preserves the desktop queue"] = function()
