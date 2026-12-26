@@ -64,7 +64,8 @@ T["command and explanation are complete or read-only"] = function()
   equal(project({ "  " }).incomplete, true)
   local edit = project(nil, "Edit the tests", "edit")
   equal({ edit.incomplete, edit.reason, edit.kind }, { false, "Edit the tests", "other" })
-  equal(project(argv, nil, "unknown").incomplete, true)
+  local unfamiliar = project(argv, nil, "unknown")
+  equal({ unfamiliar.command, unfamiliar.incomplete }, { facts.permission.command, false })
   for _, cmd in ipairs({ false, {}, { "ok", 12 }, { "a\0b" }, string.rep("x", 8192) }) do
     equal(project(cmd).incomplete, true)
     equal(project(cmd).command, nil)
@@ -72,6 +73,23 @@ T["command and explanation are complete or read-only"] = function()
   equal(project(nil).incomplete, true)
   equal(project(argv, string.rep("x", 8193)).incomplete, true)
   equal(project(argv, 42).incomplete, true)
+end
+
+-- Shapes recorded from claude-agent-acp and codex-acp in December 2026.
+T["real Agent command requests can be answered"] = function()
+  for _, input in ipairs({
+    { command = "git push | cat", description = "Publish the branch" },
+    { command = "git push | cat", cwd = "/work/tests" },
+  }) do
+    local data = {
+      toolCall = { toolCallId = "tool", title = "git push | cat", rawInput = input },
+      options = { { optionId = "allow", name = "Allow once" }, { optionId = "reject", name = "Reject" } },
+    }
+    data.operation = Gates.from_acp(data)
+    equal(data.operation.kind, "unknown")
+    local shown = Projection.permission(data)
+    equal({ shown.kind, shown.command, shown.incomplete }, { "command", '["git push | cat"]', false })
+  end
 end
 
 return T

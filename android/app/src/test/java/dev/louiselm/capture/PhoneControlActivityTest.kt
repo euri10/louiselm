@@ -7629,6 +7629,10 @@ class PhoneControlActivityTest {
         assertTrue(visibleText("Context used 100% · 1 of 1 token"))
         activity.closeMenu()
         PhoneScreenFixture.revision++
+        PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = "[\"echo \\\"done\\\" | cat\"]")
+        refresh()
+        assertTrue(visibleText("Command\necho \"done\" | cat"))
+        PhoneScreenFixture.revision++
         PhoneScreenFixture.permission = requireNotNull(page.currentPermission).copy(command = null, incomplete = true)
         refresh()
         assertTrue(visibleText("This request is incomplete. Decide in Neovim."))

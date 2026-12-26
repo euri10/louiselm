@@ -251,7 +251,10 @@ internal class PhoneAnswerCards(private val activity: PhoneControlActivity) {
                 label(21, true)
             }
             permission.command?.let {
-                note(activity.getString(R.string.phone_permission_command, it)).apply {
+                // Agents usually send one shell string. Quoting only matters between arguments.
+                val arguments = JSONArray(it)
+                val shown = if (arguments.length() == 1) arguments.getString(0) else it
+                note(activity.getString(R.string.phone_permission_command, shown)).apply {
                     typeface = android.graphics.Typeface.MONOSPACE
                     textDirection = View.TEXT_DIRECTION_LTR
                     setHorizontallyScrolling(false)

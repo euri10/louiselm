@@ -5871,7 +5871,9 @@ T["chat"]["shows OpenCode permission context and scrollable details without chan
   local picker = decision_view()
   MiniTest.expect.equality(
     picker.prompt,
-    "[opencode session-1] · louiselm permission: " .. nvim.json.encode(data.toolCall.title) .. " "
+    "[opencode session-1] · louiselm permission (command): "
+      .. nvim.json.encode({ data.toolCall.rawInput.command })
+      .. " "
   )
   MiniTest.expect.equality(picker.labels[1], "Reject")
   MiniTest.expect.equality(picker.labels[4], "View request details")

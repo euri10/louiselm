@@ -163,7 +163,7 @@ function M.permission(data)
   local command
   local is_command = Gates.is_command(tool) or data.operation.kind == "command" or Gates.command_input(tool) ~= nil
   if is_command then
-    local argv = data.operation.command
+    local argv = Display.argv(data)
     if type(argv) == "table" and #argv <= 50 then
       local size = 0
       for _, arg in ipairs(argv) do

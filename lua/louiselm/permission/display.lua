@@ -1,14 +1,27 @@
 ---Display facts from the current permission only. Never consult tool history.
 ---@diagnostic disable-next-line: undefined-global -- Neovim supplies the JSON encoder.
 local nvim = vim
+local Gates = require("louiselm.permission.gates")
 local M = {}
+
+---Read the arguments this request asks to run. Claude and Codex omit the tool
+---kind and send one shell string, which automatic policy leaves as unknown.
+---@param data table Permission event.
+---@return unknown argv Unvalidated arguments, absent without a command.
+function M.argv(data)
+  local operation = data.operation
+  if type(operation) == "table" and operation.kind == "command" then
+    return operation.command
+  end
+  local command = Gates.command_input(data.toolCall or data.tool_call)
+  return type(command) == "string" and { command } or command
+end
 
 ---Encode the normalized argv without shell interpretation or loss of boundaries.
 ---@param data table Permission event.
 ---@return string? text Absent for missing or invalid arguments.
 function M.command(data)
-  local operation = data.operation
-  local argv = type(operation) == "table" and operation.kind == "command" and operation.command
+  local argv = M.argv(data)
   if type(argv) ~= "table" or not nvim.islist(argv) or #argv == 0 then
     return nil
   end
