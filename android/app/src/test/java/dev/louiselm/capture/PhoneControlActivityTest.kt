@@ -1991,6 +1991,9 @@ class PhoneControlActivityTest {
         openFixtureAccess()
         fun choices() = views(activity.window.decorView).filterIsInstance<RadioButton>().filter { it.isShown }.toList()
         val answer = buttonText("Answer")
+        assertEquals(1, visibleLabels(activity.conversation).count { it.contains("Which color?") })
+        assertTrue(visibleText("Waiting for your answer"))
+        assertFalse(visibleText("Model responding"))
         assertFalse(answer.isEnabled)
         assertEquals(2, choices().size)
         choices().single { it.text.toString().contains("Blue") }.performClick()
@@ -2003,6 +2006,8 @@ class PhoneControlActivityTest {
         button(R.string.phone_refresh).performClick()
         repeat(3) { drainBackground() }
         assertFalse(buttonText("Answer").isEnabled)
+        assertEquals(1, visibleLabels(activity.conversation).count { it.contains("Which color?") })
+        assertEquals(1, visibleLabels(activity.conversation).count { it.contains("Which replacement color?") })
         assertTrue(choices().none { it.isChecked })
         answer.performClick()
         repeat(3) { drainBackground() }
@@ -2248,7 +2253,8 @@ class PhoneControlActivityTest {
         val store = disposablePendingStore()
         ReflectionHelpers.setField(activity, "pendingActionsStore", store)
         openFixtureAccess(act = false)
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().any { it.isShown && it.text.toString().contains(plan.text) })
+        assertEquals(1, visibleLabels(activity.conversation).count { it.contains(plan.text) })
+        assertTrue(visibleText("Waiting for your answer"))
         val answer = buttonText("Answer")
         assertFalse(answer.isEnabled)
         views(activity.window.decorView).filterIsInstance<RadioButton>().single { it.isShown && it.text.toString() == "Request changes" }.performClick()
@@ -8085,7 +8091,6 @@ class PhoneControlActivityTest {
         assertTrue(button(R.string.phone_setting_change).isShown)
         assertTrue(visibleLabels(activity.sessionMenu).any { it.contains("auto-approve") })
         assertTrue(visibleText("/work · mock"))
-        shownButtonText("Session menu").performClick()
         assertFalse(visibleText("Answer"))
         shownButtonText("Reply").performClick()
         val input = replyInput()
@@ -8104,6 +8109,7 @@ class PhoneControlActivityTest {
             shadowOf(Looper.getMainLooper()).idleFor(ShadowChoreographer.getFrameDelay())
         }
         assertFalse(input.isShown)
+        shownButtonText("Session menu").performClick()
         shownButtonText("Reply").performClick()
         assertEquals("saved for later", replyInput().text.toString())
         assertEquals(0, PhoneScreenFixture.prompts)
@@ -8116,6 +8122,24 @@ class PhoneControlActivityTest {
         repeat(5) { drainBackground() }
         assertNull(activity.sessionScreen.target)
         assertFalse(activity.isFinishing)
+    }
+
+    @Test
+    fun errorHasOneLabelAndBackNeverReplies() {
+        PhoneScreenFixture.failure = "error"
+        openRotationSession()
+        assertEquals(1, visibleLabels(activity.conversation).count { it.contains("Error", ignoreCase = true) })
+        assertFalse(visibleText("Reply"))
+        val back = shownButtonText("Back to Sessions")
+        assertSame(activity.sessionDock, back.parent)
+        shownButtonText("Session menu").performClick()
+        assertTrue(shownButtonText("Reply").isEnabled)
+        shownButtonText("Session menu").performClick()
+        back.performClick()
+        repeat(4) { drainBackground() }
+        assertTrue(card("Selected Session").isShown)
+        assertEquals(0, PhoneScreenFixture.prompts)
+        assertEquals(0, PhoneScreenFixture.sendCalls)
     }
 
     @Test
@@ -9728,6 +9752,32 @@ class PhoneControlActivityTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         repeat(2) { drainBackground() }
         checkStep(4, "Open Sessions")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w412dp-h860dp-port-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun settingsGroupsSixNamedRowsAtBothTextSizes() {
+        for (scale in listOf(1f, 2f)) {
+            controller.close()
+            RuntimeEnvironment.setFontScale(scale)
+            create()
+            openWorkspaceTool("Settings")
+            repeat(3) { drainBackground() }
+            val labels = listOf("Pairing", "Recording uploads", "Notifications", "Phone access",
+                "Action history", "Offline storage")
+            val rows = views(activity.setup.panel).filterIsInstance<Button>().filter { it.isShown }.toList()
+            assertEquals(labels, rows.map { it.text.toString() })
+            for (button in rows) {
+                val row = button.parent as View
+                assertTrue(row.isFocusable && row.isClickable)
+                assertTrue(row.contentDescription.startsWith(button.text))
+                assertTrue(row.contentDescription.length > button.text.length + 2)
+                assertTrue(button.compoundDrawablesRelative[2] != null)
+            }
+            activity.savedPicture("settings")
+            activity.savedPicture("settings-end", bottom = true)
+        }
     }
 
     @Test

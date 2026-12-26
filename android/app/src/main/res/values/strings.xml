@@ -230,7 +230,7 @@
     <string name="phone_limits_unlimited">Unlimited</string>
     <string name="phone_limits_loading">Loading</string>
     <string name="phone_limits_refreshing">%1$s · Refreshing</string>
-    <string name="phone_current_interactions">Awaiting a response</string>
+    <string name="phone_current_interactions">Waiting for your answer</string>
     <string name="phone_answer">Answer</string>
     <string name="phone_answer_checking">Checking your answer…</string>
     <string name="phone_answer_storage_unavailable">Answer history unavailable. Refresh to check again.</string>

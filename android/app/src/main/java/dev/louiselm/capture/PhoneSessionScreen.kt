@@ -574,7 +574,10 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         dock.removeAllViews()
         if (live) addSessionMenu(page)
         else line(activity.getString(R.string.phone_saved_session_state, sessionState(page.status)))
-        if (live && page.currentInteractions != null) line(activity.getString(R.string.phone_history_heading))
+        val requests = if (live) page.currentInteractions?.entries.orEmpty() else emptyList()
+        if (requests.isNotEmpty() && page.entries.any { it !in requests }) {
+            line(activity.getString(R.string.phone_history_heading))
+        }
         val entries = page.entries
         val prompt = page.exchangeUser
         val current = entries.indexOfFirst { it.seq == page.answerSeq }.takeIf { it >= 0 }
@@ -645,8 +648,11 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                     if (entry.truncated) line(activity.getString(R.string.phone_truncated), section)
                 }
                 is PhoneControlEntry.Question, is PhoneControlEntry.Plan -> {
-                    answers.addInteraction(page, entry) { line(it, section) }
-                    if (entry.truncated) line(activity.getString(R.string.phone_truncated), section)
+                    // The current card owns an exact duplicate. Keep different revisions in history.
+                    if (entry !in requests) {
+                        answers.addInteraction(page, entry) { line(it, section) }
+                        if (entry.truncated) line(activity.getString(R.string.phone_truncated), section)
+                    }
                     contextButton(entry)?.let { section.addView(it) }
                 }
             }
@@ -665,7 +671,15 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
         if (page.source.truncated && page.entries.none { it.truncated }) line(activity.getString(R.string.phone_truncated))
         if (live) {
             val request = page.currentPermission != null || page.currentInteractions != null
-            if (page.currentPermission == null || page.failure != null) state(page)
+            val error = sessionPriority(page.status, page.failure, page.unreadTurnId) == SessionPriority.ERROR
+            if (!request || page.failure != null || error) state(page)
+            if (error) dock.addView(Button(activity).apply {
+                setText(R.string.setup_back)
+                pill()
+                setOnClickListener {
+                    if (isShown && sessionPage === page) activity.returnToSessions()
+                }
+            })
             if (!page.operateSessions) {
                 line(activity.getString(R.string.phone_session_read_only), dock).apply {
                     gravity = Gravity.CENTER
@@ -673,8 +687,8 @@ internal class PhoneSessionScreen(private val activity: PhoneControlActivity) {
                     pad(0, 12)
                 }
             } else {
-                val parent = if (page.currentPermission != null && !page.currentPermission.incomplete &&
-                    page.currentPermission.options.size in 1..50) activity.sessionMenu else dock
+                val parent = if (error || (page.currentPermission != null && !page.currentPermission.incomplete &&
+                    page.currentPermission.options.size in 1..50)) activity.sessionMenu else dock
                 parent.addView(reply(page))
             }
             val first = body.childCount
