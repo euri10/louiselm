@@ -154,6 +154,160 @@ local function history(store)
   end))
 end
 
+-- Keep the captured startup and option evidence. Replace only the prompt
+-- sequence with the synthetic turns shared with the live Session tests.
+local function import_turns(turns, path)
+  local selection, store, records = setup()
+  local source = selection.sources[1]
+  selection.sources = { source }
+  records = nvim.list_slice(records, 1, 5)
+  for index, turn in ipairs(turns) do
+    local prompt, response = nvim.deepcopy(fixture.first[6]), nvim.deepcopy(fixture.first[9])
+    local timestamp = response.timestamp
+    prompt.timestamp, prompt.payload.id = timestamp, index + 10
+    prompt.payload.params.prompt[1].text = turn.prompt
+    records[#records + 1] = prompt
+    for _, update in ipairs(turn.updates) do
+      if path ~= "legacy" or update.sessionUpdate ~= "token_usage" then
+        local frame = nvim.deepcopy(fixture.first[8])
+        frame.payload.params.update = update
+        records[#records + 1] = frame
+      end
+    end
+    response.payload.id = prompt.payload.id
+    if turn.error then
+      response.payload.result, response.payload.error = nil, turn.error
+    else
+      response.payload.result = {
+        stopReason = turn.reason or "end_turn",
+        usage = path ~= "calls" and turn.legacy or nil,
+        _meta = { quota = turn.quota },
+      }
+    end
+    records[#records + 1] = response
+  end
+  source.last_line = #records
+  write_records(source.session_path, records)
+  return assert(preview(selection)), selection, store
+end
+
+for _, path in ipairs({ "legacy", "calls", "both" }) do
+  T["native deltas survive preview, apply and repeat import via " .. path] = function()
+    local turns = dofile(nvim.fn.getcwd() .. "/tests/fixtures/token_usage.lua")
+    local report, selection, store = import_turns(turns, path)
+    eq(report.counts.exclusions, 0)
+    eq(#report.candidates, 3)
+    for index, turn in ipairs(turns) do
+      eq(report.candidates[index].usage, turn.expected)
+    end
+    local confirmed = declaration(report)
+    eq(assert(apply(selection, store, confirmed)).counts.admitted, 3)
+    local summary = assert(query(store, {})).summary
+    eq(summary.turns, 3)
+    eq(summary.tokens.total_tokens, { total = 166, samples = 2, average = 83 })
+    eq(assert(apply(selection, store, confirmed)).counts.existing, 3)
+    eq(assert(query(store, {})).summary, summary)
+  end
+end
+
+T["cancellation and error keep call usage, ignore cumulative tokens and keep the configured Model"] = function()
+  local turns = dofile(nvim.fn.getcwd() .. "/tests/fixtures/token_usage.lua")
+  turns[1].reason = "cancelled"
+  turns[1].updates[1].model = "runtime-label"
+  turns[1].updates[2].cumulativeUsage = { totalTokens = 987 }
+  turns[2].error = { code = -32603, message = "synthetic" }
+  local report = import_turns(turns, "calls")
+  local first, second = report.candidates[1], report.candidates[2]
+  eq({ first.outcome, first.model, first.usage }, { "cancelled", "haiku", turns[1].expected })
+  eq({ second.outcome, second.usage }, { "failed", turns[2].expected })
+  eq(report.candidates[3].usage, nil)
+end
+
+T["per-call omissions persist and malformed reports give exclusions without invented zeroes"] = function()
+  local function call(value)
+    return { sessionUpdate = "token_usage", usage = value }
+  end
+  local bad = {
+    call(nil),
+    call(nvim.NIL),
+    call("bad"),
+    call({}),
+    call({ totalTokens = "1" }),
+    call({ totalTokens = -1 }),
+    call({ totalTokens = 1.5 }),
+    call({ totalTokens = 9007199254740992 }),
+    call({ totalTokens = 1, inputTokens = 1, outputTokens = 1 }),
+    call({ totalTokens = 4, inputTokens = 2, cachedReadTokens = 1, cachedWriteTokens = 2 }),
+    call({ totalTokens = 4, outputTokens = 1, thoughtTokens = 2 }),
+    call({ totalTokens = 2, cachedReadTokens = 1, thoughtTokens = 2 }),
+    call({ totalTokens = 4, inputTokens = 5 }),
+    call({ totalTokens = 4, outputTokens = -1 }),
+  }
+  local report = import_turns({
+    { updates = bad },
+    { updates = { call({ totalTokens = 9007199254740991 }), call({ totalTokens = 1 }), call({ totalTokens = 2 }) } },
+    {
+      updates = {
+        call({ totalTokens = 3, inputTokens = 3, cachedWriteTokens = 1, cachedReadTokens = nvim.NIL }),
+        call({ totalTokens = 2, inputTokens = 2, cachedReadTokens = 1, cachedWriteTokens = 0 }),
+      },
+    },
+    { updates = { call({ totalTokens = 0, thoughtTokens = 0 }) } },
+  }, "calls")
+  local candidates = report.candidates
+  eq(#candidates, 4)
+  eq(candidates[1].usage, nil)
+  eq(candidates[2].usage, nil)
+  eq(candidates[3].usage, { total_tokens = 5, cached_write_tokens = 1 })
+  eq(candidates[4].usage, { total_tokens = 0, thought_tokens = 0 })
+  eq(report.counts.exclusions, #bad + 1)
+  eq(report.exclusions[1].reason, "invalid_token_usage")
+  eq(report.exclusions[#bad + 1].reason, "token_usage_overflow")
+end
+
+T["cold import ignores load replay and idle calls and rejects overlapping prompts"] = function()
+  local selection, _, records = setup()
+  local call = { sessionUpdate = "token_usage", usage = { totalTokens = 900 } }
+  local pos = #fixture.first
+  records[pos + 2].payload.params.update = call
+  local idle = nvim.deepcopy(records[pos + 5])
+  idle.timestamp, idle.payload.params.update = records[pos + 3].timestamp, call
+  table.insert(records, pos + 4, idle)
+  records[pos + 7].payload.result.usage = nil
+  local second = selection.sources[2]
+  second.last_line = #records
+  write_records(second.session_path, records)
+  local report = assert(preview(selection))
+  eq(report.counts.exclusions, 0)
+  eq(report.candidates[2].usage, nil)
+  local overlap = nvim.deepcopy(records[pos + 5])
+  overlap.payload.id = 34
+  table.insert(records, pos + 6, overlap)
+  second.last_line = #records
+  write_records(second.session_path, records)
+  report = assert(preview(selection))
+  eq(#report.candidates, 1)
+  eq(report.exclusions[1].reason, "unordered_prompt")
+end
+
+T["a child Session or reverse request cannot supply a turn measurement"] = function()
+  local selection, _, records = setup()
+  local payload = records[7].payload
+  payload.params.update = { sessionUpdate = "token_usage", usage = { totalTokens = 55 } }
+  payload.params.sessionId = "other-child"
+  local path = selection.sources[1].session_path
+  write_records(path, records)
+  local report = assert(preview(selection))
+  eq(report.exclusions[1].reason, "session_mismatch")
+  payload.params.sessionId = fixture.session
+  payload.id = 5
+  write_records(path, records)
+  report = assert(preview(selection))
+  eq(report.sources[1].status, "excluded")
+  eq(report.exclusions[1].reason, "malformed_update")
+  eq(report.candidates[1].connection_id, "resumed-connection")
+end
+
 T["withdrawal retains the first audit and facts, correction counts once"] = function()
   local selection, store = setup()
   local original = declaration(assert(preview(selection)))

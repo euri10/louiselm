@@ -3632,6 +3632,194 @@ T["new"]["holds Auto admission until the baseline pair is confirmed"] = function
   MiniTest.expect.equality(settled and settled.result, "dispatched")
 end
 
+local function recorded_usage(session)
+  local history
+  session:usage_history(function(rows, err)
+    assert(rows, err and err.message)
+    history = rows
+  end)
+  assert(nvim.wait(6000, function()
+    return history ~= nil
+  end))
+  return history
+end
+
+for _, path in ipairs({ "legacy", "calls", "both" }) do
+  T["new"]["two commands, short reply and /status match native deltas via " .. path] = function()
+    local turns = dofile(nvim.fn.getcwd() .. "/tests/fixtures/token_usage.lua")
+    local processes = fake_processes()
+    local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))
+    local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+    for _, turn in ipairs(turns) do
+      local request = assert(submit(session, turn.prompt))
+      for _, update in ipairs(turn.updates) do
+        if path ~= "legacy" or update.sessionUpdate ~= "token_usage" then
+          notification(process, "session/update", { sessionId = "agent-acp", update = update })
+        end
+      end
+      respond(process, request, {
+        stopReason = "end_turn",
+        usage = path ~= "calls" and (turn.legacy or nvim.NIL) or nil,
+        _meta = { quota = turn.quota or { token_count = nvim.NIL, model_usage = {} } },
+      })
+      MiniTest.expect.equality(session:inspect().usage, turn.expected)
+      MiniTest.expect.equality(session:inspect().turn_identity.model, nil)
+    end
+    MiniTest.expect.equality(session:inspect().context.used, 10)
+    local history = recorded_usage(session)
+    MiniTest.expect.equality(#history, 3)
+    for index, turn in ipairs(turns) do
+      MiniTest.expect.equality(history[index].usage, turn.expected)
+    end
+  end
+end
+
+T["new"]["concurrent child prompts isolate measured calls through cancellation and RPC error"] = function()
+  local _, processes, a, b = worker_pair()
+  local process = processes[1]
+  local function measure(id, total)
+    notification(process, "session/update", {
+      sessionId = id,
+      update = { sessionUpdate = "token_usage", model = "runtime-label", usage = { totalTokens = total } },
+    })
+  end
+  measure("a", 990)
+  assert(submit(a, "one"))
+  local first = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).id
+  assert(submit(b, "two"))
+  local second = assert(Protocol.decode(process.writes[#process.writes]:sub(1, -2))).id
+  measure("a", 8)
+  measure("b", 7)
+  measure("unbound-child", 999)
+  assert(a:cancel())
+  measure("a", 2)
+  respond(process, first, { stopReason = "cancelled" })
+  measure("a", 991)
+  respond_error(process, second, { code = -32603, message = "mock failure" })
+  MiniTest.expect.equality(a:inspect().usage, { total_tokens = 10 })
+  MiniTest.expect.equality(b:inspect().usage, { total_tokens = 7 })
+  MiniTest.expect.equality(a:inspect().turn_identity.model, nil)
+  MiniTest.expect.equality(recorded_usage(a)[1].usage, { total_tokens = 10 })
+  MiniTest.expect.equality(recorded_usage(b)[1].usage, { total_tokens = 7 })
+end
+
+T["new"]["cold mock Resume ignores replay and keeps measured calls on a cancelled turn"] = function()
+  local turns = dofile(nvim.fn.getcwd() .. "/tests/fixtures/token_usage.lua")
+  local api = assert(new_api({
+    mock = {
+      provider = "test-service",
+      command = nvim.v.progpath,
+      args = {
+        "--headless",
+        "--noplugin",
+        "-u",
+        "tests/mock/init.lua",
+        "-c",
+        [[lua require("louiselm.dev.mock_agent").run(vim.json.decode(vim.env.MOCK_USAGE))]],
+      },
+      env = {
+        MOCK_USAGE = nvim.json.encode({
+          mode = "hold",
+          replay_updates = turns[2].updates,
+          prompt_updates = turns[1].updates,
+        }),
+      },
+    },
+  }))
+  local session = assert(api:load_session("mock", "resumed"))
+  wait_ready(session)
+  MiniTest.expect.equality(session:inspect().usage, nil)
+  assert(session:prompt("two commands"))
+  assert(nvim.wait(6000, function()
+    local context = session:inspect().context
+    return context and context.used == 56
+  end))
+  assert(session:cancel())
+  wait_ready(session)
+  MiniTest.expect.equality(session:inspect().usage, turns[1].expected)
+  MiniTest.expect.equality(recorded_usage(session)[1].usage, turns[1].expected)
+end
+
+T["new"]["turn coverage preserves zero and drops fields missing on any measured call"] = function()
+  local processes = fake_processes()
+  local api = assert(new_api({ agent = { provider = "test-service", command = "agent" } }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local request = assert(submit(session, "partial"))
+  -- Claude 0.120.1 src/token-usage.ts, ~/.cache/dotfiles-56pz.J2FgLEGK/fork2.log,
+  -- da148170-57d0-4d7f-ab1d-a809361a9d17, token_usage and cumulativeUsage.
+  -- Extra calls, omitted cache count and contradictory legacy response are synthetic.
+  for _, write in ipairs({ 1, nvim.NIL, 1 }) do
+    notification(process, "session/update", {
+      sessionId = "agent-acp",
+      update = {
+        sessionUpdate = "token_usage",
+        model = "runtime-label",
+        usage = {
+          totalTokens = 5,
+          inputTokens = 4,
+          cachedReadTokens = 0,
+          cachedWriteTokens = write,
+          outputTokens = 1,
+          thoughtTokens = nvim.NIL,
+          future = true,
+        },
+      },
+    })
+  end
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = { sessionUpdate = "usage_update", used = 42, size = 100, cumulativeUsage = { totalTokens = 900 } },
+  })
+  respond(process, request, { stopReason = "end_turn", usage = { totalTokens = 17 } })
+  MiniTest.expect.equality(session:inspect().usage, { total_tokens = 15, output_tokens = 3, cached_read_tokens = 0 })
+  MiniTest.expect.equality(session:inspect().context.used, 42)
+  MiniTest.expect.equality(session:inspect().turn_identity.model, nil)
+end
+
+T["new"]["only valid dispatched calls reach a disposed outcome"] = function()
+  local directory = nvim.fn.tempname()
+  local processes, system = fake_processes()
+  local api =
+    assert(new_api({ agent = { provider = "test", command = "agent" } }, nil, { usage_directory = directory }))
+  local session, process = start_ready_session(api, processes, "agent", "/tmp/project")
+  local function measure(total)
+    notification(process, "session/update", {
+      sessionId = "agent-acp",
+      update = { sessionUpdate = "token_usage", usage = { totalTokens = total } },
+    })
+  end
+  local request = assert(submit(session, "unmeasured"))
+  notification(process, "session/update", {
+    sessionId = "agent-acp",
+    update = { sessionUpdate = "usage_update", used = 42, size = 100, cumulativeUsage = { totalTokens = 900 } },
+  })
+  respond(process, request, { stopReason = "end_turn", _meta = { quota = { token_count = { totalTokens = 99 } } } })
+  MiniTest.expect.equality(session:inspect().usage, nil)
+
+  assert(session:prompt("interrupted"))
+  MiniTest.expect.equality(session:inspect().status, "preparing")
+  measure(500)
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "prompting"
+  end))
+  measure(3)
+  measure("invalid")
+  measure(4)
+  assert(session:dispose())
+  measure(1000)
+  local history = recorded_usage(session)
+  MiniTest.expect.equality(history[1].usage, nil)
+  MiniTest.expect.equality(history[2].usage, { total_tokens = 7 })
+  local rows = system({
+    "sqlite3",
+    "-readonly",
+    directory .. "/turns.sqlite3",
+    "SELECT json_extract(data,'$.peer_response') FROM turn_events WHERE kind='outcome' AND json_extract(data,'$.outcome')='disposed'",
+  }, { text = true }):wait()
+  assert(rows.code == 0, rows.stderr)
+  MiniTest.expect.equality(rows.stdout, "0\n")
+end
+
 T["new"]["tracks context cost and reported turn usage and ignores malformed telemetry"] = function()
   local processes, original_system = fake_processes()
   local events = {}

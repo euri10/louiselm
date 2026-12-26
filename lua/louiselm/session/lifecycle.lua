@@ -66,7 +66,7 @@ local nvim = vim
 ---@field routing_recovery? louiselm.session.RoutingRecovery Next authorized continuation uses baseline in Auto; retained until a continuation completes.
 ---@field context? louiselm.session.ContextUsage Latest agent-reported context state.
 ---@field cost? louiselm.session.Cost Latest agent-reported cumulative cost.
----@field usage? louiselm.session.TurnUsage Latest agent-reported completed-turn usage.
+---@field usage? louiselm.session.TurnUsage Measured calls or legacy usage for the last settled turn.
 ---@field activity? string Current generic tool activity.
 ---@field session_failure? louiselm.session.SessionFailure Latest Agent-provided Session failure status.
 ---@field resume_permission_modes? louiselm.session.ResumePermissionMode[] Explicit replacement choices after a refused load; no mode has been selected.
@@ -135,7 +135,7 @@ local nvim = vim
 ---@field custom_name? string Explicit name supplied during this live Session, taking precedence over a pending restore.
 ---@field prompt_callback? fun(result: unknown, error?: string, peer_ended?: boolean) Current prompt completion callback. `peer_ended` is true only when the Agent itself ended the turn with an error.
 ---@field admission? louiselm.session.Admission Admission ownership until a terminal settlement.
----@field recording_turn? { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response?: boolean } Active recording identity.
+---@field recording_turn? { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response?: boolean, calls?: louiselm.session.TurnUsage|false } Active recording identity and measured calls.
 ---@field identity_handle? string Random handle for the dedicated Agent process, valid only during this Session.
 ---@field option_observer_id string Random identity of this live observation stream.
 ---@field option_sequence integer Number of confirmed value transitions observed outside replay.
@@ -518,6 +518,9 @@ local function record_observation(self, kind, data)
   if kind == "outcome" then
     turn.finished = true
     turn.peer_response = data.peer_response == true
+    -- RPC errors and disposal can end a measured turn without a prompt result.
+    data.usage = data.usage or turn.calls or nil
+    self.state.usage = data.usage
   end
   self.state.recording_pending = true
   local observation = {
@@ -1077,6 +1080,11 @@ local function handle_notification(self, message)
       Classifier.invalidate(self)
     end
     emit(self, "config_options_changed", nvim.deepcopy(options))
+  elseif update_type == "token_usage" then
+    local turn = self.recording_turn
+    if turn and turn.dispatched and not turn.finished then
+      turn.calls = Validation.add_token_usage(turn.calls, update.usage)
+    end
   elseif update_type == "usage_update" then
     local context, cost, cost_present = Validation.usage_update(update)
     if context == nil then
@@ -1932,7 +1940,7 @@ local function handle_prompt_result(self, result, rpc_error)
       return
     end
     local usage_valid
-    usage, usage_valid = Validation.turn_usage(result.usage)
+    usage, usage_valid = Validation.turn_usage(result.usage, self.recording_turn and self.recording_turn.calls)
     if not usage_valid then
       fail(self, "ACP session/prompt returned malformed usage", true)
       return
@@ -1954,7 +1962,6 @@ local function handle_prompt_result(self, result, rpc_error)
   self.pending_limit = nil
   local cancelled = turn_error == nil and result.stopReason == "cancelled"
   local completed_turn_id = self.state.turn_id
-  self.state.usage = usage
   if turn_error ~= nil then
     recover_economical(self, "turn_failed")
   elseif not cancelled and self.admission ~= nil and self.admission.decision.recovery ~= nil then

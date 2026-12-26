@@ -420,6 +420,21 @@ timestamp nor process exit proves success.
 `thought_tokens`, `cached_read_tokens` and `cached_write_tokens`. Zero counts.
 Missing fields stay absent. Context occupancy measures something else.
 
+LouiseLM advertises `clientCapabilities.session.tokenUsage` in ACP v1.
+Live Sessions and historical imports count each valid `token_usage` update
+between a prompt and its response on that Session, even for equal calls,
+cancellations and failures. Calls during replay or between prompts do not
+belong to the next turn. The Model dimension remains the configured option
+at dispatch. A call's optional Model label cannot establish that option.
+
+The total covers measured calls only. A breakdown appears only when every
+counted call reports it. Fresh input requires inclusive input and both
+cache counts. Output already includes reasoning. Malformed measurements
+are skipped and listed as exclusions on import. An overflowing sum stays
+unknown. Without call measurements, older Agents' `result.usage` supplies
+the turn fields directly. Neither `_meta.quota` nor `cumulativeUsage` adds
+tokens to a turn. `usage_update` still supplies context and cost.
+
 A complete cost delta requires a terminal peer response, an observed baseline
 and at least one active-turn reading. All cumulative readings must form an
 unbroken, nondecreasing sequence in one currency. The store preserves resets,

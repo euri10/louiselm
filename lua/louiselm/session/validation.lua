@@ -25,8 +25,8 @@
 
 ---@class louiselm.session.TurnUsage
 ---@field total_tokens? number
----@field input_tokens? number
----@field output_tokens? number
+---@field input_tokens? number Fresh input, excluding cache reads and writes.
+---@field output_tokens? number Generated tokens, including reasoning.
 ---@field thought_tokens? number
 ---@field cached_read_tokens? number
 ---@field cached_write_tokens? number
@@ -579,31 +579,78 @@ local USAGE_FIELDS = {
   { wire = "cachedWriteTokens", internal = "cached_write_tokens" },
 }
 
----Validate and copy optional agent-reported turn usage fields.
----The ACP wire shape is camelCase; the internal TurnUsage shape is snake_case.
----Absent or JSON-null usage means no usage was reported.
----Unknown optional fields are ignored; malformed known fields fail.
----@param value unknown
----@return louiselm.session.TurnUsage? usage
----@return boolean valid
-function M.turn_usage(value)
-  if value == nil or value == nvim.NIL then
-    return nil, true
-  end
+local MAX_TOKENS = 9007199254740991
+
+local function usage_fields(value, per_call)
   if type(value) ~= "table" then
-    return nil, false
+    return nil
   end
   local usage = {}
   for _, field in ipairs(USAGE_FIELDS) do
     local amount = value[field.wire]
-    if amount ~= nil then
-      if type(amount) ~= "number" or amount < 0 or amount % 1 ~= 0 then
-        return nil, false
+    if amount ~= nil and not (per_call and amount == nvim.NIL) then
+      if type(amount) ~= "number" or amount < 0 or amount % 1 ~= 0 or (per_call and amount > MAX_TOKENS) then
+        return nil
       end
       usage[field.internal] = amount
     end
   end
-  return usage, true
+  return usage
+end
+
+---Add one ACP token_usage measurement. Each update is new, even when equal.
+---Only fields reported for every measured call can describe the whole turn.
+---@param previous? louiselm.session.TurnUsage|false Prior sum, false after overflow.
+---@param value unknown Inclusive ACP usage object.
+---@return louiselm.session.TurnUsage|false|nil sum Unchanged on malformed input, false on overflow.
+---@return string? reason Malformed measurement or first overflow, for import exclusions.
+function M.add_token_usage(previous, value)
+  if previous == false then
+    return false
+  end
+  local call = usage_fields(value, true)
+  if not call or not call.total_tokens then
+    return previous, "invalid_token_usage"
+  end
+  local total, input, output = call.total_tokens, call.input_tokens, call.output_tokens
+  local read, write, thought = call.cached_read_tokens, call.cached_write_tokens, call.thought_tokens
+  -- Missing parts establish lower bounds only. Never infer their counts.
+  local cached = (read or 0) + (write or 0)
+  if
+    (input and output and input + output ~= total)
+    or (input and cached > input)
+    or (output and thought and thought > output)
+    or (input or cached) + (output or thought or 0) > total
+  then
+    return previous, "invalid_token_usage"
+  end
+  call.input_tokens = input and read and write and input - cached
+  if previous then
+    if previous.total_tokens + total > MAX_TOKENS then
+      return false, "token_usage_overflow"
+    end
+    for _, field in ipairs(USAGE_FIELDS) do
+      local key = field.internal
+      call[key] = previous[key] and call[key] and previous[key] + call[key]
+    end
+  end
+  return call
+end
+
+---Prefer measured calls. Older Agents report a single total with fresh input.
+---@param value unknown Optional legacy PromptResponse.usage.
+---@param calls? louiselm.session.TurnUsage|false Sum of call measurements, false on overflow.
+---@return louiselm.session.TurnUsage? usage Absent for unmeasured or overflowed turns.
+---@return boolean valid False on malformed legacy usage.
+function M.turn_usage(value, calls)
+  if calls ~= nil then
+    return calls or nil, true
+  end
+  if value == nil or value == nvim.NIL then
+    return nil, true
+  end
+  local usage = usage_fields(value, false)
+  return usage, usage ~= nil
 end
 
 return M

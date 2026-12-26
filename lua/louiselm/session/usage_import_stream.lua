@@ -192,6 +192,7 @@ local function process_session(records, source, index, connection, selection, li
   end
   local from = Validation.timestamp_key(selection.from)
   local until_time = Validation.timestamp_key(selection.until_time)
+  local calls
   local state = {
     cursor = source.first_line,
     last = previous_exit,
@@ -393,11 +394,17 @@ local function process_session(records, source, index, connection, selection, li
       end
     elseif entry.direction == "agent_to_client" and payload.method == "session/update" then
       local update = params and params.update
-      if not params or params.sessionId ~= source.session_id or type(update) ~= "table" then
+      if payload.id ~= nil or not params or params.sessionId ~= source.session_id or type(update) ~= "table" then
         return "malformed_update"
       end
       if update.sessionUpdate == "config_option_update" then
         accept_options(update.configOptions, entry, line)
+      elseif update.sessionUpdate == "token_usage" and state.active and not state.active.outside_selection then
+        local reason
+        calls, reason = Validation.add_token_usage(calls, update.usage)
+        if reason then
+          exclude(reason, line)
+        end
       elseif update.sessionUpdate == "usage_update" then
         local context, cost, present = Validation.usage_update(update)
         if context and (not finite(update.used) or not finite(update.size) or cost and not finite(cost.amount)) then
@@ -465,13 +472,14 @@ local function process_session(records, source, index, connection, selection, li
             end
           end
         elseif request.method == "session/prompt" then
-          local active = state.active
-          state.active = nil
+          local active, measured = state.active, calls
+          state.active, calls = nil, nil
           if active and not active.outside_selection then
             active.peer_response = true
             active.evidence.response = evidence(index, "session", line)
             if payload.error then
               active.outcome = "failed"
+              active.usage = measured or nil
               active.outcome_at = entry.timestamp
               active.evidence.outcome = evidence(index, "session", line)
             elseif type(payload.result) ~= "table" then
@@ -479,7 +487,7 @@ local function process_session(records, source, index, connection, selection, li
             else
               local reasons =
                 { end_turn = true, max_tokens = true, max_turn_requests = true, refusal = true, cancelled = true }
-              local usage, usage_ok = Validation.turn_usage(payload.result.usage)
+              local usage, usage_ok = Validation.turn_usage(payload.result.usage, measured)
               local failure, failure_error = Validation.session_failure(payload.result._meta)
               if not reasons[payload.result.stopReason] or not usage_ok or failure_error then
                 exclude("invalid_completion", line)

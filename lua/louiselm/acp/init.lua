@@ -202,7 +202,7 @@ end
 
 ---Negotiate ACP protocol version and capabilities.
 ---@param self louiselm.acp.Client
----@param params? table ACP initialize parameters; defaults advertise no optional client features.
+---@param params? table Explicit ACP initialize parameters replace LouiseLM's default capabilities.
 ---@param callback? fun(result: unknown, error?: louiselm.acp.JsonRpcError) Called with the initialize result.
 ---@return string|number? id Request identifier, or nil on validation/write failure.
 ---@return string? error_message Validation or write error.
@@ -221,7 +221,7 @@ function Client:initialize(params, callback)
             air = { version = 1, capabilities = { "sessionFailure" } },
           },
         },
-        session = { configOptions = { boolean = {} }, compaction = nvim.empty_dict() },
+        session = { configOptions = { boolean = {} }, compaction = nvim.empty_dict(), tokenUsage = nvim.empty_dict() },
         terminal = false,
       },
       clientInfo = { name = "louiselm.nvim", version = Version.version },

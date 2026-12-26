@@ -293,7 +293,7 @@ string|table
 - `turn_options_changed: boolean` -- Whether the current/last attempt had confirmed value changes; unsuitable for fixed-option comparisons.
 - `unread_answer_index: integer?` -- One-based transcript entry of that answer, independent of history page sequence.
 - `unread_turn_id: string?` -- Nonzero 16-byte lowercase hex ID of the unseen live answer.
-- `usage: (louiselm.session.TurnUsage)?` -- Latest agent-reported completed-turn usage.
+- `usage: (louiselm.session.TurnUsage)?` -- Measured calls or legacy usage for the last settled turn.
 - `working_dir: string` -- ACP working directory.
 
 ### louiselm.session.McpState
@@ -405,7 +405,7 @@ string|table
 - `ready_callback: fun(session?: louiselm.session.Session, error?: string)?` -- Session startup callback.
 - `ready_callback_called: boolean` -- Whether startup callback ran.
 - `recent: louiselm.routing.Recent` -- Bounded local classifier context.
-- `recording_turn: { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response: boolean? }?` -- Active recording identity.
+- `recording_turn: { id: string, sequence: integer, finished: boolean, dispatched: boolean, peer_response: boolean?, calls: (louiselm.session.TurnUsage|false)? }?` -- Active recording identity and measured calls.
 - `rejected_tools: table<string, "operator"|"policy">` -- Sent refusals awaiting the matching tool result this turn.
 - `replay_user_open: boolean` -- Consecutive historical user chunks belong to one prompt.
 - `routing_read: fun()?` -- Cancel a pending routing preference read.
@@ -831,8 +831,8 @@ louiselm.session.LimitsStatus:
 
 - `cached_read_tokens: number?`
 - `cached_write_tokens: number?`
-- `input_tokens: number?`
-- `output_tokens: number?`
+- `input_tokens: number?` -- Fresh input, excluding cache reads and writes.
+- `output_tokens: number?` -- Generated tokens, including reasoning.
 - `thought_tokens: number?`
 - `total_tokens: number?`
 
