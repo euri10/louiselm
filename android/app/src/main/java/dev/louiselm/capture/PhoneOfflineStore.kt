@@ -225,15 +225,6 @@ internal class PhoneOfflineStore(private val root: File) {
         }
     }
 
-    /** Read only this receiver and target's authenticated metadata. Missing copies have no saved name. */
-    fun savedSource(source: PhoneOfflineSource, key: SecretKey): PhoneOfflineSource? = locked {
-        validateSource(source)
-        val id = copyId(source)
-        val file = metadataFile(directory(source.receiver), id)
-        if (Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return@locked null
-        readMetadata(file, id, source.receiver, key).source
-    }
-
     /** Read one saved page without loading the complete download into memory. */
     fun readPage(source: PhoneOfflineSource, index: Int, key: SecretKey): PhoneControlReply.SessionPage = locked {
         validateSource(source)

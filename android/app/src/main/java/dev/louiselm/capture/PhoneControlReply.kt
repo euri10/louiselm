@@ -43,6 +43,9 @@ internal sealed class PhoneControlReply {
         val answerSeq: Long? = null,
         val failure: String? = null,
         val exchangeUser: PhoneControlEntry.Message? = null,
+        val context: PhoneContextUsage? = null,
+        val limits: PhoneAccountLimits? = null,
+        val projectPath: String? = null,
     ) : PhoneControlReply()
     data class AnswerSeen(val controllerId: String, val subjectId: String, val operationId: String,
         val turnId: String, val revision: Long) : PhoneControlReply()
@@ -109,7 +112,12 @@ internal data class PhoneActionRecord(
 
 internal data class PhoneControlOption(val label: String, val description: String, val preview: String)
 
-internal data class PhoneCurrentPermission(val title: String, val options: List<String>, val incomplete: Boolean)
+internal data class PhoneContextUsage(val used: Long, val size: Long, val percent: Long, val stale: Boolean)
+internal data class PhoneAccountLimits(val status: String, val summary: String?)
+internal data class PhoneCurrentPermission(
+    val title: String, val options: List<String>, val incomplete: Boolean,
+    val command: String? = null, val reason: String? = null,
+)
 
 internal data class PhoneCurrentInteractions(val entries: List<PhoneControlEntry>, val incomplete: Boolean)
 
@@ -188,6 +196,56 @@ internal fun Map<String, Any>.wireBoolean(name: String): Boolean = this[name] as
 internal fun Map<String, Any>.wireArray(name: String): List<*> = this[name] as? List<*> ?: throw IllegalArgumentException("invalid $name")
 internal fun Map<String, Any>.wireKeys(vararg names: String) = require(keys == names.toSet()) { "invalid fields" }
 internal fun Map<String, Any>.wireHex(name: String, size: Int): String = wireString(name).also { phoneControlHex(it, size) }
+
+private fun parseContext(value: Any): PhoneContextUsage {
+    val context = value.wireObject()
+    context.wireKeys("used", "size", "percent", "stale")
+    val size = context.wireNumber("size").also { require(it > 0) }
+    val percent = context.wireNumber("percent").also { require(it in 0..100) }
+    return PhoneContextUsage(context.wireNumber("used"), size, percent, context.wireBoolean("stale"))
+}
+
+private fun parseLimits(value: Any): PhoneAccountLimits {
+    val limits = value.wireObject()
+    require(limits.keys - "summary" == setOf("status"))
+    val summary = limits["summary"]?.let { limits.wireString("summary", 2048).also { require(it.isNotBlank()) } }
+    val status = limits.wireString("status")
+    when (status) {
+        "fresh" -> require(summary != null)
+        "stale", "loading" -> Unit
+        "unlimited", "unsupported", "unavailable", "unknown" -> require(summary == null)
+        else -> throw UnsupportedReply()
+    }
+    return PhoneAccountLimits(status, summary)
+}
+
+private fun parsePermission(value: Map<String, Any>): PhoneCurrentPermission {
+    require(value.keys - setOf("command", "reason") == setOf("kind", "title", "options", "incomplete"))
+    val title = value.wireString("title")
+    val options = value.wireArray("options").map { label ->
+        require(label is String && validWireString(label, 8192))
+        label
+    }
+    require(options.sumOf { it.toByteArray(Charsets.UTF_8).size } <= 16_384)
+    val incomplete = value.wireBoolean("incomplete")
+    require(incomplete || title.isNotBlank() && options.isNotEmpty() && options.all { it.isNotBlank() })
+    val reason = value["reason"]?.let { value.wireString("reason").also { require(it.isNotBlank()) } }
+    val command = value["command"]?.let { value.wireString("command") }
+    when (value.wireString("kind")) {
+        "command" -> require(incomplete || command != null)
+        "other" -> require(command == null)
+        else -> throw UnsupportedReply()
+    }
+    if (command != null) {
+        JsonReader(StringReader(command)).use { reader ->
+            val argv = readWireValue(reader, 0)
+            require(argv is List<*> && argv.isNotEmpty() && argv.all { it is String && it.isNotEmpty() })
+            require((argv.first() as String).isNotBlank())
+            require(reader.peek() == JsonToken.END_DOCUMENT)
+        }
+    }
+    return PhoneCurrentPermission(title, options, incomplete, command, reason)
+}
 
 private fun parseSessionSettings(value: Any): PhoneSessionSettings {
     val values = value.wireObject()
@@ -417,7 +475,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
         fun keys(vararg names: String) = require(fields.keys == names.toSet() + setOf("v", "type")) { "invalid fields" }
         val type = string("type")
         val version = when (type) {
-            "session_page" -> if (offline) 2L else 4L
+            "session_page" -> if (offline) 2L else 5L
             "session_list" -> 4L
             "controller_list", "action_excluded", "action_history", "action_history_page", "enrollment_pending", "enrollment_ended" -> 2L
             else -> 1L
@@ -601,7 +659,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 val legacy = offline && type == "session_page"
                 val required = setOf("v", "type", "controller_id", "subject_id", "operation_id", "revision", "status", "entries", "next_before", "complete", "source")
                 val optional = if (legacy) emptySet() else if (offline) setOf("exchange_user")
-                    else setOf("exchange_user", "operate_sessions", "settings", "current_permission",
+                    else setOf("exchange_user", "operate_sessions", "settings", "project_path", "context", "limits", "current_permission",
                     "current_interactions", "queue", "stop_turn_id", "unread_turn_id", "answer_seq", "failure")
                 require(fields.keys.containsAll(required) && optional.containsAll(fields.keys - required))
                 val unread = if ("unread_turn_id" in fields) hex("unread_turn_id", 16).also {
@@ -623,19 +681,13 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 } else null
                 val permission = if ("current_permission" in fields) {
                     require(status == "waiting_permission")
-                    val value = requireNotNull(fields["current_permission"]).wireObject()
-                    value.wireKeys("title", "options", "incomplete")
-                    val title = value.wireString("title")
-                    val options = value.wireArray("options").map {
-                        (it as? String ?: throw IllegalArgumentException("invalid option")).also { label ->
-                            require(validWireString(label, 8192))
-                        }
-                    }
-                    require(options.sumOf { it.toByteArray(Charsets.UTF_8).size } <= 16_384)
-                    val incomplete = value.wireBoolean("incomplete")
-                    require(incomplete || title.isNotEmpty() && options.isNotEmpty() && options.all { it.isNotEmpty() })
-                    PhoneCurrentPermission(title, options, incomplete)
+                    parsePermission(requireNotNull(fields["current_permission"]).wireObject())
                 } else null
+                val projectPath = fields["project_path"]?.let {
+                    fields.wireString("project_path").also { require(it.startsWith("/") && it.toByteArray().size > 512) }
+                }
+                val context = fields["context"]?.let(::parseContext)
+                val limits = if (offline) null else parseLimits(requireNotNull(fields["limits"]))
                 val entries = fields.wireArray("entries").map { parseEntry(requireNotNull(it)) }
                 require(entries.zipWithNext().all { (left, right) -> left.seq < right.seq })
                 val currentInteractions = if ("current_interactions" in fields) {
@@ -676,7 +728,7 @@ private fun decodePhoneReply(bytes: ByteArray, offline: Boolean): PhoneControlRe
                 PhoneControlReply.SessionPage(hex("controller_id", 16), hex("subject_id", 16), hex("operation_id", 16), revision,
                     status, entries, nextBefore, complete, details, settings, permission, currentInteractions,
                     queue, stopTurnId, "operate_sessions" in fields && fields.wireBoolean("operate_sessions"),
-                    unread, answer, failure, prompt).also { require(answer == null || it.hasIntactAnswer()) }
+                    unread, answer, failure, prompt, context, limits, projectPath).also { require(answer == null || it.hasIntactAnswer()) }
             }
             "controller_list" -> {
                 keys("operation_id", "controllers", "next_after", "editor_state", "roster_stamp")

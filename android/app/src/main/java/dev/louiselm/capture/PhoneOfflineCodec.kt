@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** Drop live controls and requests from saved pages and private draft context. */
 internal fun PhoneControlReply.SessionPage.offlineCopy() = copy(
-    settings = PhoneSessionSettings(), currentPermission = null, currentInteractions = null,
+    projectPath = null, context = null, limits = null, settings = PhoneSessionSettings(), currentPermission = null, currentInteractions = null,
     queue = null, stopTurnId = null, operateSessions = false, unreadTurnId = null, answerSeq = null, failure = null,
 )
 

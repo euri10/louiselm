@@ -213,7 +213,7 @@ internal class PhoneSaved(private val activity: PhoneControlActivity) {
     private fun name(source: PhoneOfflineSource) = source.name.ifBlank { phrase(R.string.phone_voice_unnamed_session) }
 
     private fun metadata(source: PhoneOfflineSource, time: Long?, extra: String? = null) =
-        joined(source.project.trimEnd('/').substringAfterLast('/'), source.agent.agentLabel(),
+        joined(source.project.trimEnd('/').substringAfterLast('/'), source.agent,
             time?.takeIf { it > 0 }?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) }, extra)
 
     private fun lock(draft: PhoneDraft): Int? {
