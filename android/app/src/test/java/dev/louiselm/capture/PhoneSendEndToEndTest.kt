@@ -259,7 +259,11 @@ class PhoneSendEndToEndTest {
                     assertTrue("recovered evidence must reach the Send UI", controls().filterIsInstance<TextView>().any {
                         it.text.toString() in accepted
                     })
-                    assertFalse("the recovered instruction must not be resent", button(R.string.phone_send).isEnabled)
+                    val warned = controls().filterIsInstance<TextView>().any {
+                        it.isShown && it.text.toString() == activity.getString(R.string.phone_send_repeat)
+                    }
+                    assertEquals("the recovered instruction can only be repeated once completed, with a warning",
+                        warned, button(R.string.phone_send).isEnabled)
                     button(R.string.phone_sessions).performClick()
                     drain()
                     val other = rows(otherName).single()

@@ -152,6 +152,7 @@
     <string name="phone_send_unavailable">Not sent. Your text was kept.</string>
     <string name="phone_send_empty">Write your next instruction to send.</string>
     <string name="phone_send_duplicate">This text matches an earlier submitted instruction.</string>
+    <string name="phone_send_repeat">You already sent these words. Send repeats them.</string>
     <string name="phone_send_live_required">Open a live Session to send.</string>
     <string name="phone_send_session_not_live">This Session is no longer live.</string>
     <string name="phone_send_session_unavailable">This Session is unavailable.</string>
