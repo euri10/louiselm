@@ -198,7 +198,7 @@ async fn pinned_android_reads_current_interaction_until_desktop_resolution() {
 #[tokio::test]
 #[ignore = "requires the pinned capture binary, headless Neovim and isolated Android fixture"]
 async fn pinned_android_and_desktop_answer_the_same_question_once() {
-    let cases = [
+    answer_cases(&[
         "phoneFirstAnswerWins",
         "desktopFirstAnswerWins",
         "cancelledCardCannotAnswerReusedRequestId",
@@ -206,25 +206,45 @@ async fn pinned_android_and_desktop_answer_the_same_question_once() {
         "missingReadCannotRevealQuestion",
         "revokedGrantCannotAnswer",
         "cutoffRacingAnswerCannotReachAgent",
-        "staleTargetAfterEditorRestartCannotAnswer",
         "expiredPeriodCannotAnswer",
+    ])
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned capture binary, headless Neovim and isolated Android fixture"]
+async fn pinned_android_reconciles_answers_and_rejects_permissions() {
+    answer_cases(&[
+        "staleTargetAfterEditorRestartCannotAnswer",
         "interruptedReplyReconcilesAfterReopen",
         "missingOwnerProofRemainsUnknownAfterRestart",
+        "rejectPermissionLast",
+        "rejectPermissionFirst",
+    ])
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned capture binary, headless Neovim and isolated Android fixture"]
+async fn pinned_android_and_desktop_answer_plans_and_question_sets() {
+    answer_cases(&[
         "phonePlanFeedbackWins",
         "desktopPlanWins",
         "phoneQuestionSetWins",
         "desktopQuestionSetWins",
         "phonePartialQuestionWins",
         "phoneCancelQuestionWins",
-        "rejectPermissionLast",
-        "rejectPermissionFirst",
-    ];
+    ])
+    .await;
+}
+
+async fn answer_cases(cases: &[&'static str]) {
     let selected = std::env::var("LOUISELM_TEST_ANSWER_CASE").ok();
     assert!(
         selected.as_deref().is_none_or(|name| cases.contains(&name)),
         "unknown Answer case"
     );
-    for case in cases {
+    for &case in cases {
         if selected.as_deref().is_none_or(|name| name == case) {
             eprintln!("Answer case: {case}");
             answer_case(case).await;

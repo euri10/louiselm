@@ -346,9 +346,9 @@ jobs:
     name: Android, Capture and Neovim phone control (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # Gradle runs these serially on one machine. The parts are balanced to about
-    # five minutes each, by their times in run 51800771084. Each part's name is
-    # a release requirement in scripts/release-checks.json.
+    # Each job shares one Gradle output directory. Spread the independent Answer
+    # cases over all three jobs and run each job serially. The part names are
+    # release requirements in scripts/release-checks.json.
     strategy:
       fail-fast: false
       matrix:
@@ -363,6 +363,7 @@ jobs:
               cli::service::tests::phone_send::cleanup::owner_fenced_send_cleanup_survives_restart_without_replaying
           - part: reading and voice
             tests: >-
+              phone_control::http::interaction_tests::pinned_android_reconciles_answers_and_rejects_permissions
               phone_control::http::tests::https_read_reaches_a_real_headless_session
               phone_control::http::selection_tests::android_selection_reaches_a_real_owner_with_no_sessions
               phone_control::http::create_tests::android_creation_and_replay_survive_controller_replacement
@@ -370,6 +371,7 @@ jobs:
               phone_control::http::voice_job_tests::pinned_android_recording_reaches_authorized_receiver_and_editable_draft
           - part: settings and requests
             tests: >-
+              phone_control::http::interaction_tests::pinned_android_and_desktop_answer_plans_and_question_sets
               phone_control::http::settings_tests::pinned_android_displays_acknowledged_session_settings
               phone_control::http::setting_write_tests::personal_android_changes_advertised_session_setting
               phone_control::http::setting_write_tests::personal_android_closes_quiet_and_working_sessions
