@@ -72,6 +72,17 @@ T["exact approval, verified disable, and forget"] = function()
   local dir = compare()
   assert(not n.bo.swapfile and not n.bo.modifiable)
   assert(not table.concat(api.nvim_buf_get_lines(0, 0, -1, false)):find("0471"))
+  -- What to type stands out, and only the exact words do.
+  assert(text():find("If the codes match, type approve and press Enter.", 1, true))
+  assert(not text():find("`", 1, true))
+  local ns = api.nvim_get_namespaces().louiselm_phone
+  local words = {}
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })) do
+    if mark[4].hl_group == "LouiselmPhoneKey" then
+      words[#words + 1] = api.nvim_buf_get_text(0, mark[2], mark[3], mark[2], mark[4].end_col, {})[1]
+    end
+  end
+  assert(n.deep_equal(words, { "approve", "Enter", "refuse", "Esc" }), n.inspect(words))
   press("<CR>")
   assert(n.fn.filereadable(dir .. "/grant") == 0)
   press("approve<CR>")

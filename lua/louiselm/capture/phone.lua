@@ -197,7 +197,7 @@ function M.register(command, agents)
       draw({
         title = message or "Cannot reach the receiver",
         note = "Check the capture service on this laptop.",
-        footer = "Enter   Check status",
+        footer = "`Enter`   Check status",
         enter = home,
       })
     end
@@ -215,7 +215,7 @@ function M.register(command, agents)
         step = 2,
         note = "To see Sessions on the phone again, continue with a new approval.",
         rows = { paired(phone), "Pairing             Kept", "New approval        Not started" },
-        footer = "Enter   Continue to a new approval",
+        footer = "`Enter`   Continue to a new approval",
         enter = prepare,
         back = home,
       })
@@ -233,7 +233,7 @@ function M.register(command, agents)
           forget and "You will need a new QR code to pair again."
             or "Offline Session copies clear on confirmed revocation.",
         },
-        footer = "Type " .. action .. " and press Enter.",
+        footer = "Type `" .. action .. "` and press `Enter`.",
         back = manage,
         enter = function(_, text)
           if text ~= action then
@@ -325,7 +325,7 @@ function M.register(command, agents)
           title = "Ready",
           note = "Open Sessions on the phone.",
           rows = summary(r.scope),
-          footer = "Enter   Done",
+          footer = "`Enter`   Done",
           enter = home,
         })
       end)
@@ -378,7 +378,7 @@ function M.register(command, agents)
         step = 3,
         title = "Time is up",
         note = "Start a new approval for this phone.",
-        footer = "s   Start again",
+        footer = "`s`   Start again",
         start = review,
       })
     end
@@ -419,8 +419,8 @@ function M.register(command, agents)
             secret = { "  " .. r.matching_code:sub(1, 4) .. " " .. r.matching_code:sub(5) .. "  " },
             rows = summary(scope()),
             typing = true,
-            footer = "If the codes match, type approve and press Enter.",
-            hint = "Type refuse to decline.   Esc   Cancel",
+            footer = "If the codes match, type `approve` and press `Enter`.",
+            hint = "Type `refuse` to decline.   `Esc`   Cancel",
             enter = decide,
           })
         elseif not comparison and r.enrolled_key == "" and r.read_key == "" and r.matching_code == n.NIL then
@@ -429,7 +429,7 @@ function M.register(command, agents)
             step = 2,
             note = "On the phone, tap Continue.",
             rows = { paired(phone), remaining(deadline), "Waiting for both public keys…" },
-            footer = "Esc   Cancel approval",
+            footer = "`Esc`   Cancel approval",
           })
         else
           cancel(false)
@@ -489,8 +489,8 @@ function M.register(command, agents)
         fit = true,
         note = "Check the folders, Agents and permissions before you start.",
         rows = rows,
-        footer = "s   Start approval now   ·   You have 2 minutes.",
-        hint = "Esc   Edit choices",
+        footer = "`s`   Start approval now   ·   You have 2 minutes.",
+        hint = "`Esc`   Edit choices",
         back = choose,
         start = start,
       })
@@ -524,8 +524,8 @@ function M.register(command, agents)
           title = title,
           step = 2,
           choices = rows,
-          footer = "Space   Toggle selection     Enter   Done",
-          hint = "Esc   Back",
+          footer = "`Space`   Toggle selection     `Enter`   Done",
+          hint = "`Esc`   Back",
           back = choose,
           enter = done,
           toggle = edit,
@@ -542,7 +542,7 @@ function M.register(command, agents)
         step = 2,
         note = "Actions also need a fingerprint or the phone PIN.",
         choices = { "[x] Read content", (operate and "[x]" or "[ ]") .. " Operate Sessions" },
-        footer = "Space   Toggle selection     Enter   Done",
+        footer = "`Space`   Toggle selection     `Enter`   Done",
         back = choose,
         enter = done,
         toggle = access,
@@ -645,7 +645,7 @@ function M.register(command, agents)
           "Continue      Review choices",
           "Forget phone",
         },
-        footer = "Enter   Open selected row     Then choose Continue",
+        footer = "`Enter`   Open selected row     Then choose Continue",
         back = home,
         enter = function(i)
           row = i
@@ -663,7 +663,7 @@ function M.register(command, agents)
             draw({
               title = "Choose at least one folder and Agent",
               step = 2,
-              footer = "Enter   Back to your choices",
+              footer = "`Enter`   Back to your choices",
               enter = choose,
               back = choose,
             })
@@ -688,7 +688,7 @@ function M.register(command, agents)
           note = "Confirm the pairing time on this laptop.",
           rows = summary(r.scope),
           choices = { "Turn off Session access", "Forget phone" },
-          footer = "Enter   Review selected action",
+          footer = "`Enter`   Review selected action",
           back = home,
           enter = function(i)
             end_access(i == 2, r.scope)
@@ -720,7 +720,7 @@ function M.register(command, agents)
             title = "Pair phone",
             note = "Tap Scan QR code.  " .. url:sub(9) .. "   " .. remaining(deadline),
             secret = qr,
-            footer = "Esc   Close QR code",
+            footer = "`Esc`   Close QR code",
             hint = "Pairing grants no Session access. A closed QR may still work until expiry.",
           })
           later(function()

@@ -9,8 +9,8 @@ local M = {}
 ---@field note? string
 ---@field rows? string[]
 ---@field choices? string[]
----@field footer? string
----@field hint? string
+---@field footer? string Next step. Words between backticks are keys or text to type.
+---@field hint? string Same markup as footer.
 ---@field secret? string[] Rendered only as virtual text.
 ---@field enter? fun(index:integer, text:string)
 ---@field back? fun()
@@ -46,6 +46,8 @@ function M.open(disposed)
     Pick = { fg = "#FFFFFF", bg = "#28405A", bold = true },
     Heading = { fg = "#FFFFFF", bold = true },
     Accent = { fg = "#9CCAFF", bold = true },
+    Key = { fg = "#FFD166", bold = true },
+    Step = { fg = "#FFFFFF", bg = "#28405A", bold = true },
     Code = { fg = "#FFFFFF", bg = "#253448", bold = true },
     QR = { fg = "#000000", bg = "#FFFFFF" },
   }) do
@@ -120,12 +122,21 @@ function M.open(disposed)
       secrets, w, h = {}, width, height
     end
     api.nvim_win_set_config(win, layout(w, h))
-    local lines, marks = {}, {}
+    local lines, marks, typeable = {}, {}, {}
     local function line(value, style)
       lines[#lines + 1] = "  " .. value
       if style then
         marks[#lines] = style
       end
+    end
+    local function instruction(value, style)
+      local plain, at = "", 1
+      for before, word, after in value:gmatch("([^`]*)`([^`]+)`()") do
+        plain = plain .. before
+        typeable[#typeable + 1] = { #lines, #plain + 2, #plain + 2 + #word }
+        plain, at = plain .. word, after
+      end
+      line(plain .. value:sub(at), style)
     end
     local step = page.step
     line(
@@ -178,14 +189,17 @@ function M.open(disposed)
       line("")
     end
     line(string.rep("─", w - 4))
-    line(page.footer or "Enter   Continue", "Accent")
-    line(page.hint or (page.back and "Esc   Back" or "Esc   Close"))
+    instruction(page.footer or "`Enter`   Continue", page.typing and "Step" or "Accent")
+    instruction(page.hint or (page.back and "`Esc`   Back" or "`Esc`   Close"))
     n.bo[buf].modifiable = true
     api.nvim_buf_clear_namespace(buf, ns, 0, -1)
     api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     n.bo[buf].modifiable = false
     for i, style in pairs(marks) do
       api.nvim_buf_set_extmark(buf, ns, i - 1, 0, { line_hl_group = "LouiselmPhone" .. style })
+    end
+    for _, word in ipairs(typeable) do
+      api.nvim_buf_set_extmark(buf, ns, word[1], word[2], { end_col = word[3], hl_group = "LouiselmPhoneKey" })
     end
     for i, text in ipairs(secrets) do
       api.nvim_buf_set_extmark(buf, ns, first + i - 1, 0, {
