@@ -33,6 +33,30 @@ class PhoneOfflineStoreTest {
         PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
 
     @Test
+    fun lastCreationIsEncryptedBoundToOnePairingAndRemovedOnRevocation() {
+        val root = temporary.newFolder()
+        val store = PhoneOfflineStore(root)
+        val hint = PhoneCreationHint("/private-project", "private-agent")
+        assertNull(store.lastCreation(receiver, "first", key))
+        store.rememberCreation(receiver, "first", key, hint)
+        assertTrue(root.walkTopDown().filter { it.isFile }.none {
+            String(it.readBytes(), StandardCharsets.ISO_8859_1).contains("private")
+        })
+        assertEquals(hint, PhoneOfflineStore(root).lastCreation(receiver, "first", key))
+        assertThrows(GeneralSecurityException::class.java) { store.lastCreation(receiver, "second", key) }
+        assertNull(store.lastCreation("bb".repeat(32), "first", key))
+        assertTrue(store.list(receiver, key).copies.isEmpty())
+        val changed = hint.copy(path = "/another")
+        store.rememberCreation(receiver, "second", key, changed)
+        assertEquals(changed, store.lastCreation(receiver, "second", key))
+        store.markRevoked(receiver)
+        assertNull(store.lastCreation(receiver, "second", key))
+        assertThrows(SecurityException::class.java) { store.rememberCreation(receiver, "second", key, hint) }
+        store.purgeRevoked(receiver)
+        assertFalse(root.walkTopDown().any { it.name == ".last-creation" })
+    }
+
+    @Test
     fun downloadsCheckOneSnapshotAndDiscardLiveReceiptFields() {
         val store = PhoneOfflineStore(temporary.newFolder())
         val source = PhoneOfflineSource(receiver, target, "name", "agent", "project")

@@ -76,6 +76,7 @@ internal object PhoneScreenFixture {
     var prompt: ((Signature?) -> Unit)? = null
     var error: ((Boolean) -> Unit)? = null
     var sends = 0
+    var promptCancelled = false
     var prompts = 0
     var endReason: EnrollmentEnd? = null
     var enrollmentFailure: PhoneControlOutcome? = null
@@ -96,6 +97,8 @@ internal object PhoneScreenFixture {
     var hiddenCount = 0
     var sessionRows = emptyList<PhoneControlSessionSummary>()
     var controllerId = "aa".repeat(16)
+    var anotherWindow = false
+    var selectionLimit = 50
     var selectionProjects = emptyList<PhoneSelectionProject>()
     var selectionAgents = emptyList<String>()
     val selectionInteractions = mutableListOf<Boolean>()
@@ -177,6 +180,7 @@ internal object PhoneScreenFixture {
         "codex", "02".repeat(32), "The recorded answer.")
     fun reset() {
         grant = PhoneControlGrant("11".repeat(16), 1, "aa".repeat(32), "22".repeat(32), "33".repeat(32), TEST_PHONE_READ_KEY_HASH)
+        promptCancelled = false
         status = PhoneControlStatus.Disabled; prompt = null; error = null; sends = 0; prompts = 0
         editorState = PhoneEditorState.RUNNING; listFailure = null; discovery.clear(); pageSize = 50
         endReason = null; enrollmentFailure = null; enrollments = 0; offerLifetimeMs = 120_000L
@@ -185,6 +189,8 @@ internal object PhoneScreenFixture {
         unreadTurn = "ab".repeat(16); operateSessions = true; loseReceipt = false; receipts.clear()
         sessionReadTargets.clear(); unavailableReadTargets.clear()
         controllerId = "aa".repeat(16)
+        anotherWindow = false
+        selectionLimit = 50
         selectionProjects = emptyList(); selectionAgents = emptyList()
         selectionInteractions.clear()
         sendCalls = 0; answerCalls = 0; answered = null; reviewedPlan = null; answerOnMain = false; answerOutcome = PhoneControlOutcome.UNAVAILABLE
@@ -379,7 +385,9 @@ class PhoneScreenClientFixture {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.discovery.add(interaction)
         val state = PhoneScreenFixture.editorState
-        val ids = if (state == PhoneEditorState.RUNNING) listOf(PhoneScreenFixture.controllerId) else emptyList()
+        val ids = if (state != PhoneEditorState.RUNNING) emptyList()
+            else if (PhoneScreenFixture.anotherWindow) listOf(PhoneScreenFixture.controllerId, "bb".repeat(16))
+            else listOf(PhoneScreenFixture.controllerId)
         return PhoneControlResult.Value(PhoneControlReply.ControllerList("88".repeat(16), ids, "", state, "ab".repeat(16)))
     }
 
@@ -389,7 +397,8 @@ class PhoneScreenClientFixture {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.discovery.add(interaction)
         PhoneScreenFixture.listFailure?.let { return PhoneControlResult.Failure(it, transportFailure = it == PhoneControlOutcome.UNAVAILABLE) }
-        val remaining = PhoneScreenFixture.sessionRows.filter { after == null || it.subjectId > after }
+        val remaining = if (PhoneScreenFixture.anotherWindow && controllerId != PhoneScreenFixture.controllerId) emptyList()
+            else PhoneScreenFixture.sessionRows.filter { after == null || it.subjectId > after }
         val rows = remaining.take(minOf(limit, PhoneScreenFixture.pageSize))
         val next = if (remaining.size > rows.size) rows.last().subjectId else ""
         return PhoneControlResult.Value(PhoneControlReply.SessionList(controllerId, "88".repeat(16), rows, next, 1, PhoneScreenFixture.unchecked, PhoneScreenFixture.hiddenCount))
@@ -400,12 +409,25 @@ class PhoneScreenClientFixture {
         interaction: Boolean, maySend: () -> Boolean): PhoneControlResult<PhoneControlReply.SelectionList> {
         if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
         PhoneScreenFixture.selectionInteractions += interaction
-        if (controllerId != PhoneScreenFixture.controllerId) return PhoneControlResult.Failure(PhoneControlOutcome.STALE_SUBJECT)
+        if (controllerId != PhoneScreenFixture.controllerId && !PhoneScreenFixture.anotherWindow) return PhoneControlResult.Failure(PhoneControlOutcome.STALE_SUBJECT)
         val remaining = PhoneScreenFixture.selectionProjects.filter { after == null || it.id > after }
-        val rows = remaining.take(limit)
-        val next = if (remaining.size > limit) rows.last().id else ""
+        val rows = remaining.take(minOf(limit, PhoneScreenFixture.selectionLimit))
+        val next = if (remaining.size > rows.size) rows.last().id else ""
         return PhoneControlResult.Value(PhoneControlReply.SelectionList(controllerId, "88".repeat(16),
             PhoneScreenFixture.selectionAgents, rows, next, PhoneScreenFixture.operateSessions))
+    }
+
+    @Implementation(methodName = "createSession")
+    internal fun createSession(period: PhoneControlPeriod, controller: String, project: String, agent: String,
+        store: PendingPhoneActionStore, now: Long, maySend: () -> Boolean): PhoneControlResult<PhoneActionAttempt> {
+        if (!maySend() || !period.isActive(now)) return PhoneControlResult.Failure(PhoneControlOutcome.UNAVAILABLE)
+        val request = PhoneControlRequest(period.grant.grantId, period.grant.revision, period.periodId,
+            period.grant.receiverIdentity, controller, "bb".repeat(16), phoneControlCreatePayload(project, agent),
+            "98".repeat(16), 0, true, 51)
+        assertEquals(PendingReservation.NEW, store.reserve(request))
+        val pending = store.pending().single()
+        val record = readActionHistory(period, pending, now, maySend)
+        return PhoneControlResult.Value(PhoneActionAttempt(pending, null, (record as? PhoneControlResult.Value)?.value))
     }
 
     @Implementation(methodName = "readActionHistoryPage")
@@ -576,7 +598,7 @@ class PhoneScreenAuthenticatorFixture {
         PhoneScreenFixture.prompts++
         PhoneScreenFixture.prompt = { (signing as AuthGatedSignature).authenticated = true; success(signing) }
         PhoneScreenFixture.error = error
-        return CancellationSignal()
+        return CancellationSignal().apply { setOnCancelListener { PhoneScreenFixture.promptCancelled = true } }
     }
 }
 
@@ -1319,6 +1341,206 @@ class PhoneControlActivityTest {
         assertEquals(draftBytes, draftFile.readBytes().toList())
     }
 
+    private val projects = listOf(
+        PhoneSelectionProject("01".repeat(16), "/home/demo/atlas"),
+        PhoneSelectionProject("02".repeat(16), "/home/demo/fieldbook"),
+        PhoneSelectionProject("03".repeat(16), "/home/demo/experiments/long-folder-for-the-offline-mapping-project/atlas"),
+    )
+    private val agents = listOf("codex", "claude", "opencode", "copilot", "deepseek", "local",
+        "review", "writer", "local-development-assistant-for-long-reviews")
+
+    private fun openNewSession(offered: List<String> = agents, offeredProjects: List<PhoneSelectionProject> = projects,
+        act: Boolean = false) {
+        PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
+        PhoneScreenFixture.selectionProjects = offeredProjects
+        PhoneScreenFixture.selectionAgents = offered
+        controller.close()
+        create()
+        ReflectionHelpers.setField(activity, "pendingActionsStore", disposablePendingStore())
+        openFixtureAccess(act)
+        button(R.string.phone_tools_more).performClick()
+        repeat(3) { drainBackground() }
+        shownButtonText("New Session").performClick()
+        repeat(3) { drainBackground() }
+    }
+
+    private fun choice(name: String) = views(activity.window.decorView).filterIsInstance<Button>()
+        .single { it.isShown && it.contentDescription == name }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun newSessionOffersOneChoiceAtATimeAndBackReturnsToHome() {
+        openNewSession()
+        assertTrue(activity.sheetVisible)
+        assertTrue(visibleText("Sessions"))
+        assertFalse(shownButtonText("Create Session").isEnabled)
+        assertFalse(visibleText("Neovim window"))
+        choice("Project. Choose a project").performClick()
+        for (project in projects) assertTrue(choice("${project.path.substringAfterLast('/')}. ${project.path}").isFocusable)
+        choice("atlas. ${projects.last().path}").performClick()
+        choice("Agent. Choose an Agent").performClick()
+        assertEquals(9, agents.count { visibleText(it.agentLabel()) })
+        shownButtonText(agents.last()).performClick()
+        assertTrue(choice("Project. atlas. ${projects.last().path}").isFocusable)
+        assertTrue(shownButtonText("Create Session").isEnabled)
+        choice("Agent. ${agents.last()}").performClick()
+        assertEquals("Selected", shownButtonText(agents.last()).stateDescription)
+        activity.onBackPressed()
+        assertTrue(choice("Agent. ${agents.last()}").isShown)
+        activity.onBackPressed()
+        repeat(3) { drainBackground() }
+        assertFalse(activity.sheetVisible)
+        assertTrue(button(R.string.phone_tools_more).hasFocus())
+        assertEquals(0, PhoneScreenFixture.prompts)
+    }
+
+    @Test
+    fun newSessionLoadsMoreInsideTheChosenWindow() {
+        PhoneScreenFixture.anotherWindow = true
+        PhoneScreenFixture.selectionLimit = 2
+        openNewSession()
+        choice("Neovim window. Choose a window").performClick()
+        shownButtonText("Neovim 2").performClick()
+        repeat(3) { drainBackground() }
+        choice("Project. Choose a project").performClick()
+        shownButtonText("Load more").performClick()
+        repeat(3) { drainBackground() }
+        assertFalse(visibleText("Load more"))
+        assertTrue(choice("atlas. ${projects.first().path}").isShown)
+        assertTrue(choice("atlas. ${projects.last().path}").hasFocus())
+        choice("atlas. ${projects.last().path}").performClick()
+        assertTrue(choice("Neovim window. Neovim 2").isShown)
+        assertTrue(choice("Project. atlas. ${projects.last().path}").isShown)
+        assertEquals(0, PhoneScreenFixture.prompts)
+    }
+
+    @Test
+    fun newSessionSuggestsOnlyTheLastConfirmedPairForThisPairing() {
+        PhoneScreenFixture.sendSupported = true
+        PhoneScreenFixture.evidenceState = PhoneActionState.ACCEPTED
+        openNewSession(act = true)
+        choice("Project. Choose a project").performClick()
+        choice("atlas. ${projects.first().path}").performClick()
+        choice("Agent. Choose an Agent").performClick()
+        shownButtonText("Codex").performClick()
+        shownButtonText("Create Session").performClick()
+        repeat(8) { drainBackground() }
+        assertEquals("bb".repeat(16), PhoneScreenFixture.lastTarget?.subjectId)
+        openNewSession()
+        assertTrue(choice("Project. atlas. ${projects.first().path}").isShown)
+        assertTrue(choice("Agent. Codex").isShown)
+        assertTrue(shownButtonText("Create Session").isEnabled)
+        openNewSession(agents.drop(1))
+        assertTrue(choice("Project. Choose a project").isShown)
+        assertTrue(choice("Agent. Choose an Agent").isShown)
+        openNewSession(offeredProjects = projects.drop(1))
+        assertTrue(choice("Project. Choose a project").isShown)
+        assertTrue(choice("Agent. Choose an Agent").isShown)
+        PhoneScreenFixture.pairingBinding = "new pairing"
+        openNewSession()
+        assertTrue(choice("Project. Choose a project").isShown)
+        assertFalse(shownButtonText("Create Session").isEnabled)
+        assertEquals(1, PhoneScreenFixture.prompts)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-rUS-w320dp-h560dp-port-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun newSessionWrapsLongValuesAndPinsCreateAtDoubleTextSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        openNewSession()
+        choice("Project. Choose a project").performClick()
+        choice("atlas. ${projects.last().path}").performClick()
+        choice("Agent. Choose an Agent").performClick()
+        shownButtonText(agents.last()).performClick()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val width = root.dp(320)
+        val height = root.dp(560)
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, width, height)
+        val project = choice("Project. atlas. ${projects.last().path}")
+        val agent = choice("Agent. ${agents.last()}")
+        for (row in listOf(project, agent)) {
+            val layout = row.layout
+            assertTrue(row.height >= row.dp(48))
+            assertTrue(layout.lineCount > 2)
+            assertEquals(row.text.length, layout.getLineEnd(layout.lineCount - 1))
+            for (line in 0 until layout.lineCount) assertEquals(0, layout.getEllipsisCount(line))
+        }
+        val viewport = project.parent.parent as android.widget.ScrollView
+        fun bounds(view: View) = Rect().apply {
+            view.getDrawingRect(this)
+            root.offsetDescendantRectToMyCoords(view, this)
+        }
+        val create = shownButtonText("Create Session")
+        val dock = bounds(create)
+        assertTrue(dock.top >= bounds(viewport).bottom && dock.bottom <= height && dock.height() >= root.dp(48))
+        viewport.scrollTo(0, height * 3)
+        assertTrue(viewport.scrollY > 0)
+        assertEquals(dock, bounds(create))
+    }
+
+    @Test
+    fun newSessionRefusesStaleChoicesAndRecoversAfterAnEmptyOrReadOnlyOffer() {
+        openNewSession()
+        val old = choice("Project. Choose a project")
+        PhoneScreenFixture.operateSessions = false
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        repeat(3) { drainBackground() }
+        assertTrue(hasText(R.string.phone_selection_read_only))
+        old.performClick()
+        assertFalse(visibleText("Choose a project"))
+        assertFalse(visibleText("Create Session"))
+        PhoneScreenFixture.operateSessions = true
+        PhoneScreenFixture.selectionProjects = emptyList()
+        shownButtonText("Try again").performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(hasText(R.string.phone_selection_empty))
+        PhoneScreenFixture.selectionProjects = projects
+        shownButtonText("Try again").performClick()
+        repeat(3) { drainBackground() }
+        assertTrue(choice("Project. Choose a project").isShown)
+        assertFalse(shownButtonText("Create Session").isEnabled)
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun newSessionBackDuringAuthenticationCannotCreateFromALateProof() {
+        PhoneScreenFixture.sendSupported = true
+        openNewSession()
+        choice("Project. Choose a project").performClick()
+        choice("atlas. ${projects.first().path}").performClick()
+        choice("Agent. Choose an Agent").performClick()
+        shownButtonText("Codex").performClick()
+        val create = shownButtonText("Create Session")
+        create.performClick()
+        drainBackground()
+        assertEquals(1, PhoneScreenFixture.prompts)
+        val confirm = requireNotNull(PhoneScreenFixture.prompt)
+        activity.onBackPressed()
+        assertTrue(PhoneScreenFixture.promptCancelled)
+        confirm(null)
+        repeat(5) { drainBackground() }
+        create.performClick()
+        repeat(3) { drainBackground() }
+        assertFalse(activity.sheetVisible)
+        assertTrue(activity.pendingActionsStore.pendingForAdmission().isEmpty())
+        assertEquals(1, PhoneScreenFixture.prompts)
+    }
+
+    @Test
+    fun newSessionPauseClearsTheSheet() {
+        openNewSession()
+        choice("Project. Choose a project").performClick()
+        controller.pause()
+        assertFalse(activity.sheetVisible)
+        assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any { it.text.contains(projects.last().path) })
+        controller.resume()
+        repeat(4) { drainBackground() }
+        assertFalse(activity.sheetVisible)
+    }
+
     @Test
     fun selectionUsesCurrentOwnerWithoutLiveSessionsAndClearsOnRefreshOrLock() {
         PhoneScreenFixture.status = PhoneControlStatus.Granted(PhoneScreenFixture.grant)
@@ -1331,25 +1553,21 @@ class PhoneControlActivityTest {
         repeat(2) { drainBackground() }
         shownButtonText("New Session").performClick()
         repeat(2) { drainBackground() }
-        buttonText("/fixture/project").performClick()
-        buttonText("mock").performClick()
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-            .any { it.text.toString().contains("/fixture/project") && it.text.toString().contains("mock") })
+        assertTrue(choice("Project. project. /fixture/project").isShown)
+        assertTrue(choice("Agent. mock").isShown)
         assertEquals(0, PhoneScreenFixture.sendCalls)
         PhoneScreenFixture.selectionProjects = emptyList()
-        button(R.string.phone_refresh).performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
         repeat(2) { drainBackground() }
         assertFalse(views(activity.window.decorView).filterIsInstance<TextView>()
             .any { it.text.toString().contains("/fixture/project") })
         PhoneScreenFixture.selectionProjects = listOf(PhoneSelectionProject("01".repeat(16), "/fixture/project"))
-        button(R.string.phone_refresh).performClick()
+        shownButtonText("Try again").performClick()
         repeat(2) { drainBackground() }
-        buttonText("/fixture/project").performClick()
-        buttonText("mock").performClick()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
         repeat(2) { drainBackground() }
-        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>()
-            .any { it.text.toString().contains("/fixture/project") && it.text.toString().contains("mock") })
+        assertTrue(choice("Project. project. /fixture/project").isShown)
+        assertTrue(choice("Agent. mock").isShown)
         assertEquals(false, PhoneScreenFixture.selectionInteractions.last())
         PhoneScreenFixture.controllerId = "bb".repeat(16)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
@@ -1387,8 +1605,6 @@ class PhoneControlActivityTest {
         repeat(2) { drainBackground() }
         shownButtonText("New Session").performClick()
         repeat(2) { drainBackground() }
-        buttonText("/fixture/project").performClick()
-        buttonText("mock").performClick()
         assertFalse(button(R.string.phone_selection_create).isEnabled)
         assertTrue(hasText(R.string.phone_selection_create_pending))
         assertEquals(1, store.pending().size)

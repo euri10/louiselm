@@ -26,7 +26,6 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
     private val composer get() = activity.composer
     private val offline get() = activity.offline
     private val sessionScreen get() = activity.sessionScreen
-    private val sessionSelection get() = activity.sessionSelection
     private val settingControls get() = activity.settingControls
     private val stopControls get() = activity.stopControls
 
@@ -359,7 +358,6 @@ internal class PhoneActionReconciliation(private val activity: PhoneControlActiv
                 }
                 // A passive evidence update must not erase the selected Session's read failure.
                 activity.render(preserveStatus = true)
-                if (sessionSelection.showingSelection) sessionSelection.redisplaySelection()
                 if (confirmedSetting) sessionScreen.target?.let { settingControls.refreshConfirmedSetting(it) }
                 scheduleReconciliation()
             }

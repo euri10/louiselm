@@ -19,6 +19,8 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONException
 import org.json.JSONObject
 
+internal data class PhoneCreationHint(val path: String, val agent: String)
+
 internal data class PhoneOfflineSource(
     val receiver: String, val target: PhoneControlTarget, val name: String, val agent: String, val project: String,
 )
@@ -346,19 +348,7 @@ internal class PhoneOfflineStore(private val root: File) {
         if (hasMarker(revocationFile(directory)) || hasMarker(denialFile(directory, id))) {
             throw SecurityException("downloads were revoked")
         }
-        if (Files.isSymbolicLink(file.toPath())) throw IOException("invalid download path")
-        if (file.length() != META_BYTES.toLong()) throw IOException("invalid download metadata")
-        val encrypted = ByteArray(META_BYTES)
-        DataInputStream(FileInputStream(file)).use { input ->
-            input.readFully(encrypted)
-            if (input.read() != -1) throw IOException("invalid download metadata")
-        }
-        val plain = decrypt(key, encrypted, metadataAad(id))
-        val buffer = ByteBuffer.wrap(plain)
-        val length = buffer.int
-        require(length in 1..(META_PLAINTEXT_BYTES - 4))
-        val encoded = ByteArray(length).also { buffer.get(it) }
-        val json = JSONObject(String(encoded, Charsets.UTF_8))
+        val json = readEncryptedMetadata(file, key, metadataAad(id))
         require(json.keys().asSequence().toSet() == setOf("v", "receiver", "controller", "subject", "name", "agent", "project",
             "opened", "refreshed", "pinned", "pages", "incomplete", "refresh_failed", "length", "version"))
         fun text(name: String) = json.get(name) as? String ?: throw IllegalArgumentException("invalid metadata")
@@ -391,14 +381,57 @@ internal class PhoneOfflineStore(private val root: File) {
             .put("opened", copy.openedAtMs).put("refreshed", copy.refreshedAtMs).put("pinned", copy.pinned)
             .put("pages", copy.pages).put("incomplete", copy.incomplete).put("refresh_failed", copy.refreshFailed)
             .put("length", dataBytes).put("version", copy.version)
+        writeEncryptedMetadata(directory, metadataFile(directory, id), json, key, metadataAad(id))
+    }
+
+    /** A hint only. The caller must match both values against one signed offer. */
+    fun lastCreation(receiver: String, binding: String, key: SecretKey): PhoneCreationHint? = locked {
+        val directory = directory(receiver)
+        val file = File(directory, ".last-creation")
+        if (!hasMarker(file) || hasMarker(revocationFile(directory))) return@locked null
+        val json = readEncryptedMetadata(file, key, creationAad(receiver, binding))
+        val path = json.get("path")
+        val agent = json.get("agent")
+        require(path is String && agent is String && path.startsWith("/") && agent.isNotEmpty())
+        PhoneCreationHint(path, agent)
+    }
+
+    fun rememberCreation(receiver: String, binding: String, key: SecretKey, hint: PhoneCreationHint) = locked {
+        val directory = directory(receiver)
+        ensureDirectory(directory)
+        if (hasMarker(revocationFile(directory))) throw SecurityException("downloads were revoked")
+        val json = JSONObject().put("path", hint.path).put("agent", hint.agent)
+        writeEncryptedMetadata(directory, File(directory, ".last-creation"), json, key, creationAad(receiver, binding))
+    }
+
+    private fun creationAad(receiver: String, binding: String) =
+        "louiselm-last-creation-v1:$receiver:$binding".toByteArray(Charsets.UTF_8)
+
+    private fun readEncryptedMetadata(file: File, key: SecretKey, aad: ByteArray): JSONObject {
+        if (Files.isSymbolicLink(file.toPath())) throw IOException("invalid download path")
+        if (file.length() != META_BYTES.toLong()) throw IOException("invalid download metadata")
+        val encrypted = ByteArray(META_BYTES)
+        DataInputStream(FileInputStream(file)).use { input ->
+            input.readFully(encrypted)
+            if (input.read() != -1) throw IOException("invalid download metadata")
+        }
+        val plain = decrypt(key, encrypted, aad)
+        val buffer = ByteBuffer.wrap(plain)
+        val length = buffer.int
+        require(length in 1..(META_PLAINTEXT_BYTES - 4))
+        val encoded = ByteArray(length).also { buffer.get(it) }
+        return JSONObject(String(encoded, Charsets.UTF_8))
+    }
+
+    private fun writeEncryptedMetadata(directory: File, destination: File, json: JSONObject, key: SecretKey, aad: ByteArray) {
         val encoded = json.toString().toByteArray(Charsets.UTF_8)
         require(encoded.size <= META_PLAINTEXT_BYTES - 4)
         val plain = ByteBuffer.allocate(META_PLAINTEXT_BYTES).putInt(encoded.size).put(encoded).array()
-        val encrypted = encrypt(key, plain, metadataAad(id))
+        val encrypted = encrypt(key, plain, aad)
         val temporary = File.createTempFile(".metadata-", ".tmp", directory)
         try {
             FileOutputStream(temporary).use { it.write(encrypted); it.fd.sync() }
-            atomicMove(temporary, metadataFile(directory, id))
+            atomicMove(temporary, destination)
         } finally {
             // A leftover temporary file contains only encrypted metadata.
             if (temporary.exists()) temporary.delete()
