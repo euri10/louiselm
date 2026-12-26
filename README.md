@@ -464,7 +464,6 @@ graph without operator decisions.
   `:LouiselmTutor`.
 - [Vim help](doc/louiselm.txt): generated commands and configuration reference.
 - [API appendix](doc/api.md): headless Session API and public Lua types.
-- [Example workflow](docs/example-workflow.md): the maintainer's day-to-day process.
 - [ACP log backups](https://github.com/euri10/louiselm/blob/main/docs/acp-log-backups.md): opt-in encrypted snapshots, cloud
   copy, staged restore and reviewed retention. The maintainer accepted scheduled
   local/cloud recovery on 2026-09-10; new installations remain opt-in, and retention

@@ -18,8 +18,6 @@ title: Documentation
 - Use `:help louiselm` for commands and the [API appendix](../doc/api.md)
   for headless Sessions and Lua types.
 
-The [example workflow](example-workflow.md) illustrates one way to review changes.
-
 ## Project policies
 
 [Contributing](../CONTRIBUTING.md) ·

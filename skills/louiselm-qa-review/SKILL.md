@@ -50,6 +50,9 @@ can show current steps. Keep answers and failure signatures out of that view.
    the exact instance, action and time window. Record sanitized pointers,
    limits and anything unrehearsed. Never infer completion from dispatch
    or select a log merely because it is the newest.
+   A cumulative log can include later turns. Compare the export with the
+   exact turn and request interval. Include the whole interval. Stopping at
+   the last shared tool ID can hide a missing tail.
 3. On resume, read the latest checkpoint and recheck changed conditions.
    Keep valid results. Start at the first missing check that can run safely.
    Offer roughly 10 minutes to one hour with natural stops between independent

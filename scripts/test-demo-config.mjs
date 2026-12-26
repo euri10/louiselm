@@ -95,6 +95,8 @@ assert.match(tutorial, /\[Try LouiseLM in\s+your browser\]\(https:\/\/louiselm\.
 assert.match(onboarding, /\[try LouiseLM in your\s+browser\]\(https:\/\/louiselm\.com\/demo\/\)/i);
 assert.doesNotMatch(myst, /(?:demo-)?promotion\.md/);
 assert.doesNotMatch(publicArtifact, /promotion/);
+assert.doesNotMatch(myst, /example-workflow/);
+assert.doesNotMatch(publicArtifact, /example-workflow/);
 for (const profile of ['Core', 'Enhanced']) {
 	for (const language of ['English', 'Simplified Chinese']) {
 		assert.match(promotion, new RegExp(`\\| ${profile} \\| ${language} \\|`));
