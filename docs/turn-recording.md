@@ -9,9 +9,9 @@ Sessions. There is no opt-out or lossy rollup. The turn database excludes prompt
 payloads, environments and raw errors. The separate private queue can hold
 your instruction and context.
 
-**Withdrawal does not erase an import.** The plugin hides withdrawn facts.
-The standalone `louiselm-usage` reader can still count them. Its separate
-index can also retain them.
+**Withdrawal does not erase an import.** The plugin excludes withdrawn
+facts immediately. The separate `louiselm-usage` index excludes them after
+the next successful refresh of that store.
 
 ## Where the files live
 
@@ -684,12 +684,20 @@ import.withdraw(store, batch_id, {
 end)
 ```
 
-Subsequent **plugin** statistics, picker comparisons, event timelines,
-attribution filters and replay reads exclude withdrawn evidence. The standalone
-`louiselm-usage` reader reads `turns` and checks `option_events` without
-consulting withdrawals. Withdrawn turns can still count there. Withdrawal
-does not clean its index or delete database rows. Inspect the declaration and
-audit locally with a read-only SQLite connection to `turns.sqlite3`.
+Plugin statistics, picker comparisons, event timelines, attribution filters
+and replay reads exclude withdrawn evidence on the next read. When indexing,
+`louiselm-usage` also excludes each turn or option event whose owning batch
+has a withdrawal receipt. Until the refresh succeeds, queries can still show
+the previous snapshot. Run `louiselm-usage index --all` for the default store
+or `louiselm-usage index --source louiselm=/absolute/path/to/turns.sqlite3`
+for a custom store. No rebuild is needed.
+
+The monthly report runs `louiselm-usage index --all` before requesting
+aggregates. Recall can use the refreshed usage index for turn metadata and
+filters. Withdrawal leaves its separately indexed transcripts searchable.
+
+The recording database retains the original rows. Inspect the declaration
+and audit locally with a read-only SQLite connection to `turns.sqlite3`.
 
 ```sql
 SELECT b.id, CASE WHEN w.batch_id IS NULL THEN 'active' ELSE 'withdrawn' END AS status,

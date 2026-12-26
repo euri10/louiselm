@@ -7,13 +7,34 @@ use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
 
+// Match recording.lua's read_active and usage_import_sql.lua. A turn and
+// its option events can have different owners. Schema 6 predates withdrawals.
+const ACTIVE_TURNS: &str = "
+    SELECT t.id,t.agent,t.provider,t.acp_session_id,t.prepared_at,t.options,t.model,
+           EXISTS(SELECT 1 FROM option_events e WHERE e.turn_id=t.id AND NOT EXISTS (
+               SELECT 1 FROM import_options i JOIN import_withdrawals w ON w.batch_id=i.batch_id
+               WHERE i.event_id=e.id
+           ))
+    FROM turns t WHERE NOT EXISTS (
+        SELECT 1 FROM import_turns i JOIN import_withdrawals w ON w.batch_id=i.batch_id
+        WHERE i.turn_id=t.id
+    ) ORDER BY t.id";
+
+const LEGACY_TURNS: &str = "
+    SELECT t.id,t.agent,t.provider,t.acp_session_id,t.prepared_at,t.options,t.model,
+           EXISTS(SELECT 1 FROM option_events e WHERE e.turn_id=t.id)
+    FROM turns t ORDER BY t.id";
+
 pub(super) fn read(path: &Path, source: &str) -> Result<Parsed> {
     let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(1))?;
     let transaction = db.transaction()?;
-    let mut query = transaction.prepare(
-        "SELECT id,agent,provider,acp_session_id,prepared_at,options,model FROM turns ORDER BY id",
-    )?;
+    let version: i64 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let mut query = transaction.prepare(if version >= 7 {
+        ACTIVE_TURNS
+    } else {
+        LEGACY_TURNS
+    })?;
     let mut records = query.query([])?;
     let mut parsed = Parsed::default();
     while let Some(row) = records.next()? {
@@ -37,6 +58,7 @@ pub(super) fn read(path: &Path, source: &str) -> Result<Parsed> {
             model: model.map_or(Ok(Value::Null), |s| serde_json::from_str(&s))?,
             options,
             options_complete: true,
+            mixed_options: row.get(7)?,
             time: timestamp(&Value::String(row.get(4)?)),
             status: "unobserved".into(),
             evidence: vec![Evidence {
@@ -47,11 +69,6 @@ pub(super) fn read(path: &Path, source: &str) -> Result<Parsed> {
             ..Turn::default()
         };
         events(&transaction, &native, &mut turn)?;
-        turn.mixed_options = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM option_events WHERE turn_id=?1)",
-            [&native],
-            |r| r.get(0),
-        )?;
         parsed.turns.insert(turn.id.clone(), turn);
     }
     Ok(parsed)
