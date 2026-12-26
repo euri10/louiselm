@@ -79,7 +79,14 @@ local function registered_session()
   local controller = Controller.new({ service = { "python3", root .. "/tests/fixtures/phone_control_owner_stub.py" } })
   MiniTest.finally(function()
     controller:dispose()
-    assert(api:dispose())
+    local disposed, disposal_error
+    assert(api:dispose(function(ok, err)
+      disposed, disposal_error = ok, err
+    end))
+    assert(nvim.wait(6000, function()
+      return disposed ~= nil
+    end))
+    assert(disposed, disposal_error)
     local flushed
     api:flush_recording(function()
       flushed = true
@@ -248,6 +255,114 @@ local function stream(session, text)
   assert(session.history.revision > before)
 end
 
+-- Captured question in proxy Session 01a15350-f134-71f0-bd33-d506e3bb2f50,
+-- log.jsonl:80. Its arrival during this review is synthetic.
+local function ask_question(session)
+  local request = nvim.json.decode(table.concat(nvim.fn.readfile("tests/fixtures/grok_ask_user_question.json"), "\n"))
+  request.params.sessionId = session.acp_session_id
+  local unsubscribe = session:on(function(event)
+    if event.type == "interaction_requested" then
+      assert(event.claim())
+    end
+  end)
+  assert(session.client).options.on_request(request, function()
+    return true
+  end)
+  unsubscribe()
+  return assert(session.interactions[1].event)
+end
+
+local function writing_session(action)
+  local session, request, read, commit = registered_session()
+  request.grant.groups = { "read", "operate_sessions" }
+  assert(session:prompt("busy"))
+  assert(nvim.wait(6000, function()
+    return session:inspect().status == "waiting_permission"
+  end))
+  local function refresh()
+    local message = nvim.deepcopy(request)
+    message.type, message.request.action = "read_session", 1
+    message.request.payload, message.request.expected_revision = "00000000000000000001", 0
+    local page = read(message)
+    MiniTest.expect.equality(page.type, "session_page")
+    return page
+  end
+  local page = refresh()
+  local signed = request.request
+  signed.action, signed.expected_revision = action, page.revision
+  request.type = ({ [3] = "send_prompt", [9] = "stop_turn", [10] = "stop_and_send" })[action]
+  signed.payload = "01" .. (action == 3 and "" or assert(page.stop_turn_id)) .. (action == 9 and "" or "6e657874")
+  signed.payload_hash = nvim.fn.sha256((signed.payload:gsub("..", function(pair)
+    return string.char(tonumber(pair, 16))
+  end)))
+  local function prepare()
+    MiniTest.expect.equality(read(request).type, "action_prepared")
+  end
+  return session, refresh, prepare, function()
+    return commit(signed.operation_id, "06")
+  end
+end
+
+for _, action in ipairs({ 3, 9, 10 }) do
+  local name = ({ [3] = "Busy Send", [9] = "Stop", [10] = "Stop and send" })[action]
+  T[name .. " survives output before refresh, preparation and gate use"] = function()
+    local session, refresh, prepare, commit = writing_session(action)
+    stream(session, "one ")
+    refresh()
+    stream(session, "two ")
+    prepare()
+    stream(session, "three ")
+    local result = commit()
+    MiniTest.expect.equality(result.state, action == 3 and "queued" or "accepted")
+    if action == 3 then
+      MiniTest.expect.equality(session:queue_inspect().entries[1].display_text, "next")
+    end
+  end
+
+  if action ~= 9 then
+    for _, change in ipairs({ "request", "queue", "turn", "status", "question", "pending queue" }) do
+      T[name .. " refuses a changed " .. change .. " at gate use"] = function()
+        local session, _, prepare, commit = writing_session(action)
+        prepare()
+        if change ~= "pending queue" then
+          stream(session, "output")
+        end
+        if change == "pending queue" then
+          -- A save can start without publishing a new revision.
+          local inspect = session.queue_inspect
+          function session:queue_inspect()
+            local snapshot = inspect(self)
+            snapshot.pending = true
+            return snapshot
+          end
+        elseif change == "request" then
+          -- A new permission can have identical labels.
+          session.permission_event = nvim.deepcopy(assert(session.permission_event))
+        elseif change == "question" then
+          ask_question(session)
+        elseif change == "queue" then
+          local queued
+          assert(session:enqueue("desktop", function(id, err)
+            queued = assert(id, err)
+          end))
+          assert(nvim.wait(6000, function()
+            return queued and not session:queue_inspect().pending
+          end))
+        elseif change == "turn" then
+          session.state.turn_id = string.rep("ee", 16)
+        else
+          session.state.status = "cancelling"
+        end
+        local result = commit()
+        MiniTest.expect.equality({ result.state, result.code }, { "fenced_no_effect", "stale_subject" })
+        local queue = session:queue_inspect()
+        MiniTest.expect.equality(#queue.entries, change == "queue" and 1 or 0)
+        MiniTest.expect.equality(queue.replacement, nil)
+      end
+    end
+  end
+end
+
 T["Close accepts new output but refuses a new request after the review"] = function()
   local session, request, read, commit = registered_session()
   request.grant.groups = { "read", "operate_sessions" }
@@ -264,12 +379,11 @@ T["Close accepts new output but refuses a new request after the review"] = funct
   end))
   review()
   stream(session, "one ")
-  ---@diagnostic disable-next-line: missing-fields
-  session.interactions[1] = { event = { type = "interaction_requested", data = {} } }
+  local question = ask_question(session)
   MiniTest.expect.equality(read(request).type, "action_prepared")
   MiniTest.expect.equality(commit(signed.operation_id, "06").state, "fenced_no_effect")
   MiniTest.expect.equality(session:inspect().status, "waiting_permission")
-  session.interactions[1] = nil
+  assert(question.respond({ outcome = "cancelled" }))
   signed.operation_id = string.rep("0a", 16)
   review()
   stream(session, "two ")

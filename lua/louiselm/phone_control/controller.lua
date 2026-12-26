@@ -396,29 +396,52 @@ local function receipt_current(subject, state, turn, revision)
     and state.unread_turn_id == turn
 end
 
----Facts a Close review consents to end. Streamed output is not one of them:
----it advances the page revision, so a working Session could never be closed.
-local function close_facts(session)
-  local state, requests = session:inspect(), {}
+local function active_turn(state)
+  if
+    ({
+      admitting = true,
+      preparing = true,
+      prompting = true,
+      running = true,
+      waiting_permission = true,
+      cancelling = true,
+    })[state.status]
+    and hex_id(state.turn_id)
+    and state.turn_id ~= string.rep("0", 32)
+  then
+    return state.turn_id
+  end
+end
+
+-- Keep request identities even when a successor has the same displayed labels.
+local function review_facts(session)
+  local state, queue = session:inspect(), session:queue_inspect()
+  if queue.pending or queue.uncertain or not session.permission_queue or #session.permission_queue > 0 then
+    return nil
+  end
+  local requests = {}
   for index, pending in ipairs(session.interactions) do
     requests[index] = pending.event
   end
   return {
-    turn = state.turn_id,
+    turn_id = state.turn_id,
     status = state.status,
-    queue = session:queue_inspect().revision,
+    queue = queue.revision,
+    paused = queue.paused,
     permission = session.permission_event,
     requests = requests,
   }
 end
 
-local function close_unchanged(review, session)
-  local now = close_facts(session)
+local function unchanged(review, now)
   if
-    #review.requests ~= #now.requests
-    or review.turn ~= now.turn
+    not review
+    or not now
+    or #review.requests ~= #now.requests
+    or review.turn_id ~= now.turn_id
     or review.status ~= now.status
     or review.queue ~= now.queue
+    or review.paused ~= now.paused
     or review.permission ~= now.permission
   then
     return false
@@ -429,6 +452,46 @@ local function close_unchanged(review, session)
     end
   end
   return true
+end
+
+-- A passive refresh can arrive while a choice or fingerprint is open. Retain
+-- only actual newest-page revisions with the same facts, bounded per subject.
+local function remember_review(subject, page)
+  local previous = subject.review
+  subject.review = nil
+  if
+    not page.queue
+    or (page.current_interactions and page.current_interactions.incomplete)
+    or (page.current_permission and page.current_permission.incomplete)
+    or (page.status == "waiting_permission" and not page.current_permission)
+  then
+    return
+  end
+  local review = review_facts(subject.session)
+  if not review then
+    return
+  end
+  local revisions = unchanged(previous, review) and previous.revisions or {}
+  if revisions[#revisions] ~= page.revision then
+    revisions[#revisions + 1] = page.revision
+    if #revisions > 64 then
+      table.remove(revisions, 1)
+    end
+  end
+  review.revisions = revisions
+  review.revision = page.revision
+  subject.review = review
+end
+
+local function send_current(subject, expected)
+  local exact = subject.projection.revision == expected
+  local review = subject.review
+  if review and active_turn(review) and nvim.tbl_contains(review.revisions, expected) then
+    return unchanged(review, review_facts(subject.session))
+  end
+  -- No retained busy review can justify a revision change. Even an exact
+  -- page may predate a queue save that has not published its revision yet.
+  return exact and (not active_turn(subject.session:inspect()) or review_facts(subject.session) ~= nil)
 end
 
 -- The receiver confirms the verified operation on this same connection
@@ -758,7 +821,13 @@ local function action_commit(self, message, line, callback)
   else
     gate_options.session = pending.subject.session
     gate_options.projection = pending.subject.projection
-    gate_options.expected_revision = pending.identity.expected_revision
+    local identity = pending.identity
+    gate_options.expected_revision = identity.expected_revision
+    if identity.action == 3 or identity.action == 10 then
+      -- current() checks the signed review before admission. Pin the gate to
+      -- this exact snapshot through the synchronous Session transition.
+      gate_options.expected_revision = pending.subject.projection.revision
+    end
     gate_options.answer = pending.answer
     gate_options.closing = pending.closing
     gate_options.setting = pending.setting
@@ -777,6 +846,7 @@ local function action_commit(self, message, line, callback)
   pending.commit = callback
   pending.authorize({
     gate = gate,
+    revision = gate_options.expected_revision,
     release = function() end,
   })
 end
@@ -1606,12 +1676,9 @@ function Controller:read(line, callback)
               finish(result)
             end
           elseif writing then
-            if sending then
-              local page, page_error = subject.projection:page(0, 1, expected)
-              if page == nil then
-                finish(error_result(page_error or "unavailable"))
-                return
-              end
+            if sending and not send_current(subject, expected) then
+              finish(error_result("stale_subject"))
+              return
             end
             if answer ~= nil then
               if type(subject.history_subject) ~= "string" or subject.history_subject == "" then
@@ -1670,19 +1737,26 @@ function Controller:read(line, callback)
                 then
                   return false, "stale_subject"
                 end
+                if (sending or request.action == 10) and not send_current(subject, expected) then
+                  return false, "stale_subject"
+                end
+                -- Veto of an acknowledged replacement is a different confirmation.
+                if stopping and expected ~= subject.projection.revision then
+                  if
+                    expected > subject.projection.revision or active_turn(subject.session:inspect()) ~= stop_turn_id
+                  then
+                    return false, "stale_subject"
+                  end
+                end
                 if closing then
-                  local session, review = subject.session, subject.close_review
-                  local queue = session:queue_inspect()
+                  local session, review = subject.session, subject.review
                   local state_now = session:inspect()
                   if
                     not review
                     or review.revision ~= expected
-                    or not close_unchanged(review, session)
-                    or queue.pending
-                    or queue.uncertain
+                    or not unchanged(review, review_facts(session))
                     or session.disposal_callbacks
                     or state_now.status == "disposing"
-                    or #session.permission_queue > 0
                   then
                     return false, "stale_subject"
                   end
@@ -1808,20 +1882,7 @@ function Controller:read(line, callback)
                 subject.history_subject = page.subject
                 page.subject = nil
                 page.settings = nvim.deepcopy(subject.projection.settings)
-                if
-                  ({
-                    admitting = true,
-                    preparing = true,
-                    prompting = true,
-                    running = true,
-                    waiting_permission = true,
-                    cancelling = true,
-                  })[state_now.status]
-                  and hex_id(state_now.turn_id)
-                  and state_now.turn_id ~= string.rep("0", 32)
-                then
-                  page.stop_turn_id = state_now.turn_id
-                end
+                page.stop_turn_id = active_turn(state_now)
                 if type(subject.session.queue_inspect) == "function" then
                   page.queue = Projection.queue(subject.session:queue_inspect())
                   local queue = page.queue
@@ -1844,19 +1905,8 @@ function Controller:read(line, callback)
                 if #nvim.json.encode(page) + 1 > MAX_LINE then
                   finish(error_result("unavailable"))
                 else
-                  -- Refuse a review that omitted live requests or unresolved queue state.
                   if before == 0 then
-                    subject.close_review = nil
-                    if
-                      page.queue
-                      and not page.queue.uncertain
-                      and not (page.current_interactions and page.current_interactions.incomplete)
-                      and not (page.current_permission and page.current_permission.incomplete)
-                      and (state_now.status ~= "waiting_permission" or page.current_permission)
-                    then
-                      subject.close_review = close_facts(subject.session)
-                      subject.close_review.revision = page.revision
-                    end
+                    remember_review(subject, page)
                   end
                   if page.answer_seq then
                     subject.answer_revision, subject.answer_turn = page.revision, page.unread_turn_id
@@ -1907,7 +1957,7 @@ function Controller:detach()
   for _, subject in pairs(self.sessions) do
     subject.id = nil
     subject.history_subject = nil
-    subject.close_review = nil
+    subject.review = nil
     subject.answer_revision, subject.answer_turn = nil, nil
   end
   for id, queued in pairs(self.queued_actions) do

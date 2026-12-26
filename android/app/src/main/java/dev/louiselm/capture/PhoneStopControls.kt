@@ -75,9 +75,11 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
     private fun stopBlockReason(target: PhoneControlTarget, revision: Long, turnId: String): Int? {
         val page = sessionScreen.sessionPage ?: return R.string.phone_stop_and_send_unavailable
         val pending = page.queue?.replacement?.takeIf { it.status == "acknowledged" && it.cancellation == "acknowledged" }
+        val sameTurn = page.stopTurnId == turnId && page.revision >= revision
+        val sameVeto = page.stopTurnId == null && pending?.targetTurnId == turnId && page.revision == revision
         if (!activity.foreground || activity.busy || offline.showingOffline || composer.showingDrafts || sessionSelection.showingSelection || actionHistory.showingActionHistory ||
             voice.showingVoice || sessionScreen.target != target ||
-            page.revision != revision || (page.stopTurnId != turnId && pending?.targetTurnId != turnId) ||
+            (!sameTurn && !sameVeto) ||
             authority.period?.isActive(SystemClock.elapsedRealtime()) != true) return R.string.phone_stop_and_send_unavailable
         if (!authority.canRequestSessionActions) return R.string.phone_unsupported
         if (!reconciliation.reconciliationLoaded || !reconciliation.answerStorageAvailable) return R.string.phone_send_wait
@@ -281,7 +283,8 @@ internal class PhoneStopControls(private val activity: PhoneControlActivity) {
                 activity.render()
                 reconciliation.scheduleReconciliation(0)
             }
-        }, before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
+        }, reviewCurrent = { authority.period === current && stopAvailable(card) },
+            before = { reconciliation.reconciliationLoaded = false }) { attempt, _ ->
             activity.busy = false
             if (!activity.foreground || authority.period !== current || pairing.binding() != binding || !current.isActive(SystemClock.elapsedRealtime())) return@actTask
             reconciliation.rememberAttempt(attempt)

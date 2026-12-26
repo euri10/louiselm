@@ -246,8 +246,11 @@ local function execute(self, identity, text, answer, callback, stop_turn, replac
         return
       end
       local state = self.session:inspect()
-      -- Close compares its reviewed facts in current(); output alone may advance the page.
-      local page = queue ~= nil or closing or self.projection:page(0, 1, identity.expected_revision)
+      -- Stop targets the signed turn. Close compares the reviewed facts in current().
+      local page = queue ~= nil
+        or closing
+        or stop_turn ~= nil
+        or self.projection:page(0, 1, permit.revision or identity.expected_revision)
       local current, current_error = self.current()
       current = current and state.status ~= "disposed" and self.session.owner.sessions[state.id] == self.session
       local code
