@@ -68,6 +68,10 @@ for line in sys.stdin:
                     "jetbrains": {"air": {"version": 1, "sessionFailure": failure}}
                 }})
                 continue
+            if task == "new stop reason":
+                # Synthetic: a reason that this LouiseLM version does not know.
+                send(id=msg["id"], result={"stopReason": "future_reason"})
+                continue
             if task == "lose reply":
                 break
         pending = msg["id"]

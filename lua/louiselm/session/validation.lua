@@ -59,6 +59,8 @@ local function non_empty_string(value)
 end
 
 ---Classify one prompt callback. Callers must verify dispatch for that exact turn.
+---A stop reason this version does not know still means that the Agent ended the
+---turn. It is no proof of completion, and no reason to end the Session.
 ---@param result unknown ACP prompt result.
 ---@param turn_error? string Local or Agent failure.
 ---@param peer_ended? boolean True only for a confirmed Agent error reply.
@@ -73,6 +75,9 @@ function M.prompt_outcome(result, turn_error, peer_ended)
   end
   if reason == "end_turn" or reason == "max_tokens" or reason == "max_turn_requests" or reason == "refusal" then
     return "completed"
+  end
+  if type(reason) == "string" and reason ~= "" then
+    return "interrupted"
   end
   return "unknown"
 end

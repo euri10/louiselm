@@ -314,7 +314,9 @@ local function registered_queue(send_text, expected)
   MiniTest.expect.equality(reports:find(replacement, 1, true), nil)
   MiniTest.expect.equality(reports:find(send_text, 1, true), nil)
   if expected == "interrupted" then
-    MiniTest.expect.equality(session:inspect().session_failure.category, "limit")
+    local failure = session:inspect().session_failure
+    MiniTest.expect.equality(failure and failure.category, send_text == "failure" and "limit" or nil)
+    MiniTest.expect.equality(session:inspect().status, "ready")
     MiniTest.expect.equality(session:queue_inspect().paused, true)
   end
 end
@@ -329,6 +331,10 @@ end
 
 T["a lost Agent leaves the dispatched queued Send unknown"] = function()
   registered_queue("lose reply", "unknown")
+end
+
+T["a stop reason from a newer Agent ends the queued Send without completing it"] = function()
+  registered_queue("new stop reason", "interrupted")
 end
 
 T["a malformed prompt reply leaves the dispatched queued Send unknown"] = function()

@@ -883,6 +883,8 @@ successful native callback with a recognized non-cancelled stop reason.
 
 `interrupted` requires a confirmed cancellation or error reply such as a
 usage limit from the Agent for this exact dispatched turn in a live Session.
+A stop reason that this version does not know counts too: the turn ended, but
+nothing proves that it completed.
 Keep the interruption digest and dispatch evidence. Leave completion evidence
 empty. Require the following earlier phases in order.
 
