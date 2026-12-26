@@ -46,6 +46,19 @@ class PhoneDraftStoreTest {
         assertFalse(store.undoSaved(key) { true })
     }
 
+    @Test fun clearingAnEditorFencesItsQueuedSealedWrites() {
+        val store = PhoneDraftStore(temporary.newFolder())
+        val draft = PhoneDraft(source, "saved", emptyList())
+        assertEquals(PhoneDraftSave.SAVED, store.save(draft, key) { true })
+        val late = requireNotNull(store.sealDraft(draft.copy(text = "queued"), key))
+        assertTrue(store.discard(source, key) { true })
+        assertEquals(PhoneDraftSave.CONFLICT, store.saveSealed(late))
+        val firstSave = requireNotNull(store.sealDraft(draft, key))
+        assertTrue(store.discard(source, key) { true })
+        assertEquals(PhoneDraftSave.CONFLICT, store.saveSealed(firstSave))
+        assertTrue(store.list(key).drafts.isEmpty())
+    }
+
     @Test fun missingCiphertextCannotPartlyRestoreAGroup() {
         val root = temporary.newFolder()
         val store = PhoneDraftStore(root)
