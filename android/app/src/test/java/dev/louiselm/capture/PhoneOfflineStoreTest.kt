@@ -32,6 +32,24 @@ class PhoneOfflineStoreTest {
         4, "ready", listOf(PhoneControlEntry.Message(1, "assistant", text, false)), 0, true,
         PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
 
+    @Test fun undoRestoresExactPinAndCannotBypassNewDenial() {
+        val root = temporary.newFolder()
+        val store = PhoneOfflineStore(root)
+        val source = PhoneOfflineSource(receiver, target, "name", "agent", "project")
+        store.save(source, sequenceOf(page("original")), true, 1, 1, 1_000_000, key) { true }
+        val copies = store.listAll(key).copies
+        assertTrue(store.deleteSaved(copies, key) { true })
+        assertTrue(PhoneOfflineStore(root).listAll(key).copies.isEmpty())
+        assertEquals(PhoneOfflineSave.REVOKED, store.save(source, sequenceOf(page("late")), true, 2, 2, 1_000_000, key) { true })
+        assertTrue(store.undoSaved(key) { true })
+        assertEquals(copies, store.listAll(key).copies)
+        assertEquals(page("original"), store.readPage(source, 0, key))
+        assertTrue(store.deleteSaved(copies, key) { true })
+        store.denySource(source)
+        assertFalse(store.undoSaved(key) { true })
+        assertTrue(store.listAll(key).copies.isEmpty())
+    }
+
     @Test
     fun downloadsCheckOneSnapshotAndDiscardLiveReceiptFields() {
         val store = PhoneOfflineStore(temporary.newFolder())

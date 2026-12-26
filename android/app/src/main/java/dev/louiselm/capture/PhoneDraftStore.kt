@@ -57,12 +57,13 @@ internal data class PhoneDraftSubmission(val revision: String, val text: String,
 internal data class PhoneDraftListing(
     val drafts: List<PhoneDraft>, val damaged: List<String>, val revisions: Map<String, String> = emptyMap(),
     val submissions: Map<PhoneSubmittedDraft, PhoneDraft> = emptyMap(),
+    val modified: Map<String, Long> = emptyMap(),
 )
 internal enum class PhoneDraftSave { SAVED, BYTE_LIMIT, COUNT_LIMIT, DAMAGED, CANCELLED, INVALID, CONFLICT }
 internal enum class PhoneDraftSettlement { CONSUMED, SUBMISSION_CONSUMED, MISSING, DIFFERENT, CANCELLED }
 
 /** No draft text or decrypting key crosses the screen-lock write boundary. */
-internal data class PhoneSealedDraft(val id: String, val keyId: String, val ciphertext: ByteArray)
+internal data class PhoneSealedDraft(val id: String, val keyId: String, val ciphertext: ByteArray, val epoch: Long = 0)
 
 /** Match retained text to its exact payload-free action identity without consulting a live target. */
 internal fun PhoneDraft.matchesTextSubmission(reference: PhoneSubmittedDraft, action: PendingPhoneAction): Boolean {
@@ -85,6 +86,44 @@ internal fun PhoneDraft.matchesTextSubmission(reference: PhoneSubmittedDraft, ac
 internal class PhoneDraftStore(private val root: File) {
     // Only accessed inside locked(). A lock-time write may replace bytes we have already
     // authenticated, never an unreadable or externally changed record.
+    private val batch = SavedBatch(root) { name ->
+        require(name.matches(Regex("[0-9a-f]{64}[.]draft")))
+        File(root, name)
+    }
+    private val deletionEpochs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private fun epoch(id: String) = deletionEpochs[id] ?: 0L
+    private var undoKey: String? = null
+
+    /** Delete only the reviewed editors. Submitted revisions have independent identities. */
+    fun deleteSaved(drafts: List<PhoneDraft>, key: SecretKey, permitted: () -> Boolean): Boolean = locked {
+        if (!keyMatches(key, false)) return@locked false
+        val names = drafts.map { draft ->
+            if (draft.submitted != null) return@locked false
+            val name = "${recordId(draft)}.draft"
+            val file = File(root, name)
+            if (!file.exists() || read(file, key) != draft) return@locked false
+            name
+        }
+        if (!batch.delete(names, permitted)) return@locked false
+        undoKey = keyId(key)
+        for (name in names) {
+            val id = name.removeSuffix(".draft")
+            deletionEpochs[id] = epoch(id) + 1
+            authenticatedRevisions.remove(id)
+        }
+        true
+    }
+
+    fun undoSaved(key: SecretKey, permitted: () -> Boolean): Boolean = locked {
+        if (undoKey != keyId(key) || !keyMatches(key, false)) return@locked false
+        val live = records()
+        if (live.size + batch.sizes.size > MAX_DRAFTS ||
+            live.sumOf { it.length() } + batch.sizes.sum() > MAX_TOTAL_BYTES) return@locked false
+        batch.undo(permitted)
+    }
+
+    fun forgetDeleted() = locked { batch.forget() }
+
     private val authenticatedRevisions = mutableMapOf<String, Pair<String, String>>()
 
     fun id(source: PhoneOfflineSource, editor: PhoneDraftEditor? = null): String {
@@ -104,7 +143,7 @@ internal class PhoneDraftStore(private val root: File) {
             .digest("submitted:${reference.id}:${reference.revision}".toByteArray(Charsets.US_ASCII)))
     }
 
-    private fun recordId(draft: PhoneDraft): String =
+    fun recordId(draft: PhoneDraft): String =
         submittedReference(draft)?.let(::submissionId) ?: id(draft.source, draft.editor)
 
     /**
@@ -257,8 +296,10 @@ internal class PhoneDraftStore(private val root: File) {
         if (draft.editor != null && draft.context.isNotEmpty()) return PhoneDraftSave.INVALID
         if (!validText(draft.text)) return PhoneDraftSave.INVALID
         val encoded = encodeWithinLimit(draft) ?: return PhoneDraftSave.BYTE_LIMIT
+        val generation = epoch(id)
         val encrypted = encrypt(encoded, id, key)
         return locked {
+            if (generation != epoch(id)) return@locked PhoneDraftSave.CONFLICT
             if (!mayCommit()) return@locked PhoneDraftSave.CANCELLED
             val files = records()
             if (!keyMatches(key, files.isEmpty())) return@locked PhoneDraftSave.DAMAGED
@@ -284,9 +325,10 @@ internal class PhoneDraftStore(private val root: File) {
         if (draft.editor != null && draft.context.isNotEmpty()) return null
         if (!validText(draft.text)) return null
         val id = id(draft.source, draft.editor)
+        val generation = epoch(id)
         val encoded = encodeWithinLimit(draft) ?: return null
         return try {
-            PhoneSealedDraft(id, keyId(key), encrypt(encoded, id, key))
+            PhoneSealedDraft(id, keyId(key), encrypt(encoded, id, key), generation)
         } finally {
             encoded.fill(0)
         }
@@ -294,6 +336,7 @@ internal class PhoneDraftStore(private val root: File) {
 
     /** Finish a sealed screen-lock save on the executor, without reopening a local key. */
     fun saveSealed(draft: PhoneSealedDraft): PhoneDraftSave = locked {
+        if (draft.epoch != epoch(draft.id)) return@locked PhoneDraftSave.CONFLICT
         phoneControlHex(draft.id, 32)
         phoneControlHex(draft.keyId, 32)
         if (draft.ciphertext.size !in OVERHEAD..MAX_DRAFT_BYTES) return@locked PhoneDraftSave.INVALID
@@ -361,7 +404,8 @@ internal class PhoneDraftStore(private val root: File) {
                 damaged.add("${reference.id}.draft")
             }
         }
-        PhoneDraftListing(drafts, damaged, authenticatedRevisions.mapValues { it.value.second }, submissions)
+        PhoneDraftListing(drafts, damaged, authenticatedRevisions.mapValues { it.value.second }, submissions,
+            (drafts + submissions.values).associate { recordId(it) to File(root, "${recordId(it)}.draft").lastModified() })
     }
 
     /** Only explicit discard removes a readable draft; pending actions and recordings live elsewhere. */
@@ -438,6 +482,7 @@ internal class PhoneDraftStore(private val root: File) {
     /** Caller has proved key loss and obtained explicit confirmation. Fence old data keys before deletion. */
     fun resetLost() = locked {
         authenticatedRevisions.clear()
+        batch.purge()
         writeKeyMarker("retired")
         for (file in records()) {
             if (Files.isSymbolicLink(file.toPath()) || !file.isFile || !file.delete()) throw IOException("draft deletion failed")
@@ -515,7 +560,7 @@ internal class PhoneDraftStore(private val root: File) {
         return FileOutputStream(lockFile, true).channel.use { channel ->
             val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
                 ?: throw IOException("draft store busy")
-            lock.use { block() }
+            lock.use { batch.recover(); block() }
         }
     }
 

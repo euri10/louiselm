@@ -25,6 +25,57 @@ class PhoneDraftStoreTest {
         listOf(PhoneControlEntry.Message(1, "assistant", "frozen private context", false)), 0, true,
         PhoneHistorySource("not_applicable", "unavailable", "unknown", false, false))
 
+    @Test fun deleteFencesLateWritesAndOnlyLatestGroupCanUndo() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val a = PhoneDraft(source, "first", listOf(PhoneDraftSelection(source, page)))
+        val b = a.copy(source = source.copy(receiver = "bb".repeat(32)), text = "second")
+        for (draft in listOf(a, b)) assertEquals(PhoneDraftSave.SAVED, store.save(draft, key) { true })
+        val late = requireNotNull(store.sealDraft(a.copy(text = "old save"), key))
+        val other = requireNotNull(store.sealDraft(b, key))
+        assertFalse(store.deleteSaved(listOf(a, b.copy(text = "stale")), key) { true })
+        assertEquals(2, store.list(key).drafts.size)
+        assertTrue(store.deleteSaved(listOf(a), key) { true })
+        assertEquals(PhoneDraftSave.CONFLICT, store.saveSealed(late))
+        assertEquals(PhoneDraftSave.SAVED, store.saveSealed(other))
+        assertTrue(store.deleteSaved(listOf(b), key) { true })
+        assertFalse(store.undoSaved(key) { false })
+        assertTrue(PhoneDraftStore(root).list(key).drafts.isEmpty())
+        assertTrue(store.undoSaved(key) { true })
+        assertEquals(listOf(b), PhoneDraftStore(root).list(key).drafts)
+        assertFalse(store.undoSaved(key) { true })
+    }
+
+    @Test fun missingCiphertextCannotPartlyRestoreAGroup() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val a = PhoneDraft(source, "first", emptyList())
+        val b = a.copy(source = source.copy(receiver = "bb".repeat(32)))
+        for (draft in listOf(a, b)) assertEquals(PhoneDraftSave.SAVED, store.save(draft, key) { true })
+        assertTrue(store.deleteSaved(listOf(a, b), key) { true })
+        assertTrue(root.resolve(".deleted/${store.id(a.source)}.draft").delete())
+        assertFalse(store.undoSaved(key) { true })
+        assertTrue(store.list(key).drafts.isEmpty())
+        assertFalse(PhoneDraftStore(root).undoSaved(key) { true })
+    }
+
+    @Test fun recoveryRollsBackPartialDeleteAndCompletesPartialUndo() {
+        val root = temporary.newFolder()
+        val store = PhoneDraftStore(root)
+        val a = PhoneDraft(source, "first", listOf(PhoneDraftSelection(source, page)))
+        val b = a.copy(source = source.copy(receiver = "bb".repeat(32)))
+        for (draft in listOf(a, b)) store.save(draft, key) { true }
+        val recovery = root.resolve(".restoring")
+        assertTrue(recovery.mkdir())
+        val file = root.resolve("${store.id(source)}.draft")
+        assertTrue(file.renameTo(recovery.resolve(file.name)))
+        assertEquals(setOf(a, b), PhoneDraftStore(root).list(key).drafts.toSet())
+        assertTrue(store.deleteSaved(listOf(a, b), key) { true })
+        assertTrue(root.resolve(".deleted").renameTo(recovery))
+        assertTrue(recovery.resolve(file.name).renameTo(file))
+        assertEquals(setOf(a, b), PhoneDraftStore(root).list(key).drafts.toSet())
+    }
+
     @Test fun encryptedDraftSurvivesRestartAndFailedReplacement() {
         val root = temporary.newFolder()
         val original = PhoneDraft(source, "private instruction", listOf(PhoneDraftSelection(source, page)))

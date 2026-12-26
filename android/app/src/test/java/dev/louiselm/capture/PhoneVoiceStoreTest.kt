@@ -31,6 +31,38 @@ import org.robolectric.shadows.ShadowMediaMetadataRetriever
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30])
 class PhoneVoiceStoreTest {
+    @Test fun onlyIdleSessionOriginalsCanBeDeletedAndRestartFinishesCleanup() {
+        val app = RuntimeEnvironment.getApplication()
+        val key = SecretKeySpec(ByteArray(32) { 9 }, "AES")
+        val store = PhoneVoiceStore(app) { key }
+        val source = PhoneOfflineSource("aa".repeat(32), PhoneControlTarget("11".repeat(16), "22".repeat(16)), "", "agent", "")
+        fun begin() = store.begin(source, PhoneDraftStore(app.filesDir).id(source), "33".repeat(32)).also {
+            it.recording.file.writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val home = CaptureStore(app)
+        val note = home.begin()
+        note.file.writeBytes(byteArrayOf(4))
+        val kept = home.complete(note, 100, null)
+        val a = store.finish(begin(), 100, false)
+        val b = begin()
+        assertFalse(store.deleteSaved(listOf(a.id, b.recording.id)) { true })
+        val job = store.finish(b, 100, true)
+        assertFalse(store.deleteSaved(listOf(a.id, job.id)) { true })
+        assertTrue(a.audio.exists())
+        assertTrue(store.markSubmitted(job.id) { true })
+        assertFalse(store.deleteSaved(listOf(job.id)) { true })
+        assertTrue(store.markReady(job.id) { true })
+        assertTrue(store.deleteSaved(listOf(job.id)) { true })
+        assertFalse(job.audio.exists())
+        val root = app.filesDir.resolve("phone-voice-v1")
+        val deleted = root.resolve(".deleted")
+        assertTrue(deleted.mkdir())
+        assertTrue(root.resolve("${a.id}.voice").renameTo(deleted.resolve("${a.id}.voice")))
+        assertTrue(PhoneVoiceStore(app) { key }.list().records.isEmpty())
+        assertFalse(a.audio.exists())
+        assertTrue(kept.audio.exists())
+    }
+
     @Test fun metadataUsesProviderGeneratedIvsForPreparationAndUpdates() {
         val context = RuntimeEnvironment.getApplication()
         val material = SecretKeySpec(ByteArray(32) { 9 }, "AES")
@@ -138,7 +170,7 @@ class PhoneVoiceStoreTest {
         repeat(51) {
             val pending = store.begin(source, draftId, "33".repeat(32))
             pending.recording.file.writeBytes(byteArrayOf(1))
-            store.finish(pending, 1, requested = true)
+            store.finish(pending.copy(recording = pending.recording.copy(recordedAtMs = 51L - it)), 1, requested = true)
         }
         val first = store.list()
         val second = store.list(requireNotNull(first.next))
@@ -146,6 +178,7 @@ class PhoneVoiceStoreTest {
         assertEquals(1, second.records.size)
         assertEquals(null, second.next)
         assertEquals(51, (first.records + second.records).map { it.id }.toSet().size)
+        assertEquals((51L downTo 1L).toList(), (first.records + second.records).map { it.audio?.recordedAtMs })
         assertTrue((first.records + second.records).all { it.audio != null })
     }
 

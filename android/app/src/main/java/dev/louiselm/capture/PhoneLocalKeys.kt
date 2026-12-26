@@ -159,6 +159,8 @@ internal class PhoneLocalKeyStore(
 
     private fun hasRecords(): Boolean {
         val entries = root.listFiles() ?: throw IOException("local data unavailable")
+        // A crash may leave every live file in the rollback directory.
+        if (entries.any { it.name == ".restoring" }) return true
         if (draft) return entries.any { it.name.endsWith(".draft") }
         return entries.filter { it.name.matches(Regex("[0-9a-f]{64}")) }.any { directory ->
             if (Files.isSymbolicLink(directory.toPath()) || !directory.isDirectory) throw IOException("invalid download path")
