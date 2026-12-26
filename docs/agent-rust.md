@@ -90,8 +90,9 @@ but must not silently weaken it.
   descriptor open, not with timing.
 - Spawn processes with argument arrays and explicit environment/cwd where
   relevant. Every task and child process has an owner responsible for completion,
-  cancellation, and cleanup. Disposal must handle late callbacks and prove that
-  confined descendants are gone before releasing their authority or identity.
+  cancellation, and cleanup. Disposal must handle late callbacks.
+  Process owners must prove their confined descendants are gone before
+  releasing their authority or identity.
 - Document exported APIs with Rustdoc, including meaningful `# Errors` and
   `# Panics` sections where applicable. Document ownership, blocking behavior,
   and lifecycle obligations when callers must act on them. `cargo doc` alone

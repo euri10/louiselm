@@ -120,12 +120,11 @@ maintainer rather than falling back to one.
   resolve. If either read fails, regenerate evidence before proceeding.
   Use `--status` for a summary or `--status --json` for full advice.
   The helper no longer forwards arbitrary arguments to just one read.
-  Reclaim uses the guarded `br coordination reclaim` command (upstream
-  `5830c1e4`, not release 0.7.6). The qualified build includes the digest
-  compilation fix recorded in `louiselm-0rm1a`. Its runtime tables are not
-  readable by release 0.7.6 (`louiselm-p66pj`): all shared-tracker callers must
-  use the coordinated build. Never roll back only the executable; reconcile
-  any later writes before restoring a paired tracker/binary backup.
+  Use the coordinated build pinned by `scripts/build-ci-br` for guarded
+  `br coordination reclaim`. Qualify it by commit and build profile.
+  A version number alone cannot establish tracker compatibility.
+  Never roll back only the binary.
+  Reconcile later writes before restoring a paired tracker and binary backup.
   Immediately before an authorized takeover,
   regenerate `./scripts/agent-liveness-snapshot --status --json`, check both
   eligibility fields, and proceed only with that issue's suggested
@@ -433,8 +432,9 @@ Bound only the read-only client with GNU `timeout`. If it expires (124 or
 after recovery. Never send keys, change focus, guess an actor or infer a
 lost claim from a timeout. If the bound is unavailable, stop and report it.
 
-For multi-line queries, write a temporary Lua file and run
-`luaeval("dofile('/tmp/query.lua')")` from the same remote expression.
+For multi-line queries, review the snippet first. Save it in an owned
+private temporary directory. Pass its exact path to `dofile` in the same
+remote expression. Remove it after the client exits.
 
 `acp-proxy` splits one conversation across two log files. Everything sent
 before the Agent returns a session id — `session/new` and its `_meta`, which is

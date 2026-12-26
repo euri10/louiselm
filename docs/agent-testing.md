@@ -102,8 +102,15 @@ cargo test --all-features --locked
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --all-features --locked
 ```
 
-Phone Send admission or cutoff changes also run
-`python3 scripts/test-phone-gate-order.py` from the repository root. It uses
+For Phone Send admission or cutoff changes, run both checks from the root
+in CI order.
+
+```sh
+timeout 15s python3 scripts/test-phone-gate-order-diagnostics.py
+python3 scripts/test-phone-gate-order.py
+```
+
+The second check exercises gate order. It uses
 strace, disposable local processes and a mock ACP Agent to delay the real
 native gate and clock syscalls. It checks cutoff after a gate win, original
 receiver death with a duplicate socket still open, and a transition after the
@@ -191,13 +198,9 @@ work in progress: report it, do not fix it.
 All manifests enforce the strict [Rust policy](agent-rust.md). New Rust packages
 must configure the same lints and CI gates from their first implementation.
 
-These went unenforced for `capture-service`'s whole life until
-`louiselm-ci-missing-rust-gates-5o5h`: the 56 tests included the three
-regressions guarding `louiselm-capture-receiver-reachability-rnjc`, a defect that
-cost a multi-hour physical Android QA round to verify, and CI would have stayed
-green through a reintroduction. `android/` runs its separate
-`./gradlew test lint assembleDebug` gate in CI; Kotlin/Android policy and
-Robolectric requirements live in `android/AGENTS.md`.
+Follow `android/AGENTS.md` for local checks. CI disables Firebase with
+`-PlouiselmFirebase=false` and uses its Robolectric init script for
+`test lint lintQa assembleDebug assembleQa`.
 
 `generate-luacats --check` fails whenever `config.lua`'s schema changed without
 regenerating `lua/louiselm/types.lua`, the `louiselm.Config` class that gives
