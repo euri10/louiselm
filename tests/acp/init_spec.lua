@@ -44,6 +44,8 @@ T["connect"]["correlates responses and builds ACP requests"] = function()
   MiniTest.expect.equality(request_id, 1)
   local initialize = assert(Protocol.decode(calls[1]:sub(1, -2)))
   MiniTest.expect.equality(nvim.json.encode(initialize.params.clientCapabilities.session.tokenUsage), "{}")
+  MiniTest.expect.equality(nvim.json.encode(initialize.params.clientCapabilities.session.cursors), "{}")
+  MiniTest.expect.equality(nvim.json.encode(initialize.params.clientCapabilities.session.rewind), "{}")
   MiniTest.expect.equality(initialize, {
     id = 1,
     method = "initialize",
@@ -56,7 +58,13 @@ T["connect"]["correlates responses and builds ACP requests"] = function()
             air = { version = 1, capabilities = { "sessionFailure" } },
           },
         },
-        session = { configOptions = { boolean = {} }, compaction = nvim.empty_dict(), tokenUsage = nvim.empty_dict() },
+        session = {
+          configOptions = { boolean = {} },
+          compaction = nvim.empty_dict(),
+          tokenUsage = nvim.empty_dict(),
+          cursors = nvim.empty_dict(),
+          rewind = nvim.empty_dict(),
+        },
         terminal = false,
       },
       clientInfo = { name = "louiselm.nvim", version = nvim.fn.readfile("VERSION")[1] },
